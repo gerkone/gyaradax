@@ -89,6 +89,11 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
                 val = val[0]
         geom_[k] = jnp.reshape(jnp.asarray(val, dtype=jnp.float64), (1, 1, 1, 1, 1, 1))
 
+    tmp_e = getattr(params, "tmp_e", None)
+    de_e = getattr(params, "de_e", None)
+    geom_["tmp_e"] = geom_["tmp"] if tmp_e is None else jnp.full_like(geom_["tmp"], tmp_e)
+    geom_["de_e"] = geom_["signz"] * geom_["de"] if de_e is None else jnp.full_like(geom_["de"], de_e)
+
     if params is not None and hasattr(params, "vthrat"):
         vthrat = params.vthrat
     else:
@@ -140,6 +145,7 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     """
     de = geom["de"]
     signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
+    tmp_e, de_e = geom["tmp_e"], geom["de_e"]
     ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
     bessel, gamma = geom["bessel"], geom["gamma"]
 
@@ -148,7 +154,7 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
 
     cfen = 0.0
     diagz = signz * (gamma - 1.0) * jnp.exp(-cfen) / tmp
-    denom = diagz - jnp.exp(-cfen) / tmp
+    denom = diagz - jnp.exp(-cfen) / tmp_e
     denom = jnp.where(jnp.abs(denom) < EPS, 1.0, denom)
     matz = -ints / (signz * de * denom)
     has_zonal = geom["has_zonal"]
@@ -168,7 +174,7 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     bufphi = jnp.sum(bufphi, axis=3, keepdims=True)
 
     maty_sum = jnp.sum(-matz * jnp.exp(-cfen), axis=3, keepdims=True)
-    maty = tmp / (de * jnp.exp(-cfen)) + maty_sum / jnp.exp(-cfen)
+    maty = tmp_e / (de_e * jnp.exp(-cfen)) + maty_sum / jnp.exp(-cfen)
 
     # at kx=0 (ixzero), set maty=1 to skip the correction
     x_is_zero = jnp.arange(phi.shape[-2]) == ixzero
@@ -182,7 +188,7 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     norm_mask = jnp.ones_like(phi)
     norm_mask = norm_mask.at[..., ixzero, iyzero].set(1.0 - has_zonal)
 
-    pdiag = poisson_diag * norm_mask - signz * jnp.exp(-cfen) * de / tmp
+    pdiag = poisson_diag * norm_mask - jnp.exp(-cfen) * de_e / tmp_e
     pdiag = jnp.where(jnp.abs(pdiag) < EPS, -1.0, pdiag)
 
     phi = phi * (-1.0 / pdiag)
@@ -197,8 +203,8 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
         params: Run parameters (ion species scalars).
 
     Returns:
-        ``(phi_weight, phi_corr_weight, tmp, de, signz, gamma, ints, has_zonal,
-        ixzero, iyzero)``, the arguments of :func:`calculate_phi_adiabatic` after ``df``.
+        ``(phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints,
+        has_zonal, ixzero, iyzero)``, the arguments of :func:`calculate_phi_adiabatic` after ``df``.
     """
     geom = geom_tensors(geometry, params=params)
 
@@ -209,6 +215,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
 
     de = geom["de"]
     signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
+    tmp_e, de_e = geom["tmp_e"], geom["de_e"]
     ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
     bessel, gamma = geom["bessel"], geom["gamma"]
 
@@ -218,7 +225,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
 
     cfen = 0.0
     diagz = signz * (gamma - 1.0) * jnp.exp(-cfen) / tmp
-    denom = diagz - jnp.exp(-cfen) / tmp
+    denom = diagz - jnp.exp(-cfen) / tmp_e
     denom = jnp.where(jnp.abs(denom) < 1e-15, 1.0, denom)
     matz = -ints / (signz * de * denom)
 
@@ -234,7 +241,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
     matz = matz * ky_is_zonal[None, None, None, None, :] * has_zonal
     phi_corr_weight = matz
 
-    return phi_weight, phi_corr_weight, tmp, de, signz, gamma, ints, has_zonal, ixzero, iyzero
+    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero
 
 
 def calculate_phi_adiabatic(
@@ -243,6 +250,8 @@ def calculate_phi_adiabatic(
     phi_corr_weight: jnp.ndarray,
     tmp: jnp.ndarray,
     de: jnp.ndarray,
+    tmp_e: jnp.ndarray,
+    de_e: jnp.ndarray,
     signz: jnp.ndarray,
     gamma: jnp.ndarray,
     ints: jnp.ndarray,
@@ -261,6 +270,8 @@ def calculate_phi_adiabatic(
         phi_corr_weight: Zonal correction weight.
         tmp: Ion temperature.
         de: Ion density.
+        tmp_e: Electron temperature.
+        de_e: Electron density.
         signz: Ion charge.
         gamma: Gamma_0 of the ions.
         ints: Parallel integration weights.
@@ -279,7 +290,7 @@ def calculate_phi_adiabatic(
 
     # maty_val correction (ky=0 only)
     maty_sum = jnp.sum(-phi_corr_weight * exp_cfen, axis=2, keepdims=True)
-    maty = tmp / (de * exp_cfen) + maty_sum / exp_cfen
+    maty = tmp_e / (de_e * exp_cfen) + maty_sum / exp_cfen
 
     nkx, nky = phi_raw.shape[3], phi_raw.shape[4]
     y_mask = jnp.zeros((1, 1, 1, 1, nky), dtype=phi_raw.dtype).at[..., iyzero].set(has_zonal)
@@ -293,7 +304,7 @@ def calculate_phi_adiabatic(
     zonal_mask = x_mask * y_mask
     norm_mask = jnp.ones_like(zonal_mask) - zonal_mask
 
-    pdiag = poisson_diag * norm_mask - signz * exp_cfen * de / tmp
+    pdiag = poisson_diag * norm_mask - exp_cfen * de_e / tmp_e
     pdiag = jnp.where(jnp.abs(pdiag) < 1e-15, -1.0, pdiag)
 
     phi = phi_corr * (-1.0 / pdiag)

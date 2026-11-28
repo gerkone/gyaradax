@@ -130,6 +130,7 @@ See {doc}`../performance/index` for when to use them.
 |---|---|
 | `rlt`, `rln` | gradients $R/L_T$, $R/L_n$ |
 | `mas`, `tmp`, `de`, `signz` | mass, temperature, density and charge, relative to the reference |
+| `tmp_e`, `de_e` | temperature and density of the adiabatic electrons; default `tmp` and `signz * de` |
 | `vthrat` | thermal-velocity ratio, default $\sqrt{T/m}$ |
 | `dgrid`, `tgrid` | grid normalisation of the Maxwellian, usually 1 |
 | `beta` | reference plasma $\beta$ (electromagnetic runs) |

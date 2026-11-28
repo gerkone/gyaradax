@@ -747,13 +747,15 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
         out.update(precompute_collisions(geometry, params))
         out["geom_tensors"] = geom_tensors(geometry, params=params)
 
-        pw, pcw, tmp, de, signz, gamma, ints, has_zonal, ixzero, iyzero = precompute_phi_adiabatic(
-            geometry, params
+        pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero = (
+            precompute_phi_adiabatic(geometry, params)
         )
         out["phi_weight"] = pw
         out["phi_corr_weight"] = pcw
         out["phi_tmp"] = tmp
         out["phi_de"] = de
+        out["phi_tmp_e"] = tmp_e
+        out["phi_de_e"] = de_e
         out["phi_signz"] = signz
         out["phi_gamma"] = gamma
         out["phi_ints"] = ints

@@ -75,6 +75,8 @@ def _compute_phi(df, geometry, params, pre):
             phi_corr_weight=pre["phi_corr_weight"],
             tmp=pre["phi_tmp"],
             de=pre["phi_de"],
+            tmp_e=pre["phi_tmp_e"],
+            de_e=pre["phi_de_e"],
             signz=pre["phi_signz"],
             gamma=pre["phi_gamma"],
             ints=pre["phi_ints"],
