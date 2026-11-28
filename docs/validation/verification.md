@@ -4,31 +4,7 @@ The results behind {doc}`development`. Figures marked "paper" are from [the pape
 
 ## Analytical benchmarks
 
-**Rosenbluth-Hinton zonal-flow residual.** A radial ($k_y = 0$) perturbation excites a geodesic acoustic mode that Landau-damps to a residual $\phi(\infty)/\phi(0) = 1/(1 + q^2\Theta/\varepsilon^2)$
-([Rosenbluth and Hinton 1998](https://doi.org/10.1103/PhysRevLett.80.724), with the
-finite-$\varepsilon$ form $\Theta = 1.6\varepsilon^{3/2} + 0.5\varepsilon^2 + 0.36\varepsilon^{5/2}$ of Xiao and Catto 2006). With GKW's benchmark parameters (`zonal01`: $q = 1.3$, $\hat s = 0.16$, $\varepsilon = 0.05$, s-α, $n_s = n_{v_\parallel} = 128$, $n_\mu = 16$) the residual converges to 0.0711, the predicted value to 0.1 %, and follows the prediction across $\varepsilon$.
-
-```{figure} ../_static/figs/paper/rh_zonal_flow.png
-:width: 90%
-:class: paper-fig
-
-Zonal potential over time at $\varepsilon = 0.05$ (a) and residual against
-$\varepsilon$ (b).
-```
-
-**Cyclone Base Case.** The standard linear ITG benchmark
-([Dimits et al. 2000](https://doi.org/10.1063/1.873896)): adiabatic electrons,
-$q = 1.4$, $\hat s = 0.78$, $\varepsilon = 0.19$, $R/L_n = 2.2$, s-α geometry, GKW's `cyclone/linear` resolution ($n_s = 160$ over 9 poloidal turns, $n_{v_\parallel} = 64$, $n_\mu = 16$). Growth rates match GKW, run with the same parameters, within 1 % over $k_\theta\rho$ and $R/L_T$ ($\gamma = 0.179$ at $k_\theta\rho = 0.5$, $R/L_T = 6.9$).
-
-```{figure} ../_static/figs/paper/cbc_linear_itg.png
-:width: 90%
-:class: paper-fig
-
-Growth rate against $k_\theta\rho$ at $R/L_T = 6.9$ (a) and against $R/L_T$ at
-$k_\theta\rho = 0.5$ (b).
-```
-
-These two cases are unit tests (`tests/unit/test_gk_cases.py`) and are shown in `notebooks/analytical.ipynb`.
+Zonal-flow residuals, the GAM, collisional decay, collision-operator tests, the ion acoustic wave and the kinetic shear Alfven wave are run in gyaradax, GKW, CGYRO and GENE and each code is compared with the theory: {doc}`analytical`. The Cyclone Base Case comparison with GKW is in `notebooks/analytical.ipynb` and the unit tests (`tests/unit/test_gk_cases.py`).
 
 ## Linear runs against GKW
 
