@@ -2,11 +2,13 @@ from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from scripts.issue201_charge_filter import make_charge_correction
 
 
-def test_neutral_damping_across_linked_harmonics():
+@pytest.mark.parametrize("inverse_r", [False, True])
+def test_neutral_damping_across_linked_harmonics(inverse_r):
     # Three seven-cell turns form one open chain. Carry two ky values to check
     # that the nonzonal correction cannot enter the zonal field solve.
     ns, nkx, nky = 7, 3, 2
@@ -23,6 +25,7 @@ def test_neutral_damping_across_linked_harmonics():
         "valid_shift": valid,
         "s_shift": shifted % ns,
         "kx_shift": np.clip(shifted // ns, 0, nkx - 1),
+        "phi_diag": jnp.asarray(np.where(np.arange(nky) == 0, 1., -(1. + z / 10))),
         "phi_weight": jnp.asarray(weight),
         "fmaxwl": jnp.ones_like(weight),
         "bessel": jnp.ones_like(weight),
@@ -33,7 +36,7 @@ def test_neutral_damping_across_linked_harmonics():
         adiabatic_electrons=False, nlapar=True, nlbpar=False, disp_par_conserve=0,
         signz=(1., -1.), tmp=(1., 1.), disp_par=1.,
     )
-    correct = make_charge_correction({"krho": np.array([0., .1])}, params, pre)
+    correct = make_charge_correction({"krho": np.array([0., .1])}, params, pre, inverse_r=inverse_r)
     signal = np.cos(2.1 * z)
     neutral = np.broadcast_to(signal, weight.shape).astype(np.complex128)
     update = np.asarray(correct(jnp.asarray(neutral)))
@@ -44,6 +47,11 @@ def test_neutral_damping_across_linked_harmonics():
     # Electron damping is five times faster. Its four excess units of charge
     # transfer must be canceled at every center, including both turn seams.
     expected = 4 * (1 + np.arange(2, len(line) - 2) / 100) * stencil
+    if inverse_r:
+        cells = np.arange(2, len(line) - 2)
+        charge_norm = 2 * (1 + cells / 100)
+        polarization = 1 + cells / 10
+        expected *= charge_norm / (polarization + charge_norm)
     np.testing.assert_allclose(rho[..., 1].T.ravel()[2:-2], expected)
     np.testing.assert_array_equal(rho[..., 1].T.ravel()[[0, 1, -2, -1]], 0)
     np.testing.assert_allclose(correct(jnp.asarray(charge_sign * neutral)), 0, atol=1e-14)
