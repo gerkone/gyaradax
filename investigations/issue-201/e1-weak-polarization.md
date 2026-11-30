@@ -172,3 +172,80 @@ export JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false OPENBLAS_NUM_THREADS
 "$py" -B scripts/e1_charge_control.py "$archive" "$out/zero.npz" zero
 "$py" -B scripts/e1_field_fit.py "$archive" "$out"
 ```
+
+## Centered-row free-energy test
+
+On 3559, change the 92 centered receiving rows on the 96-cell chain. Keep the four native end rows, field solve, streaming, and physical drive. With the kinetic quadrature $M$, second difference $B$ on each internal three-cell interval, and $J=M\,\texttt{disp_par}\,|\texttt{dum2_par}|/(12\Delta s)$ sampled at its center, form $D_0=-M^{-1}B^*JB$. The new centered output is $K^{-1}D_0 f$, where $Kf=f+u\phi$. On a constant periodic grid $D_0$ is the original centered fourth difference, and $K^{-1}$ multiplies its charge output by precisely $L/(L+S)$.
+
+For any perturbation vanishing on the four end cells, the energy conjugate also vanishes there. The work of this mixed stencil then equals the whole-square work exactly.
+
+$$
+\operatorname{Re}\langle Kf,D_{\rm trial}f\rangle_M=-\|Bf\|_J^2.
+$$
+
+This applies to arbitrary complex kinetic perturbations. We checked the identity on a random complex kinetic state and directly evaluated the work on the optimized species-response envelopes. The rates below are divided by twice the free energy.
+
+| 32 points per turn | Previous charge row | Centered square |
+|---|---:|---:|
+| Same saved positive-work state, zero end amplitudes | +0.000209976 | −0.001793804 |
+| Maximum with zero ends, independently optimized for each operator in the species-response subspace | +0.000209976 | −0.000000841 |
+| Maximum with free ends, same subspace | +37.403997 | +37.451260 |
+
+On the new free-end maximizer the native end rows contribute +36.089673. Cross terms between centered and end cells also enter the summed work when the end amplitudes are nonzero. The nonpositive bound above is for zero end amplitudes. [Work on both operators and both sets of witnesses](results/3559-centered-square-work.csv)
+
+The periodic slab replay used the weakest lower-beta E1 wave, 64 parallel cells, the archived velocity grid, and the refined RK4 step of 0.0001464088353. All 733 sample times match. The early positive-frequency $A_\parallel$ envelope gives −0.00030486226765 with the charge row and −0.00030486226805 with the square. The largest complex trace differences divided by the respective peak amplitudes are $2.52\times10^{-13}$ for $A_\parallel$ and $2.53\times10^{-13}$ for $\phi$. [Both fields and fit windows](results/e1-centered-square-slab.csv)
+
+We also replayed the same wave in the original circular E1 geometry at $\epsilon=10^{-3}$, retaining the radial drift. The sample times and refined time step match the archived circular charge-row run. Over the early fit centers $t=0.4$ to $1.1$, the magnetic envelope rate changes from −0.00096577249 to −0.00096576887. The maximum differences over all 733 complex samples are $1.96\times10^{-8}$ of peak amplitude in $A_\parallel$ and $7.91\times10^{-9}$ in $\phi$. To repeat this point, use the slab replay command below with `--geometry circular` and a distinct output file. The full 30-point circular E1 scan above used the previous charge-row operator. [Circular replay and fit windows](results/e1-centered-square-circular.csv)
+
+We tracked full kinetic eigenpairs through four equal increments of the centered-row change. At 32 points per turn the two fast branches end at growth −19.4821 and −12.1043. The slow branch moves from +0.076553 to +0.075603 at 32 points and from +0.075162 to +0.075081 at 48. The smallest adjacent weighted overlap was 0.9829 and the largest eigenpair residual against the direct JAX right-hand side was below $10^{-10}$. Two shift-invert solves at the primary fast baseline agree in their complex eigenvalue to about $2.3\times10^{-5}$, which limits the precision reported for that branch. [Continuation histories](results/3559-centered-square-branches.csv)
+
+For the open-chain tests use the archive paths and working directory from the [charge-row reproduction](#open-chain-test-on-3559). The archive launcher below sets those paths for the current [centered-row driver](scripts/centered_square_3559.py). For the slab, use the E1 control driver with the periodic square. Raw results, traces and continuation histories are in `/system/user/publicwork/volkmann/issue201-centered-square.CZIk36Oz`.
+
+```bash
+lab=/system/user/publicwork/volkmann
+archive=$lab/issue201-centered-square.CZIk36Oz
+out=$(mktemp -d "$lab/issue201-centered-replay.XXXXXXXX")
+export XLA_FLAGS=--xla_cpu_max_isa=SSE4_2
+bash "$archive/run.sh" 32 .001 "$out" work
+bash "$archive/run.sh" 32 .001 "$out" slow fast second
+bash "$archive/run.sh" 48 .001 "$out" slow
+# From investigations/issue-201, using an available GPU:
+JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false \
+  /system/apps/userenv/volkmann/gyaradax_env/bin/python -B scripts/e1_charge_control.py \
+  "$lab/issue201-analytic-inverse-r.wh1nrd8s" "$out/slab.npz" centered-square \
+  --geometry slab --dt-safety .32 --t-end 1.5
+```
+
+## Restart from the original 3559 fast mode
+
+We restarted the step-8000 native checkpoint on its three-turn, 32-point-per-turn grid. Each run uses the same unnormalized FP64 kinetic state, field solve, physical drive, four native end rows and RK4 time step of 0.002. Only the artificial damping on the 92 centered rows changes. The two independent choices are the scalar fourth difference (native or quadrature-weighted square) and whether to apply the inverse free-energy weight to its charge output. [Checkpoint measurements](results/3559-centered-square-restarts.csv)
+
+| Scalar stencil | Charge weighting | Potential norm at 16 / initial norm | Late time | Growth | Frequency |
+|---|---|---:|---:|---:|---:|
+| Native | Off | $1.304\times10^{18}$ | 16 | +2.607035 | −56.61310 |
+| Weighted square | Off | $9.282\times10^{17}$ | 16 | +2.585886 | −56.65544 |
+| Native | On | $8.440\times10^{-5}$ | 128 | +0.076550 | −0.491031 |
+| Weighted square | On | $8.173\times10^{-5}$ | 128 | +0.075600 | −0.489910 |
+
+The native and square-only restarts both select a rapidly growing mode near frequency −56.6. Either charge-weighted restart suppresses this instability and selects the slow mode. The square supplies the zero-end damping-work bound derived above. The four-way comparison isolates the role of charge weighting in suppressing the fast growth on this deck.
+
+The tabulated complex rate is the projection of the instantaneous potential derivative onto the potential. For the full correction at time 128 the relative residual is $7.45\times10^{-6}$ in the potential and $7.80\times10^{-6}$ in the kinetic state, using the same projected rate for both. The independent eigenvalue calculation gives $+0.075603-0.489909i$. Measuring growth directly from the potential norms at 96 and 128 gives +0.075604. Halving the time step to 0.001 changes the sampled potential norms by at most 2.93 parts per million relative to their coarse-step values, and the final growth and frequency each by less than $10^{-12}$ in GKW units. [Eigenvalue continuation](results/3559-centered-square-branches.csv)
+
+On a lab host, select a GPU and run the archived launcher with the repository driver. It creates a new output directory on the shared work drive and performs all five restarts. [Replay launcher](/system/user/publicwork/volkmann/issue201-centered-restart.je54whDx/replay.sh) · [Restart implementation](scripts/centered_square_3559.py)
+
+## Waltz electromagnetic beta scan
+
+The repository's kinetic, collisionless `beta_bench` inputs at $k_\theta\rho=0.5$ test whether the centered-square correction preserves growing physical modes. Each pair starts from the same cosine perturbation and evolves in FP64 with JAX RK4 on the seven-turn open chain. The experiment retains all four native end rows. The coarse runs use the deck's 112 parallel cells, 32 parallel velocities, eight magnetic moments and `disp_par=0.5`. The refined runs use 224 parallel cells. Geometry, velocity nodes and integration weights come from GKW output at each resolution. [Benchmark matrix](../../tests/data/em_validation/matrix.json)
+
+| Beta | Points per turn | Growth change | Frequency change | Potential profile difference | Parallel vector potential profile difference |
+|---:|---:|---:|---:|---:|---:|
+| 0.001 | 16 | -0.87% | +3.15% | 9.50% | 21.29% |
+| 0.005 | 16 | -7.03% | +2.98% | 13.91% | 21.06% |
+| 0.010 | 16 | +0.79% | +1.47% | 2.95% | 10.30% |
+| 0.001 | 32 | +0.02% | +0.55% | 1.98% | 3.01% |
+| 0.005 | 32 | -0.87% | +0.60% | 3.04% | 3.16% |
+| 0.010 | 32 | +0.14% | +0.18% | 0.48% | 1.54% |
+
+Changes are relative to native Gyaradax on the same grid. We measure the complex rate by projecting the instantaneous potential derivative onto the potential at $t=120$ for beta 0.005 and $t=64$ otherwise. We align the corrected potential to the native potential by a least-squares complex factor, apply the same factor to the vector potential and measure each relative profile norm. On the 16-point grid the native rates and profiles also have a GKW reference. The refined GKW runs provide the grids only. The coarse and refined time steps are 0.004 and 0.002. At beta 0.005, halving only the coarse time step changes each model's complex rate by less than $2\times10^{-14}$.
+
+At beta 0.005 and 16 points per turn, applying only the weighted square changes growth by +0.16%, applying only charge weighting changes it by -5.60%, and applying both changes it by -7.03%. On the 32-point grids all six rate shifts are below 1% in magnitude. The field profiles still differ by up to 3.2%. These are matched-grid shifts. An independent continuum extrapolation and saturated transport would test different claims. [Rate and profile measurements](results/waltz-centered-beta.csv) · [Lab replay launcher](/system/user/publicwork/volkmann/issue201-waltz-beta.YtaCSzgL/matched/replay.sh)

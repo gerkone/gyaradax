@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("control", choices=["native", "charge-row", "zero", "inverse-r"])
+    parser.add_argument("control", choices=["native", "charge-row", "centered-square", "zero", "inverse-r"])
     parser.add_argument("--beta-index", type=int, choices=(0, 1), default=1,
                         help="Index into the archived E1 beta list")
     parser.add_argument("--k-index", type=int, default=0,
@@ -51,6 +51,21 @@ def main():
                 return GKPre({**dict(pre.items()), "dneu_ein": weights}), diagnostics
 
             context.enter_context(patch.object(inverse_weight, "apply_inverse_r", damp_charge_row))
+        if args.control == "centered-square":
+            from dataclasses import replace
+
+            from gyaradax.backends import _jax
+            from gyaradax.operators.precompute import linear_precompute
+            from centered_square import periodic_coefficients, periodic_square
+
+            def prepare_square(geom, params, pre):
+                off = linear_precompute(geom, replace(params, disp_par=0., disp_par_neutral=False))
+                square = periodic_coefficients(geom, params, pre)
+                return GKPre({**dict(pre.items()), **square, "s_upar_tab": off["s_upar_tab"]}), {}
+
+            context.enter_context(patch.object(inverse_weight, "apply_inverse_r", prepare_square))
+            context.enter_context(patch.object(_jax, "disp_neutral_term",
+                                              lambda f, pre, maps: periodic_square(f, pre)))
         geom_params = {}
         if args.geometry == "slab":
             import gyaradax.geometry as geometry
