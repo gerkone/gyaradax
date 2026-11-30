@@ -23,8 +23,8 @@ from gyaradax.operators.stencils import D4_IPW_POS
 from gyaradax.solver.driver import _ensure_species_arrays
 
 
-def make_charge_correction(geometry, params, pre, *, inverse_r=False):
-    """Subtract the neutral-to-charge block on centered rows, optionally retaining 1/r."""
+def make_charge_correction(geometry, params, pre, *, inverse_r=False, charge_row=False):
+    """Correct neutral-to-charge leakage or inverse-weight the entire centered charge row."""
     if params.adiabatic_electrons or not params.nlapar or params.nlbpar:
         raise ValueError("This prototype requires kinetic species with phi and apar")
     if params.disp_par_conserve:
@@ -50,7 +50,7 @@ def make_charge_correction(geometry, params, pre, *, inverse_r=False):
     if np.any(np.asarray(charge_norm).reshape(classes.shape)[active] <= 0):
         raise ValueError("The local charge response must be positive on each active row")
     fraction = 1.
-    if inverse_r:
+    if inverse_r or charge_row:
         # Quasineutrality gives phi = rho(f) / polarization. The free-energy
         # conjugate f + u*phi scales the charge component by 1 + rho(u)/polarization.
         polarization = -np.asarray(pre["phi_diag"])
@@ -64,9 +64,9 @@ def make_charge_correction(geometry, params, pre, *, inverse_r=False):
     center_weights = weights.reshape(*response.shape[:3], -1)[..., centers]
 
     def correction(f):
-        neutral = f - response * jnp.sum(weight * f, axis=axes, keepdims=True)
-        neutral = neutral.reshape(*neutral.shape[:3], -1)
-        fourth = sum(c * neutral[..., neighbors] for c, neighbors in zip(coeff, cells))
+        source = f if charge_row else f - response * jnp.sum(weight * f, axis=axes, keepdims=True)
+        source = source.reshape(*source.shape[:3], -1)
+        fourth = sum(c * source[..., neighbors] for c, neighbors in zip(coeff, cells))
         charge = jnp.sum(center_weights * fourth, axis=axes)
         removed = jnp.zeros(classes.size, dtype=f.dtype).at[centers].set(charge)
         return -response * fraction * removed.reshape(classes.shape)
@@ -83,6 +83,7 @@ def main():
     parser.add_argument("--grid", type=Path, help="Use a separately exported GKW geometry")
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--inverse-r", action="store_true", help="Retain 1/r of neutral-to-charge coupling")
+    choice.add_argument("--charge-row", action="store_true", help="Retain 1/r of the entire centered charge output")
     choice.add_argument("--native", action="store_true", help="Run the unmodified control")
     args = parser.parse_args()
     if args.dt <= 0 or any(n < 0 for n in args.steps):
@@ -95,7 +96,9 @@ def main():
     geo = _ensure_species_arrays(load_geometry(str(args.grid or cfg.run.data_dir)), params)
     pre = linear_precompute(geo, params)
     ops = create_ops(pre, backend="jax", mixed_precision=False)
-    correction = None if args.native else make_charge_correction(geo, params, pre, inverse_r=args.inverse_r)
+    correction = None if args.native else make_charge_correction(
+        geo, params, pre, inverse_r=args.inverse_r, charge_row=args.charge_row
+    )
     with np.load(args.checkpoint) as checkpoint:
         g = jnp.asarray(checkpoint["df"], dtype=jnp.complex128)
     active = np.asarray(geo["krho"]).ravel() != 0

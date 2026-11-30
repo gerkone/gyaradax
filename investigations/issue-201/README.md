@@ -4,16 +4,17 @@
 
 ## Selected correction
 
-Retain $1/r=L/(L+S)$ of the artificial neutral-to-charge coupling on centered rows. Both the polarization $L$ and the charge response $S$ come from the kinetic field solve. This fixes the weight locally without a fitted threshold. On the 32-point 3559 grid it changes the two fast growth rates from +2.607 and +1.922 to −19.412 and −12.975. The slow branch still grows at +0.07711. Variable geometry can still admit positive instantaneous damping work. [Derivation and branch tests](../../docs/issue-201.md#retaining-the-inverse-free-energy-weight)
+The leading candidate scales the **entire charge moment** of the parallel damping update on each centered row by $t=L/(L+S)$, with polarization $L$ and charge response $S$ from the field solve. The correction acts on charge generated from a neutral perturbation and on charge already carried by a wave. The latter removes the finite artificial damping rate that survives at small $k_\perp$ when only neutral-to-charge coupling is scaled. [Slab dispersion calculation](e1-weak-polarization.md#first-nonzero-terms)
 
-In the periodic kinetic Alfvén benchmark (E1), the correction was applied to the excited $k_y=0$, $k_x\ne0$ harmonic. All four methods passed all 30 frequency checks (0.2% tolerance) and all 19 scored damping checks (10% tolerance).
+| Linear test | Result with full charge-row scaling |
+|---|---|
+| Original open 3559 chain, 32 points per turn | Growth of the two fast modes changes from +2.607 and +1.922 to −20.011 and −12.011. Slow growth changes from +0.07561 to +0.07655. Restarting from the native fast mode recovers slow growth +0.07656. [Branches and restart](e1-weak-polarization.md#open-chain-test-on-3559) |
+| Periodic uniform slab, weakest wave | In the matched early fit, native Gyaradax damps 19.43 times as strongly as stock CGYRO. Corrected Gyaradax is within 1.97% of CGYRO ($\gamma=-0.000304862$ versus $-0.000298964$). [Refined controls](e1-weak-polarization.md#cgyro-in-the-straight-field-limit) |
+| Uniform slab, all 30 waves | Corrected damping agrees with CGYRO within 0.372% on the 19 scored waves and 3.18% across all 30. In the original circular E1 geometry, radial magnetic drift accounts for most of the excess early decay on the weakest wave. [Slab scan](results/e1-cgyro-slab-scan.csv) · [Geometry controls](e1-weak-polarization.md#absolute-damping-before-velocity-grid-recurrence) |
 
-| Absolute damping-rate error relative to theory | Native | Step 300 | Smooth 100 | Field-derived $1/r$ |
-|---|---:|---:|---:|---:|
-| Worst of 19 scored cases | 6.16% | 6.16% | 4.52% | 3.73% |
-| Median of 11 weak-damping cases | 67.5% | 67.5% | 59.6% | 40.5% |
+## Remaining free-energy problem
 
-The scored median was 0.079% for every method. E1 excludes damping from its score when $|\gamma|/\omega<10^{-3}$. Even with $1/r$, the weakest wave damped 9.8 times as fast as theory. These comparisons support retiring the tuned gates. Saturated kinetic electromagnetic heat flux with $1/r$ remains unmeasured. [Rates for all 30 waves](results/e1-alfven.csv)
+The corrected stencil can still add free energy on 3559. For the maximizing perturbation in the tested species-response subspace, the instantaneous damping work divided by twice the free energy is +37.404, of which +36.101 comes from the four native end rows. Repeating the maximization with the perturbation zero on those cells still gives +0.000210. An energy-stability argument must therefore account for the centered rows as well as the ends. The tracked slow mode and the slab damping rates provide controls for any further change. Saturated nonlinear transport with this correction remains unmeasured. [Work measurements](results/3559-charge-row-work.csv) · [Test definition](e1-weak-polarization.md#open-chain-test-on-3559)
 
 ## What the controlled comparisons establish
 
@@ -34,4 +35,4 @@ Parallel streaming produces progressively finer structure in electron velocity. 
 - **Energy and boundary treatments.** Retaining the inverse free-energy weight suppresses both fast modes but admits positive work in variable geometry. A whole-chain operator with provably nonpositive damping work also suppresses both, yet its end rows move the slow mode into decay. A coupled zero-incoming boundary passes the manufactured outgoing-wave test while giving nearly marginal slow growth on three turns. A local energy or boundary test alone cannot establish the slow eigenvalue of a cyclic or extended chain. [Operator tests](../../docs/issue-201.md#a-whole-chain-operator-with-the-frozen-inverse-weight-stencil) · [Coupled eigenvalues](results/3559-coupled-branches.csv)
 - **Tuned skin gates.** In the kinetic electromagnetic Cyclone test both gates reached times 55–59 before the runs were stopped during growth. The native run failed by time 1. These runs provide historical controls for the nonlinear comparison. [Linear comparisons](handover-2026-11-27.md#6-linear-results-on-production-grids) · [Nonlinear controls](handover-2026-11-27.md#7-nonlinear-results)
 
-The remaining linear questions are the matched slow-frequency difference and convergence with open-chain length. The E1 traces, run scripts and fit-window checks are in the lab archive `/system/user/publicwork/volkmann/issue201-analytic-inverse-r.wh1nrd8s`. [Linear study and replay commands](../../docs/issue-201.md) · [Restricted 3559 inputs](handover-2026-11-27.md#11-material-that-stays-on-the-lab-hosts)
+Other open linear questions include the matched slow-frequency difference and convergence with open-chain length. The E1 traces, run scripts and fit-window checks are in the lab archive `/system/user/publicwork/volkmann/issue201-analytic-inverse-r.wh1nrd8s`. [Linear study and replay commands](../../docs/issue-201.md) · [Restricted 3559 inputs](handover-2026-11-27.md#11-material-that-stays-on-the-lab-hosts)

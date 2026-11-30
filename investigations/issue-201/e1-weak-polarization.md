@@ -1,0 +1,174 @@
+# Where the E1 weak-wave damping comes from
+
+At 64 parallel points the inverse-weight stencil damps the charge already present in the periodic Alfvén wave. In the uniform slab this gives a limiting amplitude damping rate of 0.00279918 as perpendicular wavenumber tends to zero. On the weakest E1 wave, scaling just this remaining part of the charge row changes the measured rate by 0.00280769. The fit resolves that difference much better than the residual physical damping.
+
+## Expansion of the coupled fields
+
+Take the positive-frequency harmonic proportional to $\exp(i k_\parallel z-i\omega t)$, with $\phi=1$, $k_\parallel=1$ and $x=k_\perp^2$ in E1 units. Keep beta and the parallel grid fixed while $x$ tends to zero through positive values. The Alfvén frequency stays finite. The small parameter in the scattering analogy is the polarization, $L/S=O(x)$. The code treats the global zero harmonic separately.
+
+Let $W_s=\exp(-b_s)I_0(b_s)$, $b_s=x m_s/2$ for E1's unit densities, charges of magnitude one and equal temperatures. Then $L=\sum(1-W_s)$, $S=\sum W_s$, and $\ell=L/x=\ell_0+x\ell_1+O(x^2)$, with $\ell_0=\sum m_s/2$ and $\ell_1=-3\sum m_s^2/16$. With $\theta=2\pi/N_s$ the centered first derivative has effective wavenumber $k=(8\sin\theta-\sin2\theta)/(6\theta)$. The fourth difference has positive decay rate $\nu_s=16\sin^4(\theta/2)v_{\rm rms}/(12\theta\sqrt{m_s})$. E1 uses the unweighted RMS of its 256 parallel grid velocities in species units. This gives $\nu_i=0.000181810$ and $\nu_e=0.0110149$.
+
+Denote gyroaveraged species charge by $q_s=x p_s$, and write the normalized parallel force potential as $\phi-2\omega A_\parallel/k=x h$. The electric field in stencil units is $-ikxh$. The factor of two is from GKW's thermal-speed and vector-potential conventions. Quasineutrality gives $\sum p_s=\ell$. The coordinate along the unit-charge response $e=u/S$ is $L\phi$, with $u_s=(Z_s/T_s)J_{0s}F_{Ms}$. The neutral remainder is $f-eL\phi$.
+
+For a uniform slab, write the source added by the projector as $u_s x c$. The physical-distribution equation in a harmonic is
+\[
+ (\omega+i\nu_s-kv) f_s=u_s x(kv h + i c).
+\]
+Integrating with the Landau prescription gives
+\[
+ B_s=-\frac{W_s Z(\zeta_s)}{k v_{ts}},\quad
+ T_s=(\omega+i\nu_s)B_s-W_s,\quad
+ p_s=T_s h+iB_s c,\qquad
+ \zeta_s=\frac{\omega+i\nu_s}{kv_{ts}},\quad v_{ts}=1/\sqrt{m_s}.
+\]
+Here $Z$ is the plasma dispersion function. Write $t=L/(L+S)$ and $\bar\nu=\sum W_s\nu_s/S$. Native damping has $c=0$. Inverse weighting gives $Sc=(1-t)(\sum\nu_s p_s-\bar\nu\ell)$. In the control that scales the entire receiving charge row, $Sc=(1-t)\sum\nu_s p_s$. These follow directly by taking the moment of $D f$, $D f-(1-t)PD(I-P)f$, and $D f-(1-t)PD f$, respectively, with $P=e\rho$.
+
+Charge continuity and Ampère's law for the physical current, $j=xA_\parallel/\beta$, close the system:
+\[
+ 2\beta\omega\,[\omega\ell+i(\sum_s\nu_s p_s-Sc)]/k^2=1-xh .
+\]
+All these equations are regular at $x=0$. The pole calculation uses continuous Maxwellian velocity integrals and the discrete parallel stencil. The full E1 test below also includes velocity quadrature, weak geometry variation, RK4 and a finite observation window.
+
+### First nonzero terms
+
+* **Collisionless theory.** Set $k=1$ and $\nu_s=0$. Then $h_0=\ell_0/\sum T_s(\omega_0)$, $p_{s0}=T_s h_0$, and $\omega_0=1/\sqrt{2\beta\ell_0}$. Expanding the last equation gives $\omega=\omega_0[1-x(h_0+\ell_1/\ell_0)/2]+O(x^2)$. Both charge and parallel force start at order $x$, and $\gamma=-x\omega_0\operatorname{Im}h_0/2+O(x^2)$. At $\beta=2.7244\times10^{-5}$, $h_0=8.22764+0.034532i$ and $\gamma/x\to-3.3075$.
+* **Native damping.** The charge sink per unit charge tends to $\sum\nu_s p_{s0}/\ell_0$. At the lower beta the electron carries 99.978% of the in-phase charge to leading order. Solving the moment equations gives $\gamma_0=-0.00550625$, close to $-\nu_e/2$. The charge still scales as $x\ell_0$ and $h_0=8.22765+0.035133i$.
+* **Inverse weighting.** The sink becomes $t\sum\nu_s p_s+(1-t)\bar\nu\ell$. At $x=0$ only the second term survives. The positive-frequency root obeys $\omega(\omega+i\bar\nu)=k^2/(2\beta\ell_0)$, so $\gamma_0=-\bar\nu/2=-(\nu_i+\nu_e)/4=-0.00279918$ at either beta. Charge and force retain the same order, with $h_0=8.22766+0.035189i$ at the lower beta. The artificial sink on the physical charge is $O(x)$, but quasineutrality divides it by $L=O(x)$, leaving a finite rate in the potential equation.
+* **Scale the entire receiving charge row.** The sink becomes $t\sum\nu_s p_s$ and the limiting rate is zero. This leaves velocity-space damping on the neutral output. Its effect on the order-$x$ damping coefficient is measurable in the slab, about 2.1% at the lower beta.
+
+There are two field diagnostics at fixed parallel resolution. The force in the kinetic equation uses the stencil derivative $k$. Reconstructing the electric field with the exact derivative of the Fourier harmonic gives $E_\parallel/(-ik_\parallel\phi)=1-k/k_\parallel+(k/k_\parallel)xh$. The first term is a spatial truncation error of $3.09\times10^{-6}$ on 64 points. At the weakest lower-beta point the leading real physical signal is about $7.40\times10^{-4}$. At still smaller polarization this distinction matters even for a perfectly fitted wave.
+
+The slab values for both betas, including the individual complex species charges, are in [the pole scan](results/e1-slab-poles.csv).
+
+## Intervention in the E1 time stepper
+
+Use $k_\perp d_e=0.03$ and $\beta=2.7244\times10^{-5}$, giving $x=9\times10^{-5}$. Starting from the archived inverse-weight solver, set only the input charge lift to zero. In operator notation this subtracts $(1-t)PDP$ from the inverse-weight operator, leaving its neutral-input action intact. A separate control sets the entire parallel damping stencil to zero. Both new runs use the original electron-current launch, grid, sampling and time step (0.000409945).
+
+| Parallel damping | Slab pole $\gamma$ | E1 trace $\gamma$ at standard fit start | E1 trace $\operatorname{Re}\omega$ |
+|---|---:|---:|---:|
+| Native | −0.00581038 | −0.00643262 | 191.501811 |
+| Inverse weight | −0.00310392 | −0.00293898 | 191.500507 |
+| Scale entire charge row | −0.00030524 | −0.00013128 | 191.500507 |
+| Zero | −0.00029896 (continuum theory, $k=1$) | −0.00034721 | 191.499715 |
+
+At this finite $x$ the slab predicts a paired shift of +0.00279868. In E1 the shifts at fit starts 0.10, 0.12 and 0.16 are +0.00280439, +0.00280769 and +0.00280807. The absolute charge-row rates over those same fits range from −0.000330 to −0.000044, spanning the theoretical rate. The early-time envelope measurement below resolves the discrepancy with slab theory.
+
+As a separate check, fit both complex field traces to the same four poles and take the positive-frequency residues. Using the mean E1 parallel wavenumber times the derivative symbol gives an effective force for the projected harmonic. At the standard fit start $h=8.31305+0.07404i$ with inverse weighting and $8.31339+0.07355i$ with the entire charge row scaled. The uniform-slab predictions are $8.22000+0.03532i$ and $8.22001+0.03538i$. The dominant field cancellation survives the intervention. The imaginary part varies appreciably across fit windows and the projected diagnostic omits geometric correlations in the local parallel derivative. [Field residues and fit windows](results/e1-field-fits.csv)
+
+The reported excess on this periodic wave is explained by damping the charge-carrying input into the charge-carrying output. This calculation isolates a different block from the neutral-to-charge coupling implicated in the fast 3559 instability. The zero-stencil time-stepper control covers the weakest case. The open 3559 comparison below tests the same change in variable geometry. Nonlinear transport remains unmeasured.
+
+## Full E1 scan against collisionless theory
+
+We ran the charge-row stencil on all 15 benchmark wavenumbers from $k_\perp d_e=0.03$ to 3 at each of the two betas. Each trace used the same grid (64 parallel cells, 256 parallel velocities, 32 magnetic moments), electron-current launch, time step and sampling times as its archived inverse-weight counterpart. The reference is the positive-frequency kinetic Alfvén root of the collisionless uniform-slab dispersion relation. All 30 frequencies pass the 0.2% tolerance, with a maximum error of 0.0611%. All 19 damping rates scored by E1 pass the 10% tolerance. E1 excludes a damping rate from scoring if $|\gamma_{\rm theory}|/\omega_{\rm theory}<10^{-3}$. [Individual rates and alternate fit starts](results/e1-charge-row-scan.csv)
+
+| Absolute relative damping error | Native | Inverse weight | Entire charge row |
+|---|---:|---:|---:|
+| Worst of 19 scored | 6.16% | 3.73% | 1.19% |
+| Median of 19 scored | 0.079% | 0.079% | 0.087% |
+| Median of 11 weak | 67.5% | 40.5% | 11.4% |
+
+All 11 weak rates move closer to theory under charge-row scaling compared with inverse weighting at each of the three benchmark fit starts. At starts 0.10, 0.12 and 0.16 the corresponding median errors are 7.31%, 11.39% and 8.50%. Eight of the 19 scored rates move closer at the standard fit start. The largest remaining relative error is on the weakest lower-beta wave, where the standard fit underestimates the damping magnitude by 56%. The fit-window variation in the paired control above limits the interpretation of that absolute rate.
+
+The full traces, analysis and GPU launcher are in the lab archive `/system/user/publicwork/volkmann/issue201-e1-full-row.nnB3oZhA`. To run a point with the reproduction commands below, add `--beta-index I --k-index J` to the charge-row invocation and select a distinct output path. Both indices are zero based and follow the archived E1 scan order.
+
+## Absolute damping before velocity-grid recurrence
+
+On the weakest wave, the projected E1 field with full charge-row scaling initially damps at about **3.24 times** the collisionless uniform-slab rate. The four-pole full-window estimate of 0.44 times theory is sensitive to a change in the signal inside that window. The local frequency and decay rate change near $t=1.66$ on 256 parallel velocities. Doubling the velocity resolution moves this change to $t=3.32$ and reproduces the early envelope. These times agree with the expected recurrence of the second parallel harmonic, half the recurrence time used to select the original end time. This identifies the velocity-grid dependence directly. The harmonic identification follows from the timing.
+
+For the primary estimate, demodulate the complex $A_\parallel$ projection at 191.5 with a normalized cosine-to-the-twelfth taper of full width 0.5. Fit a straight line to log amplitude at centers from 0.4 to 1.1. Varying the width from 0.45 to 0.60, moving the center interval to [0.4, 0.9] or [0.6, 1.1], and using the potential projection gives rates from −0.0009717 to −0.0009678 on the original grid. This range measures sensitivity to the diagnostic. The slowly changing envelope in the circular geometry gives an effective decay rate over the stated interval. A damped sinusoid fitted directly to $A_\parallel$ over [0.25, 1.25] gives −0.0009707.
+
+| Geometry and stencil | RK4 step | Envelope rate |
+|---|---:|---:|
+| E1, inverse weight | 0.000410 | −0.00376839 |
+| E1, full charge row | 0.000410 | −0.00096971 |
+| E1, full charge row | 0.000256 | −0.00096613 |
+| E1, zero parallel damping stencil | 0.000410 | −0.00096212 |
+| E1, radial magnetic drift disabled, full charge row | 0.000410 | −0.00030882 |
+| Radial drift disabled, $\epsilon=10^{-4}$, full charge row | 0.000146 | −0.00030486 |
+| Radial drift disabled, $\epsilon=10^{-4}$, zero stencil | 0.000146 | −0.00029860 |
+
+The original geometry uses $\epsilon=10^{-3}$. Setting only the radial drift coefficient to zero in that geometry changes the measured rate by +0.00066089. Lowering $\epsilon$ alone to $10^{-4}$ gives −0.00097066 with radial drift present. The radial-drift term thus accounts for nearly all the difference between the early E1 field decay and the slab prediction. With the smaller step, reduced $\epsilon$, and radial drift removed, the charge-row result lies 1.97% above collisionless slab theory in magnitude and within 0.13% of the charge-row slab pole. With radial drift present, the paired inverse-weight to charge-row shift is +0.00279868. The original scan scores above retain their original estimator.
+
+The time traces, run scripts, per-field fits, and recurrence plot are in the lab archive `/system/user/publicwork/volkmann/issue201-e1-precision.2LOnC62B`. Run `envelopes.py` there to reproduce the table, `analyze.py` for the standing-wave fits, and `plot.py` for the velocity-grid comparison.
+
+## Straight, uniform slab benchmark
+
+The Cartesian benchmark has $B=1$, orthonormal perpendicular coordinates, and parallel coordinate $z=2\pi s$ over one period. The assembled solver geometry gives $2\pi F=1$, $k_\perp=|k_x|$, zero magnetic drift and mirror force, zero shear, and periodic neighbors at both ends of every radial mode. The same archived JAX field solve, velocity quadrature, electron-current initial condition and RK4 driver evolve the distribution in the slab and circular geometries. [Slab coefficients](scripts/e1_uniform_geometry.py) · [Time-stepper driver](scripts/e1_charge_control.py)
+
+At $k_\perp d_e=0.03$, $\beta=2.7244\times10^{-5}$, the five refined controls share the same time stamps and step $0.000146409$. The table uses the positive-frequency $A_\parallel$ envelope with width 0.5 and centers from 0.4 to 1.1. The zero-stencil reference uses the collisionless continuum solution. Each other slab reference includes its parallel difference stencil and uses continuous Maxwellian velocity integrals. [Envelope and fit-window measurements](results/e1-uniform-controls.csv)
+
+| Geometry | Parallel damping | Measured frequency | Measured $\gamma$ | Slab reference $\gamma$ |
+|---|---|---:|---:|---:|
+| Uniform slab | Native (uncorrected) | 191.492116 | −0.005810009 | −0.005810384 |
+| Uniform slab | Zero | 191.492116 | −0.000298595 | −0.000298965 |
+| Uniform slab | Entire charge row scaled | 191.492116 | −0.000304862 | −0.000305240 |
+| Uniform slab | Inverse weight | 191.492116 | −0.003103546 | −0.003103923 |
+| Circular E1 | Entire charge row scaled | 191.501464 | −0.000965772 | — |
+
+With the native parallel dissipation enabled (`disp_par=1`), the uncorrected solver damps this harmonic 19.43 times as strongly as collisionless theory. Turning on the native stencil adds 0.005511414 to the damping magnitude relative to the zero-stencil run. The difference between the native and collisionless slab poles predicts 0.005511420. [Refined native measurements](results/e1-uniform-native-controls.csv)
+
+Switching from circular E1 to the slab removes 0.000660910 of the early envelope decay with the same charge-row stencil. This agrees with the earlier intervention on radial drift alone. In the slab the charge-row stencil adds 0.000006268 to the measured damping magnitude. The slab poles predict 0.000006275. Restoring inverse weighting adds another 0.002798684, compared with 0.002798683 predicted. The zero-stencil absolute damping differs from continuum theory by 0.124%. Across both fields and all windows in the table of measurements the slab rate for each control spans less than $6\times10^{-11}$. That spread quantifies fit sensitivity only.
+
+The full charge-row scan covers both betas and all 15 wavenumbers at the standard E1 time step for each point. With the original four-pole fit, all 30 frequencies pass the 0.2% tolerance (maximum error 0.0267%) and all 19 scored damping rates pass the 10% tolerance (maximum error 0.372%). Among the 11 weak rates excluded from the damping score, the median error is 1.73% and the largest is 3.29%, both relative to collisionless theory. The largest occurs at the weakest lower-beta point. Its standard-step result is −0.000308802 and its refined result above is −0.000304862. [Full straight-slab scan](results/e1-uniform-scan.csv)
+
+The uncorrected solver also passes all 30 frequency checks and all 19 scored damping checks, with maximum errors of 0.0282% and 4.90%, respectively. All 30 fitted waves decay. Of the 11 weak damping rates excluded by the E1 scoring threshold, ten exceed 10% error with the native stencil. The largest discrepancy occurs at the weakest lower-beta wave, where the standard-step native rate is −0.00581476. [Full native scan](results/e1-uniform-native-scan.csv)
+
+The native traces and scan launcher are in `/system/user/publicwork/volkmann/issue201-native-slab.mCNihLQu`. To reproduce the native analysis, save the refined trace as `native.npz` and the standard-step traces as `{beta-index}-{k-index}.npz` in the same directory. Pass that directory as the trace argument and add `--native` to the analysis command.
+
+The raw traces and three-shard scan launcher are in `/system/user/publicwork/volkmann/issue201-e1-straight.oAuNCBRS`. For a scan point, add `--geometry slab` to the charge-row reproduction command below and set the two scan indices. For the refined controls use `--dt-safety .32 --t-end 1.5` with the default indices. Select `native`, `charge-row`, `inverse-r` or `zero` in the slab and `charge-row` in the circular geometry. Run [the analysis script](scripts/e1_uniform_analysis.py) with the original solver archive, trace directory and output directory, in that order.
+
+### CGYRO in the straight-field limit
+
+CGYRO build `1df9cdc` evolves the same periodic radial wave with kinetic ions and electrons, zero collisions and gradients, and the electromagnetic fields $\phi$ and $A_\parallel$. The restart seeds the $m=1$ electron parallel current. The stock $s$–$\alpha$ equilibrium uses $qR/a=1$, $r/a=10^{-3}$ and $R/a=10^6$. This keeps the parallel streaming coefficient fixed as curvature falls with $a/R$. The output geometry has $|B/B_{\rm unit}-1|\leq 1.1\times10^{-9}$ and constant radial wavenumber. All rates below use the Gyaradax E1 units. The runs retain the default CGYRO parallel upwind stencil, which projects density and parallel current out of the numerical dissipation. [CGYRO discretization](https://gacode.io/cgyro/cgyro_list.html#nup-theta)
+
+At the weakest wave ($k_\perp d_e=0.03$, $\beta=2.7244\times10^{-5}$), the 64-energy, 128-pitch, 64-angle CGYRO run gives $\gamma=-0.0002989645$ and $\omega=191.492616$. Using the identical positive-frequency $A_\parallel$ envelope on the refined Gyaradax traces gives $-0.0003048623$ with charge-row scaling and $-0.0058100085$ with the native stencil. The envelope width is 0.30 and its centers run from 0.25 to 0.45. At 32 energies, later fits depend on the window. With the earlier width 0.25 and centers 0.15 to 0.30 the 32- and 64-energy CGYRO rates differ by less than $10^{-9}$. Changing $R/a$ from $10^4$ to $10^6$ at 32 energies changes that early fitted rate by $8.5\times10^{-9}$. [CGYRO fit windows and refinements](results/e1-cgyro-slab-controls.csv)
+
+With the later width 0.5 and centers 0.4 to 1.1 used in the original Gyaradax comparison, the 64-energy CGYRO rate is $-0.0003027230$ and the charge-row rate is $-0.0003048623$. Their difference is 0.71% of the CGYRO rate. The near-exact early agreement with collisionless theory applies to the early, velocity-grid-checked fit. The later window changes the CGYRO estimate by 1.26%.
+
+The CGYRO scan uses 64 poloidal, 64 pitch and 64 energy points, $E_{\max}=24$, time step 0.00025 and final time 0.65 in Gyaradax units. All 30 frequencies and 19 scored damping rates pass the E1 tolerances. The largest frequency error is 0.00315%. The largest damping errors are 0.00627% among the 19 scored waves and 0.1122% among the 11 weak waves. Truncating the four-pole fit at 0.45 changes the fitted damping by at most 0.00172% across the scan. At the respective scan time steps the corrected Gyaradax and CGYRO damping rates differ by at most 0.372% on the scored waves and 3.18% across all 30 points. [CGYRO scan and fit-window comparison](results/e1-cgyro-slab-scan.csv)
+
+Raw decks, restart drivers, geometry coefficients, field histories, analysis and plotting scripts are in `/system/user/publicwork/volkmann/issue201-cgyro-slab.jLrbRATc`. The `base`, `fine` and `radius` directories hold the refined-time-step controls. The `shard-*` directories hold the full scan. Running `collect.py controls scan` in the Gyaradax environment regenerates both tables.
+
+## Open-chain test on 3559
+
+With $H$ selecting centered receiving rows, continue the earlier inverse-weight operator along $D_\alpha=D_{1/r}-\alpha H(1-t)PDP$, applying $D$ to the physical distribution $f$. The four native end rows, drive, field solve and open three-turn geometry are fixed. At $\alpha=1$ the entire centered charge output is weighted by $t$. Each full eigenpair was seeded at the archived inverse-weight eigenvalue and checked against the JAX right-hand side. The largest relative residual along the four paths was $8.3\times10^{-11}$ and adjacent weighted eigenvector overlaps exceeded 0.972. Growth and frequency use GKW units.
+
+| Full branch | Points per turn | Native growth | Inverse-weight growth | Entire charge-row growth | Entire charge-row frequency |
+|---|---:|---:|---:|---:|---:|
+| Primary fast | 32 | +2.60704 | −19.41167 | −20.01131 | −46.10702 |
+| Secondary fast | 32 | +1.92177 | −12.97469 | −12.01107 | −29.09924 |
+| Slow | 32 | +0.07561 | +0.07711 | +0.07655 | −0.49103 |
+| Slow | 48 | +0.07738 | +0.07527 | +0.07516 | −0.49705 |
+
+An independent RK4 restart from the native fast checkpoint selects the slow wave. At time 128 the potential gives growth +0.0765613 and frequency −0.4909898, with relative potential residual $1.27\times10^{-5}$. The restart uses the rounded grid export and time step 0.002. The eigenvalue calculation uses exact grid spacing. [Checkpoint trajectory](results/3559-charge-row-restart.csv) · [Replay with `--charge-row`](../../docs/issue-201.md)
+
+The reduced model uses one magnetic-moment group and eight parallel-velocity windows. It retains charge and current at each cell, reducing 49,152 kinetic amplitudes to 3,072. We followed each **native reduced** eigenvector first to inverse weighting, then to the entire charge row. Both fast branches end in decay (−6.839 and −6.630). The slow branch moves from +0.05690 to +0.05720, whereas the full 32-point slow growth falls by 0.73%. Direct diagonalization of the reduced operators finds three growing modes at both endpoints. With the entire charge row their growth rates are +0.05720, +0.00603 and +0.00495. The leading mode is the tracked slow branch. The complete reduced spectrum supports the growth signs. The full kinetic continuation supplies the quantitative rates. [Branch endpoints, overlaps and residuals](results/3559-charge-row-branches.csv)
+
+The restricted free-energy maximization uses independent real envelopes on the two species' charge-response shapes. At the new endpoint it gives instantaneous work divided by twice the free energy of +37.4040, including +36.1010 from the four end rows. Setting both species envelopes to zero on those cells still gives +0.0002100, compared with +0.22966 under inverse weighting. Each maximizing state was evaluated directly with the JAX stencil. Both are counterexamples to nonpositive assembled damping work. These work rates describe the initial derivative on the chosen states. [Charge-row work measurements](results/3559-charge-row-work.csv) · [Free-energy calculation and earlier controls](../../docs/issue-201.md#retaining-the-inverse-free-energy-weight)
+
+The continuation histories, full reduced spectra, work states and replay launchers are in the lab archive `/system/user/publicwork/volkmann/issue201-entire-charge.HXHd0Q9c`. On a lab host with the 3559 inputs, the following commands write fresh output. The spectrum invocation diagonalizes both reduced endpoints. The branch CSV uses fractions −1, 0 and 1 for native damping, inverse weighting and the entire charge row respectively. [Continuation driver](scripts/charge_row_branches.py)
+
+```bash
+lab=/system/user/publicwork/volkmann
+run=$lab/issue201-entire-charge.HXHd0Q9c
+out=$(mktemp -d "$lab/issue201-charge-row-replay.XXXXXXXX")
+bash "$run/run.sh" 32 .001 "$out" full fast second slow
+bash "$run/run.sh" 48 .001 "$out" full slow
+bash "$run/run.sh" 32 .001 "$out" reduced fast second slow
+bash "$run/spectrum.sh" 32 .001 "$out" reduced
+```
+
+## Reproduction
+
+From this investigation directory, the slab scan requires NumPy and SciPy. For the time stepper use the original benchmark archive and the gyaradax Python environment. Select an available GPU for the two runs. The saved control traces for this calculation are under `/system/user/publicwork/volkmann/issue201-e1-charge.wUJEIkN5`.
+
+```bash
+archive=/system/user/publicwork/volkmann/issue201-analytic-inverse-r.wh1nrd8s
+out=$(mktemp -d /system/user/publicwork/volkmann/issue201-e1-charge.XXXXXXXX)
+py=/system/apps/userenv/volkmann/gyaradax_env/bin/python
+export JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false OPENBLAS_NUM_THREADS=1
+"$py" -B scripts/e1_slab_pole.py
+"$py" -B scripts/e1_charge_control.py "$archive" "$out/charge-row.npz" charge-row
+"$py" -B scripts/e1_charge_control.py "$archive" "$out/zero.npz" zero
+"$py" -B scripts/e1_field_fit.py "$archive" "$out"
+```

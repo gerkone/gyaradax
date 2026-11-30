@@ -7,8 +7,8 @@ import pytest
 from scripts.issue201_charge_filter import make_charge_correction
 
 
-@pytest.mark.parametrize("inverse_r", [False, True])
-def test_neutral_damping_across_linked_harmonics(inverse_r):
+@pytest.mark.parametrize("inverse_r,charge_row", [(False, False), (True, False), (False, True)])
+def test_neutral_damping_across_linked_harmonics(inverse_r, charge_row):
     # Three seven-cell turns form one open chain. Carry two ky values to check
     # that the nonzonal correction cannot enter the zonal field solve.
     ns, nkx, nky = 7, 3, 2
@@ -36,7 +36,9 @@ def test_neutral_damping_across_linked_harmonics(inverse_r):
         adiabatic_electrons=False, nlapar=True, nlbpar=False, disp_par_conserve=0,
         signz=(1., -1.), tmp=(1., 1.), disp_par=1.,
     )
-    correct = make_charge_correction({"krho": np.array([0., .1])}, params, pre, inverse_r=inverse_r)
+    correct = make_charge_correction(
+        {"krho": np.array([0., .1])}, params, pre, inverse_r=inverse_r, charge_row=charge_row
+    )
     signal = np.cos(2.1 * z)
     neutral = np.broadcast_to(signal, weight.shape).astype(np.complex128)
     update = np.asarray(correct(jnp.asarray(neutral)))
@@ -47,11 +49,16 @@ def test_neutral_damping_across_linked_harmonics(inverse_r):
     # Electron damping is five times faster. Its four excess units of charge
     # transfer must be canceled at every center, including both turn seams.
     expected = 4 * (1 + np.arange(2, len(line) - 2) / 100) * stencil
-    if inverse_r:
+    if inverse_r or charge_row:
         cells = np.arange(2, len(line) - 2)
         charge_norm = 2 * (1 + cells / 100)
         polarization = 1 + cells / 10
         expected *= charge_norm / (polarization + charge_norm)
     np.testing.assert_allclose(rho[..., 1].T.ravel()[2:-2], expected)
     np.testing.assert_array_equal(rho[..., 1].T.ravel()[[0, 1, -2, -1]], 0)
-    np.testing.assert_allclose(correct(jnp.asarray(charge_sign * neutral)), 0, atol=1e-14)
+    charged_update = correct(jnp.asarray(charge_sign * neutral))
+    if charge_row:
+        # Species contributions on this input add with coefficients 1 and 5.
+        np.testing.assert_allclose(charged_update, -1.5 * update, atol=1e-14)
+    else:
+        np.testing.assert_allclose(charged_update, 0, atol=1e-14)
