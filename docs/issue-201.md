@@ -1,6 +1,6 @@
 # Issue 201 on the three-turn 3559 case
 
-GKW and Gyaradax both develop a fast, grid-scale electromagnetic mode on this case. Stock CGYRO selects a slowly growing mode. A charge correction to Gyaradax's parallel numerical dissipation suppresses the two identified fast branches. With the original open ends, the corrected slow growth rate is about half the three-turn CGYRO value. Matching the finite-domain operator and the angular geometry coefficients accounts for most of this gap. This note records the linear experiment. The investigation summary also covers the skin-gated variant and the nonlinear transport tests. [Investigation summary](../investigations/issue-201/README.md)
+GKW and Gyaradax both develop a fast, grid-scale electromagnetic mode on this case. Stock CGYRO selects a slowly growing mode. A charge correction to Gyaradax's parallel numerical dissipation suppresses the two identified fast branches. With the original open ends, the corrected slow growth rate is about half the three-turn CGYRO value. Matching the finite-domain operator and the angular geometry coefficients accounts for most of this gap. This note records the linear experiment. The investigation summary records the selection of field-derived $1/r$ retention and its analytic Alfvén damping benchmark. [Investigation summary](../investigations/issue-201/README.md)
 
 ## Which discrete equations account for the disagreements?
 

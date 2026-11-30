@@ -2,6 +2,19 @@
 
 **GKW and Gyaradax reproduce the same fast numerical instability.** On the original three-turn 3559 deck they both give growth 2.607 and frequency −56.61 in GKW units. The parallel damping stencil creates charge where ion and electron perturbations initially cancel. At the minimum of the perpendicular wavenumber, weak polarization converts that charge into a large electric potential. The electric field then does positive work on the perturbation. Stock CGYRO selects a slow mode on the matched deck. [Decks and reproductions](handover-2026-11-27.md#2-the-issue-and-the-decks) · [Discrete equations](../../docs/issue-201.md#how-the-parallel-stencil-drives-the-instability)
 
+## Selected correction
+
+Retain $1/r=L/(L+S)$ of the artificial neutral-to-charge coupling on centered rows. Both the polarization $L$ and the charge response $S$ come from the kinetic field solve. This fixes the weight locally without a fitted threshold. On the 32-point 3559 grid it changes the two fast growth rates from +2.607 and +1.922 to −19.412 and −12.975. The slow branch still grows at +0.07711. Variable geometry can still admit positive instantaneous damping work. [Derivation and branch tests](../../docs/issue-201.md#retaining-the-inverse-free-energy-weight)
+
+In the periodic kinetic Alfvén benchmark (E1), the correction was applied to the excited $k_y=0$, $k_x\ne0$ harmonic. All four methods passed all 30 frequency checks (0.2% tolerance) and all 19 scored damping checks (10% tolerance).
+
+| Absolute damping-rate error relative to theory | Native | Step 300 | Smooth 100 | Field-derived $1/r$ |
+|---|---:|---:|---:|---:|
+| Worst of 19 scored cases | 6.16% | 6.16% | 4.52% | 3.73% |
+| Median of 11 weak-damping cases | 67.5% | 67.5% | 59.6% | 40.5% |
+
+The scored median was 0.079% for every method. E1 excludes damping from its score when $|\gamma|/\omega<10^{-3}$. Even with $1/r$, the weakest wave damped 9.8 times as fast as theory. These comparisons support retiring the tuned gates. Saturated kinetic electromagnetic heat flux with $1/r$ remains unmeasured. [Rates for all 30 waves](results/e1-alfven.csv)
+
 ## What the controlled comparisons establish
 
 | Observation | Change made | Result |
@@ -14,11 +27,11 @@
 
 Parallel streaming produces progressively finer structure in electron velocity. On the independently evolved fine grid, the first velocity harmonics that a 32-node grid folds into its current moment reach 57.5% of peak electron current at the eight-cycle endpoint, versus 0.0018% for ions. Coarsening only the electron mirror-force derivative also worsens agreement. With 192 angular points per turn, 128 parallel velocities and 16 magnetic moments, endpoint errors fall to 4.19% and 5.48%, and whole-history errors to 0.73% and 1.07%. Refining CGYRO's own velocity grid moves its endpoints by 3.78% and 5.60%, which limits attribution of the residual. [Fourier measurements and refinement](../../docs/issue-201.md#the-eight-cycle-packet-phase-mixes-across-the-electron-velocity-grid)
 
-## Which remedies survived testing?
+## Earlier controls
 
 - **Resolution and damping strength.** Angular refinement suppresses the fast branch on deck 3559, but a low-wavenumber Waltz case still grows at 0.54 at 64 points per turn against physical growth of about 0.03. Increasing damping also shifts physical rates. In CGYRO, removing the number projection from upwind dissipation produces fast growth with a different frequency and angle dependence. This supports the role of numerical charge control. Whether the unprotected modes share an eigenbranch remains unresolved. [Cross-code and grid controls](handover-2026-11-27.md#3-mechanism)
 - **Charge removal everywhere.** The correction isolates the fast-mode mechanism. As a production remedy it changes how much damping energy returns through the field on physical modes. One kinetic nonlinear test lost 72% of its ion heat flux. The maintainer rejected the ungated forms. [Nonlinear transport results](handover-2026-11-27.md#7-nonlinear-results)
 - **Energy and boundary treatments.** Retaining the inverse free-energy weight suppresses both fast modes but admits positive work in variable geometry. A whole-chain operator with provably nonpositive damping work also suppresses both, yet its end rows move the slow mode into decay. A coupled zero-incoming boundary passes the manufactured outgoing-wave test while giving nearly marginal slow growth on three turns. A local energy or boundary test alone cannot establish the slow eigenvalue of a cyclic or extended chain. [Operator tests](../../docs/issue-201.md#a-whole-chain-operator-with-the-frozen-inverse-weight-stencil) · [Coupled eigenvalues](results/3559-coupled-branches.csv)
-- **Charge removal where the electron skin response dominates.** The step and smooth gates suppress the fast branch on the tested production grids, with physical linear shifts typically around 1–2% for the candidate settings. In a kinetic electromagnetic Cyclone run the native solver blew up by time 1. Both gated runs reached times 55–59 and were stopped before saturation. On the adiabatic control the step gate reproduced the native ion heat flux exactly and the smooth gate shifted it by 1.4%, within the observed window scatter. [Linear comparisons](handover-2026-11-27.md#6-linear-results-on-production-grids) · [Nonlinear controls](handover-2026-11-27.md#7-nonlinear-results)
+- **Tuned skin gates.** In the kinetic electromagnetic Cyclone test both gates reached times 55–59 before the runs were stopped during growth. The native run failed by time 1. These runs provide historical controls for the nonlinear comparison. [Linear comparisons](handover-2026-11-27.md#6-linear-results-on-production-grids) · [Nonlinear controls](handover-2026-11-27.md#7-nonlinear-results)
 
-**Production status.** The skin-gated correction remains experimental. Choosing a gate requires saturated kinetic electromagnetic flux statistics on a case where the native solver also survives. The remaining linear questions are the matched slow-frequency difference and convergence with open-chain length. The branch contains the prototype, derived measurements and diagnostic scripts. Restricted decks and raw restarts are kept on the lab hosts. [Candidate patch](patch/disp_par_neutral.patch) · [Linear study and replay commands](../../docs/issue-201.md) · [Dated handover and lab archive locations](handover-2026-11-27.md#11-material-that-stays-on-the-lab-hosts)
+The remaining linear questions are the matched slow-frequency difference and convergence with open-chain length. The E1 traces, run scripts and fit-window checks are in the lab archive `/system/user/publicwork/volkmann/issue201-analytic-inverse-r.wh1nrd8s`. [Linear study and replay commands](../../docs/issue-201.md) · [Restricted 3559 inputs](handover-2026-11-27.md#11-material-that-stays-on-the-lab-hosts)
