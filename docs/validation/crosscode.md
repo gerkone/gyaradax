@@ -1,6 +1,6 @@
 # Cross-code comparison
 
-Four Cyclone Base Case variants, each set up once as a gyaradax case and written as the input of GKW, CGYRO, GENE and GX by `gyaradax.interop`, the cross-code translation layer (its own pull request). Every code ran its deck with its own resolution; the outputs were read back with the same package and converted to gyaradax units. In each figure gyaradax is fixed and the tabs switch the comparison code.
+Four Cyclone Base Case variants, each set up once as a gyaradax case and written as the input of GKW, CGYRO, GENE and GX by {doc}`gyaradax.interop <../applications/interop>`, the cross-code translation layer. Every code ran its deck with its own resolution; the outputs were read back with the same package and converted to gyaradax units. In each figure gyaradax is fixed and the tabs switch the comparison code.
 
 The cases are the Cyclone cases of GX's benchmark suite (GX commit 3865a53): $q = 1.4$, $\hat s = 0.8$, $r/a = 0.5$, $R/a = 2.778$ ($\epsilon = 0.18$), $a/L_T = 2.49$, $a/L_n = 0.8$, $T_e = T_i$.
 
@@ -27,9 +27,10 @@ Each GX benchmark deck was read into a `gyaradax.interop` case; the resolution a
 
 ```python
 from omegaconf import OmegaConf
-from gyaradax.interop import config_from_case, gene, gkw, gx
-from gyaradax.interop.cgyro import input as cgyro
+from gyaradax import interop
+from gyaradax.interop import config_from_case
 
+gx, gkw, cgyro, gene = (interop.get(name) for name in ("gx", "gkw", "cgyro", "gene"))
 case = gx.read_input("itg_miller_adiabatic_electrons.in")
 case = case.with_(nky=7, krhomax=0.725, nkx=1, ns=160, nperiod=3, nvpar=64, nmu=16, vpar_max=4.0, dt=0.005, n_steps=15273)
 
@@ -38,9 +39,9 @@ gkw.write_input(case, "gkw/input.dat")
 for kt in case.ky:  # one deck per mode for CGYRO and GENE
     one = case.with_(nky=2, krhomax=float(kt))
     cgyro.write_input(one, f"cgyro/{kt:.3f}/input.cgyro", native={"N_THETA": 32, "N_RADIAL": 8, "N_XI": 32, "N_ENERGY": 12, "E_MAX": 8.0})
-    gene.write_parameters(one, f"gene/{kt:.3f}/parameters",
-                          native={"box": {"nx0": 9, "nz0": 32, "nv0": 48, "nw0": 16, "lv": 3.0, "lw": 9.0, "nexc": 1},
-                                  "geometry": {"n_pol": 1}, "general": {"hyp_z": -1, "hyp_v": 0.2}})
+    gene.write_input(one, f"gene/{kt:.3f}/parameters",
+                     native={"box": {"nx0": 9, "nz0": 32, "nv0": 48, "nw0": 16, "lv": 3.0, "lw": 9.0, "nexc": 1},
+                             "geometry": {"n_pol": 1}, "general": {"hyp_z": -1, "hyp_v": 0.2}})
 gx.write_input(case.with_(nky=16, ns=96, nperiod=2, nvpar=48, nmu=16), "gx/case.in")
 
 gamma_gx = gx.read_output("gx/case.out.nc").to_gkw().gamma  # gyaradax units

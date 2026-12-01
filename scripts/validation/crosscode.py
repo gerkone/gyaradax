@@ -1,8 +1,8 @@
 """Figures of the cross-code comparison in docs/validation/crosscode.md.
 
 With ``CROSSCODE_RUNS`` set to the directory of the matched runs, every code's output is read
-through ``gyaradax.interop`` (the cross-code translation layer, its own pull request), converted
-to gyaradax units and stored in ``scripts/validation/crosscode_results.json``. The figures in
+through ``gyaradax.interop`` (``interop.get(code).read_output``), converted to gyaradax units
+and stored in ``scripts/validation/crosscode_results.json``. The figures in
 ``docs/_static/figs/crosscode/`` are drawn from that file, so without ``CROSSCODE_RUNS`` the
 script only redraws them and needs no other code.
 
@@ -93,24 +93,24 @@ def _drift(t, g):
 
 def _read_linear(code, path):
     """List of (ky, gamma, omega, drift) in gyaradax units from one run."""
-    from gyaradax.interop import gene, gkw, gx, run
-    from gyaradax.interop.cgyro import input as cgyro
+    from gyaradax import interop
 
+    reader = interop.get(code.lower())
     if code == "gyaradax":
         # growth rate from growth.npz (amplitude ratio, as gkw growth.dat), frequency from the final eigenvalue
-        r = run.read_output(path)
-        w = run.read_output(path, frequencies=True).final()["omega"]
+        r = reader.read_output(path)
+        w = reader.read_output(path, frequencies=True).final()["omega"]
         g = r.final()["gamma"]
         return [(k, g[i], w[i], _drift(r.time, r.gamma[:, i])) for i, k in enumerate(r.ky)]
     if code == "GKW":
-        r = gkw.read_output(path)
+        r = reader.read_output(path)
         f = r.final()
         return [
             (k, f["gamma"][i], f["omega"][i], _drift(r.time, r.gamma[:, i]))
             for i, k in enumerate(r.ky)
         ]
     if code == "GX":
-        r = gx.read_output(path).to_gkw()
+        r = reader.read_output(path).to_gkw()
         # gx test-suite convention: mean over the second half of the run
         sel = r.time >= r.time[-1] / 2
         g, w = r.gamma[sel].mean(0), r.omega[sel].mean(0)
@@ -118,7 +118,7 @@ def _read_linear(code, path):
     if code == "CGYRO":
         if not os.path.exists(os.path.join(path, "out.cgyro.freq")):
             return []
-        r = cgyro.read_output(path).to_gkw()
+        r = reader.read_output(path).to_gkw()
         f = r.final()
         return [
             (k, f["gamma"][i], f["omega"][i], _drift(r.time, r.gamma[:, i]))
@@ -130,7 +130,7 @@ def _read_linear(code, path):
             or os.path.getsize(os.path.join(path, "omega.dat")) == 0
         ):
             return []
-        r = gene.read_output(path)
+        r = reader.read_output(path)
         if r.gamma is None or r.gamma[-1][0] == 0:
             return []
         r = r.to_gkw()
@@ -163,21 +163,9 @@ def collect_linear(case):
 
 def _read_flux(code, path):
     """(t, Q_i) in gyaradax units."""
-    from gyaradax.interop import gene, gkw, gx, run
-    from gyaradax.interop.cgyro import input as cgyro
+    from gyaradax import interop
 
-    if code == "gyaradax":
-        r = run.read_output(path)
-    elif code == "GKW":
-        r = gkw.read_output(path)
-    elif code == "GX":
-        r = gx.read_output(path).to_gkw()
-    elif code == "CGYRO":
-        r = cgyro.read_output(path).to_gkw()
-    elif code == "GENE":
-        r = gene.read_output(path).to_gkw()
-    else:
-        raise ValueError(code)
+    r = interop.get(code.lower()).read_output(path).to_gkw()
     return np.asarray(r.time, dtype=float), np.asarray(r.heat_flux, dtype=float)[:, 0]
 
 
