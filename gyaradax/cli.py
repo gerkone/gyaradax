@@ -1,5 +1,5 @@
 """gyaradax command-line interface: ``run``, ``bench``, ``info``, ``convert``, ``dataset-stats``,
-``datagen``.
+``dataset-final``, ``dataset-cut``, ``datagen``.
 
 Run mode (adiabatic/kinetic), electromagnetic terms and velocity-space
 sharding all come from the YAML config; flags only override it (docs: "Running
@@ -547,6 +547,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         getattr(args, "snapshot_every", 0) or getattr(cfg.run, "snapshot_every", 0) or 1
     )
     dataset = _dataset_settings(cfg, args, name, trajectory)
+    if dataset is not None:
+        _check_dataset_config(cfg, params)
     archived = bool(getattr(cfg.run, "save_dumps", False))
     save_dumps = archived if args.save_dumps is None else bool(args.save_dumps)
     # the rolling restart file this run continues from goes once a newer one exists
@@ -617,6 +619,7 @@ def _dataset_settings(
     out = {
         "stats_from": float(section.get("stats_from", 0.0) if stats_from is None else stats_from),
         "resume_dtype": getattr(args, "resume_dtype", None) or str(section.get("resume_dtype", "f32")),
+        "frames": getattr(args, "dataset_frames", None) or str(section.get("frames", "all")),
         "takeover": False,
     }
     if trajectory is not None and not getattr(args, "dataset", None):
@@ -640,6 +643,14 @@ def _dataset_settings(
     }
 
 
+def _check_dataset_config(cfg: Any, params: Any) -> None:
+    """A dataset run names its backend and geometry model, so the dataset records them."""
+    if params.backend not in ("jax", "cuda"):
+        raise SystemExit(f"error: a dataset run needs --backend jax or cuda (solver.backend), not {params.backend!r}")
+    if not (cfg.get("geometry") or {}).get("geometry_model"):
+        raise SystemExit("error: a dataset run needs geometry.geometry_model in its config (e.g. circ)")
+
+
 def _dataset_writer(setup: RunSetup) -> Any:
     if setup["dataset"] is None or not setup["params"].non_linear:
         return None
@@ -657,8 +668,10 @@ def _dataset_writer(setup: RunSetup) -> Any:
         stats_from=ds["stats_from"],
         resume_dtype=ds["resume_dtype"],
         takeover=ds["takeover"],
+        frames=ds["frames"] != "none",
     )
-    print(f"  dataset: {writer.path} ({ds['bits']}, {writer.n_frames} frames so far)")
+    frames = ds["bits"] if ds["frames"] != "none" else "no frame files"
+    print(f"  dataset: {writer.path} ({frames}, {writer.n_frames} frames so far)")
     return writer
 
 
@@ -967,17 +980,30 @@ def _nothing_to_run(setup: RunSetup) -> None:
     )
 
 
-def _write_linear(setup: RunSetup, df: Any, phi: Any) -> None:
-    """A linear run with a dataset leaves its final state, the eigenmode, as the trajectory's linear files."""
+def _write_linear(setup: RunSetup, df: Any, phi: Any, state: Any) -> None:
+    """A linear run with a dataset leaves its final state, the eigenmode, as the trajectory's linear files.
+
+    The trajectory's metadata, when it has some, gets the ``linear`` files and provenance keys.
+    """
     ds = setup["dataset"]
     if ds is None or setup["params"].non_linear:
         return
     if os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
         return
-    from gyaradax.io.dataset import linear_frames, trajectory_path, write_linear_frames
+    import numpy as np
 
-    data_dir = os.path.join(trajectory_path(ds["dir"], ds["name"]), "data")
-    write_linear_frames(data_dir, linear_frames(df, phi))
+    from gyaradax.io.dataset import (
+        linear_frames, linear_metadata, load_metadata, trajectory_path, write_linear_frames, write_metadata,
+    )
+
+    traj = trajectory_path(ds["dir"], ds["name"])
+    data_dir = os.path.join(traj, "data")
+    frames = linear_frames(df, phi)
+    write_linear_frames(data_dir, frames)
+    meta = load_metadata(traj)
+    if meta is not None:
+        t = float(np.ravel(np.asarray(state.time))[0])
+        write_metadata(traj, {**meta, **linear_metadata(frames, os.path.abspath(setup["output_dir"]), t)})
     print(f"  dataset: linear eigenmode in {data_dir}/linear.bin, linear_poten.bin")
 
 
@@ -1033,7 +1059,7 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
         print(f"exit {EXIT_INTERRUPTED}: interrupted; resuming {setup['output_dir']} continues it")
         return EXIT_INTERRUPTED
     print(f"\ncompleted in {runtime:.1f}s ({setup['n_steps'] / runtime:.1f} steps/s)")
-    _write_linear(setup, final_df, final_phi)
+    _write_linear(setup, final_df, final_phi, final_state)
     return _finish_run(setup)
 
 
@@ -1155,7 +1181,7 @@ def _run_batched(args: argparse.Namespace, run_dirs: list[str | None]) -> int:
     n_steps = setups[0]["n_steps"]
     print(f"\ncompleted {len(setups)} configs in {runtime:.1f}s ({n_steps / runtime:.1f} steps/s)")
     for i, s in enumerate(setups):
-        _write_linear(s, final_df[i], final_phi[i])
+        _write_linear(s, final_df[i], final_phi[i], jax.tree_util.tree_map(lambda x: x[i], final_state))
     return max(_finish_run(s) for s in setups)
 
 
@@ -1223,6 +1249,26 @@ def _cmd_dataset_stats(args: argparse.Namespace) -> int:
         meta = write_statistics(traj, args.from_time)
         times = meta["timesteps"]
         print(f"{traj}: statistics over t = {times[times >= args.from_time][0]:.3f}-{times[-1]:.3f}")
+    return 0
+
+
+def _cmd_dataset_final(args: argparse.Namespace) -> int:
+    """Mark trajectories that end early by design (e.g. decayed) as final."""
+    from gyaradax.io.dataset import mark_final
+
+    for traj in args.trajectories:
+        meta = mark_final(traj, args.stopped, args.message)
+        print(f"{traj}: final ({args.stopped}) at t = {meta['outcome']['t']:.3f}, {meta['outcome']['frames']} frames")
+    return 0
+
+
+def _cmd_dataset_cut(args: argparse.Namespace) -> int:
+    """Drop the frames before a time from trajectories, keeping their values in metadata_pruned_frames.pkl."""
+    from gyaradax.io.dataset import cut_head
+
+    for traj in args.trajectories:
+        meta = cut_head(traj, args.before)
+        print(f"{traj}: {len(meta['timesteps'])} frames from t = {float(meta['timesteps'][0]):.3f}")
     return 0
 
 
@@ -1445,6 +1491,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument("--dataset-name", type=str, default=None, help="trajectory name (default run.name)")
     run_p.add_argument(
+        "--dataset-frames", choices=["all", "none"], default=None,
+        help="none: write no frame files; per-frame metadata, statistics and the resume dump are still written "
+             "and the metadata flags frames_dropped (default all)",
+    )
+    run_p.add_argument(
         "--dataset-stats-from", type=float, default=None, metavar="T",
         help="compute the dataset statistics over the frames from time T on (default 0)",
     )
@@ -1495,6 +1546,17 @@ def build_parser() -> argparse.ArgumentParser:
     stats_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")
     stats_p.add_argument("--from-time", type=float, default=0.0, help="first time included (default 0)")
     stats_p.set_defaults(func=_cmd_dataset_stats)
+
+    final_p = sub.add_parser("dataset-final", help="mark trajectories that end early by design as final")
+    final_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")
+    final_p.add_argument("--stopped", required=True, help="why the run ends where it does, e.g. decayed")
+    final_p.add_argument("--message", default="", help="free text, e.g. what the decision rests on")
+    final_p.set_defaults(func=_cmd_dataset_final)
+
+    cut_p = sub.add_parser("dataset-cut", help="drop the first frames of trajectories (metadata_pruned_frames.pkl)")
+    cut_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")
+    cut_p.add_argument("--before", type=float, required=True, metavar="T", help="drop the frames before time T")
+    cut_p.set_defaults(func=_cmd_dataset_cut)
 
     convert_p = sub.add_parser("convert", help="write a YAML config for a GKW run directory")
     convert_p.add_argument("gkw_dir", help="GKW run directory (input.dat, geom.dat, ...)")

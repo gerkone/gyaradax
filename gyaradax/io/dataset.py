@@ -24,10 +24,23 @@ rounding follow ``neugk_jax.dataset.preprocess.preprocess_gyaradax_kinetic``, so
 loaders read the output unchanged. The df / phi statistics are computed from the stored frames
 once the run ends (:func:`write_statistics`). Every leg of the run replaces the resume dump at
 its end, so ``gyaradax run TRAJECTORY`` can extend the trajectory without the run directory.
+
+The folder follows the unified data schema of neugk-jax (``docs/datagen_spec.md`` there), so
+``scripts/add_runs_to_unified.py`` converts it unchanged. ``config.yaml`` is the config of the leg
+that wrote frame 0; a leg that continues past the end of that config sets ``extension_start``.
+Every metadata key has a place in :data:`gyaradax.io.schema.TREE_PATHS`.
+
+With ``frames=False`` (``--dataset-frames none``) no frame files are written: the per-frame metadata, the
+resume dump and the statistics are, the statistics accumulated frame by frame from the same rounded
+values and kept between legs in ``stats_acc.npz``; the metadata flags ``frames_dropped`` (the date)
+and ``frames_dropped_count`` (the number of frames). :func:`cut_head` drops the first frames of a
+trajectory into ``metadata_pruned_frames.pkl``; :func:`mark_final` marks a trajectory that ends early
+by design (``outcome.final``).
 """
 
 from __future__ import annotations
 
+import datetime
 import glob
 import os
 import pickle
@@ -38,8 +51,9 @@ import warnings
 from typing import Any, Callable, Optional
 
 import numpy as np
+import yaml
 
-from gyaradax.io.schema import FLUX_LABELS, LIGHT_DROP_KEYS, flatten_metadata, nest_metadata
+from gyaradax.io.schema import FLUX_LABELS, LIGHT_DROP_KEYS, TREE_PATHS, flatten_metadata, nest_metadata
 
 # geometry entries of the kinetic dataset (neugk_jax.dataset.preprocess.kinetic_geometry)
 GEOMETRY_KEYS = ("kxrh", "krho", "intvp", "vpgr", "intmu", "mugr", "ints", "bn", "bt_frac", "rfun", "efun",
@@ -281,6 +295,19 @@ class RunningStats:
         x = np.asarray(x, np.float64)
         self.merge(x, np.zeros_like(x), x, x, 1.0)
 
+    def state(self, prefix: str) -> dict:
+        if self.mean is None:
+            return {f"{prefix}_count": np.array(self.count)}
+        return {f"{prefix}_{k}": np.asarray(getattr(self, k), np.float64) for k in ("count", "mean", "var", "min", "max")}
+
+    @classmethod
+    def from_state(cls, z, prefix: str) -> "RunningStats":
+        r = cls()
+        r.count = float(z[f"{prefix}_count"])
+        if f"{prefix}_mean" in z:
+            r.mean, r.var, r.min, r.max = (np.asarray(z[f"{prefix}_{k}"]) for k in ("mean", "var", "min", "max"))
+        return r
+
     def moments(self, prefix: str) -> dict:
         var = np.asarray(self.var)
         out = {"mean": self.mean, "var": var, "std": np.sqrt(var), "min": self.min, "max": self.max}
@@ -297,6 +324,10 @@ def load_metadata(traj: str) -> Optional[dict]:
 
 
 def write_metadata(traj: str, metadata: dict) -> None:
+    """Write ``metadata.pkl`` and ``metadata_light.pkl``; a key without a place in the schema is refused."""
+    unplaced = sorted(set(metadata) - set(TREE_PATHS))
+    if unplaced:
+        raise KeyError(f"{traj}: metadata keys without a place in the schema: {unplaced}")
     _atomic_write(os.path.join(traj, "metadata.pkl"), pickle.dumps(nest_metadata(metadata)))
     light = {k: v for k, v in metadata.items() if k not in LIGHT_DROP_KEYS}
     _atomic_write(os.path.join(traj, "metadata_light.pkl"), pickle.dumps(nest_metadata(light)))
@@ -383,12 +414,13 @@ class DatasetWriter:
     time ``stats_from`` on. The trajectory belongs to the run directory holding ``config_path``:
     an existing trajectory of another run, or one not written by a run, is refused unless
     ``takeover`` (the run extends it from its resume dump). ``write_resume`` replaces the
-    resume dump, with df in ``resume_dtype`` (f32 or f64).
+    resume dump, with df in ``resume_dtype`` (f32 or f64). ``frames=False`` writes no frame files
+    and accumulates the statistics while the run goes.
     """
 
     def __init__(self, root: str, name: str, geometry: dict, params: Any, config_path: str,
                  bits: str = "zstd16", start_step: int = 0, stats_from: float = 0.0,
-                 resume_dtype: str = "f32", takeover: bool = False):
+                 resume_dtype: str = "f32", takeover: bool = False, frames: bool = True):
         if bits not in ("zstd16", "bf16", "f32"):
             raise ValueError(f"dataset bits must be zstd16, bf16 or f32, got {bits!r}")
         if resume_dtype not in RESUME_DTYPES:
@@ -398,9 +430,10 @@ class DatasetWriter:
         self.stats_from = float(stats_from)
         self.resume_dtype = resume_dtype
         self.config_path = config_path
+        self.frames = bool(frames)
         _claim(self.path, os.path.dirname(os.path.abspath(config_path)), takeover=takeover)
-        shutil.copyfile(config_path, os.path.join(self.path, "config.yaml"))
-        self.static = _static_metadata(geometry, params, os.path.join(self.path, "config.yaml"))
+        traj_config = os.path.join(self.path, "config.yaml")
+        self.static = _static_metadata(geometry, params, traj_config)
         self.static["quantization"] = "f32" if bits == "f32" else "bf16"
         self.static.update(phi_layout=PHI_LAYOUT, phi_source="solver_exact")
         self.series: dict[str, list] = {k: [] for k in SERIES_KEYS}
@@ -411,13 +444,17 @@ class DatasetWriter:
             raise ValueError(f"{self.path}: legacy real poten frames (phi_layout {phi_layout(old)}), migrate them first")
         # an extended trajectory keeps every key of its metadata; the per-frame ones go on per new frame
         self.carried: dict[str, Any] = {}
+        keep = 0
         if old is not None and len(old.get("timesteps", ())):
             keep = int(np.sum(np.asarray(old["solver_steps"]) <= start_step))
+            if keep and ("frames_dropped" in old) == self.frames:
+                stored = "no frame files" if self.frames else "frame files"
+                raise ValueError(f"{self.path} has {stored}; continue it with --dataset-frames {'all' if not self.frames else 'none'}")
             for k in self.series:
                 self.series[k] = list(np.asarray(old[k])[:keep])
             n_old = len(old["timesteps"])
             for k, v in old.items():
-                if k in self.series or k in self.static:
+                if k in self.series or k in self.static or k == "frames_dropped_count":
                     continue
                 if k in CARRIED_PER_FRAME and len(np.atleast_1d(v)) == n_old:
                     v = np.asarray(v)[:keep]
@@ -428,6 +465,56 @@ class DatasetWriter:
                 for path in glob.glob(os.path.join(self.path, "data", f"{kind}_*.bin")):
                     if int(re.search(rf"{kind}_(\d+)", path).group(1)) >= keep:
                         os.remove(path)
+        if not self.frames:
+            self.static["frames_dropped"] = str((old or {}).get("frames_dropped") or datetime.date.today().isoformat())
+        ext = self.carried.get("extension_start")
+        if ext is None or int(ext) >= keep:
+            self.carried.pop("extension_start", None)
+            first = _read_config(traj_config) if keep else None
+            if first is not None and _config_ended(first, self.series["timesteps"][-1], self.series["solver_steps"][-1]):
+                self.carried["extension_start"] = keep
+        outcome = self.carried.get("outcome")
+        if isinstance(outcome, dict) and outcome.get("final"):
+            # a new leg continues a trajectory marked final: it is no longer
+            self.carried["outcome"] = {**outcome, "final": False}
+        if not keep or not os.path.exists(traj_config):
+            shutil.copyfile(config_path, traj_config)
+        self.acc = {k: RunningStats() for k in ("df", "phi")}
+        self.acc_complete = True
+        if not self.frames:
+            self._load_acc()
+
+    def _acc_path(self) -> str:
+        return os.path.join(self.path, "stats_acc.npz")
+
+    def _load_acc(self) -> None:
+        n = self.n_frames
+        if n == 0:
+            return
+        try:
+            with np.load(self._acc_path()) as z:
+                if int(z["n_frames"]) == n:
+                    self.acc = {k: RunningStats.from_state(z, k) for k in self.acc}
+                    return
+        except FileNotFoundError:
+            pass
+        # the accumulator does not match the frames kept (resume from an older snapshot)
+        self.acc_complete = False
+
+    def _accumulate(self, frame, phi_frame) -> None:
+        if self.series["timesteps"][-1] >= self.stats_from:
+            df = np.asarray(frame, np.float32).reshape(self.static["df_shape"])
+            axes = tuple(int(a) for a in self.static["df_stats_agg_axes"])
+            count = float(np.prod([df.shape[a] for a in axes]))
+            self.acc["df"].merge(*(np.asarray(f(df, axis=axes, keepdims=True), np.float64) for f in (np.mean, np.var, np.min, np.max)), count)
+            self.acc["phi"].push(phi_frame)
+        arrays = {"n_frames": np.array(self.n_frames)}
+        for k, r in self.acc.items():
+            arrays.update(r.state(k))
+        tmp = f"{self._acc_path()}.tmp{os.getpid()}"
+        with open(tmp, "wb") as fh:
+            np.savez(fh, **arrays)
+        os.replace(tmp, self._acc_path())
 
     @property
     def n_frames(self) -> int:
@@ -438,11 +525,15 @@ class DatasetWriter:
         idx = self.n_frames
         if self.bits == "f32":
             frame = df_to_real(df)
-            _atomic_write(frame_path(self.path, "timestep", idx, "f32"), np.asarray(frame, np.float32).tobytes())
+            if self.frames:
+                _atomic_write(frame_path(self.path, "timestep", idx, "f32"), np.asarray(frame, np.float32).tobytes())
         else:
             frame = df_frame(df)
-            _write_frame(frame_path(self.path, "timestep", idx, self.bits), np.asarray(frame).view(np.uint16).ravel(), self.bits)
-        _atomic_write(poten_path(self.path, idx), phi_to_reim(phi).tobytes())
+            if self.frames:
+                _write_frame(frame_path(self.path, "timestep", idx, self.bits), np.asarray(frame).view(np.uint16).ravel(), self.bits)
+        phi_frame = phi_to_reim(phi)
+        if self.frames:
+            _atomic_write(poten_path(self.path, idx), phi_frame.tobytes())
         loss = quantization_loss(df, frame, integrals)
         flux = np.asarray(fluxes, np.float64).reshape(self.static["n_species"], len(FLUX_LABELS))
         err = np.asarray(loss["quant_flux_err"], np.float64)
@@ -455,6 +546,8 @@ class DatasetWriter:
         self.series["kyspec"].append(np.asarray(ky_spec, np.float64))
         self.series["kxspec"].append(np.asarray(kx_spec, np.float64))
         self.series["growth"].append(np.asarray(state.last_growth_rate, np.float64))
+        if not self.frames:
+            self._accumulate(np.asarray(frame, np.float32), phi_frame)
         write_metadata(self.path, self.metadata())
 
     def metadata(self) -> dict:
@@ -462,6 +555,8 @@ class DatasetWriter:
         for k, v in self.series.items():
             meta[k] = np.asarray(v)
         n = self.n_frames
+        if not self.frames:
+            meta["frames_dropped_count"] = n
         if "phi_source_frames" in self.carried:
             src = list(np.asarray(self.carried["phi_source_frames"]).astype(str))
             src += [str(self.static.get("phi_source", "solver_exact"))] * (n - len(src))
@@ -494,15 +589,163 @@ class DatasetWriter:
 
     def finalize(self) -> None:
         if self.n_frames and self.series["timesteps"][-1] >= self.stats_from:
-            write_statistics(self.path, self.stats_from)
+            if self.frames:
+                write_statistics(self.path, self.stats_from)
+            elif self.acc_complete:
+                stats = {**self.acc["df"].moments("df"), **self.acc["phi"].moments("phi")}
+                meta = load_metadata(self.path)
+                write_metadata(self.path, {**{k: v for k, v in meta.items() if k not in stats}, **stats})
+            else:
+                print(f"  dataset {os.path.basename(self.path)}: no statistics (stats_acc.npz does not match the frames kept)")
         if self.n_frames:
             print(f"  dataset {os.path.basename(self.path)}: {quantization_summary(self.metadata())}")
 
 
 # per-frame keys outside the series that an extension carries on
 CARRIED_PER_FRAME = ("phi_source_frames", "thinned_from")
-
+PRUNED_FILE = "metadata_pruned_frames.pkl"
 LINEAR_FILES = ("linear.bin", "linear_poten.bin")
+
+
+def _read_config(path: str) -> Optional[dict]:
+    if not os.path.exists(path):
+        return None
+    with open(path) as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def _config_ended(cfg: dict, t_last: float, step_last: int) -> bool:
+    """Whether a run at time ``t_last`` / step ``step_last`` has reached the end its config asks for."""
+    solver = cfg.get("solver") or {}
+    t_end, dump_dt = solver.get("t_end"), solver.get("dump_dt")
+    if t_end is not None and dump_dt:
+        return float(t_last) >= float(t_end) - 1e-9 * float(dump_dt)
+    n_steps = int(solver.get("n_steps") or 0)
+    return n_steps > 0 and int(step_last) >= n_steps
+
+
+def _accumulated_statistics(traj: str, n_frames: int) -> dict:
+    """df / phi moments of a trajectory without frame files, from its ``stats_acc.npz``."""
+    path = os.path.join(traj, "stats_acc.npz")
+    with np.load(path) as z:
+        if int(z["n_frames"]) != n_frames:
+            raise ValueError(f"{path} holds {int(z['n_frames'])} frames, the metadata {n_frames}")
+        return {**RunningStats.from_state(z, "df").moments("df"), **RunningStats.from_state(z, "phi").moments("phi")}
+
+
+def mark_final(traj: str, stopped: str, message: str = "") -> dict:
+    """Mark a trajectory that ends early by design (e.g. ``decayed``) as final: ``outcome.final``.
+
+    A run stopped before its end has no statistics yet: they are computed here, from the
+    ``dataset.stats_from`` of its last leg's config.
+
+    Args:
+        traj: Trajectory directory.
+        stopped: Why the run ends where it does, e.g. ``decayed``.
+        message: Free text, e.g. what the decision rests on.
+
+    Returns:
+        The metadata written.
+    """
+    meta = load_metadata(traj)
+    if meta is None or not len(meta.get("timesteps", ())):
+        raise FileNotFoundError(f"{traj}: no frames to mark")
+    times = np.asarray(meta["timesteps"])
+    section = (_read_config(os.path.join(traj, RESUME_DIR, "config.yaml")) or {}).get("dataset") or {}
+    stats_from = float(section.get("stats_from") or 0.0)
+    if "frames_dropped" in meta:
+        meta.update(_accumulated_statistics(traj, len(times)))
+    else:
+        meta = write_statistics(traj, stats_from)
+    old = meta.get("outcome") if isinstance(meta.get("outcome"), dict) else {}
+    meta["outcome"] = {**old, "final": True, "stopped": str(stopped), "message": str(message),
+                       "frames": int(len(times)), "t": float(times[-1]),
+                       "date": datetime.date.today().isoformat()}
+    write_metadata(traj, meta)
+    return meta
+
+
+def cut_head(traj: str, t_cut: float) -> dict:
+    """Drop the frames before time ``t_cut``; their per-frame values go to ``metadata_pruned_frames.pkl``.
+
+    The kept frames are renumbered from 0, ``thinned_from`` holds their index before the cut,
+    ``clipped_t_start`` the time of the first kept frame, and the statistics are recomputed over
+    the kept frames. The resume dump keeps its frame index (the index before the cut). One cut per
+    trajectory, after its run reached the end of its last leg's config; the trajectory is then marked
+    final (``outcome.final``, ``stopped`` None), since it holds fewer frames than its config asks for.
+
+    Args:
+        traj: Trajectory directory with frame files.
+        t_cut: First time kept.
+
+    Returns:
+        The metadata written.
+    """
+    meta = load_metadata(traj)
+    if meta is None:
+        raise FileNotFoundError(f"no metadata in {traj}")
+    pruned_path = os.path.join(traj, PRUNED_FILE)
+    if os.path.exists(pruned_path):
+        raise FileExistsError(f"{pruned_path} exists: the trajectory was cut before")
+    if "frames_dropped" in meta:
+        raise ValueError(f"{traj} keeps no frame files; its full history stays in the metadata")
+    times = np.asarray(meta["timesteps"])
+    n = len(times)
+    k = int(np.searchsorted(times, t_cut, side="left"))
+    if k == 0:
+        return meta
+    if k >= n:
+        raise ValueError(f"{traj}: no frame at or after t = {t_cut} (last t = {times[-1]:.3f})")
+    last = _read_config(os.path.join(traj, RESUME_DIR, "config.yaml"))
+    if last is None or not _config_ended(last, times[-1], np.asarray(meta["solver_steps"])[-1]):
+        raise ValueError(f"{traj}: its run has not reached the end of its config; cut it after the run ends")
+    ext = meta.get("extension_start")
+    if ext is not None and int(ext) <= k:
+        raise ValueError(f"{traj}: the cut removes every frame before extension_start {ext}")
+    per_frame = [key for key in (*SERIES_KEYS, *CARRIED_PER_FRAME) if key in meta and len(np.atleast_1d(meta[key])) == n]
+    pruned = {"dropped_index": np.arange(k), **{key: np.asarray(meta[key])[:k] for key in per_frame}}
+    _atomic_write(pruned_path, pickle.dumps(pruned))
+    index = np.asarray(meta["thinned_from"], np.int64) if "thinned_from" in meta else np.arange(n)
+    for key in per_frame:
+        meta[key] = np.asarray(meta[key])[k:]
+    meta["thinned_from"] = index[k:]
+    meta["clipped_t_start"] = float(times[k])
+    if ext is not None:
+        meta["extension_start"] = int(ext) - k
+    if meta.get("first_frame") is not None:
+        meta["first_frame"] = max(int(meta["first_frame"]) - k, 0)
+    data = os.path.join(traj, "data")
+    for kind in ("timestep", "poten"):
+        files = {int(m.group(1)): os.path.join(data, f) for f in os.listdir(data)
+                 if (m := re.fullmatch(rf"{kind}_(\d{{5}})\.(?:[a-z0-9]+\.)?bin", f))}
+        for i in range(k):
+            if i in files:
+                os.remove(files[i])
+        for i in range(k, n):
+            if i in files:
+                os.replace(files[i], files[i].replace(f"{kind}_{i:05d}.", f"{kind}_{i - k:05d}."))
+    old = meta.get("outcome") if isinstance(meta.get("outcome"), dict) else {}
+    meta["outcome"] = {**old, "final": True, "stopped": None, "message": f"frames before t {float(times[k]):g} cut",
+                       "frames": int(n - k), "t": float(times[-1]), "date": datetime.date.today().isoformat()}
+    write_metadata(traj, meta)
+    return write_statistics(traj, float(times[k]))
+
+
+def linear_metadata(frames, source: str, t: float) -> dict:
+    """``linear`` metadata of the linear frames written by :func:`write_linear_frames`."""
+    df, phi = frames
+    return {
+        "linear_bin": f"data/{LINEAR_FILES[0]}",
+        "linear_poten_bin": f"data/{LINEAR_FILES[1]}",
+        "linear_shape": tuple(int(s) for s in df.shape),
+        "linear_poten_shape": tuple(int(s) for s in phi.shape),
+        "linear_layout": "(re/im, species, vpar, mu, s, kx, ky), spectral",
+        "linear_poten_layout": "(re/im, s, kx, ky), spectral",
+        "linear_space": "spectral",
+        "linear_code": "gyaradax",
+        "linear_source": str(source),
+        "linear_t": float(t),
+    }
 
 
 def linear_frames(df, phi) -> tuple[np.ndarray, np.ndarray]:
@@ -540,6 +783,8 @@ def write_statistics(traj: str, stats_from: float = 0.0) -> dict:
     meta = load_metadata(traj)
     if meta is None:
         raise FileNotFoundError(f"no metadata in {traj}")
+    if "frames_dropped" in meta:
+        raise ValueError(f"{traj} keeps no frame files; its statistics were accumulated while it ran")
     times = np.asarray(meta["timesteps"])
     first = int(np.searchsorted(times, stats_from, side="left"))
     if first >= len(times):

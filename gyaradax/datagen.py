@@ -4,7 +4,8 @@ One ``gyaradax run`` per config. A config runs on as many GPUs as its ``sharding
 (``n_gpus``, or the product of ``n_gpus_sp/vp/mu``; one GPU without it), taken as an aligned block of the
 ``--gpus`` list: pairs (1st+2nd, 3rd+4th, ...) for two GPUs, quads for four; ``--per-gpu N`` lets N
 one-GPU runs share each GPU. Each config gets the run
-directory ``OUT/<name>`` and, with ``--dataset``, the trajectory ``<name>``. A repeat skips the configs
+directory ``OUT/<name>`` and, with ``--dataset``, the trajectory ``<name>``, whose name is its run id in the
+unified dataset (``kv3_00000``: type letter, generation, five digits). A repeat skips the configs
 whose run finished, diverged or banded and continues the others from their last snapshot.
 
 Without ``--gpus`` nothing runs here: each unfinished config becomes one Slurm batch job asking for its GPUs
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -25,6 +27,8 @@ import time
 import yaml
 
 EXIT_FILE = "datagen_exit"
+# run ids of the unified dataset: a(diabatic) or k(inetic), generation, optional extra letter, five digits
+RUN_ID = re.compile(r"^([ak])v\d+[a-z]?_\d{5}(__rt\d+)?$")
 # completed, diverged or banded: a repeat skips them; any other code (75: interrupted) resumes
 FINAL_CODES = (0, 2, 6)
 
@@ -44,6 +48,19 @@ def n_gpus(config: str) -> int:
     if int(shard.get("n_gpus") or 0) > 0:
         return int(shard["n_gpus"])
     return max(1, int(shard.get("n_gpus_sp", 1)) * int(shard.get("n_gpus_vp", 1)) * int(shard.get("n_gpus_mu", 1)))
+
+
+def run_id_problem(name: str, config: str) -> str | None:
+    """Why ``name`` cannot be the run id of the trajectory of ``config``, or None."""
+    m = RUN_ID.match(name)
+    if m is None:
+        return f"{name}: not a run id ({RUN_ID.pattern})"
+    with open(config) as fh:
+        grid = (yaml.safe_load(fh) or {}).get("grid") or {}
+    letter = "a" if grid.get("adiabatic_electrons", True) else "k"
+    if m.group(1) != letter:
+        return f"{name}: a {'adiabatic' if letter == 'a' else 'kinetic'} run starts with {letter}"
+    return None
 
 
 def _block(gpus: list[str], load: dict[str, int], n: int, per_gpu: int) -> list[str] | None:
@@ -153,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
     args.out = os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
     gpus = [g.strip() for g in (args.gpus or "").split(",") if g.strip()]
+    if args.dataset:
+        bad = [m for c in args.configs if (m := run_id_problem(os.path.splitext(os.path.basename(c))[0], c))]
+        if bad:
+            p.error("trajectory names are run ids of the dataset: " + "; ".join(bad))
     todo = []
     for config in args.configs:
         name = os.path.splitext(os.path.basename(config))[0]
