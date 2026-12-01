@@ -1,6 +1,6 @@
 ---
 name: gyaradax-datagen
-description: Plan and run a data-generation campaign of gyaradax runs (kinetic or adiabatic, training or evaluation), on one machine or over several machines with a shared filesystem, with the agent as the scheduler; then finalize, add converged linear solves and report. Use for any new campaign or to continue one.
+description: Plan and run a data-generation campaign of gyaradax runs (kinetic or adiabatic, training or evaluation), as Slurm jobs on a cluster, on one machine, or over several machines with a shared filesystem with the agent as the scheduler; then finalize, add converged linear solves and report. Use for any new campaign or to continue one.
 ---
 
 # Data generation
@@ -28,14 +28,18 @@ CAMPAIGN/
 1. **Design.** State what the campaign adds (a gap in the dataset, a test set) in README.md, with the ranges. Compare the planned points with the existing dataset (the page's pair plot) before running anything. Use reserves to replace runs that band or diverge.
 2. **Configs.** Copy `example/` into the campaign, edit the constants of `make_configs.py`, run it, and dry-run one config: `gyaradax run configs/NAME_000.yaml --dry-run`.
 3. **Smoke test.** Run one config for a few hours on the target GPU; check fluxes are finite, the rate (t per hour) and the cost to t 500; the smoke run continues as part of the campaign.
-4. **Launch.** One machine: `gyaradax datagen configs/*.yaml --out runs --gpus 0,1,2,3 --dataset DIR --args "$FLAGS"` (detached; `--per-gpu N` for small runs). Several machines: the worker below.
+4. **Launch.** Slurm cluster (the default): `gyaradax datagen configs/*.yaml --out runs --dataset DIR --args "$FLAGS" --sbatch "-p PART --qos QOS --time 24:00:00"` submits one job per config and returns; jobs resubmit themselves before their time limit until the run ends. One machine without Slurm: add `--gpus 0,1,2,3` (detached; `--per-gpu N` for small runs). Several machines without Slurm: the worker below.
 5. **Watch.** `python $SKILL/status.py CAMPAIGN` and the campaign page; check at the pace the runs move (hours), not in a tight loop.
 6. **Outcomes.** done (exit 0): keep. diverged (2) or banded (6): keep the run directory, move the trajectory out of the dataset into a bad-runs area, queue a reserve. Stable runs (all modes decay): keep as stable. `failed (code)` in status: read `logs/NAME.log`, fix, `rm -r claims/NAME`.
 7. **Finalize.** Training trajectories keep their frames; review head cuts on the page and apply the accepted ones. Evaluation trajectories keep their full history in the metadata and drop frame files beyond the last; keep the resume dump and the newest snapshot.
 8. **Linear.** Every trajectory gets a converged linear solve of its config: the same config with `solver.non_linear: false`, run long enough that every growth rate in `growth.npz` has settled (up to t 5000, never a capped run), with `--dataset DIR --dataset-name NAME` so its eigenmode lands in the trajectory.
 9. **Report.** README log, a per-trajectory README, and the page, rebuilt and republished at the end.
 
-## Several machines: the agent is the scheduler
+## Slurm
+
+Submit from a login node with the campaign's `PY` and `REPO` in the environment (`sbatch` exports it to the jobs). Check the jobs with `squeue --me`, the run state with `status.py`, and the job chain of a run in `runs/NAME.log`. Stop one run at its next snapshot with `scancel --batch --signal=TERM JOBID` (job id in `runs/NAME.job`). Resubmit after a change with the same `gyaradax datagen` command; it skips finished runs and runs whose job is queued or running. Respect the cluster's budget rules before submitting many jobs.
+
+## Several machines without Slurm: the agent is the scheduler
 
 Requires one filesystem visible from every host.
 

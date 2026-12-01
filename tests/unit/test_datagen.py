@@ -86,3 +86,78 @@ def test_one_gpu_runs_share_a_gpu_up_to_per_gpu(tmp_path, monkeypatch):
 class _Running(_Proc):
     def poll(self):
         return None
+
+
+def _fake_slurm(tmp_path, monkeypatch, queued=()):
+    # sbatch records its arguments and answers job ids 100, 101, ...; squeue knows the queued ids
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sbatch").write_text(
+        f'#!/bin/bash\necho "$@" >> {tmp_path}/sbatch.calls\n'
+        f'echo $((100 + $(wc -l < {tmp_path}/sbatch.calls) - 1))\n'
+    )
+    (bin_dir / "squeue").write_text(
+        "#!/bin/bash\n" + "".join(f'[ "$3" = {j} ] && echo RUNNING\n' for j in queued) + "exit 0\n"
+    )
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    return tmp_path / "sbatch.calls"
+
+
+def test_without_gpus_each_unfinished_config_becomes_a_slurm_job(tmp_path, monkeypatch):
+    calls = _fake_slurm(tmp_path, monkeypatch, queued=("7",))
+    configs = []
+    for name, extra in (("a", ""), ("b", ""), ("c", ""), ("two", "sharding:\n  n_gpus: 2\n")):
+        path = tmp_path / f"{name}.yaml"
+        path.write_text("run: {}\n" + extra)
+        configs.append(str(path))
+    out = tmp_path / "out"
+    (out / "b").mkdir(parents=True)
+    (out / "b" / datagen.EXIT_FILE).write_text("0\n")
+    (out / "c.job").write_text("7\n")
+    argv = [*configs, "--out", str(out), "--sbatch", "-p gpu --time 24:00:00", "--args", "--backend cuda"]
+    assert datagen.main(argv) == 0
+    lines = calls.read_text().splitlines()
+    # b finished, c still queued; a and two submitted with their GPU count and the extra arguments
+    assert [line.split("--job-name ")[1].split()[0] for line in lines] == ["a", "two"]
+    assert "--gres gpu:1" in lines[0] and "--gres gpu:2" in lines[1] and "-p gpu --time 24:00:00" in lines[0]
+    assert (out / "a.job").read_text() == "100\n" and (out / "two.job").read_text() == "101\n"
+    script = (out / "a.sbatch").read_text()
+    assert "--device" not in script and "--backend cuda" in script and "--dataset-name" not in script
+
+
+def test_a_slurm_job_stopped_before_its_time_limit_resumes_in_a_new_job(tmp_path, monkeypatch):
+    import signal
+    import sys
+    import time
+
+    calls = _fake_slurm(tmp_path, monkeypatch)
+    # a stand-in for gyaradax run: writes its run directory, exits 75 on SIGTERM
+    fake = tmp_path / "fake_run.py"
+    fake.write_text(
+        "import os, signal, sys, time\n"
+        "os.makedirs(sys.argv[1], exist_ok=True)\n"
+        "open(os.path.join(sys.argv[1], 'config.yaml'), 'w').write('run: {}\\n')\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(75))\n"
+        "open(os.path.join(sys.argv[1], 'up'), 'w').close()\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(datagen, "_command", lambda config, run_dir, devices, args, resume=None: [sys.executable, str(fake), run_dir, "resume" if resume else "start"])
+    out = tmp_path / "out"
+    for name in ("late", "cancelled"):
+        (tmp_path / f"{name}.yaml").write_text("run: {}\n")
+    assert datagen.main([str(tmp_path / "late.yaml"), str(tmp_path / "cancelled.yaml"), "--out", str(out)]) == 0
+    assert "resume" in (out / "late.sbatch").read_text()
+    for name, sig in (("late", signal.SIGUSR1), ("cancelled", signal.SIGTERM)):
+        job = subprocess.Popen(["bash", str(out / f"{name}.sbatch")])
+        for _ in range(200):
+            if (out / name / "up").exists():
+                break
+            time.sleep(0.05)
+        job.send_signal(sig)
+        assert job.wait(timeout=30) == 75
+        assert (out / name / datagen.EXIT_FILE).read_text() == "75\n"
+    # the time-limit signal submits the run again; a plain SIGTERM (scancel -b) does not
+    assert len(calls.read_text().splitlines()) == 3
+    assert (out / "late.job").read_text() == "102\n" and (out / "cancelled.job").read_text() == "101\n"

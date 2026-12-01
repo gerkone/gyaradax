@@ -7,7 +7,7 @@ gyaradax run     CONFIG [CONFIG ...]   # run one or several configs
 gyaradax run     RUN_DIR               # resume / extend a previous run
 gyaradax bench   CONFIG                # measure solver throughput
 gyaradax convert GKW_DIR OUT.yaml      # YAML config from a GKW run directory
-gyaradax datagen CONFIG ... --out DIR  # run configs on the local GPUs into a dataset
+gyaradax datagen CONFIG ... --out DIR  # run configs as Slurm jobs (or on local GPUs) into a dataset
 gyaradax info                          # devices, backends, versions
 ```
 
@@ -123,13 +123,24 @@ A trajectory belongs to the run directory that created it; another run is refuse
 
 ## Data generation
 
-`gyaradax datagen` runs a list of configs on the GPUs of this machine, one `gyaradax run` per config and one config per GPU at a time:
+`gyaradax datagen` runs a list of configs, one `gyaradax run` per config, as Slurm jobs or on the GPUs of this machine.
+
+On a Slurm cluster (the default) it submits one batch job per config and returns; Slurm places the jobs:
+
+```bash
+gyaradax datagen scan/*.yaml --out runs/scan --dataset /data/kinetic --args "--backend cuda --stop-on-banding" \
+    --sbatch "-p gpu --qos normal --time 24:00:00"
+```
+
+Each job asks for the GPUs its config needs (`--gres=gpu:N`) plus the `--sbatch` arguments (partition, QoS, account, time limit). The batch script goes to `OUT/<name>.sbatch` and the job id to `OUT/<name>.job`. Fifteen minutes before the job's time limit (`--slurm-stop SECONDS`, default 900), Slurm sends the job a signal. The run then finishes its running block, writes its snapshot and exits 75, and the job submits itself again. The new job resumes from the snapshot, so a run longer than the queue's time limit continues as a chain of jobs. To stop a run at its next snapshot without a new job, use `scancel --batch --signal=TERM JOBID`. A plain `scancel` kills the run; the next `gyaradax datagen` call resumes it from its last snapshot. Running the same command again skips the configs whose job is still queued or running.
+
+With `--gpus` the runs execute on the GPUs of this machine instead, one config per GPU at a time:
 
 ```bash
 gyaradax datagen scan/*.yaml --out runs/scan --gpus 0,1 --dataset /data/kinetic --args "--backend cuda --stop-on-banding"
 ```
 
-Each config runs in `OUT/<name>` (the file name without `.yaml`), writes the trajectory `<name>` and logs to `OUT/<name>.log`. Running the same command again skips the runs that completed, diverged or banded (exit code 0, 2 or 6, kept in `OUT/<name>/datagen_exit`) and resumes the others from their last snapshot. A config runs on as many GPUs as its `sharding:` section asks for (`n_gpus: 2`, or `n_gpus_sp` x `n_gpus_vp` x `n_gpus_mu`; one without it), so runs of different sizes share one `--gpus` list. A run of N GPUs takes an aligned block of N from that list (pairs: 1st+2nd, 3rd+4th, ...; quads: 1st-4th, 5th-8th), which follows the usual NVLink pairs and quads; list the GPUs so that the blocks match the machine. Smaller runs fill free GPUs while a larger one waits for its block. `--per-gpu N` lets N one-GPU runs share each GPU at a time, for runs too small to fill a GPU (multi-GPU runs still take their GPUs alone). Scheduling over several machines is left to the cluster's own tools.
+In both modes, each config runs in `OUT/<name>` (the file name without `.yaml`), writes the trajectory `<name>` and logs to `OUT/<name>.log`. Running the same command again skips the runs that completed, diverged or banded (exit code 0, 2 or 6, kept in `OUT/<name>/datagen_exit`) and resumes the others from their last snapshot. A config runs on as many GPUs as its `sharding:` section asks for (`n_gpus: 2`, or `n_gpus_sp` x `n_gpus_vp` x `n_gpus_mu`; one without it). With `--gpus`, runs of different sizes share one GPU list. A run of N GPUs takes an aligned block of N from that list (pairs: 1st+2nd, 3rd+4th, ...; quads: 1st-4th, 5th-8th), which follows the usual NVLink pairs and quads; list the GPUs so that the blocks match the machine. Smaller runs fill free GPUs while a larger one waits for its block. `--per-gpu N` lets N one-GPU runs share each GPU at a time, for runs too small to fill a GPU (multi-GPU runs still take their GPUs alone).
 
 ## Command reference
 
