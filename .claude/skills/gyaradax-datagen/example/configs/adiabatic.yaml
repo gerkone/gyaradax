@@ -25,6 +25,7 @@ physics:
   dgrid: 1.0
   tgrid: 1.0
 geometry:
+  geometry_model: circ
   shat: 2.165270673111081
   q: 3.734898479655385
   eps: 0.19

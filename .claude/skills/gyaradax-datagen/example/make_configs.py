@@ -20,7 +20,7 @@ import yaml
 from scipy.stats import qmc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "ex1"  # run prefix: ex1_000, ex1_001, ...
+NAME = "kv3"  # the next free generation of the dataset: kv3_00000, kv3_00001, ... (av for adiabatic runs)
 BASE = f"{HERE}/configs/kinetic.yaml"  # or configs/adiabatic.yaml
 N_MAIN, N_RESERVE, SEED = 24, 8, 20261123
 RANGES = {
@@ -104,7 +104,7 @@ def main():
                 if TREF is None
                 else float(np.exp(np.log(TREF[0]) + ui[-1] * np.log(TREF[1] / TREF[0])))
             )
-            name = f"{NAME}_{i:03d}"
+            name = f"{NAME}_{i:05d}"
             cfg = config_for(base, name, p, tref)
             yaml.safe_dump(cfg, open(f"{camp}/configs/{name}.yaml", "w"), sort_keys=False)
             w.writerow(

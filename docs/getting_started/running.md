@@ -115,7 +115,17 @@ gyaradax bench configs/adiabatic/nonlinear/itg_high_shear.yaml --device 0 --back
 - `data/poten_NNNNN.bin`: phi in real space, (re/im, x, s, y), every ky mode, float32 (metadata `phi_layout: reim`).
 - `metadata.pkl` and `metadata_light.pkl`: parameters, geometry and per frame the time, step, fluxes per species, ky/kx spectra, growth rate and the bf16 loss of the frame (`quant_*`: phi and fluxes recomputed from the stored df). The df and phi statistics are computed when the run ends, from frames at or after `--dataset-stats-from T` (`gyaradax dataset-stats TRAJ --from-time T` recomputes them).
 - `resume/state.npz` and `resume/config.yaml`: df and solver state of the last frame and the leg's config, replaced when each leg ends (`--resume-dtype f32`, the default, or `f64`). `gyaradax run TRAJ --t-end T --output-dir OUT` extends the trajectory in place from it.
-- A linear config (`solver.non_linear: false`) writes no frames: its final eigenmode goes into `data/linear.bin` and `data/linear_poten.bin` (spectral, float32), so a linear run with the `--dataset-name` of a nonlinear trajectory adds its eigenmode to it.
+- `config.yaml`: the config of the leg that wrote frame 0. A later leg that continues past the end of this config (its `solver.t_end`, or `solver.n_steps` without a time grid) is an extension: the metadata records its first frame as `extension_start`.
+- A linear config (`solver.non_linear: false`) writes no frames: its final eigenmode goes into `data/linear.bin` and `data/linear_poten.bin` (spectral, float32), so a linear run with the `--dataset-name` of a nonlinear trajectory adds its eigenmode to it, with the `linear_*` file and provenance keys in the metadata.
+
+`--dataset-frames none` writes no frame files, for evaluation runs that keep their full history in the metadata only. The per-frame metadata and the resume dump are written as before; the df and phi statistics accumulate frame by frame from the same rounded values and are kept between legs in `stats_acc.npz`. The metadata flags `frames_dropped` (the date) and `frames_dropped_count` (the number of frames). A trajectory keeps the choice it was started with.
+
+A dataset run needs `solver.backend` `jax` or `cuda` (not `auto`) and `geometry.geometry_model` in its config, so the trajectory records both. Every metadata key has a place in the schema tree (`gyaradax/io/schema.py`); a key without one is refused.
+
+The trajectory follows the unified data schema of neugk-jax (`docs/datagen_spec.md` there), so its `scripts/add_runs_to_unified.py` adds a finished trajectory to the dataset without changes. Two commands cover the cases the writer does not decide:
+
+- `gyaradax dataset-final TRAJ --stopped decayed --message "..."` marks a trajectory that ends early by design as final (`outcome.final`); the converter adds only runs that reach their `t_end` or are marked final. A later leg on the trajectory sets `final` back to false.
+- `gyaradax dataset-cut TRAJ --before T` drops the frames before time T: their per-frame values go to `metadata_pruned_frames.pkl`, the kept frames are renumbered from 0 (`thinned_from` holds their index before the cut, `clipped_t_start` the first kept time) and the statistics are recomputed. One cut per trajectory, after its run ended; the cut trajectory is marked final, since it holds fewer frames than `t_end / dump_dt`.
 
 A trajectory belongs to the run directory that created it; another run is refused and needs a new `--dataset-name`. Resuming the run directory appends to the same trajectory, dropping frames past the snapshot it resumes from. Trajectories with the legacy real potential (`phi_layout: real`) are refused until migrated. Electromagnetic fields are not written.
 
@@ -128,7 +138,7 @@ A trajectory belongs to the run directory that created it; another run is refuse
 On a Slurm cluster (the default) it submits one batch job per config and returns; Slurm places the jobs:
 
 ```bash
-gyaradax datagen scan/*.yaml --out runs/scan --dataset /data/kinetic --args "--backend cuda --stop-on-banding" \
+gyaradax datagen scan/*.yaml --out runs/scan --dataset /data/staging/kv3 --args "--backend cuda --stop-on-banding" \
     --sbatch "-p gpu --qos normal --time 24:00:00"
 ```
 
@@ -137,10 +147,10 @@ Each job asks for the GPUs its config needs (`--gres=gpu:N`) plus the `--sbatch`
 With `--gpus` the runs execute on the GPUs of this machine instead, one config per GPU at a time:
 
 ```bash
-gyaradax datagen scan/*.yaml --out runs/scan --gpus 0,1 --dataset /data/kinetic --args "--backend cuda --stop-on-banding"
+gyaradax datagen scan/*.yaml --out runs/scan --gpus 0,1 --dataset /data/staging/kv3 --args "--backend cuda --stop-on-banding"
 ```
 
-In both modes, each config runs in `OUT/<name>` (the file name without `.yaml`), writes the trajectory `<name>` and logs to `OUT/<name>.log`. Running the same command again skips the runs that completed, diverged or banded (exit code 0, 2 or 6, kept in `OUT/<name>/datagen_exit`) and resumes the others from their last snapshot. A config runs on as many GPUs as its `sharding:` section asks for (`n_gpus: 2`, or `n_gpus_sp` x `n_gpus_vp` x `n_gpus_mu`; one without it). With `--gpus`, runs of different sizes share one GPU list. A run of N GPUs takes an aligned block of N from that list (pairs: 1st+2nd, 3rd+4th, ...; quads: 1st-4th, 5th-8th), which follows the usual NVLink pairs and quads; list the GPUs so that the blocks match the machine. Smaller runs fill free GPUs while a larger one waits for its block. `--per-gpu N` lets N one-GPU runs share each GPU at a time, for runs too small to fill a GPU (multi-GPU runs still take their GPUs alone).
+In both modes, each config runs in `OUT/<name>` (the file name without `.yaml`), writes the trajectory `<name>` and logs to `OUT/<name>.log`. With `--dataset`, `<name>` is the run id of the unified dataset (`kv3_00000`: `a` or `k` for the mode, the generation, five digits) and other names are refused. Running the same command again skips the runs that completed, diverged or banded (exit code 0, 2 or 6, kept in `OUT/<name>/datagen_exit`) and resumes the others from their last snapshot. A config runs on as many GPUs as its `sharding:` section asks for (`n_gpus: 2`, or `n_gpus_sp` x `n_gpus_vp` x `n_gpus_mu`; one without it). With `--gpus`, runs of different sizes share one GPU list. A run of N GPUs takes an aligned block of N from that list (pairs: 1st+2nd, 3rd+4th, ...; quads: 1st-4th, 5th-8th), which follows the usual NVLink pairs and quads; list the GPUs so that the blocks match the machine. Smaller runs fill free GPUs while a larger one waits for its block. `--per-gpu N` lets N one-GPU runs share each GPU at a time, for runs too small to fill a GPU (multi-GPU runs still take their GPUs alone).
 
 ## Command reference
 

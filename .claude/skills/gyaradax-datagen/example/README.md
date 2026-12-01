@@ -1,12 +1,12 @@
-# ex1: <one line: what the campaign adds to the dataset>
+# kv3: <one line: what the campaign adds to the dataset>
 
-<N> trajectories into `<dataset root>` as ex1_000..ex1_<N-1>, plus <M> reserves. `make_configs.py` writes `configs/`, `design.csv` and `order.txt`.
+<N> trajectories into `<staging folder>` as kv3_00000..kv3_<N-1, five digits>, plus <M> reserves. `make_configs.py` writes `configs/`, `design.csv` and `order.txt`.
 
 ## Design
 
 - Purpose: <the gap in the existing dataset this fills, or the test set it builds>.
 - Parameters and ranges: <table or list>, sampled by <method, seed>; reserves replace banded or diverged runs.
-- Training or evaluation: <train: frames kept, head cut after review | evaluation: full history, no frames kept beyond the last>.
+- Training or evaluation: <train: frames kept, head cut after review (`gyaradax dataset-cut`) | evaluation: `--dataset-frames none`, full history in the metadata>.
 
 ## Numerics
 

@@ -9,7 +9,7 @@ References: `docs/getting_started/running.md` (Dataset output, Data generation),
 
 ## A campaign
 
-A campaign is a directory, named by its run prefix, that holds everything about it:
+A campaign is a directory, named by its run prefix, that holds everything about it. The run prefix is the next free generation of the unified dataset (`kv3`, `av2`, ...; taken: av0, av0x, av1, kv0, kv1, kv1t, kv2, rv1teps), and every run is named `<prefix>_<5 digits>` (`kv3_00000`), unique in `summary/<mode>.parquet`; `gyaradax datagen --dataset` refuses other names. The contract with the dataset is neugk-jax `docs/datagen_spec.md`:
 
 ```
 CAMPAIGN/
@@ -17,7 +17,7 @@ CAMPAIGN/
   make_configs.py     the design: ranges in, configs out (template: example/make_configs.py)
   configs/NAME.yaml   one per run; design.csv lists the sampled parameters
   order.txt           names in priority order; reserves commented out below the main runs
-  campaign.env        PY, REPO (a checkout of this branch), DATASET, FLAGS per GPU family (example/campaign.env)
+  campaign.env        PY, REPO (a checkout of this branch), DATASET (a staging folder, never the dataset), FLAGS per GPU family (example/campaign.env)
   runs/ logs/ claims/ queue.log   written by the workers
 ```
 
@@ -26,14 +26,15 @@ CAMPAIGN/
 ## Steps
 
 1. **Design.** State what the campaign adds (a gap in the dataset, a test set) in README.md, with the ranges. Compare the planned points with the existing dataset (the page's pair plot) before running anything. Use reserves to replace runs that band or diverge.
-2. **Configs.** Copy `example/` into the campaign, edit the constants of `make_configs.py`, run it, and dry-run one config: `gyaradax run configs/NAME_000.yaml --dry-run`.
+2. **Configs.** Copy `example/` into the campaign, edit the constants of `make_configs.py`, run it, and dry-run one config: `gyaradax run configs/NAME_00000.yaml --dry-run`. Every config (or FLAGS) sets `solver.backend` (`cuda` or `jax`) and `geometry.geometry_model`; a dataset run refuses to start without them. Evaluation campaigns add `--dataset-frames none` to FLAGS.
 3. **Smoke test.** Run one config for a few hours on the target GPU; check fluxes are finite, the rate (t per hour) and the cost to t 500; the smoke run continues as part of the campaign.
 4. **Launch.** Slurm cluster (the default): `gyaradax datagen configs/*.yaml --out runs --dataset DIR --args "$FLAGS" --sbatch "-p PART --qos QOS --time 24:00:00"` submits one job per config and returns; jobs resubmit themselves before their time limit until the run ends. One machine without Slurm: add `--gpus 0,1,2,3` (detached; `--per-gpu N` for small runs). Several machines without Slurm: the worker below.
 5. **Watch.** `python $SKILL/status.py CAMPAIGN` and the campaign page; check at the pace the runs move (hours), not in a tight loop.
-6. **Outcomes.** done (exit 0): keep. diverged (2) or banded (6): keep the run directory, move the trajectory out of the dataset into a bad-runs area, queue a reserve. Stable runs (all modes decay): keep as stable. `failed (code)` in status: read `logs/NAME.log`, fix, `rm -r claims/NAME`.
-7. **Finalize.** Training trajectories keep their frames; review head cuts on the page and apply the accepted ones. Evaluation trajectories keep their full history in the metadata and drop frame files beyond the last; keep the resume dump and the newest snapshot.
+6. **Outcomes.** done (exit 0): keep. diverged (2) or banded (6): keep the run directory, move the trajectory out of the staging folder into a bad-runs area, queue a reserve. Stable runs (all modes decay) stopped before `t_end`: `gyaradax dataset-final TRAJ --stopped decayed --message "..."`, so the converter takes them as finished. Write what went wrong and what was done (banding, restarts, cuts) into the run's `NOTE.md`. `failed (code)` in status: read `logs/NAME.log`, fix, `rm -r claims/NAME`.
+7. **Finalize.** Training trajectories keep their frames; review head cuts on the page and apply the accepted ones with `gyaradax dataset-cut TRAJ --before T` (the dropped frames' values go to `metadata_pruned_frames.pkl`). Evaluation trajectories ran with `--dataset-frames none`: full history in the metadata, no frame files; keep the resume dump and the newest snapshot. Extending a trajectory past its `t_end` (`gyaradax run TRAJ --t-end T`) records `extension_start`.
 8. **Linear.** Every trajectory gets a converged linear solve of its config: the same config with `solver.non_linear: false`, run long enough that every growth rate in `growth.npz` has settled (up to t 5000, never a capped run), with `--dataset DIR --dataset-name NAME` so its eigenmode lands in the trajectory.
 9. **Report.** README log, a per-trajectory README, and the page, rebuilt and republished at the end.
+10. **Add.** Dry run of neugk-jax `scripts/add_runs_to_unified.py --staging DATASET --mode MODE --campaign ID --split SPLIT`; every run must pass. Adding (`--apply`) needs the dataset maintainer's OK.
 
 ## Slurm
 
