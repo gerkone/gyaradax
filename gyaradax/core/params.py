@@ -100,6 +100,8 @@ class GKParams:
         de: Density, in reference densities.
         signz: Charge number.
         vthrat: Thermal-velocity ratio ``sqrt(tmp / mas)``.
+        tmp_e: Temperature of the adiabatic electrons; ``None`` takes ``tmp``.
+        de_e: Density of the adiabatic electrons; ``None`` takes ``signz * de``.
         shat: Magnetic shear.
         q: Safety factor.
         eps: Inverse aspect ratio r/R.
@@ -181,6 +183,8 @@ class GKParams:
     de: float = 1.0
     signz: float = 1.0
     vthrat: float = 1.0
+    tmp_e: Any = None
+    de_e: Any = None
 
     shat: float = 0.0
     q: float = 1.0
@@ -476,6 +480,12 @@ def gkparams_from_input_and_geometry(
         def _maybe_scalar(arr):
             return float(arr[0]) if len(arr) == 1 else arr
 
+        if bool(ae_val):
+            electrons = [sp for sp in all_species if float(sp.get("z", 1.0)) < 0]
+            if electrons:
+                scalars["tmp_e"] = float(electrons[0].get("temp", 1.0))
+                scalars["de_e"] = float(electrons[0].get("dens", 1.0))
+
         scalars.update(
             {
                 "mas": _maybe_scalar(sp_mas),
@@ -619,6 +629,10 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
 
     # GKW defines vthrat = sqrt(T_s/m_s); old configs used sqrt(tgrid/mas) which
     # was wrong for electrons (missing T_e factor). Default to sqrt(tmp/mas).
+    for k in ["tmp_e", "de_e"]:
+        if hasattr(physics_cfg, k):
+            params_dict[k] = float(getattr(physics_cfg, k))
+
     if not _vthrat_explicit and "tmp" in params_dict and "mas" in params_dict:
         _tmp = np.asarray(params_dict["tmp"], dtype=float)
         _mas = np.asarray(params_dict["mas"], dtype=float)

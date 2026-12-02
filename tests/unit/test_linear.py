@@ -32,15 +32,11 @@ def _step_jitted(prev_df, geom, params, state, pre):
     return gksolve(prev_df, geom, params, state, n_steps=1, pre=pre)
 
 
-def test_phi_adiabatic_no_zonal_bug():
-    """Confirms Fix: calculate_phi_adiabatic works correctly when has_zonal=0."""
+def _small_adiabatic_geometry():
     nkx, nky, ns, nvpar, nmu = 1, 1, 4, 4, 3
-
-    # ky does not include 0
     krho = jnp.array([0.426], dtype=jnp.float64)
     kxrh = jnp.array([0.0], dtype=jnp.float64)
-
-    geometry = {
+    return {
         "krho": krho,
         "kxrh": kxrh,
         "ints": jnp.ones(ns),
@@ -65,6 +61,13 @@ def test_phi_adiabatic_no_zonal_bug():
         "ixzero": 0,
     }
 
+
+def test_phi_adiabatic_no_zonal_bug():
+    """Confirms Fix: calculate_phi_adiabatic works correctly when has_zonal=0."""
+    nkx, nky, ns, nvpar, nmu = 1, 1, 4, 4, 3
+
+    geometry = _small_adiabatic_geometry()
+
     params = GKParams(adiabatic_electrons=True)
     typed_geometry = cast(dict[str, jnp.ndarray], geometry)
     gt = geom_tensors(typed_geometry, params=params)
@@ -79,7 +82,7 @@ def test_phi_adiabatic_no_zonal_bug():
     phi_ref = _phi_adiabatic(gt, df)
 
     # Optimized path
-    pw, pcw, tmp, de, signz, gamma, ints, has_zonal, ixz, iyz = precompute_phi_adiabatic(
+    pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixz, iyz = precompute_phi_adiabatic(
         typed_geometry, params
     )
     phi_new = calculate_phi_adiabatic(
@@ -88,6 +91,8 @@ def test_phi_adiabatic_no_zonal_bug():
         pcw,
         tmp,
         de,
+        tmp_e,
+        de_e,
         signz,
         gamma,
         ints,
@@ -99,6 +104,25 @@ def test_phi_adiabatic_no_zonal_bug():
     diff = float(jnp.linalg.norm(phi_new - phi_ref))
     assert diff < 1e-12, f"calculate_phi_adiabatic deviates from _phi_adiabatic; diff={diff:.3e}"
 
+
+
+def test_phi_adiabatic_electron_temperature():
+    """Adiabatic phi uses the electrons' own temperature and density."""
+    geometry = cast(dict[str, jnp.ndarray], _small_adiabatic_geometry())
+    df = jax.random.normal(jax.random.PRNGKey(0), (4, 3, 4, 1, 1)).astype(jnp.complex128)
+
+    phi_default = _phi_adiabatic(geom_tensors(geometry, GKParams(adiabatic_electrons=True)), df)
+    explicit = GKParams(adiabatic_electrons=True, tmp_e=1.0, de_e=1.0)
+    assert jnp.array_equal(_phi_adiabatic(geom_tensors(geometry, explicit), df), phi_default)
+
+    params = GKParams(adiabatic_electrons=True, tmp_e=2.0, de_e=1.0)
+    gt = {k: jnp.squeeze(v, axis=0) if hasattr(v, "ndim") and v.ndim == 6 else v
+          for k, v in geom_tensors(geometry, params).items()}
+    weight = gt["signz"] * gt["de"] * gt["intmu"] * gt["intvp"] * gt["bessel"] * gt["bn"]
+    raw = jnp.sum(weight * df, axis=(0, 1))
+    denom = gt["signz"] ** 2 * gt["de"] * (1.0 - gt["gamma"]) / gt["tmp"] + 1.0 / 2.0
+    expected = raw / jnp.squeeze(denom, axis=(0, 1))
+    np.testing.assert_allclose(_phi_adiabatic(geom_tensors(geometry, params), df), expected, rtol=1e-12)
 
 def test_geometry_has_connectivity_and_active_linear_keys(lin_geom):
     geom = lin_geom
