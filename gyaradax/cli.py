@@ -548,7 +548,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     )
     dataset = _dataset_settings(cfg, args, name, trajectory)
     if dataset is not None:
-        _check_dataset_config(cfg, params)
+        _check_dataset_config(cfg, params, dataset)
     archived = bool(getattr(cfg.run, "save_dumps", False))
     save_dumps = archived if args.save_dumps is None else bool(args.save_dumps)
     # the rolling restart file this run continues from goes once a newer one exists
@@ -610,7 +610,7 @@ def _dataset_settings(
 ) -> dict[str, Any] | None:
     """Preprocessed-dataset output: command-line flags over the config's ``dataset`` section.
 
-    A run extending a ``trajectory`` from its resume dump writes into it unless --dataset is given.
+    A run extending a ``trajectory`` from its restart state writes into it unless --dataset is given.
     """
     from gyaradax.io.dataset import frame_bits
 
@@ -620,17 +620,13 @@ def _dataset_settings(
         "stats_from": float(section.get("stats_from", 0.0) if stats_from is None else stats_from),
         "resume_dtype": getattr(args, "resume_dtype", None) or str(section.get("resume_dtype", "f32")),
         "frames": getattr(args, "dataset_frames", None) or str(section.get("frames", "all")),
-        "takeover": False,
     }
     if trajectory is not None and not getattr(args, "dataset", None):
-        suffix = "_ifft_realpotens"
-        base = os.path.basename(trajectory.rstrip(os.sep))
         return {
             **out,
             "dir": os.path.dirname(trajectory.rstrip(os.sep)),
             "bits": frame_bits(trajectory),
-            "name": base[: -len(suffix)] if base.endswith(suffix) else base,
-            "takeover": True,
+            "name": os.path.basename(trajectory.rstrip(os.sep)),
         }
     root = getattr(args, "dataset", None) or section.get("dir")
     if not root:
@@ -643,12 +639,17 @@ def _dataset_settings(
     }
 
 
-def _check_dataset_config(cfg: Any, params: Any) -> None:
-    """A dataset run names its backend and geometry model, so the dataset records them."""
+def _check_dataset_config(cfg: Any, params: Any, dataset: dict[str, Any]) -> None:
+    """A dataset run names its backend and geometry model; a linear one attaches to an existing run folder."""
+    from gyaradax.io.dataset import is_trajectory, trajectory_path
+
     if params.backend not in ("jax", "cuda"):
         raise SystemExit(f"error: a dataset run needs --backend jax or cuda (solver.backend), not {params.backend!r}")
     if not (cfg.get("geometry") or {}).get("geometry_model"):
         raise SystemExit("error: a dataset run needs geometry.geometry_model in its config (e.g. circ)")
+    traj = trajectory_path(dataset["dir"], dataset["name"])
+    if not params.non_linear and not is_trajectory(traj):
+        raise SystemExit(f"error: {traj} is not a run folder yet; run the linear solve after the nonlinear run")
 
 
 def _dataset_writer(setup: RunSetup) -> Any:
@@ -667,7 +668,6 @@ def _dataset_writer(setup: RunSetup) -> Any:
         start_step=setup["start_step"],
         stats_from=ds["stats_from"],
         resume_dtype=ds["resume_dtype"],
-        takeover=ds["takeover"],
         frames=ds["frames"] != "none",
     )
     frames = ds["bits"] if ds["frames"] != "none" else "no frame files"
@@ -715,7 +715,7 @@ def _effective_config(
     ):
         OmegaConf.update(eff, key, value, force_add=True)
     if dataset is not None:
-        eff.dataset = {k: v for k, v in dataset.items() if k != "takeover"}
+        eff.dataset = dict(dataset)
     mesh = (params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu)
     if "sharding" in eff or math.prod(mesh) > 1:
         eff.sharding = {"n_gpus_sp": mesh[0], "n_gpus_vp": mesh[1], "n_gpus_mu": mesh[2]}
@@ -845,14 +845,14 @@ def _cuda_available() -> bool:
 def _resolve_args(args: argparse.Namespace) -> list[str | None]:
     """Replace run directories among ``args.configs`` by their config; return the run dirs.
 
-    A single dataset trajectory stands for the config of its resume dump and is extended from it.
+    A single run folder stands for the config of its restart state and is extended from it.
     """
     from gyaradax.io.dataset import RESUME_DIR, is_trajectory, resume_path
 
     if len(args.configs) == 1 and is_trajectory(args.configs[0]):
         traj = args.configs[0]
         if not os.path.isfile(resume_path(traj)):
-            raise SystemExit(f"error: {traj} has no resume dump ({resume_path(traj)})")
+            raise SystemExit(f"error: {traj} has no restart state ({resume_path(traj)})")
         if getattr(args, "resume_from", None) or getattr(args, "from_scratch", False):
             raise SystemExit("error: extending a trajectory takes neither --resume-from nor --from-scratch")
         args.resume_from = traj
@@ -981,10 +981,7 @@ def _nothing_to_run(setup: RunSetup) -> None:
 
 
 def _write_linear(setup: RunSetup, df: Any, phi: Any, state: Any) -> None:
-    """A linear run with a dataset leaves its final state, the eigenmode, as the trajectory's linear files.
-
-    The trajectory's metadata, when it has some, gets the ``linear`` files and provenance keys.
-    """
+    """A linear run with a dataset leaves its final state, the eigenmode, in ``linear/`` of the run folder."""
     ds = setup["dataset"]
     if ds is None or setup["params"].non_linear:
         return
@@ -992,19 +989,12 @@ def _write_linear(setup: RunSetup, df: Any, phi: Any, state: Any) -> None:
         return
     import numpy as np
 
-    from gyaradax.io.dataset import (
-        linear_frames, linear_metadata, load_metadata, trajectory_path, write_linear_frames, write_metadata,
-    )
+    from gyaradax.io.dataset import attach_linear, linear_frames, trajectory_path
 
     traj = trajectory_path(ds["dir"], ds["name"])
-    data_dir = os.path.join(traj, "data")
-    frames = linear_frames(df, phi)
-    write_linear_frames(data_dir, frames)
-    meta = load_metadata(traj)
-    if meta is not None:
-        t = float(np.ravel(np.asarray(state.time))[0])
-        write_metadata(traj, {**meta, **linear_metadata(frames, os.path.abspath(setup["output_dir"]), t)})
-    print(f"  dataset: linear eigenmode in {data_dir}/linear.bin, linear_poten.bin")
+    t = float(np.ravel(np.asarray(state.time))[0])
+    attach_linear(traj, linear_frames(df, phi), os.path.abspath(setup["output_dir"]), t)
+    print(f"  dataset: linear eigenmode in {traj}/linear")
 
 
 def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None) -> int:
@@ -1263,7 +1253,7 @@ def _cmd_dataset_final(args: argparse.Namespace) -> int:
 
 
 def _cmd_dataset_cut(args: argparse.Namespace) -> int:
-    """Drop the frames before a time from trajectories, keeping their values in metadata_pruned_frames.pkl."""
+    """Move the frames before a time of finished trajectories to their removed frames."""
     from gyaradax.io.dataset import cut_head
 
     for traj in args.trajectories:
@@ -1386,8 +1376,8 @@ def _report(output_dir: str, data_dir: str, name: str, kinetic: bool) -> None:
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "configs", nargs="+", metavar="CONFIG",
-        help="YAML config path(s), a previous run directory to resume, or one dataset trajectory "
-             "to extend from its resume dump",
+        help="YAML config path(s), a previous run directory to resume, or one dataset run folder "
+             "to extend from its restart state",
     )
     p.add_argument(
         "--backend", choices=["auto", "jax", "cuda"], default=None,
@@ -1467,7 +1457,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--resume-from", type=str, default=None,
         help="resume from a GKW K-file in data_dir (e.g. K03), a step_*.npz snapshot, or the "
-             "resume dump of a dataset trajectory directory (frames go on into that trajectory)",
+             "restart state of a dataset run folder (frames go on into that run folder)",
     )
     run_p.add_argument("--output-dir", type=str, default=None, help="override output directory")
     run_p.add_argument(
@@ -1482,18 +1472,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument(
         "--dataset", type=str, default=None, metavar="DIR",
-        help="also write the run as a preprocessed dataset trajectory under "
-             "DIR/<name>_ifft_realpotens/ (quantized real-space frames every block + metadata)",
+        help="also write the run as a run folder DIR/<name>/ of the unified data schema "
+             "(quantized real-space frames every block, diagnostics, restart state)",
     )
     run_p.add_argument(
         "--dataset-bits", choices=["zstd16", "bf16", "f32"], default=None,
         help="df frame format: zstd16 (default, lossless zstd over bf16), bf16 (raw) or f32 (unrounded float32)",
     )
-    run_p.add_argument("--dataset-name", type=str, default=None, help="trajectory name (default run.name)")
+    run_p.add_argument("--dataset-name", type=str, default=None, help="run id, the run folder's name (default run.name)")
     run_p.add_argument(
         "--dataset-frames", choices=["all", "none"], default=None,
-        help="none: write no frame files; per-frame metadata, statistics and the resume dump are still written "
-             "and the metadata flags frames_dropped (default all)",
+        help="none: write no frame files; per-frame diagnostics, statistics and the restart state are still "
+             "written and the metadata flags frames_dropped (default all)",
     )
     run_p.add_argument(
         "--dataset-stats-from", type=float, default=None, metavar="T",
@@ -1501,7 +1491,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument(
         "--resume-dtype", choices=["f32", "f64"], default=None,
-        help="df precision of the trajectory's resume dump, replaced at the end of every leg "
+        help="df precision of the run folder's restart state, replaced at the end of every leg "
              "(default f32; f64 extends bitwise)",
     )
     run_p.add_argument(
@@ -1553,7 +1543,7 @@ def build_parser() -> argparse.ArgumentParser:
     final_p.add_argument("--message", default="", help="free text, e.g. what the decision rests on")
     final_p.set_defaults(func=_cmd_dataset_final)
 
-    cut_p = sub.add_parser("dataset-cut", help="drop the first frames of trajectories (metadata_pruned_frames.pkl)")
+    cut_p = sub.add_parser("dataset-cut", help="move the first frames of finished trajectories to the removed frames")
     cut_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")
     cut_p.add_argument("--before", type=float, required=True, metavar="T", help="drop the frames before time T")
     cut_p.set_defaults(func=_cmd_dataset_cut)

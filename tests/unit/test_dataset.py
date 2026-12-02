@@ -1,16 +1,16 @@
-"""gyaradax run --dataset: preprocessed frames, metadata, statistics and resume."""
+"""gyaradax run --dataset: run folders of the unified data schema, statistics, restart, cut and final mark."""
 
-import glob
+import json
 import os
-import pickle
 import shutil
+import types
 
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
 from gyaradax.io import dataset as ds
-from gyaradax.io.schema import TREE_PATHS, SCHEMA_VERSION, flatten_metadata, nest_metadata
+from gyaradax.io.schema import LIGHT, SCHEMA_VERSION, TREE_PATHS, flatten_metadata, nest_metadata, write_run
 from gyaradax.cli import main
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -34,14 +34,20 @@ def test_real_to_df_inverts_df_to_real(nkx):
     np.testing.assert_allclose(np.asarray(ds.real_to_df(ds.df_to_real(df))), df, atol=1e-5)
 
 
+def _manifest(traj):
+    with open(os.path.join(traj, "manifest.json")) as fh:
+        return json.load(fh)
+
+
 @pytest.mark.parametrize("kind", list(CASES))
-def test_run_writes_preprocessed_trajectory(tmp_path, kind):
+def test_run_writes_a_run_folder(tmp_path, kind):
     src, grid = CASES[kind]
     cfg = OmegaConf.load(os.path.join(REPO_ROOT, "configs", src))
     for key, value in grid.items():
         cfg.grid[key] = value
     cfg.run.pop("data_dir", None)
-    cfg.run.name = f"tiny_{kind}"
+    name = "kv9_00000" if kind == "kinetic" else "av9_00000"
+    cfg.run.name = name
     if kind == "kinetic":
         cfg.solver.nlapar = False
     config = str(tmp_path / "tiny.yaml")
@@ -50,30 +56,38 @@ def test_run_writes_preprocessed_trajectory(tmp_path, kind):
     common = ["--from-scratch", "--backend", "jax", "--block-size", "2", "--dataset", root]
     assert main(["run", config, *common, "--n-steps", "4", "--output-dir", run]) == 0
 
-    traj = ds.trajectory_path(root, f"tiny_{kind}")
-    with open(os.path.join(traj, "metadata.pkl"), "rb") as fh:
-        tree = pickle.load(fh)
-    assert tree["schema"] == SCHEMA_VERSION and "extra" not in tree
-    assert tree["frames"]["solver_steps"].tolist() == [2, 4] and tree["params"]["n_species"] in (1, 2)
-    meta = flatten_metadata(tree)
-    assert meta.keys() == ds.load_metadata(traj).keys()
+    traj = ds.trajectory_path(root, name)
+    assert sorted(os.listdir(traj)) == ["conditions.json", "diagnostics.npz", "fields", "manifest.json", "restart"]
+    man = _manifest(traj)
+    assert man["run_id"] == name and man["mode"] == kind and man["contents"] == ["f", "phi", "diagnostics", "restart"]
+    assert man["frames"][-1]["t"] == man["restart"]["time"] and man["restart"]["frame"] == 1
+    assert man["segments"] == [{"id": 0, "simulator": "gyaradax-jax", "frames": [0, 1], "t": [f["t"] for f in man["frames"]]}]
+    assert man["command"]["configs"]["config.yaml"]["run"]["name"] == name
+    # the light set leaves out the per-element moments; the full set keeps them
+    assert "metadata.pkl:stats.df.mean" in man["provenance"]["key_map"]
+    assert not any(k.startswith(f"{LIGHT}:stats.df.mean") for k in man["provenance"]["key_map"])
+    with np.load(os.path.join(traj, "diagnostics.npz")) as z:
+        assert set(z.files) == set(man["npz"]["diagnostics.npz"]) and z["frames.solver_steps"].tolist() == [2, 4]
+    meta = ds.load_metadata(traj)
     assert meta["solver_steps"].tolist() == [2, 4]
     n_species = 2 if kind == "kinetic" else 1
     assert meta["n_species"] == n_species and len(meta["species"]) == n_species
-    assert meta["df_shape"][:2] == (2, n_species) and meta["flux"].shape == (2, n_species, 3)
+    assert tuple(meta["df_shape"][:2]) == (2, n_species) and meta["flux"].shape == (2, n_species, 3)
     assert meta["electron_species_index"] == (1 if kind == "kinetic" else -1)
     for key in ("ion_temp_grad", "density_grad", "electron_temp_grad", "temp_ratio", "eps", "coll_freq"):
         assert meta[key].shape == (1,)
     assert meta["df_mean"].ndim == len(meta["df_shape"]) and meta["phi_mean"].shape == (2, *meta["phi_shape"])
     assert meta["quantization"] == "bf16"
     assert set(meta["geometry"]) == {*ds.GEOMETRY_KEYS, "adiabatic", "beta", "nlapar", "nlbpar"}
-    with open(os.path.join(traj, "metadata_light.pkl"), "rb") as fh:
-        assert not {"df_mean", "phi_var"} & set(flatten_metadata(pickle.load(fh)))
     # bf16 loss tracker: phi and heat fluxes recomputed from the stored df
     assert meta["quant_flux_err"].shape == meta["flux"].shape and "quant_phi_err" not in meta
     assert np.all((meta["quant_phi_df_err"] > 1e-5) & (meta["quant_phi_df_err"] < 1e-1))
     eflux = list(meta["flux_labels"]).index("eflux")
     assert np.all(np.abs(meta["quant_flux_err"][..., eflux]) < 5e-2)
+    with open(os.path.join(traj, "conditions.json")) as fh:
+        cond = json.load(fh)
+    assert cond["geometry"]["geometry_model"] == cfg.geometry.geometry_model
+    assert (cond["physics"]["rlt_e"] is None) == (kind == "adiabatic")
 
     # the last frame: df as the bf16 real-space transform of the final state, phi unrounded with every ky
     with np.load(os.path.join(run, "step_000004.npz")) as ck:
@@ -82,20 +96,18 @@ def test_run_writes_preprocessed_trajectory(tmp_path, kind):
     got_phi = np.fromfile(ds.poten_path(traj, 1), np.float32).reshape(2, *meta["phi_shape"])
     np.testing.assert_array_equal(got_df.view(np.uint32).ravel() >> 16, want_df)
     np.testing.assert_array_equal(got_phi, want_phi)
-    assert not glob.glob(os.path.join(traj, "data", "potenc_*")) and len(glob.glob(os.path.join(traj, "data", "poten_*"))) == 2
+    assert sorted(os.listdir(os.path.join(traj, "fields", "phi"))) == ["000000.f32.bin", "000001.f32.bin"]
     assert meta["phi_layout"] == "reim" and meta["phi_source"] == "solver_exact"
 
-    # resuming the run directory appends to the same trajectory
+    # resuming the run directory appends to the same run folder
     assert main(["run", run, "--n-steps", "2"]) == 0
-    with open(os.path.join(traj, "metadata.pkl"), "rb") as fh:
-        meta = flatten_metadata(pickle.load(fh))
-    assert meta["solver_steps"].tolist() == [2, 4, 6]
-    assert OmegaConf.load(os.path.join(run, "config.yaml")).dataset.name == f"tiny_{kind}"
+    meta = ds.load_metadata(traj)
+    assert meta["solver_steps"].tolist() == [2, 4, 6] and len(_manifest(traj)["frames"]) == 3
+    assert OmegaConf.load(os.path.join(run, "config.yaml")).dataset.name == name
 
     # statistics can be recomputed over a later window: frames 1 and 2 only
     assert main(["dataset-stats", traj, "--from-time", str(float(meta["timesteps"][1]))]) == 0
-    with open(os.path.join(traj, "metadata.pkl"), "rb") as fh:
-        meta = flatten_metadata(pickle.load(fh))
+    meta = ds.load_metadata(traj)
     phis = [np.fromfile(ds.poten_path(traj, i), np.float32).reshape(2, *meta["phi_shape"]) for i in (1, 2)]
     np.testing.assert_allclose(meta["phi_mean"], np.mean(phis, axis=0), rtol=1e-3, atol=1e-6)
     assert meta["phi_mean"].dtype == np.float32 and "phic_mean" not in meta
@@ -107,14 +119,14 @@ def test_f32_frames_store_the_unrounded_df(tmp_path):
     for key, value in grid.items():
         cfg.grid[key] = value
     cfg.run.pop("data_dir", None)
-    cfg.run.name = "tiny_f32"
+    cfg.run.name = "av9_00001"
     config = str(tmp_path / "tiny.yaml")
     OmegaConf.save(cfg, config)
     run, root = str(tmp_path / "run"), str(tmp_path / "data")
     common = ["--from-scratch", "--backend", "jax", "--block-size", "2", "--dataset", root, "--dataset-bits", "f32"]
     assert main(["run", config, *common, "--n-steps", "4", "--output-dir", run]) == 0
-    traj = ds.trajectory_path(root, "tiny_f32")
-    assert ds.frame_bits(traj) == "f32" and os.path.exists(os.path.join(traj, "data", "timestep_00001.bin"))
+    traj = ds.trajectory_path(root, "av9_00001")
+    assert ds.frame_bits(traj) == "f32" and os.path.exists(os.path.join(traj, "fields", "f", "000001.f32.bin"))
     meta = ds.load_metadata(traj)
     assert meta["quantization"] == "f32"
     with np.load(os.path.join(run, "step_000004.npz")) as ck:
@@ -123,7 +135,7 @@ def test_f32_frames_store_the_unrounded_df(tmp_path):
     np.testing.assert_array_equal(got.ravel(), want.ravel())
     # a resumed leg keeps writing f32 frames, and the statistics read them
     assert main(["run", run, "--n-steps", "2"]) == 0
-    assert os.path.exists(os.path.join(traj, "data", "timestep_00002.bin"))
+    assert os.path.exists(os.path.join(traj, "fields", "f", "000002.f32.bin"))
     meta = ds.load_metadata(traj)
     meta = ds.write_statistics(traj, float(meta["timesteps"][2]))
     axes = tuple(int(a) for a in meta["df_stats_agg_axes"])
@@ -143,40 +155,23 @@ def test_reim_phi_frames_keep_every_ky_mode():
     assert real.shape[-1] == 4
 
 
-def test_writer_stores_one_complex_potential_and_refuses_old_layouts(tmp_path, monkeypatch):
-    monkeypatch.setattr(ds, "_static_metadata", lambda *args: {"phi_shape": (6, 3, 5)})
+def test_writer_takes_run_ids_and_refuses_other_folders(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     config.write_text("run: {}\n")
-    root = str(tmp_path / "data")
-    plain = ds.DatasetWriter(root, "plain", {}, None, str(config))
+    monkeypatch.setattr(ds, "_static_metadata", lambda *args: {"phi_shape": (6, 3, 5), "source_config": str(config)})
+    root, kinetic = str(tmp_path / "data"), types.SimpleNamespace(adiabatic_electrons=False)
+    plain = ds.DatasetWriter(root, "kv9_00000", {}, kinetic, str(config))
     assert plain.static["phi_layout"] == "reim" and plain.static["phi_source"] == "solver_exact"
-    ds._claim(ds.trajectory_path(root, "old"), str(tmp_path))
-    old = {"phi_shape": (6, 3, 5), "phi_layout": "real"}
-    ds.write_metadata(ds.trajectory_path(root, "old"), old)
-    with pytest.raises(ValueError, match="predates the schema"):
-        ds.DatasetWriter(root, "old", {}, None, str(config))
-    ds.write_metadata(ds.trajectory_path(root, "old"), {**old, "species": ("ion",)})
-    with pytest.raises(ValueError, match="legacy real poten"):
-        ds.DatasetWriter(root, "old", {}, None, str(config))
-
-
-def test_writer_refuses_trajectories_of_other_runs(tmp_path):
-    root, mine, other = tmp_path / "data", str(tmp_path / "run_a"), str(tmp_path / "run_b")
-    traj = ds.trajectory_path(str(root), "case")
-    ds._claim(traj, mine)
-    ds._claim(traj, mine)
-    with pytest.raises(FileExistsError, match="belongs to the run"):
-        ds._claim(traj, other)
-    # a stored trajectory without an owner, and a symlink to one
-    stored = ds.trajectory_path(str(root), "stored")
-    os.makedirs(os.path.join(stored, "data"))
-    open(os.path.join(stored, "metadata.pkl"), "wb").close()
-    with pytest.raises(FileExistsError, match="not written by a gyaradax run"):
-        ds._claim(stored, mine)
-    os.symlink(stored, ds.trajectory_path(str(root), "linked"))
+    for name in ("case", "av9_00000", "kv9_0000"):
+        with pytest.raises(ValueError, match="not a run id"):
+            ds.DatasetWriter(root, name, {}, kinetic, str(config))
+    os.makedirs(os.path.join(root, "kv9_00001", "data"))
+    with pytest.raises(FileExistsError, match="not a run folder"):
+        ds.DatasetWriter(root, "kv9_00001", {}, kinetic, str(config))
+    os.symlink(os.path.join(root, "kv9_00001"), os.path.join(root, "kv9_00002"))
     with pytest.raises(FileExistsError, match="symlink"):
-        ds._claim(ds.trajectory_path(str(root), "linked"), mine)
-    assert sorted(os.listdir(stored)) == ["data", "metadata.pkl"]
+        ds.DatasetWriter(root, "kv9_00002", {}, kinetic, str(config))
+    assert os.listdir(os.path.join(root, "kv9_00001")) == ["data"]
 
 
 def _tiny_kinetic(tmp_path, name):
@@ -192,84 +187,80 @@ def _tiny_kinetic(tmp_path, name):
     return path
 
 
-def test_trajectory_extends_from_its_resume_dump(tmp_path):
+def test_trajectory_extends_from_its_restart_state(tmp_path):
     root = str(tmp_path / "data")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
     # reference: one leg to t = 0.065
-    ref = _tiny_kinetic(tmp_path, "ref")
+    ref = _tiny_kinetic(tmp_path, "kv9_00001")
     assert main(["run", ref, *common, "--t-end", "0.065", "--output-dir", str(tmp_path / "ref_run")]) == 0
-    # two legs: to t = 0.026 with an f64 resume dump, then from the trajectory alone
-    case = _tiny_kinetic(tmp_path, "case")
+    # two legs: to t = 0.026 with an f64 restart state, then from the run folder alone
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     first = str(tmp_path / "first_run")
     assert main(["run", case, *common, "--t-end", "0.026", "--resume-dtype", "f64", "--output-dir", first]) == 0
-    traj = ds.trajectory_path(root, "case")
+    traj, ref_traj = ds.trajectory_path(root, "kv9_00000"), ds.trajectory_path(root, "kv9_00001")
     with np.load(ds.resume_path(traj)) as r:
         assert r["df"].dtype == np.complex128 and float(r["time"]) == 2 * 0.013 and int(r["frame"]) == 1
     shutil.rmtree(first)
     second = str(tmp_path / "second_run")
     assert main(["run", traj, "--t-end", "0.065", "--output-dir", second]) == 0
 
-    meta, want = ds.load_metadata(traj), ds.load_metadata(ds.trajectory_path(root, "ref"))
+    meta, want = ds.load_metadata(traj), ds.load_metadata(ref_traj)
     np.testing.assert_array_equal(meta["timesteps"], want["timesteps"])
     np.testing.assert_array_equal(meta["solver_steps"], want["solver_steps"])
-    # f64 resume: the extension equals the uninterrupted run bitwise
+    # f64 restart: the extension equals the uninterrupted run bitwise
     np.testing.assert_array_equal(meta["flux"], want["flux"])
     for i in range(len(meta["timesteps"])):
-        np.testing.assert_array_equal(
-            ds.read_frame(ds.stored_frame(traj, "timestep", i), meta["df_shape"]),
-            ds.read_frame(ds.stored_frame(ds.trajectory_path(root, "ref"), "timestep", i), meta["df_shape"]),
-        )
-        np.testing.assert_array_equal(
-            np.fromfile(ds.poten_path(traj, i), np.float32),
-            np.fromfile(ds.poten_path(ds.trajectory_path(root, "ref"), i), np.float32),
-        )
+        for kind in ("timestep", "poten"):
+            with open(ds.frame_path(traj, kind, i, "zstd16"), "rb") as a, open(ds.frame_path(ref_traj, kind, i, "zstd16"), "rb") as b:
+                assert a.read() == b.read()
     with np.load(ds.resume_path(traj)) as r, np.load(os.path.join(second, "step_000015.npz")) as ck:
-        # the leg's own resume dump keeps the dtype its config carries
+        # the leg's own restart state keeps the dtype its config carries
         assert r["df"].dtype == np.complex128 and int(r["frame"]) == 4
         np.testing.assert_array_equal(r["df"], ck["df"])
     assert "df_mean" in meta
-    # the first leg ended at its t_end: the second one is an extension; config.yaml stays the first leg's
+    # the first leg ended at its t_end: the second one is an extension, in a segment of its own
     assert meta["extension_start"] == 2 and "extension_start" not in want
-    assert OmegaConf.load(os.path.join(traj, "config.yaml")).solver.t_end == 0.026
-    assert OmegaConf.load(os.path.join(traj, "resume", "config.yaml")).solver.t_end == 0.065
-    # the trajectory now belongs to the extending run
-    with open(os.path.join(traj, ds.OWNER_FILE)) as fh:
-        assert fh.read().strip() == second
+    man = _manifest(traj)
+    assert man["command"]["configs"]["config.yaml"]["solver"]["t_end"] == 0.026
+    assert man["command"]["configs"]["resume/config.yaml"]["solver"]["t_end"] == 0.065
+    assert [s["frames"] for s in man["segments"]] == [[0, 1], [2, 4]] and man["extended"]["extension_start"] == 2
+    assert OmegaConf.load(os.path.join(traj, "restart", "config.yaml")).solver.t_end == 0.065
 
 
-def test_f32_resume_dump_extends_the_trajectory_on_the_same_grid(tmp_path):
+def test_f32_restart_state_extends_the_trajectory_on_the_same_grid(tmp_path):
     root = str(tmp_path / "data")
-    case = _tiny_kinetic(tmp_path, "case")
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     run = str(tmp_path / "run")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
     assert main(["run", case, *common, "--t-end", "0.026", "--output-dir", run]) == 0
-    traj = ds.trajectory_path(root, "case")
+    traj = ds.trajectory_path(root, "kv9_00000")
     with np.load(ds.resume_path(traj)) as r, np.load(os.path.join(run, "step_000006.npz")) as ck:
         assert r["df"].dtype == np.complex64
         np.testing.assert_array_equal(r["df"], ck["df"].astype(np.complex64))
-    assert main(["run", "--resume-from", traj, os.path.join(traj, "resume", "config.yaml"),
+    assert main(["run", "--resume-from", traj, os.path.join(traj, "restart", "config.yaml"),
                  "--n-blocks", "2", "--output-dir", str(tmp_path / "more")]) == 0
     meta = ds.load_metadata(traj)
     np.testing.assert_array_equal(meta["timesteps"], np.arange(1, 5) * 0.013)
-    # the original run directory no longer owns the trajectory
-    with pytest.raises(FileExistsError, match="belongs to the run"):
-        main(["run", run, "--t-end", "0.1"])
+    # a new run from scratch in another run directory does not overwrite the run folder
+    with pytest.raises(FileExistsError, match="holds the run of"):
+        main(["run", case, *common, "--t-end", "0.026", "--output-dir", str(tmp_path / "other")])
+    assert len(ds.load_metadata(traj)["timesteps"]) == 4
 
 
 def test_extension_keeps_the_trajectory_metadata(tmp_path):
     root = str(tmp_path / "data")
-    case = _tiny_kinetic(tmp_path, "case")
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
     assert main(["run", case, *common, "--t-end", "0.026", "--output-dir", str(tmp_path / "run")]) == 0
-    traj = ds.trajectory_path(root, "case")
+    traj = ds.trajectory_path(root, "kv9_00000")
     meta = ds.load_metadata(traj)
     meta.update(phi_source_frames=np.array(["hybrid", "existing"]), phi_source="mixed",
-                thinned_from=np.array([5, 6]), linear_gamma=np.arange(3.0), hand_label="saturated")
+                thinned_from=np.array([5, 6]), saturation_time=0.013, hand_label="saturated")
     ds.write_metadata(traj, meta)
     assert main(["run", traj, "--t-end", "0.052", "--output-dir", str(tmp_path / "more")]) == 0
     meta = ds.load_metadata(traj)
     assert len(meta["timesteps"]) == 4 and meta["hand_label"] == "saturated"
-    np.testing.assert_array_equal(meta["linear_gamma"], np.arange(3.0))
+    assert meta["saturation_time"] == 0.013
     assert meta["phi_source_frames"].tolist() == ["hybrid", "existing", "solver_exact", "solver_exact"]
     assert meta["phi_source"] == "mixed" and meta["thinned_from"].tolist() == [5, 6, 7, 8]
     assert meta["flux"].shape[0] == 4 and "species" in meta
@@ -292,7 +283,7 @@ def test_linear_frames_are_spectral_with_a_species_axis(tmp_path):
 
 def test_metadata_keys_need_a_place_in_the_schema(tmp_path):
     with pytest.raises(KeyError, match="odd_key"):
-        ds.write_metadata(str(tmp_path), {"timesteps": np.zeros(1), "odd_key": 1})
+        write_run(str(tmp_path), {"timesteps": np.zeros(1), "n_species": 1, "odd_key": 1}, {})
     assert not os.listdir(tmp_path)
 
 
@@ -307,7 +298,7 @@ def test_schema_tree_round_trips_and_matches_neugk():
     back = flatten_metadata(tree)
     assert back.keys() == flat.keys() and back["geometry"].keys() == flat["geometry"].keys()
     neugk = pytest.importorskip("neugk_jax.dataset.schema")
-    assert neugk.SCHEMA_VERSION == SCHEMA_VERSION and neugk.TREE_PATHS == TREE_PATHS
+    assert neugk.TREE_VERSION == SCHEMA_VERSION and neugk.TREE_PATHS == TREE_PATHS
     assert neugk.FLUX_LABELS == ds.FLUX_LABELS and neugk.LIGHT_DROP_KEYS == ds.LIGHT_DROP_KEYS
 
 
@@ -315,34 +306,38 @@ def test_schema_tree_round_trips_and_matches_neugk():
     ("em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5)),
     ("adiabatic/nonlinear/itg_flat_density.yaml", dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=6)),
 ])  # fmt: skip
-def test_writer_output_meets_the_neugk_contract(tmp_path, config, grid):
-    check_trajectory = pytest.importorskip("neugk_jax.dataset.schema").check_trajectory
+def test_writer_output_passes_the_neugk_run_check(tmp_path, config, grid):
+    check_run = pytest.importorskip("neugk_jax.dataset.schema").check_run
     cfg = OmegaConf.load(os.path.join(REPO_ROOT, "configs", config))
     for key, value in grid.items():
         cfg.grid[key] = value
     cfg.run.pop("data_dir", None)
     path = tmp_path / "case.yaml"
     OmegaConf.save(cfg, path)
-    root = str(tmp_path / "data")
+    root, name = str(tmp_path / "data"), "kv9_00000" if "em/" in config else "av9_00000"
     assert main(["run", str(path), "--from-scratch", "--backend", "jax", "--n-steps", "20", "--block-size", "10",
-                 "--output-dir", str(tmp_path / "run"), "--dataset", root, "--dataset-name", "case"]) == 0
-    assert check_trajectory(ds.trajectory_path(root, "case")) == []
+                 "--output-dir", str(tmp_path / "run"), "--dataset", root, "--dataset-name", name]) == 0
+    assert check_run(ds.trajectory_path(root, name)) == []
 
 
-def test_no_frames_keeps_metadata_statistics_and_resume_across_legs(tmp_path):
+def test_no_frames_keeps_diagnostics_statistics_and_restart_across_legs(tmp_path):
     root = str(tmp_path / "data")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
-    ref = _tiny_kinetic(tmp_path, "ref")
+    ref = _tiny_kinetic(tmp_path, "kv9_00001")
     assert main(["run", ref, *common, "--t-end", "0.065", "--resume-dtype", "f64", "--output-dir", str(tmp_path / "ref_run")]) == 0
-    # two legs without frame files: a stop at t = 0.026, then the run directory resumed
-    case = _tiny_kinetic(tmp_path, "case")
+    # legs without frame files: a stop at t = 0.039, the run directory resumed from an older snapshot, then extended
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     run = str(tmp_path / "case_run")
-    assert main(["run", case, *common, "--t-end", "0.026", "--resume-dtype", "f64", "--dataset-frames", "none", "--output-dir", run]) == 0
-    assert main(["run", run, "--t-end", "0.065"]) == 0
+    assert main(["run", case, *common, "--t-end", "0.039", "--resume-dtype", "f64", "--dataset-frames", "none",
+                 "--save-dumps", "--output-dir", run]) == 0
+    # the accumulator is kept for every snapshot, by solver step
+    assert sorted(f for f in os.listdir(run) if f.startswith("dataset_stats_")) == [
+        f"dataset_stats_{s:06d}.npz" for s in (3, 6, 9)]
+    assert main(["run", run, "--resume-from", os.path.join(run, "step_000006.npz"), "--t-end", "0.039", "--overwrite"]) == 0
+    traj, want_traj = ds.trajectory_path(root, "kv9_00000"), ds.trajectory_path(root, "kv9_00001")
+    assert main(["run", traj, "--t-end", "0.065", "--output-dir", str(tmp_path / "more")]) == 0
 
-    traj, want_traj = ds.trajectory_path(root, "case"), ds.trajectory_path(root, "ref")
-    data = os.path.join(traj, "data")
-    assert not os.path.isdir(data) or not os.listdir(data)
+    assert sorted(os.listdir(traj)) == ["conditions.json", "diagnostics.npz", "manifest.json", "restart"]
     meta, want = ds.load_metadata(traj), ds.load_metadata(want_traj)
     np.testing.assert_array_equal(meta["timesteps"], want["timesteps"])
     np.testing.assert_array_equal(meta["flux"], want["flux"])
@@ -350,61 +345,111 @@ def test_no_frames_keeps_metadata_statistics_and_resume_across_legs(tmp_path):
     for key in ("df_mean", "df_var", "df_min", "df_max", "phi_mean", "phi_var", "phi_min", "phi_max"):
         np.testing.assert_allclose(meta[key], want[key], rtol=1e-5, atol=1e-7, err_msg=key)
     assert meta["frames_dropped_count"] == len(meta["timesteps"]) == 5 and len(meta["frames_dropped"]) == 10
-    assert "frames_dropped" not in want
+    assert "frames_dropped" not in want and meta["extension_start"] == 3
+    man = _manifest(traj)
+    assert man["contents"] == ["diagnostics", "restart"] and not any(f["stored"] for f in man["frames"])
     with np.load(ds.resume_path(traj)) as r, np.load(ds.resume_path(want_traj)) as w:
         assert int(r["frame"]) == int(w["frame"]) == len(meta["timesteps"]) - 1
         np.testing.assert_array_equal(r["df"], w["df"])
     # a trajectory without frame files is not continued with frames, and has no frames to recompute statistics from
     with pytest.raises(ValueError, match="no frame files"):
-        main(["run", run, "--t-end", "0.078", "--dataset-frames", "all"])
+        main(["run", traj, "--t-end", "0.078", "--dataset-frames", "all", "--output-dir", str(tmp_path / "x")])
     with pytest.raises(ValueError, match="no frame files"):
         ds.write_statistics(traj)
+    # without the accumulator of the snapshot it resumes from, the run stops before it writes
+    os.remove(os.path.join(run, "dataset_stats_000006.npz"))
+    with pytest.raises(ValueError, match="no statistics accumulator at step 6"):
+        main(["run", run, "--resume-from", os.path.join(run, "step_000006.npz"), "--t-end", "0.039", "--overwrite"])
 
 
-def test_cut_head_keeps_the_dropped_frames_and_a_final_mark_ends_with_a_new_leg(tmp_path):
+def test_a_kill_after_a_snapshot_loses_no_frame(tmp_path, monkeypatch):
+    from gyaradax.solver import driver
+
+    class Killed(Exception):
+        pass
+
     root = str(tmp_path / "data")
-    case = _tiny_kinetic(tmp_path, "case")
+    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--t-end", "0.065", "--dataset", root,
+              "--dataset-frames", "none"]
+    ref = _tiny_kinetic(tmp_path, "kv9_00001")
+    assert main(["run", ref, *common, "--output-dir", str(tmp_path / "ref_run")]) == 0
+    real = driver.save_dumps_fn
+
+    def dies_after_snapshot_9(*args, **kwargs):
+        out = real(*args, **kwargs)
+        if kwargs.get("save_dumps") and int(np.asarray(args[4].step)) == 9:
+            raise Killed
+        return out
+
+    monkeypatch.setattr(driver, "save_dumps_fn", dies_after_snapshot_9)
+    case, run = _tiny_kinetic(tmp_path, "kv9_00000"), str(tmp_path / "run")
+    with pytest.raises(Killed):
+        main(["run", case, *common, "--output-dir", run])
+    monkeypatch.setattr(driver, "save_dumps_fn", real)
+    # the snapshot at step 9 has its frame, so the resumed run continues without a gap
+    traj = ds.trajectory_path(root, "kv9_00000")
+    assert ds.load_metadata(traj)["solver_steps"].tolist() == [3, 6, 9]
+    open(os.path.join(traj, "manifest.json.tmp99999"), "w").close()
+    assert main(["run", run]) == 0
+    assert "manifest.json.tmp99999" not in os.listdir(traj)
+    meta, want = (ds.load_metadata(ds.trajectory_path(root, n)) for n in ("kv9_00000", "kv9_00001"))
+    np.testing.assert_array_equal(meta["timesteps"], want["timesteps"])
+    for key in ("phi_mean", "phi_var", "df_mean", "df_var"):
+        np.testing.assert_allclose(meta[key], want[key], rtol=1e-5, atol=1e-7, err_msg=key)
+
+
+def test_cut_head_moves_frames_to_the_removed_frames_and_a_final_mark_ends_with_a_new_leg(tmp_path):
+    root = str(tmp_path / "data")
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
     assert main(["run", case, *common, "--t-end", "0.065", "--output-dir", str(tmp_path / "run")]) == 0
-    traj = ds.trajectory_path(root, "case")
+    traj = ds.trajectory_path(root, "kv9_00000")
     before = ds.load_metadata(traj)
-    frames = {i: (open(ds.stored_frame(traj, "timestep", i), "rb").read(), open(ds.poten_path(traj, i), "rb").read())
-              for i in range(5)}
 
-    meta = ds.cut_head(traj, 0.03)
+    def path(kind, i):
+        return ds.frame_path(traj, kind, i, "zstd16")
+
+    frames = {i: (open(path("timestep", i), "rb").read(), open(path("poten", i), "rb").read()) for i in range(5)}
+
+    assert main(["dataset-cut", traj, "--before", "0.03"]) == 0
+    meta = ds.load_metadata(traj)
     np.testing.assert_array_equal(meta["timesteps"], before["timesteps"][2:])
     np.testing.assert_array_equal(meta["flux"], before["flux"][2:])
     assert meta["thinned_from"].tolist() == [2, 3, 4] and meta["clipped_t_start"] == before["timesteps"][2]
-    assert meta["outcome"]["final"] and meta["outcome"]["stopped"] is None
-    assert sorted(os.listdir(os.path.join(traj, "data"))) == sorted(
-        [f"timestep_{i:05d}.zstd16.bin" for i in range(3)] + [f"poten_{i:05d}.bin" for i in range(3)])
+    assert "outcome" not in meta
+    for sub in ("f", "phi"):
+        assert len(os.listdir(os.path.join(traj, "fields", sub))) == 3
     for i in range(3):
-        assert open(ds.stored_frame(traj, "timestep", i), "rb").read() == frames[i + 2][0]
-        assert open(ds.poten_path(traj, i), "rb").read() == frames[i + 2][1]
-    with open(os.path.join(traj, ds.PRUNED_FILE), "rb") as fh:
-        pruned = pickle.load(fh)
-    assert pruned["dropped_index"].tolist() == [0, 1]
-    np.testing.assert_array_equal(pruned["timesteps"], before["timesteps"][:2])
-    np.testing.assert_array_equal(pruned["flux"], before["flux"][:2])
+        assert open(path("timestep", i), "rb").read() == frames[i + 2][0]
+        assert open(path("poten", i), "rb").read() == frames[i + 2][1]
+    man = _manifest(traj)
+    assert man["removed_frames"] == {"count": 2, "t_range": [float(before["timesteps"][0]), float(before["timesteps"][1])], "passes": 1}
+    assert man["restart"]["frame"] == 2 and len(man["frames"]) == 3
+    with np.load(os.path.join(traj, "diagnostics.npz")) as z:
+        assert z["removed.dropped_index"].tolist() == [0, 1]
+        np.testing.assert_array_equal(z["removed.t"], before["timesteps"][:2])
+        np.testing.assert_array_equal(z["removed.flux"], before["flux"][:2])
+    with np.load(ds.resume_path(traj)) as r:
+        assert int(r["frame"]) == 2
     phis = [np.frombuffer(frames[i][1], np.float32).reshape(2, *meta["phi_shape"]) for i in (2, 3, 4)]
     np.testing.assert_allclose(meta["phi_mean"], np.mean(phis, axis=0), rtol=1e-3, atol=1e-6)
     with pytest.raises(FileExistsError, match="cut before"):
         ds.cut_head(traj, 0.05)
 
-    meta = ds.mark_final(traj, "decayed", "test")
+    assert main(["dataset-final", traj, "--stopped", "decayed", "--message", "test"]) == 0
+    meta = ds.load_metadata(traj)
     assert meta["outcome"]["final"] and meta["outcome"]["stopped"] == "decayed" and meta["outcome"]["frames"] == 3
-    assert ds.load_metadata(traj)["outcome"] == meta["outcome"]
     # a new leg past the config's end: an extension, and the trajectory is no longer final
     assert main(["run", traj, "--t-end", "0.078", "--output-dir", str(tmp_path / "more")]) == 0
     meta = ds.load_metadata(traj)
     assert len(meta["timesteps"]) == 4 and meta["extension_start"] == 3 and meta["outcome"]["final"] is False
-    assert meta["thinned_from"].tolist() == [2, 3, 4, 5]
+    assert meta["thinned_from"].tolist() == [2, 3, 4, 5] and _manifest(traj)["removed_frames"]["count"] == 2
     with np.load(ds.resume_path(traj)) as r:
         assert int(r["frame"]) == 3
 
 
 def test_a_dataset_run_names_its_backend_and_geometry_model(tmp_path):
-    case = _tiny_kinetic(tmp_path, "case")
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
     common = ["--from-scratch", "--dump-dt", "0.013", "--t-end", "0.026", "--dataset", str(tmp_path / "data"),
               "--output-dir", str(tmp_path / "run"), "--dry-run"]
     with pytest.raises(SystemExit, match="--backend jax or cuda"):

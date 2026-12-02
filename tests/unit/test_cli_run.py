@@ -226,7 +226,8 @@ def test_sigterm_in_time_mode_stops_on_a_frame_and_resumes_the_grid(tmp_path, ti
     config = str(tmp_path / "es.yaml")
     OmegaConf.save(cfg, config)
     run, root = str(tmp_path / "b"), str(tmp_path / "data")
-    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--t-end", "1.3", "--dataset", root]
+    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--t-end", "1.3", "--dataset", root,
+              "--dataset-name", "kv9_00000"]
     proc = subprocess.Popen(
         [sys.executable, "-m", "gyaradax", "run", config, *common, "--output-dir", run],
         cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -242,8 +243,8 @@ def test_sigterm_in_time_mode_stops_on_a_frame_and_resumes_the_grid(tmp_path, ti
         t_stop = float(ck["time"])
     k = round(t_stop / 0.013)
     assert len(snaps) == 1 and 2 <= k < 100 and t_stop == k * 0.013, (snaps, t_stop)
-    # the trajectory's resume dump holds the state of its last frame
-    traj = ds.trajectory_path(root, cfg.run.name)
+    # the run folder's restart state holds the state of its last frame
+    traj = ds.trajectory_path(root, "kv9_00000")
     meta = ds.load_metadata(traj)
     with np.load(ds.resume_path(traj)) as r:
         assert r["df"].dtype == np.complex64 and float(r["time"]) == t_stop
@@ -256,21 +257,31 @@ def test_sigterm_in_time_mode_stops_on_a_frame_and_resumes_the_grid(tmp_path, ti
     np.testing.assert_allclose(meta["timesteps"], np.arange(1, k + 4) * 0.013, rtol=0, atol=1e-12)
 
 
-def test_linear_run_with_a_dataset_writes_only_the_eigenmode_files(tmp_path, tiny_config):
+def test_linear_run_with_a_dataset_attaches_the_eigenmode_to_the_run_folder(tmp_path, tiny_config):
     from gyaradax.io import dataset as ds
 
+    root = str(tmp_path / "data")
     cfg = OmegaConf.load(tiny_config)
     cfg.solver.non_linear = False
     path = tmp_path / "linear.yaml"
     OmegaConf.save(cfg, path)
-    out, root = str(tmp_path / "lin"), str(tmp_path / "data")
-    _run(str(path), "--from-scratch", "--backend", "jax", "--n-steps", "12", "--block-size", "6",
-         "--output-dir", out, "--dataset", root, "--dataset-name", "case")
-    traj = ds.trajectory_path(root, "case")
-    assert os.listdir(traj) == ["data"]
-    assert sorted(os.listdir(os.path.join(traj, "data"))) == sorted(ds.LINEAR_FILES)
-    with np.load(os.path.join(out, "step_000012.npz")) as ck:
+    linear = ["--from-scratch", "--backend", "jax", "--n-steps", "12", "--block-size", "6",
+              "--output-dir", str(tmp_path / "lin"), "--dataset", root, "--dataset-name", "kv9_00000"]
+    # the linear solve attaches to the run folder of the nonlinear run
+    with pytest.raises(SystemExit, match="not a run folder yet"):
+        _run(str(path), *linear)
+    _run(tiny_config, "--from-scratch", "--backend", "jax", "--n-steps", "4", "--block-size", "2",
+         "--output-dir", str(tmp_path / "nl"), "--dataset", root, "--dataset-name", "kv9_00000")
+    _run(str(path), *linear)
+    traj = ds.trajectory_path(root, "kv9_00000")
+    assert sorted(os.listdir(os.path.join(traj, "linear"))) == sorted([*ds.LINEAR_FILES, "diagnostics.npz"])
+    with np.load(os.path.join(tmp_path, "lin", "step_000012.npz")) as ck:
         df = ck["df"]
     shape = df.shape if df.ndim == 6 else (1, *df.shape)
-    lin = np.fromfile(os.path.join(traj, "data", "linear.bin"), np.float32).reshape((2, *shape))
+    lin = np.fromfile(os.path.join(traj, "linear", "linear.bin"), np.float32).reshape((2, *shape))
     np.testing.assert_allclose(lin[0] + 1j * lin[1], df.reshape(shape).astype(np.complex64), rtol=1e-6, atol=1e-30)
+    meta = ds.load_metadata(traj)
+    assert meta["linear_bin"] == "linear/linear.bin" and tuple(meta["linear_shape"]) == (2, *shape)
+    with open(os.path.join(traj, "manifest.json")) as fh:
+        man = json.load(fh)
+    assert "linear" in man["contents"] and man["arrays"]["f_linear"]["shape"] == [2, *shape]

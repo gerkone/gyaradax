@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -26,9 +25,9 @@ import time
 
 import yaml
 
+from gyaradax.io.schema import RUN_ID
+
 EXIT_FILE = "datagen_exit"
-# run ids of the unified dataset: a(diabatic) or k(inetic), generation, optional extra letter, five digits
-RUN_ID = re.compile(r"^([ak])v\d+[a-z]?_\d{5}(__rt\d+)?$")
 # completed, diverged or banded: a repeat skips them; any other code (75: interrupted) resumes
 FINAL_CODES = (0, 2, 6)
 

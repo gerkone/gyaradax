@@ -1,8 +1,8 @@
 """Campaign page: parameter distributions against an existing dataset, progress, and a head-cut cutter (or flux traces).
 
 Reads CAMPAIGN/configs/NAME.yaml (order from CAMPAIGN/order.txt when present), CAMPAIGN/runs/NAME (run directories of
-`gyaradax datagen`), the trajectories NAME_ifft_realpotens under each --dataset directory, and the configs of the
-trajectories matching --existing. Writes OUT.html from template.html next to this file. Publish it as an artifact with
+`gyaradax datagen`), the run folders NAME under each --dataset directory, and the configs of the existing
+run folders matching --existing. Writes OUT.html from template.html next to this file. Publish it as an artifact with
 the `db` capability; cut decisions land in its collection `cuts` ({status: accept | keep, cut: t}).
 
 usage: build_page.py CAMPAIGN OUT.html [--title T] [--dataset DIR ...] [--existing GLOB] [--axes eps,rlt_i] [--t-end 500] [--eval]
@@ -12,7 +12,6 @@ import argparse
 import glob
 import json
 import os
-import pickle
 import time
 
 import numpy as np
@@ -31,8 +30,17 @@ def finite(d):
     return {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in d.items()}
 
 
-def params(cfg_path):
-    cfg = yaml.safe_load(open(cfg_path))
+def run_config(path):
+    # a run folder's first config (manifest.json), or a config.yaml next to it
+    if os.path.exists(os.path.join(path, "manifest.json")):
+        return json.load(open(os.path.join(path, "manifest.json")))["command"]["configs"]["config.yaml"]
+    if os.path.exists(os.path.join(path, "config.yaml")):
+        return yaml.safe_load(open(os.path.join(path, "config.yaml")))
+    return None
+
+
+def params(cfg):
+    cfg = yaml.safe_load(open(cfg)) if isinstance(cfg, str) else cfg
     ph, ge = cfg.get("physics", {}), cfg.get("geometry", {})
     rlt, rln, tmp = (
         as_list(ph.get("rlt", np.nan)),
@@ -50,20 +58,15 @@ def params(cfg_path):
     }
 
 
-def flat(d, p=""):
-    for k, v in d.items():
-        if isinstance(v, dict):
-            yield from flat(v, p + k + "/")
-        else:
-            yield p + k, v
-
-
 def traj_meta(name, datasets):
+    # frame times and flags of a run folder, from its manifest
     for d in datasets:
-        path = os.path.join(d, f"{name}_ifft_realpotens", "metadata_light.pkl")
+        path = os.path.join(d, name, "manifest.json")
         if os.path.exists(path):
-            m = dict(flat(pickle.load(open(path, "rb"))))
-            return {k.split("/")[-1]: v for k, v in m.items()}
+            man = json.load(open(path))
+            light = man["metadata"].get("metadata_light", {})
+            return {"timesteps": [f["t"] for f in man["frames"]], "stable": light.get("run", {}).get("stable", False),
+                    "frames_dropped": light.get("flags", {}).get("frames_dropped")}
     return {}
 
 
@@ -153,7 +156,7 @@ def main():
     p.add_argument("--title", default=None)
     p.add_argument("--dataset", nargs="*", default=[])
     p.add_argument(
-        "--existing", default=None, help="glob of existing trajectories (each with a config.yaml)"
+        "--existing", default=None, help="glob of existing run folders (or folders with a config.yaml)"
     )
     p.add_argument("--axes", default="eps,rlt_i")
     p.add_argument("--t-end", type=float, default=500.0)
@@ -176,11 +179,7 @@ def main():
         for n in names
         if os.path.exists(os.path.join(c, "configs", f"{n}.yaml"))
     ]
-    existing = [
-        params(os.path.join(tr, "config.yaml"))
-        for tr in sorted(glob.glob(a.existing or ""))
-        if os.path.exists(os.path.join(tr, "config.yaml"))
-    ]
+    existing = [params(cfg) for tr in sorted(glob.glob(a.existing or "")) if (cfg := run_config(tr))]
     payload = {
         "built": time.strftime("%Y-%m-%d %H:%M"),
         "t_end": a.t_end,

@@ -661,6 +661,9 @@ def _simulate(
             stop_reason = None
             if monitor is not None:
                 stop_reason = monitor.observe(st, view(current_fluxes, i), view(current_phi, i))
+            # the frame goes before its snapshot: a resumed snapshot always has its frame
+            if run["dataset"] is not None:
+                _dataset_frame(run, d, view(current_phi, i), view(current_fluxes, i), st)
             if out is not None:
                 is_final = done(st) or stop_reason is not None
                 due = blocks_done % snapshot_every == 0 or is_final or stop_now
@@ -692,9 +695,6 @@ def _simulate(
                         with contextlib.suppress(OSError):
                             os.remove(previous[i])
                     previous[i] = latest
-
-            if run["dataset"] is not None:
-                _dataset_frame(run, d, view(current_phi, i), view(current_fluxes, i), st)
 
             _log_step(
                 view(current_fluxes, i), st, wall_time, n_steps=steps_i, label=run["label"]
