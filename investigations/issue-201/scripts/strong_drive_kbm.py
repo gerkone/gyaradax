@@ -9,7 +9,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-from centered_square import inverse_weight, scalar_square
+from centered_square import inverse_weight, open_orbit_correction, scalar_square
 
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
@@ -124,6 +124,8 @@ def run(args):
         off = linear_precompute(geo, replace(p, disp_par=0.0))
         table = pre["s_upar_tab"].at[..., 2, :].set(off["s_upar_tab"][..., 2, :])
         pre = GKPre({**dict(pre.items()), "s_upar_tab": table})
+    if args.model == "interior-skew":
+        skew = open_orbit_correction(pre, mass, axis(p.signz / p.tmp, 0) * pre["fmaxwl"])
     ops = create_ops(pre, backend="jax", mixed_precision=False)
 
     def rhs(g):
@@ -135,6 +137,8 @@ def run(args):
             if args.model != "square-only":
                 damping = inverse_weight(damping, response, weight, -diag)
             out = out + jnp.where(center, damping, 0.0)
+        if args.model == "interior-skew":
+            out = out - skew(f, phi, bpar)
         return out
 
     dt = args.step or 0.032 / args.points
@@ -181,6 +185,8 @@ def run(args):
         schedule = sorted(
             set(schedule + [round(t / dt) for t in (0.0, 0.025, 0.05, 0.1, 0.2, 0.5, 1.0)])
         )
+    if args.smoke:
+        schedule = [0, 1]
     for step in schedule:
         t = step * dt
         x = advance(x, step - previous)
@@ -256,11 +262,12 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("native", "corrected", "square-only"))
+    parser.add_argument("model", choices=("native", "corrected", "square-only", "interior-skew"))
     parser.add_argument("points", type=int)
     parser.add_argument("ky", type=float, help="binormal wavenumber times sound gyroradius")
     parser.add_argument("output", type=Path)
     parser.add_argument("--ion-flr", choices=("paper", "local-B"), default="paper")
+    parser.add_argument("--smoke", action="store_true", help="measure launch and one RK4 step")
     parser.add_argument("--resolve", action="store_true")
     parser.add_argument("--restart", type=Path)
     parser.add_argument("--seed", choices=("density", "current"), default="density")

@@ -2,7 +2,7 @@
 
 Arguments: points per turn, archive timestep, output directory, then
 'checkpoint-work', 'end-work', or 'restart' followed by a model (native, square-only,
-centered-square). Run with the archive paths described in e1-weak-polarization.md.
+centered-square, interior-skew). Run with the archive paths described in e1-weak-polarization.md.
 """
 import csv
 import sys
@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import compare as m
-from centered_square import inverse_weight, scalar_square
+from centered_square import inverse_weight, open_orbit_correction, scalar_square
 
 out = Path(sys.argv[3])
 previous = m.source.parents[2] / 'issue201-entire-charge.HXHd0Q9c'
@@ -111,14 +111,27 @@ def restart(model):
     """Follow the unnormalized native fast checkpoint on its original 96 cells."""
     if m.points != 32:
         raise ValueError("The paired restart requires the native 32-point 3559 grid")
-    rhs = {
+    models = {
         'native': m.rhs,
         'square-only': partial(direct, weight_charge=False),
         'centered-square': direct,
-    }[model]
+    }
+    if model == 'interior-skew':
+        skew = open_orbit_correction(m.pre, m.w, m.axis(m.p.signz/m.p.tmp, 0) * m.pre['fmaxwl'])
+
+        def rhs(g):
+            f, phi, apar = m.fields(g)
+            return (m.ops_off.linear_rhs(f, phi, m.geo, m.off, m.pre_off, apar=apar)
+                    + damping(f) - skew(f, phi))
+    else:
+        rhs = models[model]
     times = (0, .1, .5, 1, 2, 4, 8, 16)
-    if model == 'centered-square':
+    if model in ('centered-square', 'interior-skew'):
         times += (32, 64, 96, 128)
+    if sys.argv[6:] == ["--smoke"]:
+        times = (0, m.dt)
+    elif sys.argv[6:]:
+        raise ValueError("Unexpected restart arguments")
     follow_restart(model, rhs, times)
 
 

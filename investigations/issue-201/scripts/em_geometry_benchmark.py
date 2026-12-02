@@ -28,7 +28,10 @@ def main():
     parser.add_argument("--model", choices=("full", "apar", "apar-native", "apar-centered"), default="full")
     parser.add_argument("--ntheta", type=int, help="override the slab Alfvén parallel grid")
     parser.add_argument("--harmonic", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--skew-orbit", action="store_true")
     args = parser.parse_args()
+    if args.skew_orbit and (args.case != "inertial-harmonic" or args.model != "apar-centered"):
+        parser.error("--skew-orbit requires the centered periodic inertial-harmonic case")
     inertial = args.case == "inertial-harmonic"
     if inertial and args.model not in ("apar-native", "apar-centered"):
         parser.error("select an active parallel damping model for inertial-harmonic")
@@ -89,16 +92,21 @@ def main():
     pre = linear_precompute(geom, params)
     stencil = nullcontext()
     if args.model == "apar-centered":
-        from centered_square import periodic_coefficients, periodic_square
+        from centered_square import periodic_coefficients, periodic_square, slab_orbit_correction
         from gyaradax.backends._jax import JAXOps
         from gyaradax.core.state import GKPre
 
         weights = periodic_coefficients(geom, replace(params, disp_par=1.), pre)
         pre = GKPre({**dict(pre.items()), **weights})
+        if args.skew_orbit:
+            symmetric = slab_orbit_correction(pre, weights["trial_response"], -pre["phi_diag"],
+                                              weights["trial_mass"])
         baseline_rhs = JAXOps.linear_rhs
 
         def with_square(self, df, phi, geometry, params, pre, **fields):
             damping = periodic_square(df, pre)
+            if args.skew_orbit:
+                damping -= symmetric(df + weights["trial_response"] * phi)
             return baseline_rhs(self, df, phi, geometry, params, pre, **fields) + damping
 
         stencil = patch.object(JAXOps, "linear_rhs", with_square)
@@ -135,7 +143,7 @@ def main():
     np.savez_compressed(args.output, case=args.case, kappa=args.kappa, ns=ns, nv=nv, nmu=nm,
                         kx=kx, beta=beta, eps=eps, dt=params.dt, angle=angle,
                         t=np.arange(samples+1)*cadence, phi=traces[:, 0], apar=traces[:, 1],
-                        model=args.model, harmonic=args.harmonic, delta=delta, **metric, **({"bpar": traces[:, 2]} if params.nlbpar else {}))
+                        model=args.model, skew_orbit=args.skew_orbit, harmonic=args.harmonic, delta=delta, **metric, **({"bpar": traces[:, 2]} if params.nlbpar else {}))
     print(args.output, flush=True)
 
 

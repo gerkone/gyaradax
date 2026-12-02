@@ -1,4 +1,4 @@
-"""Weighted orbit-work correction for centered, cyclic linear benchmarks."""
+"""Weighted orbit-work correction for centered linear benchmarks."""
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +13,19 @@ def orbit_symmetric_part(pre, metric, response, potential_from_h, phase):
     by species. The cyclic spatial phase must have unit modulus. Velocity
     ghost cells are zero. The field inverse is part of the differentiated map.
     """
+    def orbit_inputs(h):
+        phi = potential_from_h(h)
+        return h - response * phi, pre["bessel"] * phi
+
+    return symmetric_orbit_transport(pre, metric, orbit_inputs, phase)
+
+
+def symmetric_orbit_transport(pre, metric, orbit_inputs, phase):
+    """Weighted Hermitian part of streaming, parallel field force and trapping.
+
+    orbit_inputs maps the energy variable to (physical f, gyroaveraged force
+    potential). A None phase uses zero extension for the spatial derivative.
+    """
     def derivative(x, axis, spacing, wrap):
         lines = jnp.moveaxis(x, axis, 0)
         if wrap is None:
@@ -23,10 +36,9 @@ def orbit_symmetric_part(pre, metric, response, potential_from_h, phase):
         return jnp.moveaxis(diff, 0, axis) / spacing
 
     def transport(h):
-        phi = potential_from_h(h)
-        f = h - response * phi
+        f, potential = orbit_inputs(h)
         return (pre["upar"] * derivative(f, -3, pre["sgr_dist"], phase)
-                + pre["term7_fac"] * derivative(pre["bessel"] * phi, -3, pre["sgr_dist"], phase)
+                + pre["term7_fac"] * derivative(potential, -3, pre["sgr_dist"], phase)
                 + pre["utrap"] * derivative(f, -5, pre["dvp"], None))
 
     def symmetric(h):

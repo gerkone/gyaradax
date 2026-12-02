@@ -1,13 +1,15 @@
 """Measure the electrostatic slab ITG pole and neutral pair streaming in Gyaradax."""
 import argparse
+from contextlib import nullcontext
 from dataclasses import replace
+from unittest.mock import patch
 from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from centered_square import inverse_weight, scalar_square
+from centered_square import inverse_weight, scalar_square, periodic_coefficients, slab_orbit_correction
 from e1_uniform_geometry import E1Slab
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
@@ -39,7 +41,7 @@ def parameters(geom):
                     naverage=10**8, dt=0.01, sgr_dist=geom['sgr_dist'], dvp=geom['dvp'])
 
 
-def streaming(geom, outfile):
+def streaming(geom, outfile, skew_orbit=False):
     one = jnp.ones(2)
     p = replace(parameters(geom), adiabatic_electrons=False, signz=jnp.array([1., -1.]),
                 tmp=one, mas=one, de=one, vthrat=one, rlt=0*one, rln=0*one)
@@ -51,15 +53,29 @@ def streaming(geom, outfile):
     state = default_state(nky=1)
     weights = geom['intvp'][:, None] * geom['intmu']
     density, potential = [], []
-    for i in range(41):
-        density.append(np.asarray(jnp.einsum('avmsxy,vm,s->a', f, weights, harmonic.conj())/len(harmonic)))
-        potential.append(float(jnp.max(jnp.abs(ops.compute_fields(f, geom, p, pre)[0]))))
-        if i < 40:
-            f, _, _, state = gk_run(f, geom, p, state, 10, pre=pre)
-    np.savez(outfile, t=np.arange(41)/10, density=density, phi_peak=potential)
+    context = nullcontext()
+    if skew_orbit:
+        from gyaradax.backends._jax import JAXOps
+
+        coefficients = periodic_coefficients(geom, p, pre)
+        response = coefficients['trial_response']
+        symmetric = slab_orbit_correction(pre, response, -pre['phi_diag'], coefficients['trial_mass'])
+        baseline = JAXOps.linear_rhs
+
+        def skew_rhs(self, f, phi, geometry, params, pre, **fields):
+            return baseline(self, f, phi, geometry, params, pre, **fields) - symmetric(f + response*phi)
+
+        context = patch.object(JAXOps, 'linear_rhs', skew_rhs)
+    with context:
+        for i in range(41):
+            density.append(np.asarray(jnp.einsum('avmsxy,vm,s->a', f, weights, harmonic.conj())/len(harmonic)))
+            potential.append(float(jnp.max(jnp.abs(ops.compute_fields(f, geom, p, pre)[0]))))
+            if i < 40:
+                f, _, _, state = gk_run(f, geom, p, state, 10, pre=pre)
+    np.savez(outfile, t=np.arange(41)/10, density=density, phi_peak=potential, skew_orbit=skew_orbit)
 
 
-def itg(geom, outfile, twice_from, drives=None):
+def itg(geom, outfile, twice_from, drives=None, skew_orbit=False):
     ky = float(geom['krho'][0])
     # Choose the sign of the gradient so omega_*T/(k_parallel v_thi) is positive.
     p = replace(parameters(geom), rlt=1/float(geom['efun'][0]*ky))
@@ -72,6 +88,10 @@ def itg(geom, outfile, twice_from, drives=None):
     response = pre['fmaxwl'] * pre['bessel']
     # Boltzmann electrons add unity to the nonzonal quasineutrality diagonal.
     pol = 2 - pre['phi_gamma']
+    if skew_orbit:
+        mass = (geom['intvp'][:, None, None, None, None] * geom['intmu'][None, :, None, None, None]
+                / (jnp.abs(geom['ffun'])[:, None, None] * pre['fmaxwl']))
+        symmetric = slab_orbit_correction(pre, response, pol, mass)
     kappa = native['abs_dum2_par'] / (12*pre['sgr_dist'])
     dt, substeps = 0.025, 4
 
@@ -88,7 +108,10 @@ def itg(geom, outfile, twice_from, drives=None):
             def correction():
                 # On this uniform line mass is constant along each velocity row.
                 raw = scalar_square(f, 1., kappa, periodic=True)
-                return inverse_weight(raw[None], response[None], pre['phi_weight'][None], pol)[0]
+                damping = inverse_weight(raw[None], response[None], pre['phi_weight'][None], pol)[0]
+                if skew_orbit:
+                    damping -= symmetric(f + response*phi)
+                return damping
 
             return jax.lax.cond(model == 2, lambda: base + correction(), lambda: base)
 
@@ -118,7 +141,7 @@ def itg(geom, outfile, twice_from, drives=None):
     if not np.all(np.isfinite(traces)):
         raise ValueError("Nonfinite potential history")
     np.savez(outfile, t=np.arange(1, 261)*dt*substeps, phi=traces, drives=drives, ky=ky,
-             models=['off', 'native', 'corrected'])
+             models=['off', 'native', 'skew' if skew_orbit else 'corrected'])
 
 
 if __name__ == '__main__':
@@ -127,11 +150,12 @@ if __name__ == '__main__':
     parser.add_argument('ns', type=int)
     parser.add_argument('output', type=Path)
     parser.add_argument('--twice-from', type=Path, help='run at twice each measured ITG threshold')
+    parser.add_argument("--skew-orbit", action="store_true")
     args = parser.parse_args()
     jax.config.update('jax_enable_x64', True)
     register_geometry_model(E1Slab())
     geom = geometry(args.ns, 128, 24)
     if args.case == 'itg':
-        itg(geom, args.output, args.twice_from)
+        itg(geom, args.output, args.twice_from, skew_orbit=args.skew_orbit)
     else:
-        streaming(geom, args.output)
+        streaming(geom, args.output, args.skew_orbit)

@@ -49,3 +49,64 @@ def periodic_square(f, pre):
     raw = scalar_square(f, pre["trial_mass"], pre["trial_kappa"], periodic=True)
     corrected = inverse_weight(raw, pre["trial_response"], pre["phi_weight"], -pre["phi_diag"])
     return jnp.where(pre["trial_active"], corrected, raw)
+
+
+def slab_orbit_correction(pre, response, polarization, mass):
+    """Build the skew correction for a centered periodic, uniform slab."""
+    from gyaradax.operators.orbit import orbit_symmetric_part
+
+    velocity_axes = tuple(range(response.ndim - 3))
+    charge = pre["phi_weight"]
+    susceptibility = polarization + jnp.sum(charge * response, axis=velocity_axes)
+
+    def potential_from_h(h):
+        return jnp.sum(charge * h, axis=velocity_axes) / susceptibility
+
+    return orbit_symmetric_part(pre, mass, response, potential_from_h, 1.)
+
+
+def open_orbit_correction(pre, mass, maxwell_response):
+    """Skew the centered interior block, retaining all couplings to the end rows."""
+    import numpy as np
+    from gyaradax.operators.orbit import symmetric_orbit_transport
+
+    center = pre["par_stencil_class"] == 2
+    axes = (0, 1, 2)
+    gyro = pre["bessel"]
+    u = maxwell_response * gyro
+    # The eliminated field maps give phi = Q f and Bpar = R f.
+    q = -pre["phi_weight"] / pre["phi_diag"]
+    a = 1 + jnp.sum(q * u, axis=axes)
+    magnetic = "bpar_weight" in pre
+    if magnetic:
+        gyro_b = pre["bpar_chi_factor"]
+        v = maxwell_response * gyro_b
+        r = -pre["bpar_weight"] / pre["phi_diag"]
+        b = jnp.sum(q * v, axis=axes)
+        c = jnp.sum(r * u, axis=axes)
+        d = 1 + jnp.sum(r * v, axis=axes)
+        determinant = a * d - b * c
+    else:
+        determinant = a
+    if not np.all(np.isfinite(determinant) & (abs(determinant) > 1e-12)):
+        raise ValueError("Singular local orbit field inverse")
+
+    def orbit_inputs(h):
+        qh = jnp.sum(q * h, axis=axes)
+        if magnetic:
+            rh = jnp.sum(r * h, axis=axes)
+            potential = (gyro * (d * qh - b * rh) + gyro_b * (a * rh - c * qh)) / determinant
+        else:
+            potential = gyro * (qh / a)
+        return h - maxwell_response * potential, potential
+
+    symmetric = symmetric_orbit_transport(pre, mass, orbit_inputs, None)
+
+    def correction(f, phi, bpar=None):
+        potential = gyro * phi
+        if magnetic:
+            potential = potential + gyro_b * bpar
+        h = f + maxwell_response * potential
+        return center * symmetric(center * h)
+
+    return correction

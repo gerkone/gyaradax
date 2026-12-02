@@ -1,6 +1,6 @@
-# Issue 201 on the three-turn 3559 case
+# Issue 201 on deck 3559
 
-GKW and Gyaradax both develop a fast, grid-scale electromagnetic mode on this case. Stock CGYRO selects a slowly growing mode. A charge correction to Gyaradax's parallel numerical dissipation suppresses the two identified fast branches. With the original open ends, the corrected slow growth rate is about half the three-turn CGYRO value. Matching the finite-domain operator and the angular geometry coefficients accounts for most of this gap. This note records the linear experiment. The leading candidate scales the entire centered charge output by the field-derived weight. The investigation summary compares it with stock CGYRO on the Alfvén benchmark and records the remaining positive free-energy work on 3559. [Investigation summary](../investigations/issue-201/README.md)
+Gyaradax and GKW develop a fast grid-scale electromagnetic mode on 3559. Weighting the charge produced by parallel damping suppresses the artifact. On the matched $\Delta\theta=6\pi$ grid with 144 parallel cells, the current candidate gives slow-mode growth 0.14430 and frequency −0.38051, compared with 0.14621 and −0.39321 in stock CGYRO. The experiments below isolate damping, end conditions and geometry using the indicated operator variants. [Current correction and independent benchmarks](../investigations/issue-201/README.md)
 
 ## Which discrete equations account for the disagreements?
 
