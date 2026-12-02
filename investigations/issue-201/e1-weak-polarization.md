@@ -93,7 +93,7 @@ The time traces, run scripts, per-field fits, and recurrence plot are in the lab
 
 ## Straight, uniform slab benchmark
 
-The Cartesian benchmark has $B=1$, orthonormal perpendicular coordinates, and parallel coordinate $z=2\pi s$ over one period. The assembled solver geometry gives $2\pi F=1$, $k_\perp=|k_x|$, zero magnetic drift and mirror force, zero shear, and periodic neighbors at both ends of every radial mode. The same archived JAX field solve, velocity quadrature, electron-current initial condition and RK4 driver evolve the distribution in the slab and circular geometries. [Slab coefficients](scripts/e1_uniform_geometry.py) · [Time-stepper driver](scripts/e1_charge_control.py)
+The Cartesian benchmark has $B=1$, orthonormal perpendicular coordinates, and parallel coordinate $z=2\pi s$ over one period. The assembled solver geometry gives $2\pi F=1$, $k_\perp=|k_x|$, zero magnetic drift and mirror force, zero shear, and periodic neighbors at both ends of every radial mode. The same archived JAX field solve, velocity quadrature, electron-current initial condition and RK4 driver evolve the distribution in the slab and circular geometries. [Slab coefficients](scripts/e1_uniform_geometry.py) · [Time-stepper driver, removed with the inverse-r operator](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/e1_charge_control.py)
 
 At $k_\perp d_e=0.03$, $\beta=2.7244\times10^{-5}$, the five refined controls share the same time stamps and step $0.000146409$. The table uses the positive-frequency $A_\parallel$ envelope with width 0.5 and centers from 0.4 to 1.1. The zero-stencil reference uses the collisionless continuum solution. Each other slab reference includes its parallel difference stencil and uses continuous Maxwellian velocity integrals. [Envelope and fit-window measurements](results/e1-uniform-controls.csv)
 
@@ -146,7 +146,7 @@ The reduced model uses one magnetic-moment group and eight parallel-velocity win
 
 The restricted free-energy maximization uses independent real envelopes on the two species' charge-response shapes. At the new endpoint it gives instantaneous work divided by twice the free energy of +37.4040, including +36.1010 from the four end rows. Setting both species envelopes to zero on those cells still gives +0.0002100, compared with +0.22966 under inverse weighting. Each maximizing state was evaluated directly with the JAX stencil. Both are counterexamples to nonpositive assembled damping work. These work rates describe the initial derivative on the chosen states. [Charge-row work measurements](results/3559-charge-row-work.csv) · [Free-energy calculation and earlier controls](../../docs/issue-201.md#retaining-the-inverse-free-energy-weight)
 
-The continuation histories, full reduced spectra, work states and replay launchers are in the lab archive `/system/user/publicwork/volkmann/issue201-entire-charge.HXHd0Q9c`. On a lab host with the 3559 inputs, the following commands write fresh output. The spectrum invocation diagonalizes both reduced endpoints. The branch CSV uses fractions −1, 0 and 1 for native damping, inverse weighting and the entire charge row respectively. [Continuation driver](scripts/charge_row_branches.py)
+The continuation histories, full reduced spectra, work states and replay launchers are in the lab archive `/system/user/publicwork/volkmann/issue201-entire-charge.HXHd0Q9c`. On a lab host with the 3559 inputs, the following commands write fresh output. The spectrum invocation diagonalizes both reduced endpoints. The branch CSV uses fractions −1, 0 and 1 for native damping, inverse weighting and the entire charge row respectively. [Continuation driver, removed with the inverse-weight operator](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/charge_row_branches.py)
 
 ```bash
 lab=/system/user/publicwork/volkmann
@@ -160,7 +160,7 @@ bash "$run/spectrum.sh" 32 .001 "$out" reduced
 
 ## Reproduction
 
-From this investigation directory, the slab scan requires NumPy and SciPy. For the time stepper use the original benchmark archive and the gyaradax Python environment. Select an available GPU for the two runs. The saved control traces for this calculation are under `/system/user/publicwork/volkmann/issue201-e1-charge.wUJEIkN5`.
+From this investigation directory, the slab scan requires NumPy and SciPy. For the time stepper use the original benchmark archive and the gyaradax Python environment. Select an available GPU for the two runs. The saved control traces for this calculation are under `/system/user/publicwork/volkmann/issue201-e1-charge.wUJEIkN5`. The E1 control driver ran the native, inverse-r, charge-row, centered-square and zero-dissipation controls by patching the archived inverse-r solver. It has been removed from the code with the inverse-r and charge-row operators; use its [last version](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/e1_charge_control.py) for the two runs below. The pole scan no longer has an inverse-r column.
 
 ```bash
 archive=/system/user/publicwork/volkmann/issue201-analytic-inverse-r.wh1nrd8s
@@ -199,7 +199,7 @@ We also replayed the same wave in the original circular E1 geometry at $\epsilon
 
 We tracked full kinetic eigenpairs through four equal increments of the centered-row change. At 32 points per turn the two fast branches end at growth −19.4821 and −12.1043. The slow branch moves from +0.076553 to +0.075603 at 32 points and from +0.075162 to +0.075081 at 48. The smallest adjacent weighted overlap was 0.9829 and the largest eigenpair residual against the direct JAX right-hand side was below $10^{-10}$. Two shift-invert solves at the primary fast baseline agree in their complex eigenvalue to about $2.3\times10^{-5}$, which limits the precision reported for that branch. [Continuation histories](results/3559-centered-square-branches.csv)
 
-For the open-chain tests use the archive paths and working directory from the [charge-row reproduction](#open-chain-test-on-3559). The archive launcher below sets those paths for the current [centered-row driver](scripts/centered_square_3559.py). For the slab, use the E1 control driver with the periodic square. Raw results, traces and continuation histories are in `/system/user/publicwork/volkmann/issue201-centered-square.CZIk36Oz`.
+For the open-chain tests use the archive paths and working directory from the [charge-row reproduction](#open-chain-test-on-3559). The archive launcher below sets those paths for the [centered-row driver](scripts/centered_square_3559.py). The work table and the branch continuation start from the previous charge-row operator, which has been removed from the code. The `work` and `slow fast second` commands therefore need the [last version of the driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/centered_square_3559.py), as does the slab replay with the E1 control driver. For the slab, use the E1 control driver with the periodic square. Raw results, traces and continuation histories are in `/system/user/publicwork/volkmann/issue201-centered-square.CZIk36Oz`.
 
 ```bash
 lab=/system/user/publicwork/volkmann
@@ -231,7 +231,23 @@ The native and square-only restarts both select a rapidly growing mode near freq
 
 The tabulated complex rate is the projection of the instantaneous potential derivative onto the potential. For the full correction at time 128 the relative residual is $7.45\times10^{-6}$ in the potential and $7.80\times10^{-6}$ in the kinetic state, using the same projected rate for both. The independent eigenvalue calculation gives $+0.075603-0.489909i$. Measuring growth directly from the potential norms at 96 and 128 gives +0.075604. Halving the time step to 0.001 changes the sampled potential norms by at most 2.93 parts per million relative to their coarse-step values, and the final growth and frequency each by less than $10^{-12}$ in GKW units. [Eigenvalue continuation](results/3559-centered-square-branches.csv)
 
-On a lab host, select a GPU and run the archived launcher with the repository driver. It creates a new output directory on the shared work drive and performs all five restarts. [Replay launcher](/system/user/publicwork/volkmann/issue201-centered-restart.je54whDx/replay.sh) · [Restart implementation](scripts/centered_square_3559.py)
+On a lab host, select a GPU and run the archived launcher with the repository driver. It creates a new output directory on the shared work drive and performs all five restarts. The charge-weighting-alone restart (native stencil with the inverse weight) has been removed from the current driver; run that row with the [last version of the driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/centered_square_3559.py). [Replay launcher](/system/user/publicwork/volkmann/issue201-centered-restart.je54whDx/replay.sh) · [Restart implementation](scripts/centered_square_3559.py)
+
+### Can zonal-flow loss drive the 3559 fast mode?
+
+The original GKW input has `NON_LINEAR=.false.` and `NMOD=1`. Its exported binormal grid contains only $k_\theta\rho=0.07$. The Gyaradax reproduction evolves this single harmonic with nonlinear coupling disabled. A zonal perturbation ($k_y=0$) and the feedback of zonal shear on other modes therefore have no route into this linear instability.
+
+On the step-8000 Gyaradax state, split the work of the parallel damping $D$ into its kinetic part $\mathrm{Re}\langle f,Df\rangle$ and its electric part $\mathrm{Re}\langle\phi,\rho_{Df}\rangle$. Divide by twice the total free energy, including magnetic energy, to obtain an instantaneous amplitude rate in GKW units. All rows use the same distribution and fields. The driver independently differentiates the kinetic, polarization and magnetic energies through the full RHS and field solve to check their sum.
+
+| Parallel operator | Kinetic work | Electric work | Net damping work | All other terms | Total rate |
+|---|---:|---:|---:|---:|---:|
+| Native | −0.34469 | +2.63886 | +2.29417 | +0.31285 | +2.60702 |
+| Charge weighting alone | −0.35043 | +0.00574 | −0.34469 | +0.31285 | −0.03184 |
+| Full centered correction | −0.35248 | +0.00582 | −0.34667 | +0.31285 | −0.03382 |
+
+The kinetic part removes energy in all three evaluations. In the native run, damping breaks the cancellation of ion and electron charge. Electric work on that induced charge exceeds the kinetic loss. Weighting the charge output alone suppresses this energy input while the [circular zonal benchmark](analytical-crosscode.md#what-changes-the-long-wavelength-residual) retains nearly the same residual deficit under the full correction. The corrected rates in this table describe the instant of switching operators. The restart and branch tracking above measure subsequent evolution. [Checkpoint budget](results/3559-checkpoint-work.csv) · [Local charge-removal controls](results/3559-sensitivity-controls.csv)
+
+To reproduce the budget with the working directory, Python environment and archive paths from the restart launcher above, run `python -B "$driver" 32 .002 "$out" checkpoint-work`. The current driver writes the native and full-correction rows; the charge-weighting-alone row needs the [last version of the driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/centered_square_3559.py).
 
 ## Waltz electromagnetic beta scan
 
@@ -249,3 +265,62 @@ The repository's kinetic, collisionless `beta_bench` inputs at $k_\theta\rho=0.5
 Changes are relative to native Gyaradax on the same grid. We measure the complex rate by projecting the instantaneous potential derivative onto the potential at $t=120$ for beta 0.005 and $t=64$ otherwise. We align the corrected potential to the native potential by a least-squares complex factor, apply the same factor to the vector potential and measure each relative profile norm. On the 16-point grid the native rates and profiles also have a GKW reference. The refined GKW runs provide the grids only. The coarse and refined time steps are 0.004 and 0.002. At beta 0.005, halving only the coarse time step changes each model's complex rate by less than $2\times10^{-14}$.
 
 At beta 0.005 and 16 points per turn, applying only the weighted square changes growth by +0.16%, applying only charge weighting changes it by -5.60%, and applying both changes it by -7.03%. On the 32-point grids all six rate shifts are below 1% in magnitude. The field profiles still differ by up to 3.2%. These are matched-grid shifts. An independent continuum extrapolation and saturated transport would test different claims. [Rate and profile measurements](results/waltz-centered-beta.csv) · [Lab replay launcher](/system/user/publicwork/volkmann/issue201-waltz-beta.YtaCSzgL/matched/replay.sh)
+
+## Boundary work of the coupled charge update
+
+On deck 3559 let $C$ be the solver's gyroaveraged charge row, $L$ its polarization diagonal, $u=(Z/T)F_M J_0$ and $S=Cu$. Write $D$ for the artificial contribution to $\dot g$, the evolved mixed-variable distribution. The physical $f$ also contains a term proportional to $A_\parallel$, whose charge moment vanishes by velocity parity on this grid. Hence $L\dot\phi_D=CD$. For a chosen raw damping $d$, the coupled update and its local solution are
+
+$$
+D+u\dot\phi_D=d,\qquad
+\dot\phi_D=\frac{Cd}{L+S},\qquad
+D=d-u\frac{Cd}{L+S}.
+$$
+
+With $K=I+uC/L$ and $h=Kf$, this gives $KD=d$. The kinetic quadrature $M$ makes $K$ self-adjoint, so $\operatorname{Re}\langle h,D\rangle_M=\operatorname{Re}\langle f,d\rangle_M$. This includes the magnetic field through the $g$-to-$f$ conversion in the energy conjugate. Quasineutrality imposes $L\dot\phi_D=CD$. The additional equation $D+u\dot\phi_D=d$ is a design choice for artificial damping. Once this choice is made the factor $L/(L+S)$ follows exactly. Quasineutrality alone selects neither this factor nor a boundary flux.
+
+A consistency condition can be obtained without choosing a correction. Freeze the interior coefficients and take a smooth parallel harmonic with wavenumber $k$. Give the ions and electrons opposite gyroaveraged charge amplitudes $a$ and $-a$. The starting potential is zero. For the native species multipliers $-\nu_i$ and $-\nu_e$, the artificial contribution is exactly $\dot\phi_D=(\nu_e-\nu_i)a/L$. At fixed $k$, the native fourth difference gives $\nu_s=\kappa_s k^4\Delta s^3+O(\Delta s^5)$, with species-dependent $\kappa_s$. Thus even a smooth, charge-neutral perturbation incurs a potential truncation error proportional to $\Delta s^3/L$ when the species charges stay finite and the coefficients differ. The charge error can converge at each fixed polarization while its field effect is nonuniform as polarization weakens. This local test establishes a necessary condition for uniformly accurate artificial damping on this class of states. It neither predicts an eigenvalue nor fixes the physical inflow.
+
+For cell indices $0,\ldots,N-1$ write $B_j f=f_{j-1}-2f_j+f_{j+1}$ and $q_j=J_jB_j f$ with $J$ as in the centered-row test. Each $q_j$ is a velocity vector. On a longer chain the raw update satisfies $M_i d_i=-q_{i-1}+2q_i-q_{i+1}$. On an interval cut from that chain its work is
+
+$$
+\operatorname{Re}\langle f,d\rangle_M
+=-\sum_{j=1}^{N-2}\|B_j f\|_{J_j}^2
++\mathcal P_{\rm left}+\mathcal P_{\rm right},\qquad
+\mathcal P_{\rm left}=\operatorname{Re}\left[
+f_0^*(q_0-q_{-1})-(f_1-f_0)^*q_0\right].
+$$
+
+Reflect the indices at the right face. This identity follows by collecting the coefficients of each $q_j$. It separates the loss inside the interval from the work on its two faces due to triples crossing the cut. For the trial open closure take only triples within the interval, equivalently $q_{-1}=q_0=q_{N-1}=q_N=0$. Both artificial face powers vanish on every state. At the left end $M_0d_0=-q_1$ and $M_1d_1=2q_1-q_2$, with reflected rows at the right. These four rows annihilate a locally affine $f$. Physical streaming retains its native rows and can carry energy through either end.
+
+The following measurements use the **single** square $D=K^{-1}d$ on the entire chain. The earlier whole-chain experiment included an additional charge-curvature square. Here the control keeps the exact same centered rows, physical terms and field solve and changes only the four damping end rows. Rates are in GKW units. On the fixed step-8000 fast checkpoint the control and trial give damping work divided by $2W$ of −0.34666500 and −0.34666508. On the saved free-end witness the corresponding rates are +37.45071 and −6.90788. Recomputing $\dot\phi_D$ from the full solver gives relative errors against the coupled equation below $3\times10^{-13}$ on both states. [Fixed-state measurements](results/3559-single-square-work.csv)
+
+### Tracking the slow mode as the boundary moves
+
+On three turns we interpolated the four end rows from native to zero artificial face work. At each step we selected the eigenvector with largest kinetic-weighted overlap with its predecessor among the shift-invert candidates. For longer chains we compared eigenvectors on the whole preceding interval. Every eigenpair was checked against a separate FP64 JAX stencil action. The 48-point three-turn growth changes from +0.075081 to −0.034099 and the frequency from −0.496285 to −0.361084. The matched 32-point results are
+
+| Turns | Native end growth | Zero-face-work growth | Native end frequency | Zero-face-work frequency |
+|---:|---:|---:|---:|---:|
+| 3 | +0.075603 | −0.032292 | −0.489909 | −0.360402 |
+| 5 | +0.064717 | −0.028760 | −0.413496 | −0.362661 |
+| 7 | +0.062656 | −0.025720 | −0.386612 | −0.359008 |
+| 9 | +0.063204 | −0.023823 | −0.367995 | −0.365031 |
+| 11 | +0.061261 | −0.017825 | −0.353708 | −0.363269 |
+
+At eleven turns the growth gap is 0.07909. The increase of 0.00600 in the trial rate from nine to eleven turns exceeds either of the preceding two increments. The two scans retain opposite growth signs at every tested length. Thus the bound on damping work extends to arbitrary boundary amplitudes, while the open-chain slow growth remains sensitive to the termination. The cyclic three-turn CGYRO reference is a separate boundary-value problem. [Branch measurements](results/3559-single-square-ends.csv) · [Growth by chain length](results/3559-single-square-length.png)
+
+We also evaluated the actual artificial boundary work on the central three turns of each longer trial eigenmode. At eleven turns the internal curvature loss contributes −0.055905 and triples crossing the two cuts contribute −0.001474, giving a measured central damping rate of −0.057379. These three quantities use the central interval's $2W$ for normalization. Across the four extended modes the two-face term ranges from −0.001647 to −0.001403. It measures the artificial work omitted by cutting the **same state**. The slow eigenvalue also depends on physical streaming across the cut and on the change of eigenfunction. An energy budget alone cannot infer its displacement.
+
+To reproduce from the repository root on the lab machines, run the three continuations and the fixed-state diagnostic with fresh output paths. The combined CSV contains each distinct grid, length and interpolation fraction once. The native-end length control uses fraction zero. [Continuation driver](scripts/single_square_ends.py) · [Shared operator assembly and face-power calculation](scripts/exterior_return.py)
+
+```bash
+lab=/system/user/publicwork/volkmann
+out=$(mktemp -d "$lab/issue201-single-ends.XXXXXXXX")
+export PYTHONPATH="$lab/issue201.I85RLq/issue201/src-3559"
+export JAX_PLATFORMS=cpu XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+py=/system/apps/userenv/volkmann/jax_env/bin/python
+driver=investigations/issue-201/scripts/single_square_ends.py
+"$py" -Bu "$driver" "$lab" "$out/natural.csv" --turns 5 7 9 11
+"$py" -Bu "$driver" "$lab" "$out/native.csv" --native-ends-control --turns 5 7 9 11
+"$py" -Bu "$driver" "$lab" "$out/48.csv" --points 48
+bash "$lab/issue201-centered-square.CZIk36Oz/run.sh" 32 .001 "$out" end-work
+```

@@ -74,6 +74,21 @@ def make_charge_correction(geometry, params, pre, *, inverse_r=False, charge_row
     return correction
 
 
+def make_advance(rhs, dt):
+    """Compile the benchmark's fixed-step classical RK4 evolution."""
+    @jax.jit
+    def advance(x, count):
+        def step(_, y):
+            k1 = rhs(y)
+            k2 = rhs(y + dt * k1 / 2)
+            k3 = rhs(y + dt * k2 / 2)
+            k4 = rhs(y + dt * k3)
+            return y + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
+        return jax.lax.fori_loop(0, count, step, x)
+
+    return advance
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -114,17 +129,7 @@ def main():
             return rate
         return rate + correction(g_to_f(x, apar, params, pre))
 
-    @jax.jit
-    def advance(x, count):
-        dt = args.dt
-
-        def step(_, y):
-            k1 = rhs(y)
-            k2 = rhs(y + dt * k1 / 2)
-            k3 = rhs(y + dt * k2 / 2)
-            k4 = rhs(y + dt * k3)
-            return y + dt * (k1 + 2 * k2 + 2 * k3 + k4) / 6
-        return jax.lax.fori_loop(0, count, step, x)
+    advance = make_advance(rhs, args.dt)
 
     @jax.jit
     def measure(x):

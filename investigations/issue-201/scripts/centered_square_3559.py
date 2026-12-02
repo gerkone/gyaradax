@@ -1,7 +1,7 @@
 """Measure work or track full kinetic modes with the new centered rows on deck 3559.
 
 Arguments: points per turn, archive timestep, output directory, then
-'work', 'restart' followed by a model (native, square-only, charge-row,
+'work', 'checkpoint-work', 'end-work', 'restart' followed by a model (native, square-only, charge-row,
 centered-square), or one or more branch names ('slow', 'fast', 'second').
 Run with the archive paths described in e1-weak-polarization.md.
 """
@@ -45,6 +45,72 @@ def direct(g, alpha, *, weight_charge=True):
             + damping(f, alpha, weight_charge=weight_charge))
 
 
+def checkpoint_work():
+    """Split the damping work on the same saved nonzonal fast state in every model."""
+    if m.points != 32 or m.cfg.solver.non_linear:
+        raise ValueError("This budget requires the original linear 32-point deck")
+    np.testing.assert_allclose(np.loadtxt(Path(m.cfg.run.data_dir) / 'krho').reshape(-1), [.07])
+    state = m.initial('checkpoint')
+    f, phi, apar = m.fields(state)
+    if phi.shape[-1] != 1:
+        raise ValueError("Expected the single binormal harmonic of deck 3559")
+
+    def energy_pair(df, dphi, dapar):
+        return (jnp.vdot(m.w*f, df).real
+                + jnp.vdot(m.vol*m.pol*phi.ravel(), dphi.ravel()).real
+                + jnp.vdot(m.vol*m.mag*apar.ravel(), dapar.ravel()).real)
+
+    twice_energy = energy_pair(f, phi, apar)
+    physical = m.ops_off.linear_rhs(f, phi, m.geo, m.off, m.pre_off, apar=apar)
+    other_work = float(energy_pair(*m.fields(physical)) / twice_energy)
+    rows = []
+    for model, fraction, weight_charge in [('native', 0., False), ('charge-row', 0., True),
+                                            ('centered-square', 1., True)]:
+        d = damping(f, fraction, weight_charge=weight_charge)
+        kinetic = float(jnp.vdot(m.w*f, d).real / twice_energy)
+        electric = float(jnp.vdot(phi, m.charge(d)).real / twice_energy)
+        rhs = m.rhs(state) if model == 'native' else direct(state, fraction)
+        total = float(energy_pair(*m.fields(rhs)) / twice_energy)
+        np.testing.assert_allclose(kinetic + electric + other_work, total, atol=1e-10, rtol=0.)
+        rows.append((model, kinetic, electric, kinetic + electric, other_work, total))
+    with (out / '3559-checkpoint-work.csv').open('w', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        writer.writerow(['model', 'kinetic_damping_work', 'electric_damping_work',
+                         'net_damping_work', 'other_rhs_work', 'total_amplitude_rate'])
+        writer.writerows(rows)
+
+
+def end_work():
+    """Test the coupled equations and both closures on two fixed kinetic states."""
+    if m.points != 32:
+        raise ValueError("Both saved states require 32 points per turn")
+    envelopes = np.loadtxt(previous/'witness-32-0.csv', delimiter=',', skiprows=1)
+    witness = m.u * envelopes.T.reshape(2, 1, 1, ns, 1, 1)
+    states = [('fast_checkpoint', m.initial('checkpoint')), ('free_end_witness', witness)]
+    with (out/'3559-single-square-work.csv').open('w', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        writer.writerow(['state', 'mixed_work', 'whole_work', 'curvature_loss',
+                         'mixed_electric_work', 'whole_electric_work', 'relative_field_rate_error'])
+        for name, g in states:
+            f, phi, _ = m.fields(g)
+            h = f + m.u*phi
+            energy = jnp.vdot(m.w*h, g).real
+            raw = scalar_square(f, m.w, kappa, periodic=False)
+            mixed = damping(f, 1.)
+            whole = inverse_weight(raw, m.u, charge_weight, polarization)
+            field_rate = jnp.sum(charge_weight*raw, axis=(0, 1, 2)) / (
+                polarization + jnp.sum(charge_weight*m.u, axis=(0, 1, 2)))
+            actual_rate = m.fields(whole)[1]
+            field_error = jnp.linalg.norm(actual_rate-field_rate)/jnp.linalg.norm(field_rate)
+            assert field_error < 1e-10
+            square_loss = jnp.sum((m.w*kappa)[:, :, :, 1:-1] * abs(jnp.diff(f, n=2, axis=3))**2)
+            work = [jnp.vdot(m.w*h, term).real/energy for term in (mixed, whole)]
+            electric = [jnp.vdot(phi, m.charge(term)).real/energy for term in (mixed, whole)]
+            np.testing.assert_allclose(work[1], -square_loss/energy, rtol=2e-12)
+            writer.writerow([name, *map(float, work), float(square_loss/energy),
+                             *map(float, electric), float(field_error)])
+
+
 def restart(model):
     """Follow the unnormalized native fast checkpoint on its original 96 cells."""
     if m.points != 32:
@@ -55,18 +121,29 @@ def restart(model):
         'charge-row': partial(direct, alpha=0.),
         'centered-square': partial(direct, alpha=1.),
     }[model]
+    times = (0, .1, .5, 1, 2, 4, 8, 16)
+    if model in ('centered-square', 'charge-row'):
+        times += (32, 64, 96, 128)
+    follow_restart(model, rhs, times)
+
+
+def follow_restart(model, rhs, times, stepper=None):
+    """Evolve the archived fast checkpoint and measure its complex modal residual."""
     dt = m.dt
     state = m.initial('checkpoint')
 
+    def rk4(x):
+        k1 = rhs(x)
+        k2 = rhs(x + dt*k1/2)
+        k3 = rhs(x + dt*k2/2)
+        k4 = rhs(x + dt*k3)
+        return x + dt*(k1 + 2*k2 + 2*k3 + k4)/6
+
+    step = rk4 if stepper is None else stepper
+
     @jax.jit
     def advance(g, steps):
-        def step(_, x):
-            k1 = rhs(x)
-            k2 = rhs(x + dt*k1/2)
-            k3 = rhs(x + dt*k2/2)
-            k4 = rhs(x + dt*k3)
-            return x + dt*(k1 + 2*k2 + 2*k3 + k4)/6
-        return jax.lax.fori_loop(0, steps, step, g)
+        return jax.lax.fori_loop(0, steps, lambda i, x: step(x), g)
 
     @jax.jit
     def measure(g):
@@ -79,9 +156,6 @@ def restart(model):
         return jnp.array([jnp.linalg.norm(phi), rate.real, rate.imag,
                           residual(phi, dphi), residual(g, dg)])
 
-    times = (0, .1, .5, 1, 2, 4, 8, 16)
-    if model in ('centered-square', 'charge-row'):
-        times += (32, 64, 96, 128)
     with (out / f'restart-{model}-{dt:g}.csv').open('w', buffering=1, newline='') as stream:
         writer = csv.writer(stream, lineterminator='\n')
         writer.writerow(['model', 'dt', 'time', 'phi_norm', 'gamma', 'omega',
@@ -228,9 +302,14 @@ def track(branches):
                 step = min(.25, step*1.5)
 
 
-if sys.argv[4:] == ['work']:
-    work_table()
-elif sys.argv[4:5] == ['restart']:
-    restart(sys.argv[5])
-else:
-    track(sys.argv[4:])
+if __name__ == '__main__':
+    if sys.argv[4:] == ['work']:
+        work_table()
+    elif sys.argv[4:] == ['end-work']:
+        end_work()
+    elif sys.argv[4:] == ['checkpoint-work']:
+        checkpoint_work()
+    elif sys.argv[4:5] == ['restart']:
+        restart(sys.argv[5])
+    else:
+        track(sys.argv[4:])

@@ -59,7 +59,7 @@ def overlap(a, b):
 
 
 class Chain:
-    def __init__(self, config, grid, turns, points):
+    def __init__(self, config, grid, turns, points, *, single_square_ends=None):
         ns = turns * points
         cfg = OmegaConf.load(config)
         cfg.grid.ns = ns
@@ -82,23 +82,24 @@ class Chain:
         def unpack(x):
             return x.reshape(2, 8, 32, ns).transpose(0, 2, 1, 3)[..., None, None]
 
-        # Antisymmetric fourth-order derivative, with corrected nearest
-        # edge to give +1/2 and -1/2 row sums on the two faces.
-        upper = sparse.diags([8/12, -1/12], [1, 2], shape=(ns, ns))
-        skew = upper - upper.T
-        sums = np.zeros(ns)
-        sums[[0, -1]] = [.5, -.5]
-        near = sparse.diags(np.cumsum(sums - np.asarray(skew.sum(1)).ravel())[:-1], 1)
-        q = (skew + near - near.T).toarray()
-        table = np.zeros((5, 9))
-        for cls, i in enumerate([0, 1, ns//2, ns-2, ns-1]):
-            cells = np.arange(max(0, i-4), min(ns, i+5))
-            table[cls, 4+cells-i] = q[i, cells]
-        face = np.zeros_like(table)
-        face[[0, -1], 4] = .5
         F = axis(p.signz, 0)/axis(p.tmp, 0)*pre['fmaxwl']
-        stream = (pre['upar']*table - abs(pre['upar'])*face)/ds
-        tab.update(s_upar_tab=stream, s_t7_tab=F*stream)
+        if single_square_ends is None:
+            # Antisymmetric fourth-order derivative, with corrected nearest
+            # edge to give +1/2 and -1/2 row sums on the two faces.
+            upper = sparse.diags([8/12, -1/12], [1, 2], shape=(ns, ns))
+            skew = upper - upper.T
+            sums = np.zeros(ns)
+            sums[[0, -1]] = [.5, -.5]
+            near = sparse.diags(np.cumsum(sums - np.asarray(skew.sum(1)).ravel())[:-1], 1)
+            q = (skew + near - near.T).toarray()
+            table = np.zeros((5, 9))
+            for cls, i in enumerate([0, 1, ns//2, ns-2, ns-1]):
+                cells = np.arange(max(0, i-4), min(ns, i+5))
+                table[cls, 4+cells-i] = q[i, cells]
+            face = np.zeros_like(table)
+            face[[0, -1], 4] = .5
+            stream = (pre['upar']*table - abs(pre['upar'])*face)/ds
+            tab.update(s_upar_tab=stream, s_t7_tab=F*stream)
         tab = GKPre(tab)
         ops = create_ops(tab, backend='jax', mixed_precision=False)
         w = (axis(geo['intvp'], 1)*axis(geo['intmu'], 2)*axis(p.de, 0)*axis(p.tmp, 0)
@@ -118,8 +119,20 @@ class Chain:
             diff = wk*jnp.diff(f, n=2, axis=3)
             return -jnp.diff(jnp.pad(diff, [(0,0)]*3+[(2,2),(0,0),(0,0)]), n=2, axis=3)/w
 
+        # In the single-square experiment only the four damping end rows
+        # interpolate. The physical streaming and field rows remain native.
+        if single_square_ends is not None:
+            end = jnp.asarray(pre['par_stencil_class']) != 2
+            retention = jnp.where(end, single_square_ends, 1.)
+            native_ops = create_ops(pre, backend='jax', mixed_precision=False)
+
         def local(f, phi, apar):
-            return ops.linear_rhs(f, phi, geo, off, tab, apar=apar) + curvature(f)
+            physical = ops.linear_rhs(f, phi, geo, off, tab, apar=apar)
+            raw = curvature(f)
+            if single_square_ends is not None and single_square_ends < 1:
+                native = native_ops.linear_rhs(f, phi, geo, p, pre, apar=apar) - physical
+                raw = retention*raw + (1-retention)*native
+            return physical + raw
 
         zero = jnp.zeros((ns, 1, 1), dtype=jnp.complex128)
         kinetic = jax.jit(lambda g: local(g, zero, zero))
@@ -129,6 +142,8 @@ class Chain:
         def direct(g):
             phi, a, _ = ops.compute_fields(g, geo, p, tab)
             f = g_to_f(g, a, p, tab)
+            if single_square_ends is not None:
+                return local(f, phi, a) + unit*retention*(1/r-1)*moment(curvature(f))
             return (local(f, phi, a) + unit*((1/r-1)*moment(curvature(f))
                     + scale/r*moment(curvature(scale*unit*moment(f)))))
 
@@ -171,8 +186,40 @@ class Chain:
         e = column(unit)
         def diagonal(values):
             return sparse.diags(np.asarray(values).ravel())
-        correction = (diagonal(1/r-1) @ rd
-                      + diagonal(scale/r) @ (rd @ e) @ diagonal(scale) @ column(rho).T)
+        correction = diagonal(1/r-1) @ rd
+        if single_square_ends is None:
+            correction += diagonal(scale/r) @ (rd @ e) @ diagonal(scale) @ column(rho).T
+        else:
+            correction = diagonal(retention) @ correction
+
+            def work(x, cells=None):
+                phi, a, _ = ops.compute_fields(unpack(x), geo, p, tab)
+                f = g_to_f(unpack(x), a, p, tab)
+                h = f + u*phi
+                # Independently isolate damping by subtracting the native physical RHS.
+                damping = direct(unpack(x)) - ops.linear_rhs(f, phi, geo, off, tab, apar=a)
+                width = ns if cells is None else cells
+                first = (ns-width)//2
+                last = first+width-1
+                inside = slice(first, last+1)
+                def restrict(values):
+                    return values[:, :, :, inside]
+                twice_energy = jnp.vdot(restrict(w*h), restrict(unpack(x))).real
+                measured = jnp.vdot(restrict(w*h), restrict(damping)).real
+                bf = jnp.diff(f, n=2, axis=3)
+                # wk and bf are indexed by the left cell of the internal triple.
+                loss = jnp.sum((wk*abs(bf)**2)[:, :, :, first:last-1])
+                face_work = 0.
+                if width < ns:
+                    q = jnp.pad(wk*bf, [(0, 0)]*3+[(1, 1), (0, 0), (0, 0)])
+                    for edge, step in [(first, 1), (last, -1)]:
+                        trace = f[:, :, :, edge]
+                        inward = f[:, :, :, edge+step] - trace
+                        q0 = q[:, :, :, edge]
+                        face_work += (jnp.vdot(trace, q0-q[:, :, :, edge-step])
+                                      - jnp.vdot(inward, q0)).real
+                return float(measured/twice_energy), float(loss/twice_energy), float(face_work/twice_energy)
+            self.damping_budget = work
         self.B = sparse.hstack([field_B, e], format='csr')
         self.C = sparse.vstack([field_C, correction + (correction @ column(pre['g2f_factor'])) @ apar],
                                format='csr')

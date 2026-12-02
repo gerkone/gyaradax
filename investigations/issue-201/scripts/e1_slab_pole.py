@@ -14,7 +14,7 @@ MASS = np.array([1.0, 2.7244e-4])
 THERMAL = 1 / np.sqrt(MASS)
 
 
-def slab_pole(beta, kde, method, ns=64):
+def slab_pole(beta, kde, method, ns=64, harmonic=1):
     x = kde**2 * beta / MASS[1]
     b = 0.5 * x * MASS
     # Divide 1 - exp(-b) I0(b) by x before taking the zero-polarization limit.
@@ -24,11 +24,12 @@ def slab_pole(beta, kde, method, ns=64):
     weight = i0e(b)
     total = sum(weight)
     theta = 2*np.pi/ns
-    k = (8*np.sin(theta) - np.sin(2*theta)) / (6*theta)
+    phase = harmonic*theta
+    k = (8*np.sin(phase) - np.sin(2*phase)) / (6*theta)
     vrms = np.sqrt(np.mean((4*(2*(np.arange(256) + 0.5)/256 - 1))**2))
-    nu = 16*np.sin(theta/2)**4 / (12*theta) * vrms * THERMAL
+    nu = 16*np.sin(phase/2)**4 / (12*theta) * vrms * THERMAL
     if method == "theory":
-        k = 1.
+        k = float(harmonic)
         nu = np.zeros(2)
     retain = x*ell / (x*ell + total)
     eta = 0. if method in ("native", "theory") else (1-retain)/total

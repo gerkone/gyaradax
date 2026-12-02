@@ -1,6 +1,8 @@
 """Evolve a single open ballooning chain for Aleynikova & Zocco Fig. 2."""
 
 import argparse
+from contextlib import ExitStack
+from unittest.mock import patch
 from dataclasses import replace
 from pathlib import Path
 
@@ -81,7 +83,26 @@ def run(args):
         dvp=geo["dvp"],
     )
     geo = _ensure_species_arrays(geo, p)
-    pre = linear_precompute(geo, p)
+    # Change only ion gyroaverage arguments, including the Maxwellian moments
+    # in both field solves. The field-line bending k_perp^2 stays fixed.
+    from gyaradax.operators import ampere, poisson, precompute
+
+    with ExitStack() as substitutions:
+        if args.ion_flr == "local-B":
+            radius_ratio = jnp.stack([1 / B, jnp.ones_like(B)])[:, None, None, :, None, None]
+            for module, name, power in (
+                (precompute, "j0", 1), (poisson, "j0", 1), (ampere, "j1_hat", 1),
+                (poisson, "i0e", 2), (ampere, "i0e", 2), (ampere, "i1e", 2),
+            ):
+                fn = getattr(module, name)
+                factor = radius_ratio**power
+                substitutions.enter_context(patch.object(module, name, lambda x, f=fn, r=factor: f(x*r)))
+        pre = linear_precompute(geo, p)
+        weight, diag = precompute_phi_kinetic(geo)
+        _, gamma0 = poisson._species_bessel_gamma(geo)
+    ion_polarization = 1 - np.asarray(gamma0[0]).ravel()
+    mid = int(np.argmin(abs(np.asarray(theta))))
+    print("midplane theta, ion polarization", float(theta[mid]), ion_polarization[mid], flush=True)
     center = pre["par_stencil_class"] == 2
     np.testing.assert_array_equal(center.ravel(), (np.arange(ns) >= 2) & (np.arange(ns) < ns - 2))
 
@@ -92,7 +113,6 @@ def run(args):
 
     if args.model != "native":
         # Use the physical Poisson charge row, prior to magnetic-pressure elimination.
-        weight, diag = precompute_phi_kinetic(geo)
         response = axis(p.signz / p.tmp, 0) * pre["fmaxwl"] * pre["bessel"]
         mass = (
             axis(geo["intvp"], 1)
@@ -229,6 +249,7 @@ def run(args):
         residual=residuals,
         fields=fields,
         theta=theta,
+        ion_polarization=ion_polarization,
         dt=dt,
         alpha=alpha,
         log_norm=log_norms,
@@ -243,6 +264,7 @@ if __name__ == "__main__":
     parser.add_argument("points", type=int)
     parser.add_argument("ky", type=float, help="binormal wavenumber times sound gyroradius")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--ion-flr", choices=("paper", "local-B"), default="paper")
     parser.add_argument("--resolve", action="store_true")
     parser.add_argument("--restart", type=Path)
     parser.add_argument("--seed", choices=("density", "current"), default="density")
