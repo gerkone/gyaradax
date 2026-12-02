@@ -149,6 +149,7 @@ Rigid toroidal rotation (`vcor`, `uprim`) is read from GKW input files only.
 | `q`, `shat`, `eps` | safety factor, magnetic shear, inverse aspect ratio |
 | `signB`, `Rref` | sign of the field, reference major radius |
 | `kappa`, `delta`, `square`, `skappa`, `sdelta`, `ssquare`, `Zmil`, `dRmil`, `dZmil` | Miller shape |
+| `gradp`, `gradp_type` | Miller pressure gradient of the equilibrium, as GKW's `geom` namelist: `gradp_type` is `alpha`, `alpha_mhd`, `pprime`, `beta_prime_input` (each takes `gradp`) or `beta_prime` (takes `physics.betaprime`, so the equilibrium and the drift share one value); absent, the equilibrium has no pressure gradient |
 
 Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp`, `sgr_dist`, `kxmax`, `kymax`). They are recomputed when absent.
 

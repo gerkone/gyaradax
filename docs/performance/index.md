@@ -50,39 +50,42 @@ On H100, `ds` makes no difference because its FP64 units are fast, and `fused_nl
 
 The same two cases in other codes, on the same GPUs:
 
-- **`gyaradax` (`gyx`)**: `gyx, best` is the fastest setting per GPU from the tables above, fused_lin + ds + fused_nl on B300 and fused_lin on H100. `gyx, v6` is CUDA v6 with the default kernels. Mixed precision. Velocity grids of $(n_{v_\parallel}, n_\mu)$ = (32, 8) adiabatic and (32, 12) kinetic. RK4, fixed step $0.01\,R/v_{th}$ adiabatic, adaptive step kinetic.
-- **[GKX](https://github.com/uwplasma/gkx) (FP32)**: version 2.8.0 in its default single precision, with its default Hermite-Laguerre velocity space, $(N_l, N_m)$ = (4, 8) adiabatic and (8, 16) kinetic, so 32 and 128 moments. RK3 with its adaptive CFL step.
-- **[CGYRO](https://github.com/gafusion/gacode)**: gacode commit 1df9cdc, built with NVHPC 26.3 (OpenACC and cuFFT), one MPI rank per GPU. FP64, default velocity space $(n_\xi, n_{energy})$ = (16, 8), so 128 points. RK4 with a fixed step: $0.01\,R/v_{th}$ adiabatic, about $0.001\,R/v_{th}$ kinetic (a step 2.5 times larger exceeds its error limit). `COLLISION_MODEL=5`, its cheapest collision step, at zero collision frequency. 84 radial modes on the adiabatic grid. The B300 has a small fraction of the H100's FP64 throughput, and CGYRO runs slower on it than on the H100.
-- **GKW\***: nonlinear GKW runs on the same grids, on CPU nodes: 64 Ice Lake cores (adiabatic) and 96 to 128 cores (kinetic). FP64, RK4, circular geometry.
+- **gyaradax**: the fastest setting per GPU from the tables above, fused_lin + ds + fused_nl on B300 and fused_lin on H100. Mixed precision. Velocity grids of $(n_{v_\parallel}, n_\mu)$ = (32, 8) adiabatic and (32, 12) kinetic. RK4, fixed step $0.01\,R/v_{th}$ adiabatic, adaptive step kinetic.
+- **GKW (CPU)**: nonlinear GKW runs on the same grids, on CPU nodes: 64 Ice Lake cores (adiabatic) and 96 to 128 cores (kinetic). FP64, RK4, circular geometry.
+- **[CGYRO](https://github.com/gafusion/gacode)**: gacode commit 1df9cdc, built with NVHPC 26.3 (OpenACC and cuFFT), one MPI rank per GPU. FP64, default velocity space $(n_\xi, n_{energy})$ = (16, 8). RK4 with a fixed step: $0.01\,R/v_{th}$ adiabatic, about $0.001\,R/v_{th}$ kinetic (a step 2.5 times larger exceeds its error limit). `COLLISION_MODEL=5`, its cheapest collision step, at zero collision frequency. 84 radial modes on the adiabatic grid.
+- **[GENE](https://genecode.org)**: release 3.1, GPU build for compute capability 9.0 (H100), one MPI rank per GPU. FP64, $(n_{v_\parallel}, n_\mu)$ = (32, 8) adiabatic and (32, 12) kinetic with `lv = 3`, `lw = 9`, `hyp_z = -1`, `hyp_v = 0.2`. RK4 with its computed time step (`calc_dt`). Not built for the B300.
+- **[GX](https://bitbucket.org/gyrokinetics/gx)**: commit 3865a53, FP32, Hermite-Laguerre velocity space $(N_m, N_l)$ = (8, 4), 16 points per poloidal turn, hyperdiffusion and hypercollisions on. RK3 with its CFL step (`cfl = 0.9`). The electrostatic kinetic case does not run in GX on this box (it needs a finite $\beta$), so it has no kinetic row.
 
-The GPU runs use s-alpha geometry with the $q$, $\hat s$, $\epsilon$ and gradients of these two configs. They are electrostatic and collisionless, on the same $(n_s, n_{k_x}, n_{k_y})$ and the same box. Nothing is printed or written during the timed steps. Each code keeps its own time stepper and dissipation, so the step sizes differ. The tables therefore report simulated time per wall-clock hour, in $[R/v_{th}]$/h, with the step rate in brackets for comparison with the throughput tables above.
+The GPU runs use s-alpha geometry with the $q$, $\hat s$, $\epsilon$ and gradients of these two configs. They are electrostatic and collisionless, on the same $(n_s, n_{k_x}, n_{k_y})$ and the same box. Nothing is printed or written during the timed steps, and compilation and start-up are left out. Each code keeps its own time stepper and dissipation, so the step sizes differ. The tables therefore report simulated time per wall-clock hour, in $[R/v_{th}]$/h, with the step rate in brackets for comparison with the throughput tables above. Memory is the peak device memory from `nvidia-smi`, sampled every 0.5 s (JAX's own count for gyaradax is lower: 1.8 and 12.3 GB on H100).
 
 Simulated time is measured in $R/v_{th}$, the time a thermal ion with $v_{th} = \sqrt{2T/m}$ takes to cross one major radius $R$ (GKW units, other codes converted). A rate of 1000 $[R/v_{th}]$/h means one hour of wall time advances the simulation by $1000\,R/v_{th}$. Higher is better.
 
 - adiabatic: one run over $t \approx 50\,R/v_{th}$, through the linear phase into saturation.
 - kinetic: the mean over five ion temperature gradients, 0.6 to 1.5 times the production $R/L_{T_i}$, each over about $0.1\,R/v_{th}$ from the same start. The adaptive steps change through a run, so other phases give other rates.
 
-B300:
+Adiabatic electrons:
 
-| code | adiabatic | kinetic |
-|---|---|---|
-| `gyx`, best | **4959.4** $[R/v_{th}]$/h (137.8 steps/s) | **86.0** $[R/v_{th}]$/h (19.8 steps/s) |
-| `gyx`, v6 | 3093.5 $[R/v_{th}]$/h (85.9 steps/s) | 40.3 $[R/v_{th}]$/h (9.2 steps/s) |
-| GKX (FP32) | 3979.4 $[R/v_{th}]$/h (359.2 steps/s) | 8.2 $[R/v_{th}]$/h (17.0 steps/s) |
-| CGYRO | 507.2 $[R/v_{th}]$/h (14.1 steps/s) | 11.3 $[R/v_{th}]$/h (2.9 steps/s) |
-| GKW\* | 205.2 $[R/v_{th}]$/h (5.7 steps/s) | 5.0 to 9.0 $[R/v_{th}]$/h (0.8 to 1.0 steps/s) |
+| code | H100 rate | H100 memory | B300 rate | B300 memory |
+|---|---|---|---|---|
+| gyaradax | **4506.1** $[R/v_{th}]$/h (125.2 steps/s) | 3.2 GB | **4974.1** $[R/v_{th}]$/h (138.2 steps/s) | 3.3 GB |
+| GKW (CPU)\* | 205.2 $[R/v_{th}]$/h (5.7 steps/s) | 10.6 GB | 205.2 $[R/v_{th}]$/h (5.7 steps/s) | 10.6 GB |
+| CGYRO | 1305.7 $[R/v_{th}]$/h (36.3 steps/s) | 4.1 GB | 491.4 $[R/v_{th}]$/h (13.7 steps/s) | 4.2 GB |
+| GENE | 792.2 $[R/v_{th}]$/h (20.3 steps/s) | 5.4 GB | not built | |
+| GX (FP32) | 4393.3 $[R/v_{th}]$/h (229.2 steps/s) | 3.0 GB | 2349.1 $[R/v_{th}]$/h (122.5 steps/s) | 3.1 GB |
 
-H100:
+Kinetic electrons:
 
-| code | adiabatic | kinetic |
-|---|---|---|
-| `gyx`, best | **4507.2** $[R/v_{th}]$/h (125.2 steps/s) | **69.5** $[R/v_{th}]$/h (15.9 steps/s) |
-| `gyx`, v6 | 3246.8 $[R/v_{th}]$/h (90.2 steps/s) | 42.8 $[R/v_{th}]$/h (9.8 steps/s) |
-| GKX (FP32) | 3220.6 $[R/v_{th}]$/h (290.7 steps/s) | 6.0 $[R/v_{th}]$/h (12.5 steps/s) |
-| CGYRO | 1338.1 $[R/v_{th}]$/h (37.2 steps/s) | 30.4 $[R/v_{th}]$/h (7.9 steps/s) |
-| GKW\* | 205.2 $[R/v_{th}]$/h (5.7 steps/s) | 5.0 to 9.0 $[R/v_{th}]$/h (0.8 to 1.0 steps/s) |
+| code | H100 rate | H100 memory | B300 rate | B300 memory |
+|---|---|---|---|---|
+| gyaradax | **69.5** $[R/v_{th}]$/h (15.9 steps/s) | 21.1 GB | **83.6** $[R/v_{th}]$/h (19.2 steps/s) | 21.2 GB |
+| GKW (CPU)\* | 5.0 to 9.0 $[R/v_{th}]$/h (0.8 to 1.0 steps/s) | 73.3 GB | 5.0 to 9.0 $[R/v_{th}]$/h (0.8 to 1.0 steps/s) | 73.3 GB |
+| CGYRO | 28.7 $[R/v_{th}]$/h (7.4 steps/s) | 18.6 GB | 11.2 $[R/v_{th}]$/h (2.9 steps/s) | 18.7 GB |
+| GENE | 13.9 $[R/v_{th}]$/h (3.5 steps/s) | 21.9 GB | not built | |
+| GX (FP32) | not run | | not run | |
 
-\* CPU runs, the same rows in both tables. Comparisons between GPUs and CPUs depend on the hardware chosen and can be unfair. The kinetic GKW wall times come from file times and include start-up and output.
+\* CPU runs, the same values in both columns; memory is host memory summed over 32 ranks, from short runs. Comparisons between GPUs and CPUs depend on the hardware chosen and can be unfair. The kinetic GKW wall times come from file times and include start-up and output.
+
+The H100 runs shared their node with other users' jobs, and the B300 runs shared theirs with jobs on other GPUs of the node. An earlier measurement of [GKX](https://github.com/uwplasma/gkx) 2.8.0 (FP32, $(N_l, N_m)$ = (4, 8) adiabatic and (8, 16) kinetic, RK3) on the same cases gave 3220.6 and 6.0 $[R/v_{th}]$/h on H100 and 3979.4 and 8.2 $[R/v_{th}]$/h on B300 (adiabatic, kinetic); it was not rerun.
 
 ## Where the time goes
 

@@ -114,6 +114,8 @@ numerics/index
 
 validation/development
 validation/verification
+validation/analytical
+validation/crosscode
 contributing
 ```
 
