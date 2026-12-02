@@ -33,6 +33,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
+import shutil
 import struct
 import warnings
 from typing import Any, Callable, Optional
@@ -602,16 +603,19 @@ class DatasetWriter:
             print(f"  dataset {os.path.basename(self.path)}: {quantization_summary(self.metadata())}")
 
 
-def mark_final(traj: str, stopped: str, message: str = "") -> dict:
+def mark_final(traj: str, stopped: str, message: str = "", drop_frames: bool = False) -> dict:
     """Mark a trajectory that ends early by design (e.g. ``decayed``) as final: ``outcome.final``.
 
     A run stopped before its end has no statistics yet: they are computed here, from the stored frames
     and the ``dataset.stats_from`` of its last leg's config, or from the accumulator of its restart state.
+    With ``drop_frames`` the frame files are deleted after the statistics, as for stable runs; the per-frame
+    values stay in ``diagnostics.npz`` and the flags ``frames_dropped`` and ``frames_dropped_count`` are set.
 
     Args:
         traj: Run folder.
         stopped: Why the run ends where it does, e.g. ``decayed``.
         message: Free text, e.g. what the decision rests on.
+        drop_frames: Delete the frame files.
 
     Returns:
         The metadata written.
@@ -632,6 +636,12 @@ def mark_final(traj: str, stopped: str, message: str = "") -> dict:
     meta["outcome"] = {**old, "final": True, "stopped": str(stopped), "message": str(message),
                        "frames": int(len(times)), "t": float(times[-1]),
                        "date": datetime.date.today().isoformat()}
+    if not drop_frames or "frames_dropped" in meta:
+        return write_metadata(traj, meta)
+    meta["frames_dropped"] = datetime.date.today().isoformat()
+    meta["frames_dropped_count"] = int(len(times))
+    write_metadata(traj, meta)
+    shutil.rmtree(os.path.join(traj, "fields"), ignore_errors=True)
     return write_metadata(traj, meta)
 
 

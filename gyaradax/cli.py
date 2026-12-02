@@ -1247,7 +1247,7 @@ def _cmd_dataset_final(args: argparse.Namespace) -> int:
     from gyaradax.io.dataset import mark_final
 
     for traj in args.trajectories:
-        meta = mark_final(traj, args.stopped, args.message)
+        meta = mark_final(traj, args.stopped, args.message, drop_frames=args.drop_frames)
         print(f"{traj}: final ({args.stopped}) at t = {meta['outcome']['t']:.3f}, {meta['outcome']['frames']} frames")
     return 0
 
@@ -1541,6 +1541,7 @@ def build_parser() -> argparse.ArgumentParser:
     final_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")
     final_p.add_argument("--stopped", required=True, help="why the run ends where it does, e.g. decayed")
     final_p.add_argument("--message", default="", help="free text, e.g. what the decision rests on")
+    final_p.add_argument("--drop-frames", action="store_true", help="delete the frame files after the statistics (stable runs)")
     final_p.set_defaults(func=_cmd_dataset_final)
 
     cut_p = sub.add_parser("dataset-cut", help="move the first frames of finished trajectories to the removed frames")

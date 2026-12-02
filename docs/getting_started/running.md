@@ -124,7 +124,7 @@ A dataset run needs `solver.backend` `jax` or `cuda` (not `auto`) and `geometry.
 
 A finished run folder passes `check_run` of the schema and goes to the dataset as it is. A run is finished when it holds the frames its config asks for (`t_end / dump_dt`, removed frames included), or when it is marked final. Two commands cover the cases the writer does not decide:
 
-- `gyaradax dataset-final RUN_FOLDER --stopped decayed --message "..."` marks a run that ends early by design as final (`outcome.final`) and computes its statistics. A later leg sets `final` back to false.
+- `gyaradax dataset-final RUN_FOLDER --stopped decayed --message "..."` marks a run that ends early by design as final (`outcome.final`) and computes its statistics. A later leg sets `final` back to false. `--drop-frames` then deletes its frame files (stable runs keep only their per-frame values in `diagnostics.npz`) and sets `frames_dropped` and `frames_dropped_count`.
 - `gyaradax dataset-cut RUN_FOLDER --before T` moves the frames before time T to the removed frames: their per-frame values go to `diagnostics.npz` (`removed.*`) and `manifest.removed_frames`, the kept frames are renumbered from 0 (`thinned_from` holds their index before the cut, `clipped_t_start` the first kept time), the restart state gets its new frame index and the statistics are recomputed. One cut per run, after it ended.
 
 A new run refuses a run folder that holds the run of another run directory and needs a new `--dataset-name`. Resuming the run directory appends to the same run folder, dropping frames past the snapshot it resumes from.

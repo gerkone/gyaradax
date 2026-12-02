@@ -461,3 +461,21 @@ def test_a_dataset_run_names_its_backend_and_geometry_model(tmp_path):
         main(["run", case, "--backend", "jax", *common])
     # without a dataset nothing changes
     assert main(["run", case, "--backend", "auto", *common[:5], *common[7:]]) == 0
+
+
+def test_final_mark_drops_the_frames_of_a_stable_run_and_keeps_its_statistics(tmp_path):
+    root = str(tmp_path / "data")
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
+    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
+    assert main(["run", case, *common, "--t-end", "0.039", "--output-dir", str(tmp_path / "run")]) == 0
+    traj = ds.trajectory_path(root, "kv9_00000")
+    want = ds.write_statistics(traj)
+
+    assert main(["dataset-final", traj, "--stopped", "decayed", "--drop-frames"]) == 0
+    meta = ds.load_metadata(traj)
+    assert not os.path.exists(os.path.join(traj, "fields"))
+    assert meta["outcome"]["final"] and meta["frames_dropped_count"] == len(want["timesteps"]) == 3
+    np.testing.assert_array_equal(meta["flux"], want["flux"])
+    for key in ("phi_mean", "phi_var", "df_mean", "df_var"):
+        np.testing.assert_array_equal(meta[key], want[key], err_msg=key)
+    assert all(not f["stored"] for f in _manifest(traj)["frames"])
