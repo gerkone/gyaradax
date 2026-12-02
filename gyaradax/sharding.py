@@ -466,18 +466,38 @@ def agree(value: bool) -> bool:
     return bool(multihost_utils.broadcast_one_to_all(value))
 
 
-def to_host(x):
+def to_host(x, chunk_bytes: int = 1 << 30):
     """A numpy copy of ``x``, gathered from every process when it spans several.
 
     Every process must call it for a multi-process array (it is a collective).
+    The gather replicates what it moves on every device, so a large array is
+    gathered in slices of at most ``chunk_bytes`` along an axis that is not
+    sharded.
+
+    Args:
+        x: Array.
+        chunk_bytes: Largest slice gathered at once.
+
+    Returns:
+        The whole array as numpy.
     """
     import numpy as np
 
-    if isinstance(x, jax.Array) and not x.is_fully_addressable and not x.is_fully_replicated:
-        from jax.experimental import multihost_utils
+    if not (isinstance(x, jax.Array) and not x.is_fully_addressable and not x.is_fully_replicated):
+        return np.asarray(x)
+    from jax.experimental import multihost_utils
 
+    spec = tuple(getattr(x.sharding, "spec", ())) + (None,) * x.ndim
+    free = [a for a in range(x.ndim) if spec[a] is None and x.shape[a] > 1]
+    if x.nbytes <= chunk_bytes or not free:
         return np.asarray(multihost_utils.process_allgather(x, tiled=True))
-    return np.asarray(x)
+    axis = free[-1]
+    step = max(1, x.shape[axis] * chunk_bytes // x.nbytes)
+    out = np.empty(x.shape, x.dtype)
+    for a in range(0, x.shape[axis], step):
+        idx = (slice(None),) * axis + (slice(a, min(a + step, x.shape[axis])),)
+        out[idx] = np.asarray(multihost_utils.process_allgather(x[idx], tiled=True))
+    return out
 
 
 def mesh_sum(x, axes, mode: str = "psum"):
