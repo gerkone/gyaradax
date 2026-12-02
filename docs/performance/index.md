@@ -7,7 +7,7 @@
 | production nonlinear runs | `--backend cuda`, mixed precision (the default), `--fused-linear` |
 | on B300 (weak FP64) | additionally `--linear-arith ds --fused-bracket` |
 | gradients, bitwise references | `backend: jax` (the CUDA kernels are not differentiable) |
-| grids that do not fit one GPU | `--n-gpus N`; close to the limit, `--mem-fraction 0.95` |
+| grids that do not fit one GPU | `--gpus N` (or a `parallel:` section); close to the limit, `--mem-fraction 0.95` |
 
 Every switch keeps the physics: the kernels are checked against the JAX reference per evaluation, and against previous versions over long runs
 ({doc}`../validation/development`). `gyaradax info` shows which kernels the installed library
@@ -227,3 +227,15 @@ The distribution function is sharded over species, $v_\parallel$ and $\mu$
 through `shard_map`. Only the field moments are summed across devices, plus a two-plane $v_\parallel$ halo per stage when $v_\parallel$ is split (and one plane for the collision stencil). Species and $\mu$ need no halo. All three axes run at about the same speed.
 
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
+
+### Choosing the split
+
+`parallel.gpus` (or `--gpus`) sets the GPU count, 1 by default and `all` for every GPU of the allocation; the split over species, $v_\parallel$ and $\mu$ and over nodes is chosen by `gyaradax.sharding.plan`. It keeps the splits that divide the grid with at least two $v_\parallel$ points per GPU, and across nodes splits only species and then $\mu$ (`node_split`), so $v_\parallel$ halos never leave a node. Each candidate gets a modelled time per RK4 step: compute per local grid point, the $v_\parallel$ halos (two planes per side and stage, three with collisions), the $\mu$ halo of the collision stencil, and the field-moment all-reduce, each over NVLink or the network. The constants (`COST_*`, `MEMORY_BYTES_PER_POINT` in `gyaradax/sharding.py`) come from the single-GPU numbers above and the link bandwidths of the H100 nodes; `gyaradax shard-bench CONFIG --gpus N` measures every candidate and prints the measured and modelled ranks, which is how the constants are refit. The choice is deterministic: no timing at run time.
+
+### Several nodes
+
+One JAX process runs per node with all of its GPUs (`srun --ntasks-per-node=1 --gpu-bind=none`); `gyaradax.sharding.initialize` starts the multi-process runtime when the job has several tasks. Each node holds a contiguous block of the mesh. `parallel.gpus` must be a whole number of nodes and use every node of the job. Process 0 writes the run directory; snapshots are gathered to it from all processes.
+
+### Reduction order
+
+`parallel.reduce: psum` (the default) adds the partial moments with an NCCL all-reduce, whose summation order depends on the library's algorithm and so on how the devices are placed. Across nodes it is not bitwise reproducible between placements. `parallel.reduce: ordered` instead gathers the partial sums and adds them in mesh order on every device: the result depends only on the mesh shape, so a run is bitwise identical on 1, 2 or 4 nodes with the same `gpu_split`. It moves `gpus` times the moment volume instead of about twice, which matters only when the moments are a large part of the traffic. It covers the field solves, the collision conservation terms, the fluxes and the precompute; `solver.disp_par_conserve` is not covered yet and stops with an error under `ordered`.

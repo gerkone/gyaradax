@@ -51,8 +51,8 @@ grid:
 # collisions:
 #   freq_override: true
 #   freq: 0.01
-# sharding:
-#   n_gpus: 4
+# parallel:
+#   gpus: 4
 # debug:
 #   telemetry: true
 ```
@@ -182,12 +182,26 @@ The section switches collisions on (`enabled: true` by default once present). Th
 | `mass_conserve` | false | zero flux through the velocity boundaries |
 | `mom_conservation`, `ene_conservation` | false | momentum and energy conservation (Xu) |
 
-## `sharding`
+## `parallel`
 
-| Key | Meaning |
-|---|---|
-| `n_gpus` | number of GPUs, layout chosen from the grid |
-| `n_gpus_sp`, `n_gpus_vp`, `n_gpus_mu` | explicit layout over species, $v_\parallel$ and $\mu$ |
+```yaml
+parallel:
+  gpus: 16             # default 1 (no sharding); all = every GPU in the allocation
+  gpu_split: auto      # or {species: 2, vpar: 1, mu: 8}
+  node_split: auto     # or [species, mu]: axes split across nodes, in that order
+  reduce: psum         # or ordered
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `gpus` | 1 | number of GPUs, or `all` for every GPU in the allocation; at most the allocation and, past one node, a whole number of nodes |
+| `gpu_split` | `auto` | GPUs per axis over species, $v_\parallel$ and $\mu$; `auto` lets the planner choose (missing axes are 1) |
+| `node_split` | `auto` | axes split across nodes, in fill order; `auto` is `[species, mu]`. $v_\parallel$ never spans nodes |
+| `reduce` | `psum` | how partial velocity sums are added across GPUs: `psum` (NCCL all-reduce) or `ordered` (gathered, added in mesh order) |
+
+A run uses one GPU unless `gpus` (or `--gpus`) asks for more; `gpus: all` takes every GPU the run sees, on all nodes of a multi-node job. `--device-list` only chooses which GPUs are visible. The run detects the nodes and GPUs per node after start-up; the split is chosen in code ({doc}`../performance/index`, Multi-GPU). The resolved split is printed at start and written into the run's `config.yaml` and `run_info.jsonl`.
+
+**Renamed keys.** The `sharding` section is now `parallel`: `sharding.n_gpus` is `parallel.gpus`, and `sharding.n_gpus_sp/vp/mu` are `parallel.gpu_split: {species, vpar, mu}`. The flags `--n-gpus` and `--n-gpus-sp/vp/mu` are now `--gpus` and `--gpu-split species=N,vpar=N,mu=N`. The old names stop with an error that names the new key; they are not mapped. A `--device-list` of several GPUs no longer shards by itself: add `--gpus all` (or a count).
 
 ## `debug`
 

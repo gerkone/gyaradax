@@ -19,7 +19,7 @@ gyaradax info                          # devices, backends, versions
 | adiabatic or kinetic electrons | `grid.adiabatic_electrons` |
 | electromagnetic $A_\parallel$ / $B_\parallel$ | `solver.nlapar` / `solver.nlbpar` |
 | collisions | a `collisions:` section |
-| multi-GPU layout | `sharding.n_gpus` or `sharding.n_gpus_{sp,vp,mu}` |
+| multi-GPU and multi-node layout | a `parallel:` section (`gpus`, `gpu_split`, `node_split`, `reduce`) |
 | backend | `solver.backend` (`jax`, `cuda`, `auto`) |
 | run length | `solver.n_steps` |
 | checkpoint cadence | `solver.dump_interval` x `solver.naverage` steps |
@@ -48,7 +48,7 @@ gyaradax run my_case.yaml --resume-from outputs_kinetic_my_case/step_004000.npz
 gyaradax run my_case.yaml --resume-from K03           # from a GKW K-file in run.data_dir
 ```
 
-A resumed run continues the solver state bitwise as if it had not stopped, appends to the histories and rewrites `config.yaml` with the new total. Flags still override the stored config, e.g. `--n-gpus 8` on the next leg. A run never mixes its outputs with another run's: starting a new trajectory in a directory that holds run outputs, or resuming an older snapshot while later ones exist, stops with an error unless `--overwrite` is given. `--from-scratch` cold-starts and ignores K-files and snapshots.
+A resumed run continues the solver state bitwise as if it had not stopped, appends to the histories and rewrites `config.yaml` with the new total. Flags still override the stored config, e.g. `--gpus 8` on the next leg (the split is chosen again). A run never mixes its outputs with another run's: starting a new trajectory in a directory that holds run outputs, or resuming an older snapshot while later ones exist, stops with an error unless `--overwrite` is given. `--from-scratch` cold-starts and ignores K-files and snapshots.
 
 ## Batched runs
 
@@ -65,22 +65,33 @@ Members may differ in array-valued settings (gradients, `beta`, ...). Configs th
 ## Multi-GPU
 
 ```bash
-gyaradax run configs/my_big_case.yaml --n-gpus 8             # first 8 visible GPUs
-gyaradax run configs/my_big_case.yaml --device-list 0,1,2,3  # these four
+gyaradax run configs/my_big_case.yaml --gpus 8                          # first 8 visible GPUs
+gyaradax run configs/my_big_case.yaml --device-list 0,1,2,3 --gpus all  # these four
+gyaradax run configs/my_big_case.yaml --gpus 8 --gpu-split species=2,vpar=1,mu=4
 ```
 
 or in the config:
 
 ```yaml
-sharding:
-  n_gpus: 8         # layout chosen from the grid
-  # or one entry per axis:
-  # n_gpus_sp: 2    # species (kinetic runs)
-  # n_gpus_vp: 1    # vpar
-  # n_gpus_mu: 4    # mu
+parallel:
+  gpus: 8           # default 1; all = every GPU in the allocation
+  gpu_split: auto   # or {species: 2, vpar: 1, mu: 4}
+  node_split: auto  # or [species, mu]
+  reduce: psum      # or ordered
 ```
 
-The automatic layout fills species first, then mu, then vpar (8 GPUs on a two-species grid with `nmu = 16` give `sp = 2, mu = 4`). Before JAX starts the CLI checks that every axis divides its grid dimension and that enough GPUs are visible, and suggests a valid layout otherwise. Per-axis flags `--n-gpus-{sp,vp,mu}` override the config. {doc}`../performance/index` discusses when sharding pays off.
+The planner (`gyaradax.sharding.plan`) lists every split of the GPUs over species, $v_\parallel$ and $\mu$ that divides the grid and leaves at least two $v_\parallel$ points per GPU, estimates the time per step and the memory per GPU of each, and takes the cheapest; ties go to species, then $\mu$. 8 GPUs on a two-species grid with `nmu = 16` give species 2, $\mu$ 4. `--gpus`, `--gpu-split`, `--node-split` and `--reduce` override the config; `--gpus` alone lets the planner choose the split again. `gyaradax shard-bench CONFIG --gpus N` times every valid split for a few dozen steps and ranks them next to the model's prediction. {doc}`../performance/index` discusses when sharding pays off.
+
+**Several nodes.** Start one process per node, each with all of its GPUs; the processes find each other through Slurm (or `JAX_COORDINATOR_ADDRESS`, `JAX_NUM_PROCESSES`, `JAX_PROCESS_ID`). On Slurm:
+
+```bash
+#SBATCH -N 4
+#SBATCH --gres=gpu:4
+#SBATCH --ntasks-per-node=1
+srun --gpu-bind=none gyaradax run my_case.yaml --gpus all   # all 16
+```
+
+Each node holds a contiguous block of the mesh: only species and $\mu$ are split across nodes, so the $v_\parallel$ halos stay on NVLink. Process 0 writes the run directory; snapshots are gathered to it.
 
 ## Debug output
 
