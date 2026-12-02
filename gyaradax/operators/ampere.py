@@ -128,7 +128,9 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
     dgrid = getattr(params, "dgrid", 1.0) if params is not None else 1.0
     gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel, params=params)  # (nsp, ns, nkx, nky)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
-    diag_em = beta * sharding.velocity_reduce(lambda x: jnp.sum(x, axis=0), (diag_per_sp,), params)
+    diag_em = beta * sharding.velocity_reduce(
+        lambda x: jnp.sum(x, axis=0), (diag_per_sp[:, None, None],), params
+    ).reshape(diag_per_sp.shape[1:])
     kperp_sq_3d = kperp_sq.reshape(kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1])
 
     apar_diag = kperp_sq_3d + diag_em

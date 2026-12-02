@@ -325,7 +325,12 @@ def init_f(
     if normalize_per_toroidal_mode:
         df, _, _ = normalize_per_ky(df, geometry, GKParams(norm_eps=norm_eps))
 
-    if out_sharding is not None:
+    if out_sharding is not None and jax.process_count() > 1:
+        # each process places its own blocks; device_put would gather the whole array to compare processes
+        host = np.asarray(df)
+        del df
+        df = jax.make_array_from_callback(host.shape, out_sharding, lambda idx: host[idx])
+    elif out_sharding is not None:
         df = jax.device_put(df, out_sharding)
     return df
 
