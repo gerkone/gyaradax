@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from jax.scipy.special import i0e, bessel_jn
 from einops import rearrange
 
+from gyaradax import sharding
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
 
@@ -132,10 +133,10 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
 
 
 @jax.jit
-def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray:
+def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray, params: Any = None) -> jnp.ndarray:
     """Adiabatic electron phi from single-species quasineutrality.
 
-    df: (nvpar, nmu, ns, nkx, nky).
+    df: (nvpar, nmu, ns, nkx, nky). ``params`` set the velocity sum on a mesh.
     Internal: use calculate_phi() as the public interface.
     """
     de = geom["de"]
@@ -159,7 +160,9 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     matz = matz * ky_is_zonal * has_zonal
 
     phi = poisson_int * df
-    phi = jnp.sum(phi, axis=(1, 2), keepdims=True)
+    phi = sharding.velocity_reduce(
+        lambda x: jnp.sum(x, axis=(1, 2), keepdims=True), (phi,), params
+    )
 
     y_mask = jnp.zeros_like(phi)
     y_mask = y_mask.at[..., iyzero].set(has_zonal)
@@ -249,6 +252,7 @@ def calculate_phi_adiabatic(
     has_zonal: float,
     ixzero: int,
     iyzero: int,
+    params: Any = None,
 ) -> jnp.ndarray:
     """Potential from quasineutrality with adiabatic electrons, from precomputed weights.
 
@@ -267,11 +271,14 @@ def calculate_phi_adiabatic(
         has_zonal: 1 when the grid holds ky = 0.
         ixzero: Index of kx = 0.
         iyzero: Index of ky = 0.
+        params: Run parameters; they set the velocity sum on a mesh.
 
     Returns:
         Potential, (ns, nkx, nky).
     """
-    phi_raw = jnp.sum(phi_weight * df, axis=(0, 1), keepdims=True)
+    phi_raw = sharding.velocity_reduce(
+        lambda x: jnp.sum(x, axis=(0, 1), keepdims=True), (phi_weight * df,), params
+    )
     bufphi = jnp.sum(phi_corr_weight * phi_raw, axis=2, keepdims=True)
 
     cfen = 0.0
@@ -337,12 +344,13 @@ def _species_bessel_gamma(geometry):
     return bessel, gamma
 
 
-def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
+def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray], params: Any = None):
     """Static arrays of the kinetic quasineutrality solve.
 
     Args:
         geometry: Geometry dict with per-species ``mas``, ``signz``, ``tmp``, ``de``,
             ``vthrat``.
+        params: Run parameters; they set the species sum on a mesh.
 
     Returns:
         ``(phi_weight, phi_diag)``: the Poisson weight, (nsp, nvpar, nmu, ns, nkx, nky),
@@ -370,7 +378,7 @@ def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
 
     # Poisson diagonal: sum_sp Z^2*n*(Gamma_0 - 1)/T
     diag_per_sp = signz_6d**2 * de_6d * (gamma - 1.0) / tmp_6d
-    diag = jnp.sum(diag_per_sp, axis=0)
+    diag = sharding.velocity_reduce(lambda x: jnp.sum(x, axis=0), (diag_per_sp,), params)
     diag = diag.reshape(diag.shape[-3], diag.shape[-2], diag.shape[-1])
 
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
@@ -384,10 +392,13 @@ def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
     return weight, diag
 
 
-def _velocity_moment(weight, df, keep_species):
-    if weight.shape == df.shape:
-        return jnp.einsum(f"avmjkl,avmjkl->{'ajkl' if keep_species else 'jkl'}", weight, df)
-    return jnp.sum(weight * df, axis=(-5, -4) if keep_species else (-6, -5, -4))
+def _velocity_moment(weight, df, keep_species, params=None):
+    def moment(w, f):
+        if w.shape == f.shape:
+            return jnp.einsum(f"avmjkl,avmjkl->{'ajkl' if keep_species else 'jkl'}", w, f)
+        return jnp.sum(w * f, axis=(-5, -4) if keep_species else (-6, -5, -4))
+
+    return sharding.velocity_reduce(moment, (weight, df), params, keep_species=keep_species)
 
 
 def charge_density(
@@ -425,6 +436,7 @@ def _phi_kinetic(
     df: jnp.ndarray,
     phi_weight: Optional[jnp.ndarray] = None,
     phi_diag: Optional[jnp.ndarray] = None,
+    params: Any = None,
 ) -> jnp.ndarray:
     """
     Kinetic electron phi from multi-species quasineutrality.
@@ -438,7 +450,7 @@ def _phi_kinetic(
     if phi_weight is None or phi_diag is None:
         phi_weight, phi_diag = precompute_phi_kinetic(geometry)
 
-    return -_velocity_moment(phi_weight, df, keep_species=False) / phi_diag
+    return -_velocity_moment(phi_weight, df, keep_species=False, params=params) / phi_diag
 
 
 def calculate_phi(
@@ -467,10 +479,10 @@ def calculate_phi(
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
         gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
-        return _phi_adiabatic(gt, df)
+        return _phi_adiabatic(gt, df, params)
     pw = pre.get("phi_weight") if pre is not None else None
     pd = pre.get("phi_diag") if pre is not None else None
-    return _phi_kinetic(geometry, df, pw, pd)
+    return _phi_kinetic(geometry, df, pw, pd, params)
 
 
 calculate_phi_kinetic = _phi_kinetic

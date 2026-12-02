@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from gyaradax import sharding
 from gyaradax.core.jax_config import enable_x64
 
 from gyaradax.operators.poisson import calculate_phi, calculate_phi_adiabatic
@@ -59,6 +60,10 @@ def f_to_g(df, apar, params, pre):
     return df - g2f * apar_b
 
 
+def _moment(weight, f):
+    return jnp.einsum("avmjkl,avmjkl->jkl", weight, f)
+
+
 def _compute_phi(df, geometry, params, pre):
     """Compute phi via the appropriate solver.
 
@@ -81,6 +86,7 @@ def _compute_phi(df, geometry, params, pre):
             has_zonal=pre["phi_has_zonal"],
             ixzero=pre["phi_ixzero"],
             iyzero=pre["phi_iyzero"],
+            params=params,
         )
     else:
         return calculate_phi(geometry, df, params=params, pre=pre)
@@ -114,7 +120,7 @@ def _compute_fields(dg, geometry, params, pre):
     if params.nlapar:
         apar_weight = pre["apar_weight"]
         apar_diag = pre["apar_diag"]
-        apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg_6d)
+        apar_num = sharding.velocity_reduce(_moment, (apar_weight, dg_6d), params)
         apar = apar_num / apar_diag
         df_6d = g_to_f(dg_6d, apar, params, pre)
     else:
@@ -125,6 +131,6 @@ def _compute_fields(dg, geometry, params, pre):
 
     bpar = None
     if params.nlbpar and "bpar_weight" in pre:
-        bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre["bpar_weight"], df_6d)
+        bpar_num = sharding.velocity_reduce(_moment, (pre["bpar_weight"], df_6d), params)
         bpar = -bpar_num / pre["phi_diag"]
     return phi, apar, bpar

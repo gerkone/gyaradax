@@ -23,9 +23,7 @@ def configure_runtime_env(
     device: int | None = -1,
     device_list: str | None = None,
     preallocate: bool | str | None = False,
-    n_gpus_sp: int = 1,
-    n_gpus_vp: int = 1,
-    n_gpus_mu: int = 1,
+    multi_gpu: bool = False,
 ) -> None:
     """Configure process environment that must be set before importing JAX.
 
@@ -41,9 +39,7 @@ def configure_runtime_env(
         preallocate: Default for ``XLA_PYTHON_CLIENT_PREALLOCATE``.  ``None``
             leaves the variable untouched; bools are rendered as lowercase
             strings. Existing environment values are preserved.
-        n_gpus_sp: Number of devices requested on the species axis.
-        n_gpus_vp: Number of devices requested on the vparallel axis.
-        n_gpus_mu: Number of devices requested on the mu axis.
+        multi_gpu: The run may use several GPUs; adds the multi-GPU XLA flags.
     """
     visible = device_list or (str(device) if device is not None and device != -1 else None)
     if visible:
@@ -60,8 +56,30 @@ def configure_runtime_env(
             preallocate_value = preallocate
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", preallocate_value)
 
-    if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
+    if multi_gpu:
         append_xla_flags(_MULTI_GPU_XLA_FLAGS)
+
+
+RENAMED_KEYS = {
+    "n_gpus": "parallel.gpus",
+    "n_gpus_sp": "parallel.gpu_split",
+    "n_gpus_vp": "parallel.gpu_split",
+    "n_gpus_mu": "parallel.gpu_split",
+}
+
+
+def renamed_key_error(where: str, key: str) -> str:
+    """The message for a mesh key that was removed, naming its replacement."""
+    if where == "sharding" and key not in RENAMED_KEYS:
+        return "the sharding section was renamed to parallel (gpus, gpu_split, node_split, reduce)"
+    return f"{where}.{key} was removed; use {RENAMED_KEYS.get(key, 'parallel')}"
+
+
+def multi_process_launch() -> bool:
+    """True when this process is one of several JAX processes (Slurm tasks or a coordinator)."""
+    if os.environ.get("JAX_COORDINATOR_ADDRESS"):
+        return True
+    return int(os.environ.get("SLURM_NTASKS", "1") or 1) > 1 and "SLURM_STEP_ID" in os.environ
 
 
 def append_xla_flags(flags: tuple[str, ...]) -> None:

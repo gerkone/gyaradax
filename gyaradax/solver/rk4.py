@@ -18,6 +18,7 @@ from gyaradax.core.jax_config import enable_x64
 enable_x64()
 
 import functools
+import math
 from dataclasses import replace
 from typing import Any, Dict, Tuple, Optional
 
@@ -196,11 +197,9 @@ def init_f(
     """
     # auto-detect multi-GPU sharding when params indicates it (don't override explicit)
     if out_sharding is None and params is not None:
-        n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-        n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-        n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-        if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-            import gyaradax.sharding as sharding
+        import gyaradax.sharding as sharding
+
+        if math.prod(sharding.layout(params)[0]) > 1:
             from jax.sharding import NamedSharding, PartitionSpec
 
             mesh = sharding.build_mesh(params)

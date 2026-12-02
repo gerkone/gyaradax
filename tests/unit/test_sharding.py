@@ -59,7 +59,7 @@ def _build(params_overrides=None):
 
 
 def test_build_mesh_single_device():
-    """With all n_gpus_*==1, build_mesh returns None (no-op path)."""
+    """With mesh_shape (1, 1, 1), build_mesh returns None (no-op path)."""
     p = GKParams()
     assert sharding.build_mesh(p) is None
     assert not sharding.is_active(None)
@@ -119,7 +119,7 @@ def test_equivalence_2gpu_vp():
     df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
 
     # sharded (vp=2)
-    df1, geom1, p1, st1, pre1 = _build({"n_gpus_vp": 2})
+    df1, geom1, p1, st1, pre1 = _build({"mesh_shape": (1, 2, 1)})
     mesh = sharding.build_mesh(p1)
     assert mesh is not None
     grid = sharding.grid_shape_from(p1, geom1)
@@ -151,7 +151,7 @@ def test_equivalence_4gpu_vpmu():
     df0, geom0, p0, st0, pre0 = _build()
     df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
 
-    df1, geom1, p1, st1, pre1 = _build({"n_gpus_vp": 2, "n_gpus_mu": 2})
+    df1, geom1, p1, st1, pre1 = _build({"mesh_shape": (1, 2, 2)})
     mesh = sharding.build_mesh(p1)
     grid = sharding.grid_shape_from(p1, geom1)
     df1 = sharding.shard_df(df1, mesh, grid)
@@ -188,7 +188,7 @@ def test_equivalence_2gpu_sp_kinetic():
     df0, geom0, p0, st0, pre0 = _build_kinetic()
     df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=50, pre=pre0)
 
-    df1, geom1, p1, st1, pre1 = _build_kinetic({"n_gpus_sp": 2})
+    df1, geom1, p1, st1, pre1 = _build_kinetic({"mesh_shape": (2, 1, 1)})
     mesh = sharding.build_mesh(p1)
     assert mesh is not None
     grid = sharding.grid_shape_from(p1, geom1)
@@ -228,7 +228,7 @@ def _all_gather_bytes(compiled_text):
 def test_vpar_halo_matches_unsharded_stencil():
     from jax.sharding import NamedSharding, PartitionSpec
 
-    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2))
+    mesh = sharding.build_mesh(GKParams(mesh_shape=(1, 2, 1)))
     x = jax.random.normal(jax.random.PRNGKey(0), (2, 16, 4, 3, 5))
     coef = jnp.array([1.0, -8.0, 0.5, 8.0, -1.0])
 
@@ -278,17 +278,17 @@ def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
 
 @pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
 @pytest.mark.parametrize("backend", ["cuda", "jax"])
-@pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_vp", "n_gpus_mu"])
-def test_em_sharded_matches_single_device(backend, axis):
+@pytest.mark.parametrize("shape", [(2, 1, 1), (1, 2, 1), (1, 1, 2)])
+def test_em_sharded_matches_single_device(backend, shape):
     df, geometry, params, state = _em_case(backend)
-    _assert_sharded_matches_single(df, geometry, params, state, replace(params, **{axis: 2}))
+    _assert_sharded_matches_single(df, geometry, params, state, replace(params, mesh_shape=shape))
 
 
 @pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
 @pytest.mark.parametrize("backend", ["cuda", "jax"])
-@pytest.mark.parametrize("axis", ["n_gpus_vp", "n_gpus_mu"])
+@pytest.mark.parametrize("shape", [(1, 2, 1), (1, 1, 2)])
 @pytest.mark.parametrize("conserve", [False, True])
-def test_collisions_sharded_matches_single_device(backend, axis, conserve):
+def test_collisions_sharded_matches_single_device(backend, shape, conserve):
     coll = {
         "backend": backend,
         "collisions": True,
@@ -299,13 +299,13 @@ def test_collisions_sharded_matches_single_device(backend, axis, conserve):
         "coll_ene_conservation": conserve,
     }
     df, geometry, params, state, _ = _build(coll)
-    _assert_sharded_matches_single(df, geometry, params, state, replace(params, **{axis: 2}))
+    _assert_sharded_matches_single(df, geometry, params, state, replace(params, mesh_shape=shape))
 
 
 @pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
 @pytest.mark.parametrize("arith", ["fp64", "ds"])
-@pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_vp", "n_gpus_mu"])
-def test_fused_linear_sharded_matches_single_device(arith, axis):
+@pytest.mark.parametrize("shape", [(2, 1, 1), (1, 2, 1), (1, 1, 2)])
+def test_fused_linear_sharded_matches_single_device(arith, shape):
     """Fused RK stage with in-kernel collisions: bitwise on the device blocks, round-off over 3 steps."""
     from gyaradax.backends import create_ops
 
@@ -317,7 +317,7 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
         dict(non_linear=False, adaptive_dt=False, fused_linear=True, linear_arith=arith, **coll),
         seed=7, backend="cuda", mixed_precision=False,
     )
-    sharded = replace(params, **{axis: 2})
+    sharded = replace(params, mesh_shape=shape)
     mesh = sharding.build_mesh(sharded)
     grid = sharding.grid_shape_from(sharded, geometry)
     pre = linear_precompute(geometry, params)

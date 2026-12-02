@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 
 import gyaradax.operators.stencils as stencils
+from gyaradax import sharding
 from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
@@ -567,7 +568,7 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
         geom_sp["tmp"] = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(-1)
         geom_sp["de"] = jnp.asarray(params.de, dtype=jnp.float64).reshape(-1)
         geom_sp["vthrat"] = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(-1)
-        phi_w, phi_d = precompute_phi_kinetic(geom_sp)
+        phi_w, phi_d = precompute_phi_kinetic(geom_sp, params)
         out["phi_weight"] = phi_w
         out["phi_diag"] = phi_d
 
@@ -594,13 +595,16 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785):
             # gamma_num = sum(2*B*intmu*intvp * J0^2 * vpgr^2 * fmaxwl) per species,
             # shared velocity grid for all species (velocitygrid.f90:197).
-            gamma_num = jnp.sum(
-                2.0 * bn_6 * intmu_6 * intvp_6 * sp["bessel"] ** 2 * vpgr_6**2 * sp["fmaxwl"],
-                axis=(1, 2),
-                keepdims=True,
+            gamma_num = sharding.velocity_reduce(
+                lambda x: jnp.sum(x, axis=(1, 2), keepdims=True),
+                (2.0 * bn_6 * intmu_6 * intvp_6 * sp["bessel"] ** 2 * vpgr_6**2 * sp["fmaxwl"],),
+                params,
+                keep_species=True,
             )
             diag_per_sp = signz_6**2 * de_6 * gamma_num / mas_6
-            diag_em = params.beta * jnp.sum(diag_per_sp, axis=0)
+            diag_em = params.beta * sharding.velocity_reduce(
+                lambda x: jnp.sum(x, axis=0), (diag_per_sp,), params
+            )
             diag_em = diag_em.reshape(diag_em.shape[-3], diag_em.shape[-2], diag_em.shape[-1])
             kperp_sq_3d = kperp_sq.reshape(
                 kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1]
@@ -612,7 +616,9 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             # g2f_factor matches GKW g2f_correct: -2*signz*vthrat*vpgr*J0*fmaxwl/tmp
             g2f = -2.0 * signz_6 * vthrat_6 * vpgr_6 * sp["bessel"] * sp["fmaxwl"] / tmp_6
             out["g2f_factor"] = g2f
-            out["apar_g2f_correction"] = jnp.einsum("avmjkl,avmjkl->jkl", apar_w, g2f)
+            out["apar_g2f_correction"] = sharding.velocity_reduce(
+                lambda w, f: jnp.einsum("avmjkl,avmjkl->jkl", w, f), (apar_w, g2f), params
+            )
             # chi factor: gyro_chi = gyro_phi + apar_chi_factor*apar with
             # chi = phi - 2*v_R*v_par*A_par (generalized EM potential)
             out["apar_chi_factor"] = -2.0 * vthrat_6 * vpgr_6 * sp["bessel"]
@@ -778,7 +784,9 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             vpgr_5 = jnp.reshape(vpgr, (-1, 1, 1, 1, 1))
             g2f = -2.0 * signz_b * vthrat_b * vpgr_5 * sp["bessel"] * sp["fmaxwl"] / tmp_b
             out["g2f_factor"] = g2f
-            out["apar_g2f_correction"] = jnp.einsum("vmjkl,vmjkl->jkl", apar_w[0], g2f)
+            out["apar_g2f_correction"] = sharding.velocity_reduce(
+                lambda w, f: jnp.einsum("vmjkl,vmjkl->jkl", w, f), (apar_w[0], g2f), params
+            )
             out["apar_chi_factor"] = -2.0 * vthrat_b * vpgr_5 * sp["bessel"]
             out["g2f_vfac"] = -2.0 * signz_b * vthrat_b * vpgr_5
             out["apar_chi_vfac"] = -2.0 * vthrat_b * vpgr_5
@@ -810,12 +818,7 @@ def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GK
         :class:`~gyaradax.core.state.GKPre` with the coefficient arrays and the
         static FFT sizes (``nl_mrad``, ``nl_mphi``, ...).
     """
-    n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-    n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-    n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-    if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-        import gyaradax.sharding as sharding
-
+    if math.prod(sharding.layout(params)[0]) > 1:
         mesh = sharding.build_mesh(params)
         if mesh is not None:
             grid = sharding.grid_shape_from(params, geometry)

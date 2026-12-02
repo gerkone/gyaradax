@@ -51,7 +51,7 @@ def test_sharded_init_matches_single_gpu():
     # Multi-GPU setup (vp=2)
     params_sharded = gkparams_from_config(
         cfg, non_linear=True, adaptive_dt=False, dt=0.005,
-        n_gpus_vp=2, n_gpus_mu=1
+        mesh_shape=(1, 2, 1)
     )
     geom_sharded = compute_geometry(
         q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
@@ -129,7 +129,7 @@ def test_sharded_precompute_matches_single_gpu():
     # Multi-GPU setup
     params_sharded = gkparams_from_config(
         cfg, non_linear=True, adaptive_dt=False, dt=0.005,
-        n_gpus_vp=2, n_gpus_mu=1
+        mesh_shape=(1, 2, 1)
     )
     geom_sharded = compute_geometry(
         q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
@@ -208,7 +208,7 @@ def test_sharded_df_recombine():
     df_single = init_f(geom_single, finit="cosine2", n_species=1)
     
     # Multi-GPU sharded
-    params_sharded = gkparams_from_config(cfg, non_linear=True, n_gpus_vp=2)
+    params_sharded = gkparams_from_config(cfg, non_linear=True, mesh_shape=(1, 2, 1))
     geom_sharded = compute_geometry(
         q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
         ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
