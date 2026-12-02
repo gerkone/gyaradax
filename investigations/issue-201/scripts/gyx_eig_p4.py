@@ -1,4 +1,4 @@
-"""Acceptance variant of gyx_eig.py (env NKX, NS, DISP_PAR, NALPHA, NEND, PX0, KX0, NOBPAR). Leading linear eigenpairs of one gapcheck gyaradax config (fp64 JAX Krylov-Schur on the RK4 step operator of the ky row).
+"""Acceptance variant of gyx_eig.py (env NKX, NS, DISP_PAR, PX0, KX0, NOBPAR). Leading linear eigenpairs of one gapcheck gyaradax config (fp64 JAX Krylov-Schur on the RK4 step operator of the ky row).
 
 Works with gyaradax master or gyaradax-cgyroconv (whichever is on PYTHONPATH); the config is a translated YAML with a
 ``<name>.units.json`` sidecar (CGYRO unit factors). Appends one JSON line per solve to RESULTS.
@@ -37,15 +37,11 @@ env = os.environ.get
 units = json.load(open(cfgp.replace(".yaml", ".units.json")))
 rate = units["rate"]
 cfg = load_config(cfgp)
-# acceptance overrides: grid, dissipation, the local projection, kx shift
+# acceptance overrides: grid, dissipation, kx shift
 for _k, _sec, _t in (("NKX", "grid", int), ("NS", "grid", int), ("DISP_PAR", "solver", float)):
     if env(_k):
         cfg[_sec][{"NKX": "nkx", "NS": "ns", "DISP_PAR": "disp_par"}[_k]] = _t(env(_k))
 cfg["solver"]["backend"] = "jax"
-if env("NALPHA") is not None:
-    cfg["solver"].update(disp_par_neutral=True, disp_par_neutral_end=int(env("NEND", 4)), disp_par_neutral_alpha=float(env("NALPHA")))
-if env("NVARIANT"):
-    cfg["solver"]["disp_par_neutral_variant"] = env("NVARIANT")
 if env("KYIDX"):
     # one ky of a nonlinear deck: nky 2 with krhomax at the deck's ky of that index
     cfg["grid"]["krhomax"] = float(cfg["grid"]["krhomax"]) * int(env("KYIDX")) / (int(cfg["grid"]["nky"]) - 1)
@@ -145,7 +141,7 @@ for v, r, b, vec in zip(vals, res, bound, vecs):
 phys = [m for m in modes if m["kind"] == "phys"]
 gr = cfg["grid"]
 sol = cfg["solver"]
-out = dict(code="gyx", tag=tag, config=cfgp, nvariant=env("NVARIANT"), kyidx=env("KYIDX"), nalpha=env("NALPHA"), nend=env("NEND", "4") if env("NALPHA") is not None else None, px0=env("PX0"), kx0=env("KX0"), code_dir=code_dir, commit=commit, ky_cgyro=units["ky_cgyro"], kthrho=units["ky"],
+out = dict(code="gyx", tag=tag, config=cfgp, kyidx=env("KYIDX"), px0=env("PX0"), kx0=env("KX0"), code_dir=code_dir, commit=commit, ky_cgyro=units["ky_cgyro"], kthrho=units["ky"],
            ns=gr["ns"], nkx=gr["nkx"], nvpar=gr["nvpar"], nmu=gr["nmu"], vpar_max=gr["vpar_max"],
            disp_par=sol.get("disp_par"), disp_vp=sol.get("disp_vp"), idisp=sol.get("idisp"),
            disp_par_conserve=sol.get("disp_par_conserve", 0), beta=float(params.beta), betaprime=float(params.betaprime),

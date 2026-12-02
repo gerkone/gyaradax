@@ -131,11 +131,7 @@ def run(args):
         f = g_to_f(g, apar, p, pre)
         out = ops.linear_rhs(f, phi, geo, p, pre, apar=apar, bpar=bpar)
         if args.model != "native":
-            if args.model == "charge-only":
-                # On centered rows the native scalar stencil is -kappa times D2(D2).
-                damping = kappa * scalar_square(f, 1.0, 1.0, periodic=True)
-            else:
-                damping = scalar_square(f, mass, kappa, periodic=False)
+            damping = scalar_square(f, mass, kappa, periodic=False)
             if args.model != "square-only":
                 damping = inverse_weight(damping, response, weight, -diag)
             out = out + jnp.where(center, damping, 0.0)
@@ -260,7 +256,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("native", "corrected", "square-only", "charge-only"))
+    parser.add_argument("model", choices=("native", "corrected", "square-only"))
     parser.add_argument("points", type=int)
     parser.add_argument("ky", type=float, help="binormal wavenumber times sound gyroradius")
     parser.add_argument("output", type=Path)

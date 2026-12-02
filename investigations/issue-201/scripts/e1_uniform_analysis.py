@@ -48,7 +48,7 @@ def main():
     beta = em.E1["betas"][1]
     kde = em.E1["kde"][0]
     rows = []
-    controls = [("slab", "zero"), ("slab", "charge-row"), ("slab", "inverse-r"), ("circular", "charge-row")]
+    controls = [("slab", "zero"), ("slab", "charge-row"), ("circular", "charge-row")]
     if args.native:
         controls = [("slab", "native")]
     with np.load(args.traces / f"{scan_method}.npz") as reference:

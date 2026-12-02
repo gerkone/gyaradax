@@ -56,15 +56,14 @@ def evolve(coeffs, ns, m, model, time, tol):
     phase = m*spacing
     k = (8*np.sin(phase)-np.sin(2*phase))/(6*spacing)
     nu = rate * (16*np.sin(phase/2)**4/(12*spacing))
-    use_h = model.startswith("h-")
-    weighted = model.endswith("-weighted")
+    weighted = model == "f-weighted"
 
     def rhs(t, flat):
         g = flat.reshape(g0.shape)
         f = g + transform * np.sum(current*g)
         field = lift*(f.sum()/pol)
         h = f + field
-        d = -nu*(h if use_h else f)
+        d = -nu*f
         if weighted:
             d -= lift*(d.sum()/(pol+lift.sum()))
         return (-1j*k*vel*h + d).ravel()
@@ -93,12 +92,8 @@ def main():
             period = 2*np.pi/theory.real
             # Include every nominal period boundary and 64 samples per cycle.
             time = np.arange(20*64+1)*period/64
-            for model in ("f-raw", "f-weighted", "h-raw", "h-weighted"):
+            for model in ("f-raw", "f-weighted"):
                 y = evolve(coeffs, ns, m, model, time, 2e-10)
-                if model == "h-raw":
-                    refined = evolve(coeffs, ns, m, model, time, 2e-11)
-                    np.testing.assert_allclose(y/y[0], refined/y[0], atol=2e-7, rtol=0.)
-                    y = refined
                 np.savez_compressed(args.archive/f"wave-{beta:g}-{m}-{ns}-{model}.npz", t=time, apar=y)
                 signal = (y/y[0]).real
                 np.testing.assert_allclose((y/y[0]).imag, 0., atol=2e-8)
@@ -112,7 +107,7 @@ def main():
                 scale = theory.real/191.5
                 peak = peaks[0] if peaks else None
                 control_error = ""
-                if (args.control_traces and beta < MASS[1] and model.startswith("f-")
+                if (args.control_traces and beta < MASS[1]
                         and (m, ns) in ((2,64),(4,64),(4,128),(4,256))):
                     name = "apar-native" if model == "f-raw" else "apar-centered"
                     with np.load(args.control_traces/f"em-{name}-{m}-{ns}.npz") as ref:

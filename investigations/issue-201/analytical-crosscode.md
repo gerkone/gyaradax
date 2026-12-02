@@ -312,7 +312,7 @@ The raw local fit reduces the independent barely trapped and barely passing erro
 
 ![Orbit and field errors of fixed-grid candidates](results/zonal-fitted-orbit.png)
 
-[All measurements](results/zonal-fitted-orbit.csv) · [Experiment driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/zonal_fitted_orbit.py) · [Scoring and figure](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/score_fitted_orbit.py) · [Complex traces and energy histories](/system/user/publicwork/volkmann/issue201-fitted-orbit)
+[All measurements](results/zonal-fitted-orbit.csv) · [Experiment driver](https://github.com/gerkone/gyaradax/blob/3d10586/investigations/issue-201/scripts/zonal_fitted_orbit.py) · [Scoring and figure](https://github.com/gerkone/gyaradax/blob/3d10586/investigations/issue-201/scripts/score_fitted_orbit.py) · [Complex traces and energy histories](/system/user/publicwork/volkmann/issue201-fitted-orbit)
 
 Reproduce the main comparison from the repository root with the Gyaradax environment. `out` stores the trial traces and `ref` contains the two archived refined traces.
 
@@ -350,7 +350,7 @@ Coverage counts eligible through-going face samples from the original test. Each
 
 Across all pitches, 98.64% of the original crossing rows survive. The missing rows carry disproportionate weight on the barely trapped side. Matching the full alternating probe therefore leaves the barely trapped alternating probe with only 47.5% of its native damping. The bracketed construction improves stationary work, with incomplete coverage of the transition. A stability conclusion requires a test on the perturbation that grows in the unstable deck.
 
-[Measurements](results/zonal-face-penalty.csv) · [Coverage](results/zonal-face-coverage.csv) · [Experiment driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/zonal_face_penalty.py)
+[Measurements](results/zonal-face-penalty.csv) · [Coverage](results/zonal-face-coverage.csv) · [Experiment driver](https://github.com/gerkone/gyaradax/blob/3d10586/investigations/issue-201/scripts/zonal_face_penalty.py)
 
 ```bash
 JAX_ENABLE_X64=True JAX_PLATFORMS=cpu PYTHONPATH=. python -B \
@@ -463,9 +463,10 @@ The circular trial runs through the production JAX field and undamped kinetic op
 
 ```bash
 export PYTHONPATH=. JAX_ENABLE_X64=1 XLA_PYTHON_CLIENT_PREALLOCATE=false OPENBLAS_NUM_THREADS=1
+old=$(mktemp -d) && git worktree add --detach "$old" 3d10586  # removed modes
 d=investigations/issue-201/scripts
 a=/system/user/publicwork/volkmann/issue201-orbit-moment
-python "/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/zonal_reference.py" corrected long "$a" --fine --orbit-control full  # removed mode, archived driver
+python "$old/investigations/issue-201/scripts/zonal_reference.py" corrected long "$a" --fine --orbit-control full  # removed mode
 python "$d/zonal_reference.py" corrected long "$a" --fine --orbit-control observe
 python "$d/zonal_miller_orbit.py" --energy 80 --pitch 640 --angle 128 --harmonics 12
 python "$d/score_zonal_orbit_moment.py" "$a" /system/user/publicwork/volkmann/issue201-undamped-closure \
@@ -516,7 +517,7 @@ python "$s" --energy-rule speed --energy 192 --pitch 28 --nodes 32 --modes 4 \
 
 ## Electromagnetic restart with orbit-aligned damping on 3559
 
-We restarted the step-8000 fast-mode checkpoint on the original 96 spatial cells. Both kinetic species, potential, parallel vector potential, physical drive and four native end rows are retained. The centered rows use the same orbit-aligned curvature in four runs. One pair applies it to the physical distribution $f$, as in the previous 3559 correction. The other applies it to $h=f+u\phi$, with $u=(Z/T)F_M J_0$, following the field coupling in the circular orbit-grid evolution. Each pair switches the inverse charge weight on and off after evaluating the raw damping. [Driver](/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/orbit_damping_3559.py) · [Original checkpoint controls](e1-weak-polarization.md#restart-from-the-original-3559-fast-mode)
+We restarted the step-8000 fast-mode checkpoint on the original 96 spatial cells. Both kinetic species, potential, parallel vector potential, physical drive and four native end rows are retained. The centered rows use the same orbit-aligned curvature in four runs. One pair applies it to the physical distribution $f$, as in the previous 3559 correction. The other applies it to $h=f+u\phi$, with $u=(Z/T)F_M J_0$, following the field coupling in the circular orbit-grid evolution. Each pair switches the inverse charge weight on and off after evaluating the raw damping. [Driver](https://github.com/gerkone/gyaradax/blob/3d10586/investigations/issue-201/scripts/orbit_damping_3559.py) · [Original checkpoint controls](e1-weak-polarization.md#restart-from-the-original-3559-fast-mode)
 
 **Construction on the open chain.** The Cartesian checkpoint retains its original field deposition and velocity grid. At each species, magnetic moment and interior phase-space sample, trace the deck's streaming and mirror characteristic forward and backward for equal times $\tau=1/\max(|U|/\Delta s,|V|/\Delta v_\parallel)$. Along each ray integrate the actual drift phase $\int\boldsymbol k\cdot\boldsymbol v_d\,dt$. Eight midpoint substeps resolve the local ray. Bilinear interpolation evaluates the distribution divided by $F_M$ at each endpoint. Multiplying each endpoint by its phase factor and subtracting twice the central value defines the curvature $B$. Rays crossing the spatial or velocity domain boundary are omitted from this square. There is no periodic wrap at a chain end. This is a local characteristic discretization of the orbit damping. Interpolation on the Cartesian grid does not provide the exact conserved orbit means of the periodic zonal grid.
 
@@ -589,13 +590,14 @@ To reproduce, use the Gyaradax Python environment from the repository root, an e
 
 ```bash
 export PYTHONPATH=. OPENBLAS_NUM_THREADS=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+old=$(mktemp -d) && git worktree add --detach "$old" 3d10586  # removed modes
 r=investigations/issue-201/scripts
-JAX_PLATFORMS=cpu python -B "/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/orbit_alfven_harmonic.py" "$out" "$out/harmonic.csv" \
+JAX_PLATFORMS=cpu python -B "$old/investigations/issue-201/scripts/orbit_alfven_harmonic.py" "$out" "$out/harmonic.csv" \
     --control-traces /system/user/publicwork/volkmann/issue201-zonal.6h7vn5IK
 for n in 24 32 64 80; do
     grid=()
     if [[ $n -gt 24 ]]; then grid=(--fine); fi
-    python -B "/system/user/publicwork/volkmann/issue201-removed-prototypes/investigations/issue-201/scripts/em_geometry_benchmark.py" kinetic-alfven "$out/kinetic-$n.npz" \
+    python -B "$old/investigations/issue-201/scripts/em_geometry_benchmark.py" kinetic-alfven "$out/kinetic-$n.npz" \
         --model full-orbit-h-raw --ntheta "$n" "${grid[@]}"
 done
 python -B "$r/em_geometry_score.py" "$out/kinetic.csv" "$out"/kinetic-{24,32,64,80}.npz

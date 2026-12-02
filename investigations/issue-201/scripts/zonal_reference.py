@@ -204,20 +204,6 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
                 raw = scalar_square(x, mass, kappa, periodic=True)
                 return inverse_energy(raw - raw_stationary * amplitude)
 
-        if orbit_control == "full":
-            from zonal_face_penalty import transition_probes
-
-            _, checker, bands = transition_probes(*map(np.asarray, (geom["vpgr"], geom["mugr"], geom["bn"])))
-
-            def loss(x):
-                # Corrected square work in the full particle-plus-field energy.
-                curvature = jnp.roll(x, 1, axis=2) - 2*x + jnp.roll(x, -1, axis=2)
-                return jnp.sum(metric*kappa*abs(curvature)**2)
-
-            for name, mask in {"all": True, **bands}.items():
-                x = (checker*mask)[..., None, None] * jnp.array([0., 0., 1.])[None, :, None]
-                diagnostics["alternating_loss_ratio_" + name] = loss(complement(x))/loss(x)
-
     if model == "corrected":
         probe = f*(1+jnp.cos(2*np.pi*geom["sgrid"])[:, None, None])
         delta = square(probe)
@@ -232,7 +218,7 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     def advance(initial, samples, use_square):
         def rhs(f):
             original = f
-            if orbit_control in ("full", "transport", "input", "curvature"):
+            if orbit_control == "curvature":
                 f = complement(f)
             phi = field(f)
             base = ops.linear_rhs(f, phi, geom, p, pre)
@@ -244,12 +230,7 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
                 base += pre["utrap"] * mirror_difference(f, pre["dvp"], mirror_stride)
             if orbit_control == "curvature":
                 return complement(base) + constrained_square(original)
-            if orbit_control == "damping":
-                return base + complement(square(complement(f)))
-            if orbit_control == "transport":
-                return complement(base) + square(original)
-            total = base + square(f) if use_square else base
-            return complement(total) if orbit_control in ("full", "output") else total
+            return base + square(f) if use_square else base
 
         def sample(f, _):
             def step(_, old):
@@ -326,8 +307,8 @@ if __name__ == "__main__":
     parser.add_argument("--step", type=float, help="RK4 timestep dividing 0.125")
     parser.add_argument("--mirror-stride", type=int, choices=[1, 2], default=1)
     parser.add_argument("--coarse-parallel", choices=["stream", "field", "both"])
-    parser.add_argument("--orbit-control", choices=["observe", "damping", "transport", "input", "output", "full", "curvature"],
-                        help="Measure the circular orbit invariant or project its damping or full RHS")
+    parser.add_argument("--orbit-control", choices=["observe", "curvature"],
+                        help="Measure the circular orbit invariant, or also protect it with the constrained curvature square")
     parser.add_argument("--flow-launch", action="store_true",
                         help="Add an odd parallel ion flow to the density launch")
     parser.add_argument("--orbit-nodes", type=int, default=96, help="Orbit integral quadrature order")
