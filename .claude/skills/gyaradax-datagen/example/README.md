@@ -1,6 +1,6 @@
 # kv3: <one line: what the campaign adds to the dataset>
 
-<N> run folders into `<staging folder>` as kv3_00000..kv3_<N-1, five digits>, plus <M> reserves. `make_configs.py` writes `configs/`, `design.csv` and `order.txt`.
+<N> run folders into `<staging folder>` as kv3_00000..kv3_<N-1, five digits>, plus <M> reserves. `make_configs.py` writes `configs/`, `reserves/` and `design.csv`.
 
 ## Design
 

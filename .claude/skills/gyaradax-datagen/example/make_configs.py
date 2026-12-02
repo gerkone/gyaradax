@@ -3,8 +3,8 @@
 Kinetic runs get ikxspace = floor(6.53 |shat|) (at least 1); adiabatic runs get the ikxspace whose radial box equals
 that of the base eps under the base ikxspace, so dx and dy match the stored adiabatic set at any eps. With TREF set,
 each run gets a collisions section with physical references (rref m, nref 1e19 m^-3, tref keV log-uniform).
-Writes CAMPAIGN/configs/NAME.yaml, CAMPAIGN/design.csv and CAMPAIGN/order.txt (main runs first, reserves after a
-comment line). Edit the block of constants for each campaign.
+Writes CAMPAIGN/configs/NAME.yaml (main runs), CAMPAIGN/reserves/NAME.yaml and CAMPAIGN/design.csv. Edit the
+block of constants for each campaign.
 
 usage: PYTHONPATH=<gyaradax checkout> make_configs.py CAMPAIGN
 """
@@ -87,6 +87,7 @@ def config_for(base, name, p, tref):
 def main():
     camp = os.path.abspath(sys.argv[1])
     os.makedirs(f"{camp}/configs", exist_ok=True)
+    os.makedirs(f"{camp}/reserves", exist_ok=True)
     base = yaml.safe_load(open(BASE))
     keys = list(RANGES)
     u = qmc.Sobol(d=len(keys) + 1, scramble=True, seed=SEED).random(N_MAIN + N_RESERVE)
@@ -106,7 +107,8 @@ def main():
             )
             name = f"{NAME}_{i:05d}"
             cfg = config_for(base, name, p, tref)
-            yaml.safe_dump(cfg, open(f"{camp}/configs/{name}.yaml", "w"), sort_keys=False)
+            folder = "configs" if i < N_MAIN else "reserves"
+            yaml.safe_dump(cfg, open(f"{camp}/{folder}/{name}.yaml", "w"), sort_keys=False)
             w.writerow(
                 [
                     name,
@@ -117,12 +119,7 @@ def main():
                 ]
             )
             names.append(name)
-    with open(f"{camp}/order.txt", "w") as fh:
-        fh.write(
-            "\n".join(names[:N_MAIN]) + "\n# reserves: move a line above this one to queue it\n"
-        )
-        fh.write("\n".join(f"# {n}" for n in names[N_MAIN:]) + "\n")
-    print(f"{len(names)} configs ({N_MAIN} main, {N_RESERVE} reserves) in {camp}/configs")
+    print(f"{len(names)} configs: {N_MAIN} in {camp}/configs, {N_RESERVE} in {camp}/reserves")
 
 
 if __name__ == "__main__":
