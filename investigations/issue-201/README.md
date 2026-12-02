@@ -4,7 +4,9 @@
 
 ## Selected correction
 
-Stock CGYRO is the reference for the 3559 slow mode. GKW reproduces the fast instability and helps diagnose its origin. At 32 points per turn, matching CGYRO's cyclic boundary, radial upwinding and geometry gave growth +0.14419 and frequency −0.38521 with the earlier charge correction. Stock CGYRO gave +0.14609 and −0.39446 in the same units. The restart below tests fast-mode suppression with the original open ends. The newer weighted square still needs a slow-mode comparison on the matched cyclic deck. [Matched benchmark and settings](../../docs/issue-201.md#the-slow-benchmark-uses-a-different-finite-domain-operator)
+The leading candidate combines the charge-weighted curvature square with a weighted skew-adjoint orbit operator and, in the circular zonal case, protection of the stationary orbit moment. With 320 parallel velocities its zonal mean is 0.07045455 over times 80–200 against the analytic 0.07041913. On the cyclic 3559 deck the skew change increases slow-mode growth by about 0.000015 at both resolutions. [Candidate equations, controls, and replay](skew-orbit.md)
+
+Stock CGYRO is the reference for the 3559 slow mode. GKW reproduces the fast instability and helps diagnose its origin. At 32 points per turn, matching CGYRO's cyclic boundary, radial upwinding and geometry gave growth +0.14419 and frequency −0.38521 with the earlier charge correction. Stock CGYRO gave +0.14609 and −0.39446 in the same units. The restart below tests fast-mode suppression with the original open ends. [Matched benchmark and settings](../../docs/issue-201.md#the-slow-benchmark-uses-a-different-finite-domain-operator)
 
 On centered rows, scale the entire charge moment of the damping update by $L/(L+S)$, where $L$ is polarization and $S$ is the charge response from the field solve. A separate change writes the scalar fourth difference as a quadrature-weighted negative square. Restarting from the same 3559 fast-mode checkpoint isolates what each change does. [Derivation](e1-weak-polarization.md#first-nonzero-terms) · [Restart data and timestep check](e1-weak-polarization.md#restart-from-the-original-3559-fast-mode)
 

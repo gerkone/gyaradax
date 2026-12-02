@@ -65,3 +65,29 @@ def test_square_work_is_the_negative_curvature_loss(cyclic):
     np.testing.assert_allclose(jnp.vdot(w * f, d).real, -jnp.sum(wk * abs(second(f)) ** 2), rtol=1e-12)
     e = -adjoint(wk * second(h)) / w
     np.testing.assert_allclose(jnp.vdot(w * h, d), jnp.conj(jnp.vdot(w * f, e)), rtol=1e-12)
+
+
+def test_skew_orbit_cancels_the_measured_transport_work():
+    g, geo, params, pre = small_case()
+    phase = np.exp(0.73j)
+    omega = pre["drift_x"] * pre["kx_b"] + pre["drift_y"] * pre["ky_b"]
+    baseline = benchmark.make_rhs(geo, params, pre, phase, omega, 0.)
+    corrected = benchmark.make_rhs(geo, params, pre, phase, omega, 0., skew_orbit=True)
+    _, mass, *_ = benchmark.make_square(geo, params, pre, phase)
+    off = replace(params, disp_par=0.)
+    off_pre = linear_precompute(geo, off)
+    ops = create_ops(off_pre, backend="jax", mixed_precision=False)
+    phi, apar = ops.compute_fields(g, geo, off, off_pre)[:2]
+    f = g_to_f(g, apar, off, off_pre)
+    response = (pre["signz0"]/pre["tmp0"])[:, None, None, None, None, None] * pre["fmaxwl"] * pre["bessel"]
+    h = f + response * phi
+    # Extract the measured orbit work from the production stencils plus their cyclic end rows.
+    ops._linear_rhs_core = ops._linear_rhs_terms
+    terms = ops.linear_rhs(f, phi, geo, off, off_pre, apar=apar)
+    rows, ends = benchmark.cyclic_streaming_rows(off_pre, phase)
+    orbit = (terms["I_par_streaming_plus_diss"] + terms["VII_landau_phi"]
+             + terms["IV_trapping"]).at[:, :, :, rows].add(ends(f, phi))
+    before = jnp.vdot(mass*h, orbit).real
+    removed = jnp.vdot(mass*h, baseline(g) - corrected(g)).real
+    assert abs(before) > 1e-12 * jnp.linalg.norm(mass*h) * jnp.linalg.norm(orbit)
+    np.testing.assert_allclose(removed, before, rtol=2e-10, atol=0)

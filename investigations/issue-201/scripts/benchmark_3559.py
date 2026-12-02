@@ -17,6 +17,7 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import gkparams_from_config
 from gyaradax.io.gkw import load_geom_dat_file, load_geometry
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.orbit import orbit_symmetric_part
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import _ensure_species_arrays
 
@@ -174,9 +175,11 @@ def make_square(geo, params, pre, wrap):
     return damping, w, wk, second, adjoint
 
 
-def make_rhs(geo, params, pre, wrap, omega, upwind):
+def make_rhs(geo, params, pre, wrap, omega, upwind, *, skew_orbit=False):
     """Physical linear RHS with CGYRO's drift and radial upwind, plus the charge-weighted square."""
-    correct = make_square(geo, params, pre, wrap)[0]
+    if skew_orbit and wrap is None:
+        raise ValueError("The skew orbit benchmark requires cyclic parallel boundaries")
+    correct, metric, *_ = make_square(geo, params, pre, wrap)
     params = replace(params, disp_par=0.)
     pre = linear_precompute(geo, params)
     ops = create_ops(pre, backend="jax", mixed_precision=False)
@@ -186,13 +189,25 @@ def make_rhs(geo, params, pre, wrap, omega, upwind):
     z_over_t = (pre["signz0"] / pre["tmp0"])[:, None, None, None, None, None]
     response = z_over_t * pre["fmaxwl"] * pre["bessel"]
 
+    if skew_orbit:
+        charge = pre["phi_weight"]
+        susceptibility = -pre["phi_diag"] + jnp.sum(charge * response, axis=(0, 1, 2))
+
+        def potential_from_h(h):
+            return jnp.sum(charge * h, axis=(0, 1, 2)) / susceptibility
+
+        symmetric = orbit_symmetric_part(pre, metric, response, potential_from_h, wrap)
+
     def rhs(g):
         phi, apar = ops.compute_fields(g, geo, params, pre)[:2]
         f = g_to_f(g, apar, params, pre)
         rate = ops.linear_rhs_from_g(g, phi, geo, params, pre, apar=apar) + correct(f)
         if wrap is not None:
             rate = rate.at[:, :, :, rows].add(defect(f, phi))
-        return rate - 1j * drift_difference * (f + response * phi) + upwind * g
+        h = f + response * phi
+        if skew_orbit:
+            rate -= symmetric(h)
+        return rate - 1j * drift_difference * h + upwind * g
 
     return rhs
 
@@ -232,12 +247,15 @@ def main():
     parser.add_argument("seed", type=Path, help="NPZ containing the mixed slow-mode seed g")
     parser.add_argument("--steps", type=int, nargs="+", default=[40000], help="Output steps")
     parser.add_argument("--dt", type=float, default=0.002)
+    parser.add_argument("--skew-orbit", action="store_true", help="Remove net orbit work on the cyclic chain")
     parser.add_argument("--closure", choices=["cyclic", "open"], default="cyclic",
                         help="CGYRO phase connection or the native open chain ends")
     parser.add_argument("--dmd", type=int, nargs=3, metavar=("SAMPLES", "STRIDE", "RANK"),
                         help="After the last output step, fit RANK modes to SAMPLES states STRIDE steps apart")
     parser.add_argument("--dmd-output", type=Path, help="CSV for the fitted modes")
     args = parser.parse_args()
+    if args.skew_orbit and args.closure == "open":
+        parser.error("--skew-orbit requires --closure cyclic")
     if min(args.steps) < 0 or not np.isfinite(args.dt) or args.dt <= 0:
         parser.error("steps must be nonnegative and dt finite and positive")
     enable_x64()
@@ -261,7 +279,7 @@ def main():
     geo = dict(geo, little_g=geo["little_g"] * factor[:, None])
     pre = linear_precompute(geo, params)
     rhs = make_rhs(geo, params, pre, wrap if args.closure == "cyclic" else None,
-                   omega, upwind)
+                   omega, upwind, skew_orbit=args.skew_orbit)
     with np.load(args.seed) as seed:
         g = jnp.asarray(seed["g"], dtype=jnp.complex128)
     shape = np.broadcast_shapes(pre["bessel"].shape, pre["fmaxwl"].shape)

@@ -122,11 +122,13 @@ def parallel_difference(f, spacing):
 
 def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength=1.,
                  switch_at=None, idisp=2, nmu=None, end=100, step=None, mirror_stride=1,
-                 coarse_parallel=None, orbit_control=None, flow_launch=False, orbit_nodes=96):
+                 coarse_parallel=None, orbit_control=None, flow_launch=False, orbit_nodes=96,
+                 skew_orbit=False):
     import jax
     import jax.numpy as jnp
     from centered_square import scalar_square
     from gyaradax.backends import create_ops
+    from gyaradax.operators.orbit import orbit_symmetric_part
     from gyaradax.operators.precompute import linear_precompute
 
     geom, p = gyaradax_setup(case, fine, nvpar, ntheta, strength, nmu)
@@ -160,13 +162,24 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     def field(f):
         return ops.compute_fields(f, geom, p, pre)[0]
 
-    def inverse_energy(raw):
-        a = jnp.sum(raw*weight, axis=(0, 1))/diagonal
+    def potential_from_h(h):
+        a = jnp.sum(h*weight, axis=(0, 1))/diagonal
         mean = jnp.sum(ints*a, axis=0)/(1-jnp.sum(ints/diagonal, axis=0))
-        return raw - response*(a+mean/diagonal)
+        return a + mean/diagonal
+
+    def inverse_energy(raw):
+        return raw - response*potential_from_h(raw)
 
     def square(f):
         return inverse_energy(scalar_square(f, mass, kappa, periodic=True))
+
+    if skew_orbit or orbit_control:
+        metric = (mass * geom["intvp"][:, None, None, None, None]
+                  * geom["intmu"][None, :, None, None, None])
+    if skew_orbit:
+        if coarse_parallel or mirror_stride != 1:
+            raise ValueError("The skew orbit correction requires both centered derivatives at unit stride")
+        symmetric = orbit_symmetric_part(pre, metric, response, potential_from_h, 1.)
 
     diagnostics = {}
     if orbit_control:
@@ -178,8 +191,6 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
         )[..., None]
         stationary = inverse_energy(basis)
         np.testing.assert_allclose(stationary + response*field(stationary), basis, atol=1e-11)
-        metric = (mass * geom["intvp"][:, None, None, None, None]
-                  * geom["intmu"][None, :, None, None, None])
         dual = basis.conj() * metric
         axes = (0, 1, 2)
 
@@ -222,6 +233,8 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
                 f = complement(f)
             phi = field(f)
             base = ops.linear_rhs(f, phi, geom, p, pre)
+            if skew_orbit:
+                base -= symmetric(f + response*phi)
             if coarse_parallel in ("stream", "both"):
                 base += pre["upar"] * parallel_difference(f, pre["sgr_dist"])
             if coarse_parallel in ("field", "both"):
@@ -274,6 +287,8 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
         suffix += f"-mirror{mirror_stride}"
     if step is not None:
         suffix += f"-dt{dt:g}"
+    if skew_orbit:
+        suffix += "-skew"
     if flow_launch:
         suffix += "-flow"
     if orbit_control:
@@ -307,18 +322,21 @@ if __name__ == "__main__":
     parser.add_argument("--step", type=float, help="RK4 timestep dividing 0.125")
     parser.add_argument("--mirror-stride", type=int, choices=[1, 2], default=1)
     parser.add_argument("--coarse-parallel", choices=["stream", "field", "both"])
+    parser.add_argument("--skew-orbit", action="store_true", help="Remove net work of the centered orbit operator")
     parser.add_argument("--orbit-control", choices=["observe", "curvature"],
                         help="Measure the circular orbit invariant, or also protect it with the constrained curvature square")
     parser.add_argument("--flow-launch", action="store_true",
                         help="Add an odd parallel ion flow to the density launch")
     parser.add_argument("--orbit-nodes", type=int, default=96, help="Orbit integral quadrature order")
     args = parser.parse_args()
+    if args.skew_orbit and args.model not in ("native", "corrected", "off"):
+        parser.error("--skew-orbit requires a Gyaradax run")
     if args.orbit_nodes < 2 or (args.orbit_nodes != 96 and not args.orbit_control):
         parser.error("--orbit-nodes requires an orbit control and at least two nodes")
     if args.flow_launch and args.model not in ("native", "corrected", "off"):
         parser.error("--flow-launch is a Gyaradax initial condition")
     if args.orbit_control and (args.model not in ("corrected", "off") or elongation(args.case) != 1
-                               or args.switch_at or (args.orbit_control in ("damping", "transport", "curvature") and args.model == "off")):
+                               or args.switch_at or (args.orbit_control == "curvature" and args.model == "off")):
         parser.error("orbit controls require a circular corrected or undamped run with no switch")
     if args.coarse_parallel and args.model != "off":
         parser.error("--coarse-parallel is an undamped Gyaradax control")
@@ -346,4 +364,4 @@ if __name__ == "__main__":
                      switch_at=args.switch_at, idisp=args.idisp, nmu=args.nmu, end=args.end,
                      step=args.step, mirror_stride=args.mirror_stride,
                      coarse_parallel=args.coarse_parallel, orbit_control=args.orbit_control,
-                     flow_launch=args.flow_launch, orbit_nodes=args.orbit_nodes)
+                     flow_launch=args.flow_launch, orbit_nodes=args.orbit_nodes, skew_orbit=args.skew_orbit)
