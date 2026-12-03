@@ -1,4 +1,4 @@
-"""Generate signed zonal potential traces for collisionless circular benchmarks."""
+"""Generate signed zonal potential traces for collisionless Miller benchmarks."""
 import argparse
 from dataclasses import replace
 from pathlib import Path
@@ -11,18 +11,22 @@ CASES = {"long": (1.3, .05, .025), "orbit": (1.3, .05, .25), "gam": (2.5, .05, .
          "elongated": (1.3, .05, .025)}
 
 
+Z3_ELONGATION = {f"z3-k{k:g}": k for k in (1., 1.5, 2., 2.5, 3.)}
+ZONAL_CASES = {**CASES, **dict.fromkeys(Z3_ELONGATION, (1.4, .1, .01))}
+
+
 def elongation(case):
-    return 1.6 if case == "elongated" else 1.
+    return 1.6 if case == "elongated" else Z3_ELONGATION.get(case, 1.)
 
 
 def run_cgyro(directory, case, fine, gpu):
     import cgyro as cg
 
-    q, eps, k = CASES[case]
+    q, eps, k = ZONAL_CASES[case]
     path = directory / f"cgyro-{case}-{fine}"
     ns, pitch, energy = (48, 48, 20) if not fine else (64, 80, 32)
     deck = cg.zonal_deck(q, eps, k, dict(n_theta=ns, n_xi=pitch, n_energy=energy, e_max=16),
-                         dict(dt=.0125, t_end=100, print_dt=.125), shat=.8, kappa=elongation(case))
+                         dict(dt=.0125, t_end=100, print_dt=.125), shat=.1592 if case in Z3_ELONGATION else .8, kappa=elongation(case))
     deck.update(HIPREC_FLAG=1)
     cg.write_input(path, deck)
     t0 = cg.write_t0_deck(path, deck)
@@ -41,7 +45,7 @@ def run_gkw(directory, case, strength):
     import common as cm
     from zonal_gam import gkw_zonal_deck
 
-    q, eps, k = CASES[case]
+    q, eps, k = ZONAL_CASES[case]
     suffix = "" if strength is None else f"-d{strength:g}"
     path = directory / f"gkw-{case}{suffix}"
     for is_t0, folder in [(True, path / "t0"), (False, path)]:
@@ -65,26 +69,30 @@ def run_gkw(directory, case, strength):
     np.savez(directory / (path.name+".npz"), t=np.r_[0., t], y=np.r_[1., phi[:, ix]/p0[0, ix]])
 
 
-def gyaradax_setup(case, fine, nvpar=None, ntheta=None, strength=1., nmu=None):
+def gyaradax_setup(case, fine, nvpar=None, ntheta=None, strength=1., nmu=None, z3_deck=False):
     import jax.numpy as jnp
     from gyaradax.core.params import GKParams
     from gyaradax.geometry import compute_geometry
 
-    q, eps, k = CASES[case]
+    q, eps, k = ZONAL_CASES[case]
     ns, nv, nm = (32, 96, 16) if not fine else (48, 160, 24)
+    if z3_deck:
+        ns, nv, nm = (192, 192, 24) if fine else (128, 128, 16)
     if nmu is not None:
         nm = nmu
     if ntheta is not None:
         ns = ntheta
     if nvpar is not None:
         nv = nvpar
-    geom = compute_geometry(q=q, shat=.8, eps=eps, ns=ns, nkx=3, nky=1, nvpar=nv, nmu=nm,
-                            vpar_max=4., kxmax=k, krhomax=0., Rref=1., geom_type="miller",
+    shear = .1592 if case in Z3_ELONGATION else .8
+    geom = compute_geometry(q=q, shat=shear, eps=eps, ns=ns, nkx=3, nky=1, nvpar=nv, nmu=nm,
+                            vpar_max=3. if z3_deck else 4., kxmax=k, krhomax=0., Rref=1., geom_type="miller",
                             kappa=elongation(case))
     # Integrate the magnetic moment with sufficient accuracy for the small polarization.
-    nodes, weights = np.polynomial.legendre.leggauss(nm)
-    geom.update(mugr=jnp.asarray(7*(1+nodes)), intmu=jnp.asarray(14*np.pi*weights))
-    geom["mugr_rms"] = jnp.sqrt(jnp.mean(geom["mugr"]**2))
+    if not z3_deck:
+        nodes, weights = np.polynomial.legendre.leggauss(nm)
+        geom.update(mugr=jnp.asarray(7*(1+nodes)), intmu=jnp.asarray(14*np.pi*weights))
+        geom["mugr_rms"] = jnp.sqrt(jnp.mean(geom["mugr"]**2))
     p = GKParams(rlt=0., rln=0., disp_par=strength, disp_vp=0., disp_x=0., disp_y=0.,
                  backend="jax", mixed_precision=False, disable_per_ky_norm=True,
                  sgr_dist=geom["sgr_dist"], dvp=geom["dvp"])
@@ -120,10 +128,10 @@ def parallel_difference(f, spacing):
     return derivative(2) - derivative(1)
 
 
-def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength=1.,
+def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength=None,
                  switch_at=None, idisp=2, nmu=None, end=100, step=None, mirror_stride=1,
                  coarse_parallel=None, orbit_control=None, flow_launch=False, orbit_nodes=96,
-                 skew_orbit=False):
+                 skew_orbit=False, z3_deck=False):
     import jax
     import jax.numpy as jnp
     from centered_square import scalar_square
@@ -131,11 +139,13 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     from gyaradax.operators.orbit import orbit_symmetric_part
     from gyaradax.operators.precompute import linear_precompute
 
-    geom, p = gyaradax_setup(case, fine, nvpar, ntheta, strength, nmu)
+    if strength is None:
+        strength = .01 if z3_deck else 1.
+    geom, p = gyaradax_setup(case, fine, nvpar, ntheta, strength, nmu, z3_deck)
     p = replace(p, idisp=idisp)
     ns = len(geom["sgrid"])
     nv = len(geom["vpgr"])
-    k = CASES[case][2]
+    k = ZONAL_CASES[case][2]
     native = linear_precompute(geom, p)
     pre = native
     if model != "native":
@@ -152,7 +162,8 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     # Q = diag(2-Gamma0) - 1 <.>. Add W R before inverting with Sherman-Morrison.
     gamma = pre["phi_gamma"].reshape(ns, 3, 1)
     diagonal = 2-gamma + jnp.sum(weight*response, axis=(0, 1))
-    f = response * jnp.array([1., 0., 1.], dtype=jnp.complex128)[None, :, None]
+    density_launch = pre["fmaxwl"] if z3_deck else response
+    f = density_launch * jnp.array([1., 0., 1.], dtype=jnp.complex128)[None, :, None]
 
     if flow_launch:
         # Conjugate radial harmonics, identical launch charge, added parallel flow.
@@ -185,7 +196,7 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     if orbit_control:
         from zonal_orbit_moment import orbit_moment
 
-        invariant = jnp.asarray(orbit_moment(geom, CASES[case][1], k, orbit_nodes))
+        invariant = jnp.asarray(orbit_moment(geom, k, orbit_nodes))
         basis = pre["fmaxwl"] * jnp.stack(
             (invariant.conj(), jnp.zeros_like(invariant), invariant), axis=-1
         )[..., None]
@@ -226,23 +237,45 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     if dt <= 0 or not np.isclose(round(.125/dt)*dt, .125, rtol=0, atol=1e-14):
         raise ValueError("the timestep must divide the output interval 0.125")
 
+    def transport(f):
+        phi = field(f)
+        base = ops.linear_rhs(f, phi, geom, p, pre)
+        if skew_orbit:
+            base -= symmetric(f + response*phi)
+        if coarse_parallel in ("stream", "both"):
+            base += pre["upar"] * parallel_difference(f, pre["sgr_dist"])
+        if coarse_parallel in ("field", "both"):
+            base += pre["term7_fac"] * parallel_difference(pre["bessel"]*phi, pre["sgr_dist"])
+        if mirror_stride > 1:
+            base += pre["utrap"] * mirror_difference(f, pre["dvp"], mirror_stride)
+        return base
+
+    if orbit_control == "curvature":
+        def constrained_transport(x):
+            return complement(transport(complement(x)))
+
+        # Score each operator separately on a probe with velocity and spatial structure.
+        probe = f * (1 + geom["vpgr"][:, None, None, None, None]
+                     * jnp.sin(2*np.pi*geom["sgrid"])[:, None, None])
+
+        def size(x):
+            return jnp.sqrt(jnp.sum(metric*abs(x)**2))
+
+        for name, operator in (("transport", constrained_transport), ("damping", constrained_square)):
+            update = operator(probe)
+            scale = jnp.sum(abs(dual*update), axis=axes)[-1, 0]
+            diagnostics[name + "_moment_error"] = abs(moment(update)[-1, 0])/jnp.maximum(scale, 1e-300)
+            np.testing.assert_array_less(diagnostics[name + "_moment_error"], 1e-10)
+            right_null = operator(stationary)
+            relative = size(right_null)*size(probe)/jnp.maximum(size(update)*size(stationary), 1e-300)
+            diagnostics[name + "_stationary_error"] = relative
+            np.testing.assert_array_less(relative, 1e-9)
+
     def advance(initial, samples, use_square):
         def rhs(f):
-            original = f
             if orbit_control == "curvature":
-                f = complement(f)
-            phi = field(f)
-            base = ops.linear_rhs(f, phi, geom, p, pre)
-            if skew_orbit:
-                base -= symmetric(f + response*phi)
-            if coarse_parallel in ("stream", "both"):
-                base += pre["upar"] * parallel_difference(f, pre["sgr_dist"])
-            if coarse_parallel in ("field", "both"):
-                base += pre["term7_fac"] * parallel_difference(pre["bessel"]*phi, pre["sgr_dist"])
-            if mirror_stride > 1:
-                base += pre["utrap"] * mirror_difference(f, pre["dvp"], mirror_stride)
-            if orbit_control == "curvature":
-                return complement(base) + constrained_square(original)
+                return constrained_transport(f) + constrained_square(f)
+            base = transport(f)
             return base + square(f) if use_square else base
 
         def sample(f, _):
@@ -269,6 +302,8 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
     if not np.isfinite(y).all():
         raise ValueError("Nonfinite zonal field")
     suffix = f"-v{nv}" if nvpar is not None else ""
+    if z3_deck:
+        suffix += "-z3-deck"
     if idisp != 2:
         suffix += f"-idisp{idisp}"
     if switch_at is not None:
@@ -307,9 +342,11 @@ def run_gyaradax(directory, case, fine, model, nvpar=None, ntheta=None, strength
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["native", "corrected", "off", "cgyro", "gkw"])
-    parser.add_argument("case", choices=CASES)
+    parser.add_argument("case", choices=ZONAL_CASES)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--fine", action="store_true")
+    parser.add_argument("--z3-deck", action="store_true",
+                        help="Use the PR 43 Z3 velocity grid, Maxwellian launch and default damping 0.01")
     parser.add_argument("--switch-at", type=int, help="switch from zero to corrected damping at this time")
     parser.add_argument("--strength", type=float, help="override the Gyaradax or GKW parallel damping strength")
     parser.add_argument("--ntheta", type=int, help="override the Gyaradax parallel spatial grid")
@@ -324,20 +361,22 @@ if __name__ == "__main__":
     parser.add_argument("--coarse-parallel", choices=["stream", "field", "both"])
     parser.add_argument("--skew-orbit", action="store_true", help="Remove net work of the centered orbit operator")
     parser.add_argument("--orbit-control", choices=["observe", "curvature"],
-                        help="Measure the circular orbit invariant, or also protect it with the constrained curvature square")
+                        help="Measure the Miller orbit invariant, or also protect it with the constrained curvature square")
     parser.add_argument("--flow-launch", action="store_true",
                         help="Add an odd parallel ion flow to the density launch")
     parser.add_argument("--orbit-nodes", type=int, default=96, help="Orbit integral quadrature order")
     args = parser.parse_args()
+    if args.z3_deck and (args.case not in Z3_ELONGATION or args.model in ("cgyro", "gkw")):
+        parser.error("--z3-deck requires a Z3 Gyaradax case")
     if args.skew_orbit and args.model not in ("native", "corrected", "off"):
         parser.error("--skew-orbit requires a Gyaradax run")
     if args.orbit_nodes < 2 or (args.orbit_nodes != 96 and not args.orbit_control):
         parser.error("--orbit-nodes requires an orbit control and at least two nodes")
     if args.flow_launch and args.model not in ("native", "corrected", "off"):
         parser.error("--flow-launch is a Gyaradax initial condition")
-    if args.orbit_control and (args.model not in ("corrected", "off") or elongation(args.case) != 1
+    if args.orbit_control and (args.model not in ("corrected", "off")
                                or args.switch_at or (args.orbit_control == "curvature" and args.model == "off")):
-        parser.error("orbit controls require a circular corrected or undamped run with no switch")
+        parser.error("orbit controls require a corrected or undamped run with no switch")
     if args.coarse_parallel and args.model != "off":
         parser.error("--coarse-parallel is an undamped Gyaradax control")
     if args.mirror_stride != 1 and args.model != "off":
@@ -360,8 +399,9 @@ if __name__ == "__main__":
         run_gkw(args.directory, args.case, args.strength)
     else:
         run_gyaradax(args.directory, args.case, args.fine, args.model, args.nvpar, args.ntheta,
-                     strength=1. if args.strength is None else args.strength,
+                     strength=args.strength,
                      switch_at=args.switch_at, idisp=args.idisp, nmu=args.nmu, end=args.end,
                      step=args.step, mirror_stride=args.mirror_stride,
                      coarse_parallel=args.coarse_parallel, orbit_control=args.orbit_control,
-                     flow_launch=args.flow_launch, orbit_nodes=args.orbit_nodes, skew_orbit=args.skew_orbit)
+                     flow_launch=args.flow_launch, orbit_nodes=args.orbit_nodes, skew_orbit=args.skew_orbit,
+                     z3_deck=args.z3_deck)
