@@ -628,6 +628,46 @@ def collisions_on(params, pre) -> bool:
     return bool(params.collisions) and "coll_stencil" in pre
 
 
+def conservation_term(base: jnp.ndarray, weights, params, mesh=None) -> jnp.ndarray:
+    """:func:`conservation_correction` of a 5D or 6D collision RHS, sharded or not.
+
+    With ``sharding.reduce: ordered`` on a mesh that splits vpar or mu, the
+    moments are added with :func:`gyaradax.sharding.mesh_sum`; otherwise the
+    arrays are handled whole.
+
+    Args:
+        base: Collision RHS the correction is taken from, 5D or 6D.
+        weights: The ``CONSERVATION_KEYS`` arrays.
+        params: Run parameters.
+        mesh: Device mesh, or None.
+
+    Returns:
+        The correction, same shape as ``base``.
+    """
+    from gyaradax import sharding
+
+    def whole(b, *w):
+        return jax.vmap(conservation_correction)(b, *w) if b.ndim == 6 else conservation_correction(b, *w)
+
+    if not sharding.splits_velocity(mesh) or sharding.reduce_mode(params) != "ordered":
+        return whole(base, *weights)
+    from jax.sharding import PartitionSpec
+
+    lead = ("sp",) if base.ndim == 6 else ()
+    vel = lead + ("vp", "mu")
+
+    def local(b, *w):
+        def block(b, *w):
+            return conservation_correction(
+                b, *w, reduce=lambda x: sharding.mesh_sum(x, ("vp", "mu"), "ordered")
+            )
+
+        return jax.vmap(block)(b, *w) if b.ndim == 6 else block(b, *w)
+
+    args = (base,) + tuple(weights)
+    return sharding.velocity_map(local, mesh, args, (vel,) * len(args), PartitionSpec(*vel))
+
+
 def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
     """Collision RHS of a 5D or 6D distribution, conservation correction included.
 
@@ -660,6 +700,7 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
 
     if not sharding.splits_velocity(mesh):
         return one(*args) if df.ndim == 5 else jax.vmap(one)(*args)
+    mode = sharding.reduce_mode(params)
 
     from jax.sharding import PartitionSpec
 
@@ -678,7 +719,7 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
 
     def local(*xs):
         def block(f, stencil, *rest):
-            return one(f, stencil, *rest, halo=halo, reduce=lambda x: jax.lax.psum(x, ("vp", "mu")))
+            return one(f, stencil, *rest, halo=halo, reduce=lambda x: sharding.mesh_sum(x, ("vp", "mu"), mode))
 
         return jax.vmap(block)(*xs) if df.ndim == 6 else block(*xs)
 

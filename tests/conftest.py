@@ -50,9 +50,10 @@ def config_path(name):
     return os.path.join(REPO_ROOT, "configs", name)
 
 
-def noisy_case(cfg_name, grid, overrides=None, seed=0, **param_kw):
+def noisy_case(cfg_name, grid, overrides=None, seed=0, physics=None, **param_kw):
     """(df, geometry, params, state) for a repo config on a reduced grid with analytic geometry.
 
+    ``physics`` replaces config physics keys (e.g. a species list),
     ``param_kw`` goes to ``gkparams_from_config``, ``overrides`` replaces fields afterwards;
     df gets a seeded 1e-4 complex perturbation so every mode and species is exercised.
     """
@@ -68,6 +69,8 @@ def noisy_case(cfg_name, grid, overrides=None, seed=0, **param_kw):
     cfg = load_config(config_path(cfg_name))
     for key, value in grid.items():
         cfg.grid[key] = value
+    for key, value in (physics or {}).items():
+        cfg.physics[key] = value
     params = replace(gkparams_from_config(cfg, **param_kw), **(overrides or {}))
     geometry = compute_geometry_from_config(cfg)
     nsp = 1 if params.adiabatic_electrons else int(np.asarray(params.mas).shape[0])

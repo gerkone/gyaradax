@@ -1,4 +1,4 @@
-"""gyaradax command-line interface: ``run``, ``bench``, ``info``.
+"""gyaradax command-line interface: ``run``, ``bench``, ``shard-bench``, ``convert``, ``info``.
 
 Run mode (adiabatic/kinetic), electromagnetic terms and velocity-space
 sharding all come from the YAML config; flags only override it (docs: "Running
@@ -26,15 +26,12 @@ from typing import Any, Sequence, TypedDict, cast
 
 from omegaconf import OmegaConf
 
-from gyaradax.core.runtime_config import append_xla_flags, configure_runtime_env
-
-_MULTI_GPU_XLA_FLAGS = (
-    "--xla_gpu_enable_latency_hiding_scheduler=true",
-    "--xla_gpu_enable_pipelined_all_reduce=true",
-    "--xla_gpu_enable_pipelined_all_gather=true",
-    "--xla_gpu_enable_while_loop_double_buffering=true",
+from gyaradax.core.runtime_config import (
+    RENAMED_KEYS,
+    configure_runtime_env,
+    multi_process_launch,
+    renamed_key_error,
 )
-
 
 # ---------------------------------------------------------------------------
 # config inspection (must stay JAX-free, runs before backend init)
@@ -45,145 +42,124 @@ class ConfigFacts(TypedDict):
     """What we can learn from a config without importing JAX."""
 
     adiabatic: bool
-    nsp: int
-    nvpar: int
-    nmu: int
-    n_gpus: int
-    n_gpus_sp: int
-    n_gpus_vp: int
-    n_gpus_mu: int
+    parallel: dict[str, Any] | None
 
 
 def _peek_config(path: str) -> ConfigFacts:
     """Read the handful of switches needed to set up the process environment."""
     cfg = OmegaConf.load(path)
     grid = cfg.get("grid") or {}
-    physics = cfg.get("physics") or {}
-    shard = cfg.get("sharding") or {}
-    adiabatic = bool(grid.get("adiabatic_electrons", True))
-    mas = physics.get("mas", 1.0)
-    nsp = 1 if adiabatic or not OmegaConf.is_list(mas) else len(mas)
-    return {
-        "adiabatic": adiabatic,
-        "nsp": nsp,
-        "nvpar": int(grid.get("nvpar", 0) or 0),
-        "nmu": int(grid.get("nmu", 0) or 0),
-        "n_gpus": int(shard.get("n_gpus", 0) or 0),
-        "n_gpus_sp": int(shard.get("n_gpus_sp", 1)),
-        "n_gpus_vp": int(shard.get("n_gpus_vp", 1)),
-        "n_gpus_mu": int(shard.get("n_gpus_mu", 1)),
+    old = cfg.get("sharding")
+    if old is not None:
+        key = next((k for k in old if k in RENAMED_KEYS), "")
+        raise SystemExit(f"error: {path}: {renamed_key_error('sharding', key)}")
+    parallel = cfg.get("parallel")
+    section = None
+    if parallel is not None:
+        section = cast(dict[str, Any], OmegaConf.to_container(parallel, resolve=True) or {})
+        for key in section:
+            if key in RENAMED_KEYS:
+                raise SystemExit(f"error: {path}: {renamed_key_error('parallel', key)}")
+    return {"adiabatic": bool(grid.get("adiabatic_electrons", True)), "parallel": section}
+
+
+_OLD_FLAGS = {
+    "n_gpus": ("--n-gpus", "--gpus"),
+    "n_gpus_sp": ("--n-gpus-sp", "--gpu-split species=N,vpar=N,mu=N"),
+    "n_gpus_vp": ("--n-gpus-vp", "--gpu-split species=N,vpar=N,mu=N"),
+    "n_gpus_mu": ("--n-gpus-mu", "--gpu-split species=N,vpar=N,mu=N"),
+}
+
+
+def _gpu_count(text: str) -> int | str:
+    if text == "all":
+        return text
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"--gpus takes a count or all, not {text!r}")
+    return int(text)
+
+
+def _parse_split(text: str) -> dict[str, int]:
+    split = {}
+    for item in text.split(","):
+        axis, _, n = item.partition("=")
+        if not n.strip().isdigit():
+            raise SystemExit(f"error: --gpu-split takes axis=N pairs (species=2,vpar=1,mu=8), not {text!r}")
+        split[axis.strip()] = int(n)
+    return split
+
+
+def _parallel_section(args: argparse.Namespace, facts: ConfigFacts) -> dict[str, Any] | None:
+    """The ``parallel`` section with the command-line flags folded in; None runs on one GPU.
+
+    ``--gpus`` replaces the config's GPU count and, unless ``--gpu-split`` is
+    given too, lets the planner choose the split again. A ``gpu_split`` without
+    ``gpus`` uses as many GPUs as the split holds. ``--device-list`` only picks
+    which GPUs are visible.
+    """
+    section = dict(facts["parallel"]) if facts["parallel"] is not None else None
+    flags = {
+        "gpus": getattr(args, "gpus", None),
+        "gpu_split": _parse_split(args.gpu_split) if getattr(args, "gpu_split", None) else None,
+        "node_split": args.node_split.split(",") if getattr(args, "node_split", None) else None,
+        "reduce": getattr(args, "reduce", None),
     }
-
-
-def _auto_mesh(n_devices: int, facts: ConfigFacts) -> tuple[int, int, int]:
-    """Split ``n_devices`` over (species, vpar, mu): species first, then mu, then vpar.
-
-    vpar takes what is left and keeps at least two vpar points per shard.
-    """
-    if facts["nvpar"] <= 0 or facts["nmu"] <= 0:
-        raise SystemExit(
-            "error: automatic sharding needs grid.nvpar and grid.nmu in the config; "
-            "set --n-gpus-sp/--n-gpus-vp/--n-gpus-mu instead"
-        )
-    sp = math.gcd(n_devices, facts["nsp"])
-    mu = math.gcd(n_devices // sp, facts["nmu"])
-    vp = n_devices // (sp * mu)
-    if facts["nvpar"] % vp or facts["nvpar"] // vp < 2:
-        raise SystemExit(
-            f"error: cannot split {n_devices} GPUs over species ({facts['nsp']}), "
-            f"mu ({facts['nmu']}) and vpar ({facts['nvpar']}); choose a GPU count that "
-            "divides nsp * nmu * nvpar / 2"
-        )
-    return sp, vp, mu
-
-
-def _visible_gpus(args: argparse.Namespace) -> int | None:
-    """GPUs the run will see, when known without initialising JAX."""
-    listed = args.device_list or os.environ.get("CUDA_VISIBLE_DEVICES")
-    if not listed:
+    if any(v is not None for v in flags.values()):
+        section = section or {}
+        if flags["gpus"] is not None and flags["gpu_split"] is None:
+            section.pop("gpu_split", None)
+            section.pop("node_split", None)
+        section.update({k: v for k, v in flags.items() if v is not None})
+    if section is None:
         return None
-    return len([d for d in listed.split(",") if d.strip()])
+    split = section.get("gpu_split")
+    if section.get("gpus") is None and isinstance(split, dict):
+        section["gpus"] = math.prod(int(n) for n in split.values())
+    return section
 
 
-def _mesh_request(args: argparse.Namespace, facts: ConfigFacts) -> tuple[int, int, int]:
-    """Resolve the device mesh (species, vpar, mu).
-
-    Precedence: per-axis flags (each overrides the config's value) > ``--n-gpus``
-    (automatic layout) > the config's per-axis ``sharding`` > its ``n_gpus`` >
-    a multi-GPU ``--device-list`` (automatic layout over the listed GPUs).
-    """
-    axis_flags = (args.n_gpus_sp, args.n_gpus_vp, args.n_gpus_mu)
-    config_axes = (facts["n_gpus_sp"], facts["n_gpus_vp"], facts["n_gpus_mu"])
-    if any(axis_flags):
-        return cast(
-            tuple[int, int, int], tuple(f if f else c for f, c in zip(axis_flags, config_axes))
-        )
-    if getattr(args, "n_gpus", 0):
-        return _auto_mesh(args.n_gpus, facts)
-    if math.prod(config_axes) > 1:
-        return config_axes
-    if facts["n_gpus"] > 1:
-        return _auto_mesh(facts["n_gpus"], facts)
-    n_listed = len([d for d in (args.device_list or "").split(",") if d.strip()])
-    if n_listed > 1:
-        return _auto_mesh(n_listed, facts)
-    return 1, 1, 1
-
-
-def _check_mesh(mesh: tuple[int, int, int], facts: ConfigFacts, visible: int | None) -> None:
-    """Fail early, with the fix, when a mesh cannot shard the grid or the GPUs are missing."""
-    sp, vp, mu = mesh
-    n = sp * vp * mu
-    problems = []
-    if facts["nsp"] % sp:
-        problems.append(f"n_gpus_sp={sp} does not divide the {facts['nsp']} species")
-    if facts["nmu"] and facts["nmu"] % mu:
-        problems.append(f"n_gpus_mu={mu} does not divide nmu={facts['nmu']}")
-    if facts["nvpar"] and vp > 1 and (facts["nvpar"] % vp or facts["nvpar"] // vp < 2):
-        problems.append(
-            f"n_gpus_vp={vp} must divide nvpar={facts['nvpar']} and leave >= 2 vpar points per GPU"
-        )
-    if visible is not None and n > visible:
-        problems.append(
-            f"the mesh needs {n} GPUs but only {visible} {'is' if visible == 1 else 'are'} visible"
-        )
-    if problems:
-        hint = ""
-        if n > 1 and facts["nvpar"] and facts["nmu"]:
-            try:
-                hint = f" (e.g. --n-gpus {n} picks sp, vp, mu = {_auto_mesh(n, facts)})"
-            except SystemExit:
-                pass
-        raise SystemExit("error: " + "; ".join(problems) + hint)
-
-
-def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) -> tuple[int, ...]:
+def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) -> None:
     """Set device visibility and XLA flags before JAX initialises its backend."""
-    meshes = [_mesh_request(args, f) for f in facts_list]
-    for m, f in zip(meshes, facts_list):
-        _check_mesh(m, f, _visible_gpus(args))
-    mesh = max(meshes, key=lambda m: m[0] * m[1] * m[2])
-    n_devices = mesh[0] * mesh[1] * mesh[2]
-
-    if n_devices > 1 and args.device is not None and args.device >= 0:
+    for key, (old, new) in _OLD_FLAGS.items():
+        if getattr(args, key, None) is not None:
+            raise SystemExit(f"error: {old} was removed; use {new}")
+    sections = [_parallel_section(args, f) for f in facts_list]
+    counts = [str(s.get("gpus", 1)) for s in sections if s is not None]
+    explicit = [int(n) for n in counts if n.isdigit()]
+    multi = multi_process_launch() or "all" in counts or any(n > 1 for n in explicit)
+    if args.device is not None and args.device >= 0 and any(n > 1 for n in explicit):
         raise SystemExit(
-            f"error: --device {args.device} pins a single GPU but the requested mesh needs "
-            f"{n_devices}. Drop --device, or use --device-list."
+            f"error: --device {args.device} pins a single GPU but the run asks for "
+            f"{max(explicit)}. Drop --device, or use --device-list."
         )
-
     if getattr(args, "mem_fraction", None):
         os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = str(args.mem_fraction)
     configure_runtime_env(
         device=args.device if args.device is not None else -1,
         device_list=args.device_list,
-        n_gpus_sp=mesh[0],
-        n_gpus_vp=mesh[1],
-        n_gpus_mu=mesh[2],
+        multi_gpu=multi,
     )
-    if n_devices > 1:
-        # also needed when the mesh came from the config rather than the flags
-        append_xla_flags(_MULTI_GPU_XLA_FLAGS)
-    return mesh
+
+
+def _start_jax() -> None:
+    from gyaradax import sharding as _sharding
+
+    _sharding.initialize()
+
+
+def _plan(args: argparse.Namespace, cfg: Any, facts: ConfigFacts) -> tuple[Any, Any]:
+    """The run's parallel request and device layout (None for one GPU)."""
+    from gyaradax import sharding as _sharding
+    from gyaradax.core.params import grid_facts
+
+    section = _parallel_section(args, facts)
+    try:
+        request = _sharding.parse_parallel(section)
+        if section is None:
+            return request, None
+        return request, _sharding.plan(request, grid_facts(cfg), _sharding.topology())
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +183,7 @@ class RunSetup(TypedDict):
     name: str
     data_dir: str | None
     mesh: Any
+    layout: Any
     config_path: str
     effective_config: Any
     resumed_from: str | None
@@ -350,8 +327,10 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         overrides["fused_bracket"] = True
     if args.linear_arith:
         overrides["linear_arith"] = args.linear_arith
-    sp, vp, mu = _mesh_request(args, facts)
-    overrides["n_gpus_sp"], overrides["n_gpus_vp"], overrides["n_gpus_mu"] = sp, vp, mu
+    request, layout = _plan(args, cfg, facts)
+    overrides["parallel_reduce"] = request.reduce
+    overrides["mesh_shape"] = layout.shape if layout is not None else (1, 1, 1)
+    overrides["mesh_nodes"] = layout.nodes if layout is not None else (1, 1, 1)
     params = gkparams_from_config(cfg, **overrides)
 
     if data_dir and os.path.exists(os.path.join(str(data_dir), "geom.dat")):
@@ -386,7 +365,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
                 raise SystemExit(
                     f"error: snapshot df shape {ck['df'].shape} does not match the grid {expected}"
                 )
-            df = jnp.asarray(ck["df"]).astype(jnp.complex128)
+            # host copy until it is placed on the mesh
+            df = np.asarray(ck["df"]).astype(np.complex128)
             state = GKState(
                 time=jnp.asarray(ck["time"], dtype=jnp.float64),
                 step=jnp.asarray(ck["step"], dtype=jnp.int32),
@@ -443,6 +423,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         df = _sharding.shard_df(df, mesh, grid)
     else:
         pre = linear_precompute(geometry, params)
+        df = jnp.asarray(df)
 
     if not (params.adaptive_dt and params.non_linear):
         from gyaradax.cfl import estimate_linear_timestep
@@ -522,9 +503,10 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         "name": name,
         "data_dir": data_dir,
         "mesh": mesh,
+        "layout": layout,
         "config_path": config_path,
         "effective_config": _effective_config(
-            cfg, params, start_step + n_steps, saved_block_size, snapshot_every, save_dumps
+            cfg, params, start_step + n_steps, saved_block_size, snapshot_every, save_dumps, layout
         ),
         "resumed_from": snapshot or k_path,
         "start_step": start_step,
@@ -545,6 +527,7 @@ def _effective_config(
     block_size: int,
     snapshot_every: int,
     save_dumps: bool,
+    layout: Any = None,
 ) -> Any:
     """The config with the command-line choices folded in, so the run directory reproduces it."""
     eff = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
@@ -562,10 +545,24 @@ def _effective_config(
         ("run.save_dumps", bool(save_dumps)),
     ):
         OmegaConf.update(eff, key, value, force_add=True)
-    mesh = (params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu)
-    if "sharding" in eff or math.prod(mesh) > 1:
-        eff.sharding = {"n_gpus_sp": mesh[0], "n_gpus_vp": mesh[1], "n_gpus_mu": mesh[2]}
+    if layout is not None:
+        eff.parallel = _parallel_record(layout, params.parallel_reduce)
     return eff
+
+
+def _parallel_record(layout: Any, reduce: str) -> dict[str, Any]:
+    """The resolved layout as an explicit ``parallel`` section."""
+    from gyaradax.sharding import AXIS_NAMES
+
+    record: dict[str, Any] = {
+        "gpus": math.prod(layout.shape),
+        "gpu_split": dict(zip(AXIS_NAMES, layout.shape)),
+        "reduce": reduce,
+    }
+    across = [a for a, n in zip(AXIS_NAMES, layout.nodes) if n > 1]
+    if across:
+        record["node_split"] = across
+    return record
 
 
 def _write_run_record(setup: RunSetup) -> None:
@@ -575,6 +572,10 @@ def _write_run_record(setup: RunSetup) -> None:
     from gyaradax.diagnostics.telemetry import _git_revision
     from gyaradax.io.rundir import save_run_metadata
 
+    from gyaradax import sharding as _sharding
+
+    if not _sharding.is_writer():
+        return
     out = setup["output_dir"]
     save_run_metadata(out, setup["effective_config"], setup["geometry"])
     params = setup["params"]
@@ -588,8 +589,12 @@ def _write_run_record(setup: RunSetup) -> None:
         "start_step": setup["start_step"],
         "target_step": setup["start_step"] + setup["n_steps"],
         "backend": params.backend,
-        "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
+        "mesh": list(params.mesh_shape),
+        "mesh_nodes": list(params.mesh_nodes),
+        "parallel_reduce": params.parallel_reduce,
     }
+    if setup["layout"] is not None:
+        record["predicted_ms_per_step"] = round(setup["layout"].step_s * 1e3, 3)
     with open(os.path.join(out, "run_info.jsonl"), "a") as fh:
         fh.write(json.dumps(record) + "\n")
 
@@ -604,7 +609,8 @@ def _bracket_name(params: Any, shape: Sequence[int]) -> str | None:
     if os.environ.get("GYARADAX_BRACKET", "auto") == "v5":
         return "v5"
     kinetic = len(shape) == 6
-    n_dev = max(1, params.n_gpus_vp * params.n_gpus_mu * (params.n_gpus_sp if kinetic else 1))
+    sp, vp, mu = params.mesh_shape
+    n_dev = max(1, vp * mu * (sp if kinetic else 1))
     nky, ns, nmu = shape[-1], shape[-3], shape[-4]
     _, reason = _cuda._v6_row_size(
         not params.mixed_precision,
@@ -637,18 +643,14 @@ def _describe(setup: RunSetup, config_path: str) -> None:
         print("  note: the CUDA backend is built; --backend cuda runs ~3x faster per step")
     if mesh is not None:
         shape = setup["df"].shape
-        axes: tuple[int, ...] = (params.n_gpus_vp, params.n_gpus_mu)
-        if len(shape) == 6:
-            axes = (params.n_gpus_sp,) + axes
+        sp, vp, mu = params.mesh_shape
+        axes: tuple[int, ...] = (vp, mu) if len(shape) == 5 else (sp, vp, mu)
         local = tuple(n // k for n, k in zip(shape, axes)) + tuple(shape[len(axes) :])
         gib = math.prod(local) * 16 / 2**30
-        print(
-            f"  sharding: sp={params.n_gpus_sp} vp={params.n_gpus_vp} mu={params.n_gpus_mu} "
-            f"over {math.prod(mesh.devices.shape)} device(s); df block {local} "
-            f"({gib:.2f} GiB) per device"
-        )
+        print(f"  parallel: {setup['layout'].describe(params.parallel_reduce)}")
+        print(f"  df block {local} ({gib:.2f} GiB) per device")
     else:
-        print(f"  sharding: none (single device {jax.devices()[0]})")
+        print(f"  parallel: none (single device {jax.devices()[0]})")
     every = setup["snapshot_every"]
     print(
         f"  n_steps={setup['n_steps']}, checkpoint_interval={setup['block_size']}, "
@@ -685,6 +687,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run_dirs = _resolve_args(args)
     facts = [_peek_config(p) for p in args.configs]
     _configure_env(args, facts)
+    _start_jax()
 
     if len(args.configs) > 1:
         return _run_batched(args, run_dirs)
@@ -692,7 +695,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _run_telemetry(setup: RunSetup) -> Any:
-    if not setup["telemetry"]:
+    from gyaradax import sharding as _sharding
+
+    if not setup["telemetry"] or not _sharding.is_writer():
         return None
     import jax
 
@@ -700,7 +705,12 @@ def _run_telemetry(setup: RunSetup) -> Any:
 
     params = setup["params"]
     mesh = setup["mesh"]
-    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
+    local = jax.process_index()
+    devices = (
+        [d for d in mesh.devices.flat if d.process_index == local]
+        if mesh is not None
+        else [jax.devices()[0]]
+    )
     return RunTelemetry(
         setup["output_dir"],
         {
@@ -713,7 +723,8 @@ def _run_telemetry(setup: RunSetup) -> Any:
             "fused_linear": bool(params.fused_linear),
             "fused_bracket": bool(params.fused_bracket),
             "linear_arith": params.linear_arith,
-            "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
+            "mesh": list(params.mesh_shape),
+            "mesh_nodes": list(params.mesh_nodes),
             "start_step": setup["start_step"],
             "n_steps": setup["n_steps"],
             "block_size": setup["block_size"],
@@ -724,6 +735,10 @@ def _run_telemetry(setup: RunSetup) -> Any:
 
 
 def _start_run(setup: RunSetup) -> Any:
+    from gyaradax import sharding as _sharding
+
+    if not _sharding.is_writer():
+        return _run_telemetry(setup)
     for path in setup["stale"]:
         if os.path.isdir(path):
             shutil.rmtree(path)
@@ -738,8 +753,10 @@ def _start_run(setup: RunSetup) -> Any:
 
 def _finish_run(setup: RunSetup) -> int:
     """Reference report; exit code 2 when the run diverged."""
+    from gyaradax import sharding as _sharding
+
     print(f"output: {setup['output_dir']}")
-    if setup["data_dir"]:
+    if setup["data_dir"] and _sharding.is_writer():
         _report(setup["output_dir"], setup["data_dir"], setup["name"], not setup["params"].adiabatic_electrons)
     if os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
         print("exit 2: run diverged (see DIVERGED marker)")
@@ -906,6 +923,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     _resolve_args(args)
     facts = [_peek_config(args.configs[0])]
     _configure_env(args, facts)
+    _start_jax()
 
     import jax
     import numpy as np
@@ -927,7 +945,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     print(f"compilation: {time.time() - w0:.2f}s")
 
     mesh = setup["mesh"]
-    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
+    devices = list(mesh.local_devices) if mesh is not None else [jax.devices()[0]]
     times = []
     for i in range(args.blocks):
         t0 = time.time()
@@ -954,6 +972,66 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         with profile_block(out, args.steps, int(state.step)):
             df, _, state = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
             jax.block_until_ready(df)
+    return 0
+
+
+def _cmd_shard_bench(args: argparse.Namespace) -> int:
+    """Time every valid split of ``--gpus`` GPUs and rank them against the cost model."""
+    _resolve_args(args)
+    facts = _peek_config(args.configs[0])
+    _configure_env(args, [facts])
+    _start_jax()
+
+    import gc
+
+    import jax
+    import numpy as np
+
+    from gyaradax import sharding as _sharding
+    from gyaradax.core.params import grid_facts
+    from gyaradax.solver.rk4 import gksolve
+
+    request, layout = _plan(args, OmegaConf.load(args.configs[0]), facts)
+    if layout is None:
+        raise SystemExit("error: shard-bench needs --gpus or a parallel section")
+    gpus = math.prod(layout.shape)
+    grid = grid_facts(OmegaConf.load(args.configs[0]))
+    open_request = request._replace(gpus=gpus, gpu_split=None)
+    found = _sharding.candidates(gpus, grid, _sharding.topology(), open_request)
+    print(f"{len(found)} valid split(s) of {gpus} GPUs; {args.steps} steps x {args.blocks} blocks each")
+    args.from_scratch = True
+    rows = []
+    for cand in found:
+        args.gpus = gpus
+        args.gpu_split = ",".join(f"{a}={n}" for a, n in zip(_sharding.AXIS_NAMES, cand.shape))
+        across = [a for a, n in zip(_sharding.AXIS_NAMES, cand.nodes) if n > 1]
+        args.node_split = ",".join(across) or None
+        setup = _setup_run(args.configs[0], args)
+        df, state = setup["df"], setup["state"]
+        geometry, params, pre = setup["geometry"], setup["params"], setup["pre"]
+        df, _, state = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
+        jax.block_until_ready(df)
+        times = []
+        for _ in range(args.blocks):
+            t0 = time.time()
+            df, _, state = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
+            jax.block_until_ready(df)
+            times.append((time.time() - t0) / args.steps)
+        measured = float(np.median(times))
+        rows.append((measured, cand))
+        print(f"  {cand.describe(params.parallel_reduce)}: measured {measured * 1e3:.2f} ms/step", flush=True)
+        del setup, df, state, geometry, params, pre
+        gc.collect()
+        jax.clear_caches()
+    print("\n" + "=" * 88)
+    print(f"{'rank':>4}  {'species':>7} {'vpar':>4} {'mu':>4}  {'nodes (sp,vp,mu)':>16}  "
+          f"{'measured ms':>11}  {'model ms':>8}  {'model rank':>10}")
+    model_rank = {id(c): i + 1 for i, c in enumerate(found)}
+    for i, (measured, cand) in enumerate(sorted(rows, key=lambda r: r[0])):
+        print(f"{i + 1:>4}  {cand.shape[0]:>7} {cand.shape[1]:>4} {cand.shape[2]:>4}  "
+              f"{str(cand.nodes):>16}  {measured * 1e3:>11.2f}  {cand.step_s * 1e3:>8.2f}  "
+              f"{model_rank[id(cand)]:>10}")
+    print("=" * 88)
     return 0
 
 
@@ -1012,7 +1090,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     missing = "missing — multi-GPU needs nvidia-nccl-cu13 (cuda13 extra)"
     print(f"nccl        : {'found' if nccl else missing}")
     if len(devices) > 1:
-        print(f"multi-GPU   : run with --n-gpus {len(devices)} (layout chosen from the grid)")
+        print(f"multi-GPU   : run with --gpus {len(devices)} (split chosen from the grid)")
     return 0
 
 
@@ -1092,12 +1170,23 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--device", type=int, default=None, help="pin to a single GPU index")
     p.add_argument("--device-list", type=str, default=None, help="comma-separated GPU indices")
     p.add_argument(
-        "--n-gpus", type=int, default=0,
-        help="shard over this many GPUs; the (species, vpar, mu) layout is chosen from the grid",
+        "--gpus", type=_gpu_count, default=None,
+        help="parallel.gpus: shard over this many GPUs (or all), split chosen from the grid",
     )
-    p.add_argument("--n-gpus-sp", type=int, default=0, help="species-axis mesh size (overrides config)")
-    p.add_argument("--n-gpus-vp", type=int, default=0, help="vpar-axis mesh size (overrides config)")
-    p.add_argument("--n-gpus-mu", type=int, default=0, help="mu-axis mesh size (overrides config)")
+    p.add_argument(
+        "--gpu-split", type=str, default=None,
+        help="parallel.gpu_split, e.g. species=2,vpar=1,mu=8",
+    )
+    p.add_argument(
+        "--node-split", type=str, default=None,
+        help="parallel.node_split: axes split across nodes, in order, e.g. species,mu",
+    )
+    p.add_argument(
+        "--reduce", choices=["psum", "ordered"], default=None,
+        help="parallel.reduce: how partial velocity sums are added across GPUs",
+    )
+    for old in ("--n-gpus", "--n-gpus-sp", "--n-gpus-vp", "--n-gpus-mu"):
+        p.add_argument(old, type=int, default=None, help=argparse.SUPPRESS)
     p.add_argument(
         "--mem-fraction", type=float, default=None,
         help="fraction of GPU memory XLA may use (sets XLA_PYTHON_CLIENT_MEM_FRACTION; "
@@ -1106,7 +1195,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Argument parser of the ``gyaradax`` command: ``run``, ``bench``, ``convert`` and ``info``."""
+    """Argument parser of the ``gyaradax`` command: ``run``, ``bench``, ``shard-bench``, ``convert``, ``info``."""
     parser = argparse.ArgumentParser(
         prog="gyaradax",
         description="Gyrokinetic Vlasov-Poisson solver in JAX.",
@@ -1180,6 +1269,16 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--output-dir", type=str, default=None, help="where --profile writes the trace")
     bench_p.set_defaults(func=_cmd_bench, block_size=0, n_blocks=0, n_steps=0,
                          resume_from=None, save_dumps=False, dry_run=False)
+
+    shard_p = sub.add_parser(
+        "shard-bench", help="time every valid GPU split of a config and rank it against the model"
+    )
+    _add_common(shard_p)
+    shard_p.add_argument("--steps", type=int, default=30, help="steps per timed block")
+    shard_p.add_argument("--blocks", type=int, default=3, help="number of timed blocks")
+    shard_p.set_defaults(func=_cmd_shard_bench, block_size=0, n_blocks=0, n_steps=0,
+                         resume_from=None, save_dumps=False, dry_run=False, output_dir=None,
+                         overwrite=True)
 
     convert_p = sub.add_parser("convert", help="write a YAML config for a GKW run directory")
     convert_p.add_argument("gkw_dir", help="GKW run directory (input.dat, geom.dat, ...)")
