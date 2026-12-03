@@ -62,21 +62,23 @@ The local measurements cover instantaneous velocity-space work. The time-depende
 
 ## Time-dependent validation against XCD
 
-Use the circular C1 ion–ion pitch-scattering deck with native Xu momentum restoration, $q=1.4$, $k_x=0.01$ and $\epsilon=0.1$. Compare the potential normalized to its launch value with Xiao, Catto and Dorland’s collisional decay curve at $t/\tau_{ii}=\nu t$. Equation (26) predicts the post-GAM decay and a finite residual. The existing benchmark measures the time when the GAM-smoothed signal stays below the theoretical one-e-fold level, with a 15% decay-time tolerance at this aspect ratio. Also report the mean potential near the end against the theory over the same window. [XCD (2007), Eq. (26)](https://doi.org/10.1063/1.2718519)
+Use the circular C1 ion–ion pitch-scattering deck with native Xu momentum restoration, $q=1.4$, $k_x=0.01$ and $\epsilon\in\{0.1,0.2\}$. Compare the potential normalized to its launch value with Xiao, Catto and Dorland’s collisional decay curve at $t/\tau_{ii}=\nu t$. Equation (26) predicts the post-GAM decay and a finite residual. The existing benchmark measures the time when the GAM-smoothed signal stays below the theoretical one-e-fold level, with decay-time tolerances of 15% at $\epsilon=0.1$ and 25% at $\epsilon=0.2$. Also report the mean potential near the end against the theory over the same window. [XCD (2007), Eq. (26)](https://doi.org/10.1063/1.2718519)
 
-Run the repaired bare stencil at $\nu=0.001$ and $0.002$ on $(N_s,N_{v_\parallel},N_\mu)=(64,96,16)$ and repeat $0.002$ at $(96,144,24)$. Perform each comparison with the production orbit and damping, then with the investigation's corrected orbit and damping. At the base-grid $0.002$ point, repeat both configurations with the native bare collision stencil. All cases retain the same native Xu restoration.
+Run the repaired bare stencil at $\nu=0.001$ and $0.002$ on $(N_s,N_{v_\parallel},N_\mu)=(64,96,16)$ and repeat $0.002$ at $(96,144,24)$. Use production orbit and damping for all four base-grid cases. The fine-grid repeat and the separate investigation orbit and damping comparisons use $\epsilon=0.1$. At the base-grid $\epsilon=0.1$, $\nu=0.002$ point, repeat both configurations with the native bare collision stencil. All cases retain the same native Xu restoration.
 
-Monitor the potential and kinetic perturbation norm through $\nu t=1.8$. At the base-grid $0.002$ point, also launch a Maxwellian envelope modulated by reproducible complex Gaussian noise in velocity and along the field line (seed 201). Extend the smooth and broadband launches with the production orbit and repaired stencil to $\nu t=6$ to look for late regrowth and measure the residual. Each run uses the same $\Delta t=0.01$ and records the potential every 0.5 simulation units and the velocity-space norm every 10. The broadband potential uses its unnormalized complex amplitude for growth diagnostics.
+Monitor the potential and kinetic perturbation norm through $\nu t=1.8$. At the base-grid $\epsilon=0.1$, $\nu=0.002$ point, also launch a Maxwellian envelope modulated by reproducible complex Gaussian noise in velocity and along the field line (seed 201). Extend the smooth and broadband launches with the production orbit and repaired stencil to $\nu t=6$ to look for late regrowth and measure the residual. Each run uses the same $\Delta t=0.01$ and records the potential every 0.5 simulation units and the velocity-space norm every 10. The broadband potential uses its unnormalized complex amplitude for growth diagnostics.
 
 ### Measured decay times
 
-The XCD prediction is $\nu t_d=0.26324$. The measured one-e-fold times are:
+At $\epsilon=0.1$ the XCD prediction is $\nu t_d=0.26324$. The measured one-e-fold times are:
 
 | Grid and collision frequency | Repaired stencil, production orbit and damping | Repaired stencil, investigation orbit and damping |
 |---|---:|---:|
 | Base, 0.001 | 0.243 (−7.7%) | 0.151 (−42.6%) |
 | Base, 0.002 | 0.263 (−0.1%) | 0.170 (−35.4%) |
 | Fine, 0.002 | 0.262 (−0.5%) | 0.155 (−41.1%) |
+
+At $\epsilon=0.2$ the XCD prediction is $\nu t_d=0.51501$. On the base grid with the repaired stencil and production orbit and damping, the measured times are 0.4435 (−13.9%) at $\nu=0.001$ and 0.4760 (−7.6%) at $\nu=0.002$. All four base-grid decay times pass their specified tolerances. The two $\epsilon=0.2$ runs end at $\nu t=1.8$. The longer stability tests below cover $\epsilon=0.1$.
 
 With the native collision stencil on the base grid at 0.002, the production orbit and damping give 0.271 and the investigation combination gives 0.171. The large shift in this observable tracks the combined orbit and damping change. These controls do not apportion it between the two transport changes.
 
