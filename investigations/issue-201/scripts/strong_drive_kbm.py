@@ -9,13 +9,14 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-from centered_square import inverse_weight, open_orbit_correction, scalar_square
+from centered_square import inverse_weight, scalar_square
 
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
 from gyaradax.geometry import compute_geometry
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.open_orbit import OpenOrbit, without_native_orbit
 from gyaradax.operators.poisson import precompute_phi_kinetic
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import _ensure_species_arrays
@@ -124,8 +125,9 @@ def run(args):
         off = linear_precompute(geo, replace(p, disp_par=0.0))
         table = pre["s_upar_tab"].at[..., 2, :].set(off["s_upar_tab"][..., 2, :])
         pre = GKPre({**dict(pre.items()), "s_upar_tab": table})
-    if args.model == "interior-skew":
-        skew = open_orbit_correction(pre, mass, axis(p.signz / p.tmp, 0) * pre["fmaxwl"])
+    if args.model == "open-flux":
+        orbit = OpenOrbit(pre, mass, axis(p.signz / p.tmp, 0) * pre["fmaxwl"])
+        pre = without_native_orbit(pre, off)
     ops = create_ops(pre, backend="jax", mixed_precision=False)
 
     def rhs(g):
@@ -137,8 +139,8 @@ def run(args):
             if args.model != "square-only":
                 damping = inverse_weight(damping, response, weight, -diag)
             out = out + jnp.where(center, damping, 0.0)
-        if args.model == "interior-skew":
-            out = out - skew(f, phi, bpar)
+        if args.model == "open-flux":
+            out = out + orbit(orbit.conjugate(f, phi, bpar))
         return out
 
     dt = args.step or 0.032 / args.points
@@ -262,7 +264,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("native", "corrected", "square-only", "interior-skew"))
+    parser.add_argument("model", choices=("native", "corrected", "square-only", "open-flux"))
     parser.add_argument("points", type=int)
     parser.add_argument("ky", type=float, help="binormal wavenumber times sound gyroradius")
     parser.add_argument("output", type=Path)

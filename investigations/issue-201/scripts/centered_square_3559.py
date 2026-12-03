@@ -2,7 +2,7 @@
 
 Arguments: points per turn, archive timestep, output directory, then
 'checkpoint-work', 'end-work', or 'restart' followed by a model (native, square-only,
-centered-square, interior-skew). Run with the archive paths described in e1-weak-polarization.md.
+centered-square, open-flux). Run with the archive paths described in e1-weak-polarization.md.
 """
 import csv
 import sys
@@ -12,9 +12,10 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+from gyaradax.operators.open_orbit import OpenOrbit, without_native_orbit
 
 import compare as m
-from centered_square import inverse_weight, open_orbit_correction, scalar_square
+from centered_square import inverse_weight, scalar_square
 
 out = Path(sys.argv[3])
 previous = m.source.parents[2] / 'issue201-entire-charge.HXHd0Q9c'
@@ -116,17 +117,18 @@ def restart(model):
         'square-only': partial(direct, weight_charge=False),
         'centered-square': direct,
     }
-    if model == 'interior-skew':
-        skew = open_orbit_correction(m.pre, m.w, m.axis(m.p.signz/m.p.tmp, 0) * m.pre['fmaxwl'])
+    if model == 'open-flux':
+        orbit = OpenOrbit(m.pre, m.w, m.axis(m.p.signz/m.p.tmp, 0) * m.pre['fmaxwl'])
+        other = without_native_orbit(m.pre_off, m.pre_off)
 
         def rhs(g):
             f, phi, apar = m.fields(g)
-            return (m.ops_off.linear_rhs(f, phi, m.geo, m.off, m.pre_off, apar=apar)
-                    + damping(f) - skew(f, phi))
+            return (m.ops_off.linear_rhs(f, phi, m.geo, m.off, other, apar=apar)
+                    + damping(f) + orbit(orbit.conjugate(f, phi)))
     else:
         rhs = models[model]
     times = (0, .1, .5, 1, 2, 4, 8, 16)
-    if model in ('centered-square', 'interior-skew'):
+    if model in ('centered-square', 'open-flux'):
         times += (32, 64, 96, 128)
     if sys.argv[6:] == ["--smoke"]:
         times = (0, m.dt)

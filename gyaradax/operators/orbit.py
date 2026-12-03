@@ -6,6 +6,24 @@ import jax.numpy as jnp
 from gyaradax.operators.stencils import VPAR_D1
 
 
+def centered_derivative(x, axis, spacing, wrap):
+    """Fourth-order centered difference with zero exterior or a unit-modulus phase."""
+    lines = jnp.moveaxis(x, axis, 0)
+    if wrap is None:
+        extended = jnp.pad(lines, [(2, 2)] + [(0, 0)] * (lines.ndim - 1))
+    else:
+        extended = jnp.concatenate((lines[-2:] / wrap, lines, lines[:2] * wrap))
+    diff = sum(c * extended[i:i + len(lines)] for i, c in enumerate(VPAR_D1) if c)
+    return jnp.moveaxis(diff, 0, axis) / spacing
+
+
+def weighted_adjoint(operator, metric, h):
+    """Apply the complex adjoint in the diagonal metric to h."""
+    # JAX linear_transpose gives the ordinary transpose for a complex-linear map.
+    transpose = jax.linear_transpose(operator, h)
+    return jnp.conj(transpose(jnp.conj(metric * h))[0]) / metric
+
+
 def orbit_symmetric_part(pre, metric, response, potential_from_h, phase):
     """Build (T + M^-1 T* M)/2 on h = f + response * phi.
 
@@ -17,34 +35,14 @@ def orbit_symmetric_part(pre, metric, response, potential_from_h, phase):
         phi = potential_from_h(h)
         return h - response * phi, pre["bessel"] * phi
 
-    return symmetric_orbit_transport(pre, metric, orbit_inputs, phase)
-
-
-def symmetric_orbit_transport(pre, metric, orbit_inputs, phase):
-    """Weighted Hermitian part of streaming, parallel field force and trapping.
-
-    orbit_inputs maps the energy variable to (physical f, gyroaveraged force
-    potential). A None phase uses zero extension for the spatial derivative.
-    """
-    def derivative(x, axis, spacing, wrap):
-        lines = jnp.moveaxis(x, axis, 0)
-        if wrap is None:
-            extended = jnp.pad(lines, [(2, 2)] + [(0, 0)] * (lines.ndim - 1))
-        else:
-            extended = jnp.concatenate((lines[-2:] / wrap, lines, lines[:2] * wrap))
-        diff = sum(c * extended[i:i + len(lines)] for i, c in enumerate(VPAR_D1) if c)
-        return jnp.moveaxis(diff, 0, axis) / spacing
-
     def transport(h):
         f, potential = orbit_inputs(h)
-        return (pre["upar"] * derivative(f, -3, pre["sgr_dist"], phase)
-                + pre["term7_fac"] * derivative(potential, -3, pre["sgr_dist"], phase)
-                + pre["utrap"] * derivative(f, -5, pre["dvp"], None))
+        return (pre["upar"] * centered_derivative(f, -3, pre["sgr_dist"], phase)
+                + pre["term7_fac"] * centered_derivative(potential, -3, pre["sgr_dist"], phase)
+                + pre["utrap"] * centered_derivative(f, -5, pre["dvp"], None))
 
     def symmetric(h):
-        # linear_transpose is the ordinary transpose even for complex inputs.
-        transpose = jax.linear_transpose(transport, h)
-        adjoint = jnp.conj(transpose(jnp.conj(metric * h))[0]) / metric
+        adjoint = weighted_adjoint(transport, metric, h)
         return (transport(h) + adjoint) / 2
 
     return symmetric

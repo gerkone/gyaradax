@@ -384,6 +384,8 @@ The [finite-defect diagnostic](https://github.com/gerkone/gyaradax/blob/3d10586/
 
 ## Incoming characteristics after the two-field solve
 
+The [full orbit correction](../investigations/issue-201/open-orbit-flux.md) extends the following parallel-subsystem result to streaming, mirror trapping and the local electromagnetic field solve. It includes a replay on both undamped Cyclone checkpoints.
+
 Assume a finite open interval with homogeneous incoming **characteristic** data. This specifies one local boundary-value problem. An exterior that sends a disturbance back into the interval supplies different data. The following calculation tests the local problem at fixed velocity quadrature for a nonzonal harmonic with kinetic ions and electrons, positive polarization and finite perpendicular wavenumber.
 
 At each position write the solver's Ampère moment as $A_\parallel=a^*g$, the mixed-variable conversion as $f=g+b A_\parallel$ and quasineutrality as $\phi=\rho f/L$. Here $b$ is the signed Gyaradax `g2f_factor`, $L=-\texttt{phi_diag}$, $u=FJ_0$ and $F=(Z/T)F_M$. The symmetric velocity grid gives $\rho b=0$. Hence the energy conjugate is

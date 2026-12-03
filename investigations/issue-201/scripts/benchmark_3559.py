@@ -17,6 +17,7 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import gkparams_from_config
 from gyaradax.io.gkw import load_geom_dat_file, load_geometry
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.open_orbit import OpenOrbit, without_native_orbit
 from gyaradax.operators.orbit import orbit_symmetric_part
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import _ensure_species_arrays
@@ -177,8 +178,6 @@ def make_square(geo, params, pre, wrap):
 
 def make_rhs(geo, params, pre, wrap, omega, upwind, *, skew_orbit=False):
     """Physical linear RHS with CGYRO's drift and radial upwind, plus the charge-weighted square."""
-    if skew_orbit and wrap is None:
-        raise ValueError("The skew orbit benchmark requires cyclic parallel boundaries")
     correct, metric, *_ = make_square(geo, params, pre, wrap)
     params = replace(params, disp_par=0.)
     pre = linear_precompute(geo, params)
@@ -189,7 +188,10 @@ def make_rhs(geo, params, pre, wrap, omega, upwind, *, skew_orbit=False):
     z_over_t = (pre["signz0"] / pre["tmp0"])[:, None, None, None, None, None]
     response = z_over_t * pre["fmaxwl"] * pre["bessel"]
 
-    if skew_orbit:
+    if skew_orbit and wrap is None:
+        orbit = OpenOrbit(pre, metric, z_over_t * pre["fmaxwl"])
+        pre = without_native_orbit(pre, pre)
+    elif skew_orbit:
         charge = pre["phi_weight"]
         susceptibility = -pre["phi_diag"] + jnp.sum(charge * response, axis=(0, 1, 2))
 
@@ -206,7 +208,7 @@ def make_rhs(geo, params, pre, wrap, omega, upwind, *, skew_orbit=False):
             rate = rate.at[:, :, :, rows].add(defect(f, phi))
         h = f + response * phi
         if skew_orbit:
-            rate -= symmetric(h)
+            rate += orbit(h) if wrap is None else -symmetric(h)
         return rate - 1j * drift_difference * h + upwind * g
 
     return rhs
@@ -247,15 +249,13 @@ def main():
     parser.add_argument("seed", type=Path, help="NPZ containing the mixed slow-mode seed g")
     parser.add_argument("--steps", type=int, nargs="+", default=[40000], help="Output steps")
     parser.add_argument("--dt", type=float, default=0.002)
-    parser.add_argument("--skew-orbit", action="store_true", help="Remove net orbit work on the cyclic chain")
+    parser.add_argument("--skew-orbit", action="store_true", help="Balance orbit work against the parallel boundary flux")
     parser.add_argument("--closure", choices=["cyclic", "open"], default="cyclic",
-                        help="CGYRO phase connection or the native open chain ends")
+                        help="CGYRO phase connection or open chain ends")
     parser.add_argument("--dmd", type=int, nargs=3, metavar=("SAMPLES", "STRIDE", "RANK"),
                         help="After the last output step, fit RANK modes to SAMPLES states STRIDE steps apart")
     parser.add_argument("--dmd-output", type=Path, help="CSV for the fitted modes")
     args = parser.parse_args()
-    if args.skew_orbit and args.closure == "open":
-        parser.error("--skew-orbit requires --closure cyclic")
     if min(args.steps) < 0 or not np.isfinite(args.dt) or args.dt <= 0:
         parser.error("steps must be nonnegative and dt finite and positive")
     enable_x64()

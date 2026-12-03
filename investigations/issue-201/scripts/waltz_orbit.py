@@ -8,11 +8,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from benchmark_3559 import make_advance
-from centered_square import inverse_weight, open_orbit_correction, scalar_square
+from centered_square import inverse_weight, scalar_square
 from gyaradax.backends import create_ops
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.io.gkw import load_geometry
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.open_orbit import OpenOrbit, without_native_orbit
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import gk_init
 
@@ -43,8 +44,10 @@ def run(args):
         off = replace(p, disp_par=0.)
         offpre = linear_precompute(geo, off)
         offops = create_ops(offpre, backend="jax", mixed_precision=False)
-    if args.model == "interior-skew":
-        skew = open_orbit_correction(pre, mass, maxwell)
+    if args.model == "open-flux":
+        orbit = OpenOrbit(pre, mass, maxwell)
+        pre = without_native_orbit(pre, offpre)
+        offpre = without_native_orbit(offpre, offpre)
 
     def rhs(g):
         phi, apar, _ = ops.compute_fields(g, geo, p, pre)
@@ -55,8 +58,8 @@ def run(args):
         raw = scalar_square(f, mass, kappa, periodic=False)
         damping = inverse_weight(raw, response, pre["phi_weight"], -pre["phi_diag"])
         corrected = jnp.where(center, offops.linear_rhs(f, phi, geo, off, offpre, apar=apar) + damping, native)
-        if args.model == "interior-skew":
-            corrected -= skew(f, phi)
+        if args.model == "open-flux":
+            corrected += orbit(orbit.conjugate(f, phi))
         return corrected
 
     advance = make_advance(rhs, args.dt)
@@ -85,7 +88,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deck", type=Path)
-    parser.add_argument("model", choices=("native", "corrected", "interior-skew"))
+    parser.add_argument("model", choices=("native", "corrected", "open-flux"))
     parser.add_argument("output", type=Path)
     parser.add_argument("--dt", type=float, default=.002)
     parser.add_argument("--smoke", action="store_true")

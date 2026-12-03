@@ -1,6 +1,6 @@
 # Candidate orbit correction for the linear cyclic benchmarks
 
-The candidate combines the charge-weighted curvature square with a weighted skew-adjoint orbit operator. In the collisionless circular zonal problem it also protects the field-carrying orbit moment. In the three-turn 3559 problem the skew change moves slow-branch growth by about $+1.5\times10^{-5}$. In the zonal problem it preserves the accuracy previously obtained with the orbit constraint. Both benchmarks expose the candidate through `--skew-orbit`. The open-chain experiments apply the skew subtraction only to the centered interior block. The [investigation summary](README.md) compares their 3559, Waltz and ballooning results.
+The candidate combines the charge-weighted curvature square with a weighted skew-adjoint orbit operator. In the collisionless circular zonal problem it also protects the field-carrying orbit moment. In the three-turn 3559 problem the skew change moves slow-branch growth by about $+1.5\times10^{-5}$. In the zonal problem it preserves the accuracy previously obtained with the orbit constraint. Both benchmarks expose the candidate through `--skew-orbit`. The first open-chain experiments applied the skew subtraction only to the centered interior block. The [open-line extension](open-orbit-flux.md) now imposes the coupled characteristic flux at both ends.
 
 ## Orbit work
 
@@ -19,7 +19,7 @@ $$
 S_M=\tfrac12\left(T+M^{-1}T^*M\right),\qquad
 A_{\rm new}(g)=A(g)-S_M h(g).
 $$
-The remaining orbit term satisfies $\operatorname{Re}\,h^*M(T-S_M)h=0$ for every $h$. This removes *all* net orbit work, including any component representing physical flux through the finite velocity cutoff. An open parallel chain also has end work and requires its own boundary balance. [Weighted adjoint](../../gyaradax/operators/orbit.py) · [Original 3559 work and velocity-face estimates](results/3559-pre-skew-work.csv)
+The remaining orbit term satisfies $\operatorname{Re}\,h^*M(T-S_M)h=0$ for every $h$. This removes *all* net orbit work, including any component representing physical flux through the finite velocity cutoff. The [open-line balance](open-orbit-flux.md) retains the outgoing parallel flux. [Weighted adjoint](../../gyaradax/operators/orbit.py) · [Original 3559 work and velocity-face estimates](results/3559-pre-skew-work.csv)
 
 ## Circular zonal constraint
 
@@ -75,7 +75,7 @@ The archived 3559 seeds are normalized original slow modes. The original columns
 
 ### Open-chain replay
 
-The [19 final measurements](results/open-orbit-restarts.csv) give the last sampled complex rate and relative kinetic RHS residual of each run, in its driver’s time units. The 3559 rates use GKW normalization. Multiply the strong-drive ballooning rates by $\sqrt{2}$ to express them in $c_s/R$. The archived launcher selects the original fast checkpoint and exported geometry for each case. From the [lab run directory](/system/user/publicwork/volkmann/issue201-open-skew.X9g1bKSl), run `./run.sh 3559 GPU`, `./run.sh waltz GPU`, or `./run.sh kbm GPU` with an available GPU index. [3559 driver](scripts/centered_square_3559.py) · [Waltz driver](scripts/waltz_orbit.py) · [Ballooning driver](scripts/strong_drive_kbm.py)
+The archived interior-only experiment predates the open-flux correction. The [19 final measurements](results/open-orbit-restarts.csv) give the last sampled complex rate and relative kinetic RHS residual of each run, in its driver’s time units. The 3559 rates use GKW normalization. Multiply the strong-drive ballooning rates by $\sqrt{2}$ to express them in $c_s/R$. The archived launcher selects the original fast checkpoint and exported geometry for each case. From the [lab run directory](/system/user/publicwork/volkmann/issue201-open-skew.X9g1bKSl), run `./run.sh 3559 GPU`, `./run.sh waltz GPU`, or `./run.sh kbm GPU` with an available GPU index. [3559 driver](scripts/centered_square_3559.py) · [Waltz driver](scripts/waltz_orbit.py) · [Ballooning driver](scripts/strong_drive_kbm.py)
 
 ## Deriving a single dissipation form from free energy and orbit invariants
 
@@ -104,4 +104,4 @@ It satisfies $D_c Z=0$, $Z^*G D_c=0$ and $\dot W_D=-q_c(g)$. If the collisionles
 
 **Cartesian zonal test.** On the 48 × 160 × 24 evolution grid, use the same one independently calculated stationary orbit column as in the previous trial. Compress the undamped generator on both sides, then apply the curvature minimization to the separate unit-strength damping term. The normalized moment stays within $3.1\times10^{-15}$ of launch through time 200. The 80–100 mean is 0.069837 and the 40–100 waveform RMS is 0.001598, compared with 0.060419 and 0.008476 under charge weighting alone. On the broader 80–200 window the new mean is 0.069462 with 160 velocities and 0.070455 with 320, against 0.070412 in the refined undamped reference. For the isolated flow launch, the RMS is $3.90\times10^{-6}$ compared with $3.74\times10^{-6}$ for the previous two-sided trial. At ten times the radial wavenumber the new RMS is 0.030004, close to the previous 0.03000. These comparisons support the invariant and expose remaining transient and resolution errors. Run the existing zonal reproduction commands with `--orbit-control curvature`, adding `--end 200`, `--nvpar 320`, or `--flow-launch` for the stated variants. [Evolution driver](scripts/zonal_reference.py) · [New traces and 3559 work replay](/system/user/publicwork/volkmann/issue201-constrained-curvature.iD5MwKNb) · [Previous controls and references](analytical-crosscode.md#conservation-of-the-orbit-moment-that-carries-the-zonal-field)
 
-The derivation determines the artificial dissipation once the stationary subspace, curvature and boundary form are specified. The physical closure for the open nonzonal chain and the stationary subspace for general shaped electromagnetic geometry remain undetermined here.
+The derivation determines the artificial dissipation once the stationary subspace, curvature and boundary form are specified. For prescribed homogeneous incoming data the [open-face derivation](open-orbit-flux.md) specifies the nonzonal orbit closure. A returning exterior and the stationary subspace for general shaped electromagnetic geometry remain open problems.
