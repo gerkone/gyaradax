@@ -33,7 +33,7 @@ _GROUPS = {
 _PREFIXED = {
     ("trace", "trace_"): "timesteps solver_steps flux growth nyq_zonal nyq_nonzonal",
     ("linear", "files", "linear_"): "bin poten_bin shape poten_shape layout poten_layout space k_bin k_bin_shape",
-    ("linear", "provenance", "linear_"): "code source schema criterion dt fds gate t",
+    ("linear", "provenance", "linear_"): "code source schema criterion dt fds t",
     ("linear", "convergence", "linear_"): "time settled stop stopped_early t_end_requested stop_note gamma_drift",
     ("linear", "grid", "linear_"): "ky kxrh kthnorm ky_convention",
     ("linear", "spectrum", "linear_"): "gamma omega gamma_std omega_std gamma_max peak_ky gamma_max_lowky low_ky",
