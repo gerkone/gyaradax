@@ -197,6 +197,13 @@ def gk_run_batched(
 
 def _diagnostics(df, geometry, params, pre):
     # fields and fluxes of the physical f (g -> f in EM runs), as gksolve reports them
+    if jax.process_count() > 1:
+        # eager ops on a multi-process array can form it whole on one device; jit keeps it sharded
+        return jax.jit(lambda d, p: _diagnostics_body(d, geometry, params, p))(df, pre)
+    return _diagnostics_body(df, geometry, params, pre)
+
+
+def _diagnostics_body(df, geometry, params, pre):
     if not params.nlapar:
         return get_integrals(
             df, geometry, params=params, adiabatic_electrons=params.adiabatic_electrons
