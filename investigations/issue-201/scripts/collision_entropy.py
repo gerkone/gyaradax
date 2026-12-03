@@ -127,27 +127,29 @@ def audit(case, nv, nm, vmax, eps, all_bg, closed):
     constraints = [X] if mom else []
     if mom and radial:
         constraints.append(E)
-    if constraints:
-        M = np.column_stack(constraints)
-        U, _ = np.linalg.qr(rows[0] @ M)
+    def bare_action(A, y):
+        return -(A.T @ (A @ (y / root[:, None]))) / root[:, None]
 
-    def candidate(y):
-        h = y / root[:, None]
-        out = np.zeros_like(y)
-        for k, A in enumerate(rows):
-            z = A @ h
-            if k == 0 and constraints:
-                z -= U @ (U.T @ z)
-            out -= A.T @ z
-        return out / root[:, None]
+    # In y coordinates each native output correction is u (v.T @ rhs).
+    pairs = [
+        (np.asarray(pre[key]).reshape(-1) * root / F, root * moment)
+        for key, moment in zip(("coll_mom_factor", "coll_ene_factor"), constraints)
+    ]
 
-    # Relative left-null error ||m^T W C|| on all inputs, using self-adjointness.
+    def candidate(y, adjoint=False):
+        self_input = y
+        if adjoint:
+            self_input = y - sum(v[:, None] * (u @ y) for u, v in pairs)
+        bare = bare_action(rows[0], self_input)
+        out = bare if adjoint else bare - sum(u[:, None] * (v @ bare) for u, v in pairs)
+        for A in rows[1:]:
+            out += bare_action(A, y)
+        return out
+
     nulls = ([np.ones_like(X)] if closed else []) + ([] if all_bg else constraints)
     null_error = max(
-        (
-            np.linalg.norm(candidate((root * m)[:, None])) / (nu * np.linalg.norm(root * m))
-            for m in nulls
-        ),
+        (np.linalg.norm(candidate((root * m)[:, None], adjoint=True))
+         / (nu * np.linalg.norm(root * m)) for m in nulls),
         default=None,
     )
     if null_error is not None:
@@ -192,17 +194,8 @@ def audit(case, nv, nm, vmax, eps, all_bg, closed):
         vals, vecs = np.linalg.eigh((old + old.T) / 2)
         witness = vecs[:, -1]
         top = np.linalg.eigvalsh((new + new.T) / 2)[-1]
-        assert top < 1e-9 and np.max(np.abs(new - new.T)) < 1e-9
-        one_sided = None
-        if constraints and not all_bg:
-            # Apply the production output restoration to the dissipative bare candidate.
-            bare_rhs = -(rows[0].T @ (rows[0] @ (Q / root[:, None]))) / root[:, None]
-            for factor, moment in (("coll_mom_factor", X), ("coll_ene_factor", E)):
-                amplitude = (root * moment) @ bare_rhs
-                vector = np.asarray(pre[factor]).ravel() * (root / F)
-                bare_rhs -= vector[:, None] * amplitude
-            reduced = Q.T @ bare_rhs / nu
-            one_sided = np.linalg.eigvalsh((reduced + reduced.T) / 2)[-1]
+        if not constraints:
+            assert top < 1e-9 and np.max(np.abs(new - new.T)) < 1e-9
         yield [
             case,
             nv,
@@ -217,7 +210,6 @@ def audit(case, nv, nm, vmax, eps, all_bg, closed):
             null_error,
             drift_ratio,
             equilibrium_error,
-            one_sided,
             pitch_ratio,
             isotropic_rate,
         ]
@@ -240,7 +232,6 @@ def main():
             "null_residual",
             "beam_drag_ratio",
             "native_bare_interior_F_residual",
-            "candidate_output_only_max",
             "pitch_l2_ratio",
             "pitch_radial_quartic_rate",
         ]

@@ -1,6 +1,6 @@
 # A dissipative collision correction for S1, S2 and C1
 
-The bare test-particle stencil and the self-collision restoration need separate changes. Difference the Maxwellian-normalized perturbation in the bare flux, then subtract from the self-collision flux its orthogonal projection onto the fluxes of the conserved moments. Each step has a discrete work identity. The construction below applies to the equal-temperature backgrounds of the audit and has been exercised as a velocity-local reference operator. The physical requirements follow the model collision-operator treatment of Abel et al. The corner discretization and measurements below are specific to this investigation. [Abel et al.](https://arxiv.org/abs/0808.1300) · [Executable experiment](scripts/collision_entropy.py) · [All measurements](results/collision-entropy.csv)
+The investigation replaces the bare test-particle stencil for the audited equal-temperature cases. The native Xu output restoration acts on the self-collision contribution with its original weights. [Executable experiment](scripts/collision_entropy.py) · [Local work measurements](results/collision-entropy.csv)
 
 ## Why the native stencil admits positive work
 
@@ -45,41 +45,26 @@ $$
 
 This proves the sign for complex perturbations across the full discrete velocity space. The closed-grid operator annihilates $F$ and conserves discrete density. Higher isotropic functions of speed have finite pitch discretization error, quantified below.
 
-## Derive restoration from the self-collision operator
+## Preserve the native restoration
 
-For the requested self-collision moments let $M$ have columns $x$ and/or $s^2$. Conservation for every input means $M^*W C=0$. On a closed grid the constant already has zero flux. Of the fluxes orthogonal to the columns of $A M$, the one closest to $Ah$ in the dissipation norm is $(I-UU^*)Ah$, with $U$ an orthonormal basis for the range of $AM$. Use only independent nonzero flux columns. For the audited choices the selected columns have full rank. This gives
+For C1 write $u=xF$ and use the velocity inner product defined by $H$. Native momentum restoration gives $C=(I-P_u)C_0$, where $P_u$ is the orthogonal projection onto $u$. This subtracts the momentum moment of the self-collision output along $u$. The previous flux projection restored along $-C_0u$, which approaches $\nu_D(v)u$ for continuum pitch scattering. Because $\nu_D$ varies with speed, the previous construction changed the continuum model.
 
-$$
-C_{\rm self}f=-W^{-1}A^*(I-UU^*)Ah,\qquad
-M^*W C_{\rm self}=0,\qquad
-\operatorname{Re}\langle f,C_{\rm self}f\rangle_H=-\|(I-UU^*)Ah\|^2 .
-$$
+Momentum conservation gives $C^\dagger u=0$. In the continuum $Cu=-(I-P_u)(\nu_D u)\ne0$, so $u$ has zero work and the Hermitian part maps it to $Cu/2$. Consequently $u+\epsilon Cu$ has positive work for sufficiently small positive $\epsilon$. Requiring nonpositive work from the assembled Xu operator for every input would reject the target model itself.
 
-The correction restores the moments with shapes proportional to $W^{-1}A^*AM$. These include the speed dependence of the actual scattering operator. In particular $C_{\rm self}(FM)=0$. Under the audited self-only restoration rule, an equal-temperature ion–electron background contributes its own unprojected negative square. It can relax ion flow. With open cutoffs only the selected self moments are protected. A closed grid is needed for simultaneous density conservation and an exact Maxwellian equilibrium.
+## Local checks
 
-The native restoration removes the moment of the output along a prescribed Maxwellian polynomial. Even when that output projection is orthogonal in $H$, its product with the bare operator need not be self-adjoint or dissipative. A control on the base C1 odd space gives maximum work **+0.04610** after applying the native output restoration to the new dissipative bare flux. The corresponding even conserving S2 control gives **+0.03668**. This isolates an independent failure of the restoration.
-
-## Witness and consistency checks
-
-For each case use the audit's ten Maxwellian-weighted velocity polynomials of a given parity at parallel cell zero. Diagonalize the native Hermitian part in that space and evaluate both operators on the *same* unit extremizer. The table uses open cutoffs and rates $\operatorname{Re}\langle f,Cf\rangle_H/(\nu\langle f,f\rangle_H)$. For C1 use the base grid, $\epsilon=0.1$, and odd parity. That parity carries no electrostatic charge.
-
-| Case and parity | Native witness | Corrected, same state |
-|---|---:|---:|
-| S2 pitch, even | +0.005650 | −0.005572 |
-| S2 test particle, even | +0.00004069 | −0.00004135 |
-| S2 conserving, even | +0.035435 | −0.023040 |
-| S2 conserving, odd | +0.019087 | −0.015449 |
-| S1 base, even | +0.000001560 | −0.000001566 |
-| C1 pitch with ion–ion restoration | +0.046687 | −0.020368 |
-| C1 full with ion–ion restoration | +0.018120 | −0.015010 |
-| C1 full with electron background as well | +0.006355 | −0.025737 |
-
-Repeat the subspace maximization after correction and check the whole-grid moment functionals via the adjoint identity. The CSV gives both cutoff choices, grid sizes, both C1 geometries, self-only and combined backgrounds, and one-sided restoration controls. For closed conserving S2, the maximum normalized residual over density, momentum and energy is $2.7\times10^{-15}$ or smaller. Independent physical-rate checks give the following.
+With restoration disabled on the open S2 grid, the native even pitch witness changes from $+0.005650\nu$ to $-0.005572\nu$ under the bare stencil replacement. With native momentum restoration enabled, the corresponding C1 odd witness changes from $+0.046687\nu$ to $+0.045829\nu$ (base grid, ion–ion, $\epsilon=0.1$). The latter is instantaneous work and does not establish a growing mode. The reported null residuals apply the adjoint to each conserved moment, since the assembled operator can be nonsymmetric.
 
 * **Slowing down.** Integrate the continuum self-collision drift $-2\nu x[\mathrm{erf}(s)-2s e^{-s^2}/\sqrt{\pi}]/s^3$ over the actual S1 beam. The initial corrected parallel-momentum loss is 1.00145 times this value at $288\times72$ and 1.00082 at $384\times96$.
 * **Pitch scattering.** For $h=x^2-r^2/2$, the Lorentz angular eigenvalue is $-6D_{\theta\theta}/s^2$. The ratio of discrete work to the quadrature of the analytic work is 0.99755 at $64\times32$ and 0.99939 at $128\times64$ with closed cutoffs. The spurious pitch work on the isotropic $h=s^4$ falls from $-5.07\times10^{-4}\nu$ to $-1.27\times10^{-4}\nu$ under the same refinement.
 
 The measurements cover instantaneous velocity-space work. Time-dependent C1 zonal decay, finite-gyroradius field work, unequal-temperature backgrounds, and independently toggled radial diffusion or friction require separate treatment before adopting the candidate in the solver. In particular the equal-temperature identity used above fails for an unequal-temperature bath in the target Maxwellian metric.
+
+## Time-dependent comparison
+
+Start with C1 pitch scattering, ion–ion only, native Xu momentum restoration, at $\epsilon=0.1$, $\nu=10^{-3}$, $k_x=0.01$ and $(N_s,N_{v_\parallel},N_\mu)=(64,96,16)$. Advance the same initial state with the native and repaired bare stencils through $\nu t=1.2$. Use identical orbit, damping, boundary, timestep and field-solve settings. Save the normalized zonal potential trace and compare decay over the same post-transient interval. Record a collisionless control with the same transport settings. Earlier C1 traces with flux-space restoration are historical results from a different model.
+
+Repeat the pair on the fine deck $(96,144,24)$ and at $\nu=2\times10^{-3}$ to test resolution sensitivity and collisional-time scaling. Add radial diffusion and friction with native momentum and energy restoration (C1full), then add the electron background separately for comparison with the matching GKW deck. To attribute an instability, also restart the two stencils from the same unstable checkpoint when its species and temperatures are supported. Measure the growth and collision work of the tracked mode. Zonal decay alone does not measure that mode's growth.
 
 Reproduce from the repository root with the project JAX Python and SciPy installed.
 
