@@ -212,6 +212,18 @@ def init_f(
                     spec = PartitionSpec(sharding._AXIS_VP, sharding._AXIS_MU, None, None, None)
                 out_sharding = NamedSharding(mesh, spec)
 
+    if out_sharding is not None and jax.process_count() > 1:
+        # build on the host cpu, then each process places its own blocks
+        host_geometry = {k: np.asarray(v) if isinstance(v, jax.Array) else v for k, v in geometry.items()}
+        with jax.default_device(jax.local_devices(backend="cpu")[0]):
+            host = np.asarray(
+                init_f(
+                    host_geometry, finit, amp_init_real, amp_init_imag,
+                    normalize_per_toroidal_mode, norm_eps, n_species, seed,
+                )
+            )
+        return jax.make_array_from_callback(host.shape, out_sharding, lambda idx: host[idx])
+
     nv, nmu, ns, nkx, nky = (
         len(geometry["intvp"]),
         len(geometry["intmu"]),
@@ -325,12 +337,7 @@ def init_f(
     if normalize_per_toroidal_mode:
         df, _, _ = normalize_per_ky(df, geometry, GKParams(norm_eps=norm_eps))
 
-    if out_sharding is not None and jax.process_count() > 1:
-        # each process places its own blocks; device_put would gather the whole array to compare processes
-        host = np.asarray(df)
-        del df
-        df = jax.make_array_from_callback(host.shape, out_sharding, lambda idx: host[idx])
-    elif out_sharding is not None:
+    if out_sharding is not None:
         df = jax.device_put(df, out_sharding)
     return df
 

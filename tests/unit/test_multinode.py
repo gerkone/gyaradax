@@ -139,6 +139,36 @@ def test_ordered_matches_single_device_without_summing_all_reduce(backend, shape
     assert all(op.endswith("/squeeze") for op in adds), adds
 
 
+@pytest.mark.skipif(len(jax.devices()) < 6, reason="requires ≥6 devices")
+def test_ordered_three_species_with_mu_split():
+    """Three species on a (3, 1, 2) mesh: the ordered sums match one device."""
+    from gyaradax.solver.rk4 import gksolve
+
+    df, geometry, params, state = noisy_case(
+        "em/nl_em_waltz_b01.yaml",
+        dict(nvpar=8, nmu=4, ns=8, nkx=11, nky=3),
+        dict(nlbpar=True, adaptive_dt=False),
+        seed=5,
+        physics=dict(
+            rlt=[9.0, 9.0, 3.0], rln=[3.0, 3.0, 1.0], mas=[1.0, 2.72e-4, 6.0],
+            tmp=[1.0, 1.0, 1.0], de=[0.88, 1.0, 0.02], signz=[1.0, -1.0, 6.0],
+        ),
+        backend="jax",
+        mixed_precision=False,
+    )
+    assert df.shape[0] == 3
+    ref = gksolve(df, geometry, params, state, n_steps=3, pre=linear_precompute(geometry, params))
+    sp = replace(params, parallel_reduce="ordered", mesh_shape=(3, 1, 2))
+    mesh = sharding.build_mesh(sp)
+    grid = sharding.grid_shape_from(sp, geometry)
+    pre = sharding.precompute_sharded(geometry, sp, mesh, grid)
+    out = jax.jit(lambda d, s, p: gksolve(d, geometry, sp, s, n_steps=3, pre=p))(
+        sharding.shard_df(df, mesh, grid), state, pre
+    )
+    assert rel_l2(out[0], ref[0]) < 1e-12
+    assert rel_l2(out[1][0], ref[1][0]) < 1e-12
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("localhost", 0))
