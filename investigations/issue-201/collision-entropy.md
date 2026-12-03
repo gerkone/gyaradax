@@ -58,15 +58,39 @@ With restoration disabled on the open S2 grid, the native even pitch witness cha
 * **Slowing down.** Integrate the continuum self-collision drift $-2\nu x[\mathrm{erf}(s)-2s e^{-s^2}/\sqrt{\pi}]/s^3$ over the actual S1 beam. The initial corrected parallel-momentum loss is 1.00145 times this value at $288\times72$ and 1.00082 at $384\times96$.
 * **Pitch scattering.** For $h=x^2-r^2/2$, the Lorentz angular eigenvalue is $-6D_{\theta\theta}/s^2$. The ratio of discrete work to the quadrature of the analytic work is 0.99755 at $64\times32$ and 0.99939 at $128\times64$ with closed cutoffs. The spurious pitch work on the isotropic $h=s^4$ falls from $-5.07\times10^{-4}\nu$ to $-1.27\times10^{-4}\nu$ under the same refinement.
 
-The measurements cover instantaneous velocity-space work. Time-dependent C1 zonal decay, finite-gyroradius field work, unequal-temperature backgrounds, and independently toggled radial diffusion or friction require separate treatment before adopting the candidate in the solver. In particular the equal-temperature identity used above fails for an unequal-temperature bath in the target Maxwellian metric.
+The local measurements cover instantaneous velocity-space work. The time-dependent C1 check follows below. Finite-gyroradius field work, unequal-temperature backgrounds, and independently toggled radial diffusion or friction remain outside the audit. In particular the equal-temperature identity used above fails for an unequal-temperature bath in the target Maxwellian metric.
 
-## Time-dependent comparison
+## Time-dependent validation against XCD
 
-Start with C1 pitch scattering, ion–ion only, native Xu momentum restoration, at $\epsilon=0.1$, $\nu=10^{-3}$, $k_x=0.01$ and $(N_s,N_{v_\parallel},N_\mu)=(64,96,16)$. Advance the same initial state with the native and repaired bare stencils through $\nu t=1.2$. Use identical orbit, damping, boundary, timestep and field-solve settings. Save the normalized zonal potential trace and compare decay over the same post-transient interval. Record a collisionless control with the same transport settings. Earlier C1 traces with flux-space restoration are historical results from a different model.
+Use the circular C1 ion–ion pitch-scattering deck with native Xu momentum restoration, $q=1.4$, $k_x=0.01$ and $\epsilon=0.1$. Compare the potential normalized to its launch value with Xiao, Catto and Dorland’s collisional decay curve at $t/\tau_{ii}=\nu t$. Equation (26) predicts the post-GAM decay and a finite residual. The existing benchmark measures the time when the GAM-smoothed signal stays below the theoretical one-e-fold level, with a 15% decay-time tolerance at this aspect ratio. Also report the mean potential near the end against the theory over the same window. [XCD (2007), Eq. (26)](https://doi.org/10.1063/1.2718519)
 
-Repeat the pair on the fine deck $(96,144,24)$ and at $\nu=2\times10^{-3}$ to test resolution sensitivity and collisional-time scaling. Add radial diffusion and friction with native momentum and energy restoration (C1full), then add the electron background separately for comparison with the matching GKW deck. To attribute an instability, also restart the two stencils from the same unstable checkpoint when its species and temperatures are supported. Measure the growth and collision work of the tracked mode. Zonal decay alone does not measure that mode's growth.
+Run the repaired bare stencil at $\nu=0.001$ and $0.002$ on $(N_s,N_{v_\parallel},N_\mu)=(64,96,16)$ and repeat $0.002$ at $(96,144,24)$. Perform each comparison with the production orbit and damping, then with the investigation's corrected orbit and damping. At the base-grid $0.002$ point, repeat both configurations with the native bare collision stencil. All cases retain the same native Xu restoration.
 
-Reproduce from the repository root with the project JAX Python and SciPy installed.
+Monitor the potential and kinetic perturbation norm through $\nu t=1.8$. At the base-grid $0.002$ point, also launch a Maxwellian envelope modulated by reproducible complex Gaussian noise in velocity and along the field line (seed 201). Extend the smooth and broadband launches with the production orbit and repaired stencil to $\nu t=6$ to look for late regrowth and measure the residual. Each run uses the same $\Delta t=0.01$ and records the potential every 0.5 simulation units and the velocity-space norm every 10. The broadband potential uses its unnormalized complex amplitude for growth diagnostics.
+
+### Measured decay times
+
+The XCD prediction is $\nu t_d=0.26324$. The measured one-e-fold times are:
+
+| Grid and collision frequency | Repaired stencil, production orbit and damping | Repaired stencil, investigation orbit and damping |
+|---|---:|---:|
+| Base, 0.001 | 0.243 (−7.7%) | 0.151 (−42.6%) |
+| Base, 0.002 | 0.263 (−0.1%) | 0.170 (−35.4%) |
+| Fine, 0.002 | 0.262 (−0.5%) | 0.155 (−41.1%) |
+
+With the native collision stencil on the base grid at 0.002, the production orbit and damping give 0.271 and the investigation combination gives 0.171. The large shift in this observable tracks the combined orbit and damping change. These controls do not apportion it between the two transport changes.
+
+### Late-time stability check
+
+The short interval alone misses a turnaround in the kinetic norm. On the base grid with the production orbit, the smooth launch reaches its minimum at $\nu t=2.04$ and the broadband launch at $2.28$. By $\nu t=6$ the norms have risen 5.5% and 4.3% from those minima. The smooth-launch mean potential over $5\leq\nu t\leq6$ is 0.00401, compared with XCD's 0.00508. These are separate observables from the one-e-fold time.
+
+For a matched long-time control, run the identical broadband perturbation on the base grid with both bare stencils to $\nu t=16$. The kinetic diagnostic is the norm of the evolved distribution at the positive radial Fourier mode, with weights proportional to $w_{v_\parallel} w_\mu/(|\mathrm{ffun}|F)$. For the field, track the modulus of the unnormalized flux-surface average. The two diagnostics sample different parts of the state.
+
+Both broadband runs reach a minimum at $\nu t=2.28$. At $\nu t=16$ the repaired norm is 10.8% above its minimum and 4.98% of its first sample. The native norm is 12.8% above its minimum and 5.10% of its first sample. For the repair, the fitted logarithmic norm slope per unit $\nu t$ decreases from +0.0122 on [4, 6] to +0.00390 on [14, 16]. The fitted potential-amplitude slope is negative in every sampled late window. The two stencils exhibit comparable slow kinetic regrowth. A growing eigenmode and a transient approaching a residual cannot be distinguished from these traces alone. For the smooth launch the mean potential on [5, 6] is 0.00402 on the fine grid, still about 21% below the XCD prediction.
+
+[Decay measurements](results/xcd-c1-decay.csv) · [Smooth and broadband late windows](results/xcd-c1-late.csv) · [Matched broadband control](results/xcd-c1-stability.csv) · [Figure](results/xcd-c1-stability.png) · [Time traces, launch driver and analysis](/system/user/publicwork/volkmann/pr43-shaped-runs-ymj6g8oo/xcd-native-restoration)
+
+Reproduce the local velocity-space audit from the repository root with the project JAX Python and SciPy installed.
 
 ```sh
 JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 PYTHONPATH=. \
