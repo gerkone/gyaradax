@@ -8,6 +8,8 @@ In the investigation drivers, form the raw parallel damping of the physical dist
 
 The orbit correction balances streaming, trapping and the parallel field force in the discrete free energy. On a phase-connected line their net work vanishes. On an open line with zero incoming characteristic data, the orbit removes the outgoing energy and weakly penalizes incoming components of the numerical trace. This replaces the earlier interior-only skew subtraction. On the driven three-turn Cyclone deck, the two tracked fast growth rates change from +1.12391 and +0.80041 to −0.76322 and −5.49563. A low-frequency growing branch survives at +0.30286, compared with +0.29777 native. An independent two-mode fit to GX gives growth 0.29667 and frequency 1.28559 for this branch. The corrected Gyaradax values agree to 2.1% and 0.25%, respectively. The circular zonal benchmark additionally protects its stationary field-carrying orbit moment. [GX comparison and fit limits](open-orbit-flux.md#independent-gx-check-of-the-slow-mode) · [Open-line derivation and Cyclone budgets](open-orbit-flux.md) · [Cyclic and zonal derivation](skew-orbit.md)
 
+The repaired collision stencil passed the nine-family PR 43 rerun. A separate shaped Z3 control reproduced the stationary-moment loss and its suppression at elongation 2. [Measurements and cross-code figure](pr43-validation.md)
+
 ## Correction scope after the PR 43 audit
 
 As of 2026-12-03, the audited production RHS uses the native operators. “Covered” below means that an investigation driver demonstrates the correction. The audit added the nonlinear linked-chain extension in item 1 and the collision requirements in items 4 and 5. The shaped-surface extension in item 3 was already open.
