@@ -1,0 +1,366 @@
+family,observable,point,solver,value,reference,signed_error_percent,tolerance_percent,verdict
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.05,rerun,0.071815,0.070239,+2.2,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.05,native,0.071815,0.070239,+2.2,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.05,CGYRO,0.072083,0.070239,+2.6,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.10,rerun,0.09545,0.094138,+1.4,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.10,native,0.09545,0.094138,+1.4,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.10,CGYRO,0.095895,0.094138,+1.9,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.15,rerun,0.11437,0.11177,+2.3,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.15,native,0.11437,0.11177,+2.3,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.15,CGYRO,0.11466,0.11177,+2.6,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.20,rerun,0.13128,0.12681,+3.5,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.20,native,0.13128,0.12681,+3.5,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.20,CGYRO,0.13136,0.12681,+3.6,5,pass
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.25,rerun,0.1481,0.14071,+5.3,5,not judged
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.25,native,0.1481,0.14071,+5.3,5,not judged
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.25,CGYRO,0.14802,0.14071,+5.2,5,not judged
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.30,rerun,0.1655,0.15417,+7.4,5,not judged
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.30,native,0.1655,0.15417,+7.4,5,not judged
+Z1,Z1: residual against Monreal eqs. (44)-(45),eps=0.30,CGYRO,0.16541,0.15417,+7.3,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0088,rerun,0.083559,0.082144,+1.7,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0088,native,0.083559,0.082144,+1.7,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0088,CGYRO,0.083924,0.082144,+2.2,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0177,rerun,0.083676,0.082255,+1.7,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0177,native,0.083676,0.082255,+1.7,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0177,CGYRO,0.084037,0.082255,+2.2,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0354,rerun,0.084151,0.082699,+1.8,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0354,native,0.084151,0.082699,+1.8,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0354,CGYRO,0.08445,0.0827,+2.1,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0707,rerun,0.085563,0.084444,+1.3,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0707,native,0.085563,0.084444,+1.3,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.0707,CGYRO,0.086167,0.084457,+2.0,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.1414,rerun,0.090345,0.0908,-0.501,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.1414,native,0.090345,0.0908,-0.501,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.1414,CGYRO,0.091139,0.090967,+0.189,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.2121,rerun,0.097949,0.098849,-0.910,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.2121,native,0.097949,0.098849,-0.910,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.2121,CGYRO,0.098867,0.099489,-0.625,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.3536,rerun,0.109,0.10972,-0.657,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.3536,native,0.109,0.10972,-0.657,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.3536,CGYRO,0.11192,0.1126,-0.607,5,pass
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.5657,rerun,0.10584,0.10818,-2.2,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.5657,native,0.10584,0.10818,-2.2,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.5657,CGYRO,0.11489,0.11663,-1.5,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.8485,rerun,0.094915,0.098751,-3.9,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.8485,native,0.094915,0.098751,-3.9,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=0.8485,CGYRO,0.10917,0.11191,-2.4,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=1.4142,rerun,0.090645,0.10297,-12.0,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=1.4142,native,0.090645,0.10297,-12.0,5,not judged
+Z2,Z2: residual against Monreal eqs. (44)-(45) with each code's f(0),krho_i=1.4142,CGYRO,0.097296,0.1014,-4.0,5,not judged
+Z3,Z3: residual against XCD (22)-(23),kappa=1.00,rerun,0.083545,0.081084,+3.0,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=1.00,native,0.083545,0.081084,+3.0,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=1.00,CGYRO,0.08391,0.081084,+3.5,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=1.50,rerun,0.12804,0.1241,+3.2,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=1.50,native,0.12804,0.1241,+3.2,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=1.50,CGYRO,0.12832,0.1241,+3.4,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.00,rerun,0.18214,0.17654,+3.2,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.00,native,0.18214,0.17654,+3.2,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.00,CGYRO,0.18273,0.17654,+3.5,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.50,rerun,0.24009,0.23339,+2.9,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.50,native,0.24009,0.23339,+2.9,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=2.50,CGYRO,0.24091,0.23339,+3.2,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=3.00,rerun,0.29754,0.29056,+2.4,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=3.00,native,0.29754,0.29056,+2.4,5,pass
+Z3,Z3: residual against XCD (22)-(23),kappa=3.00,CGYRO,0.29875,0.29056,+2.8,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=1.50,rerun,1.9495,1.9023,+2.5,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=1.50,native,1.9495,1.9023,+2.5,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=1.50,CGYRO,1.9426,1.9023,+2.1,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.00,rerun,1.8019,1.7996,+0.125,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.00,native,1.8019,1.7996,+0.125,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.00,CGYRO,1.805,1.7996,+0.301,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.50,rerun,1.7508,1.7501,+0.043,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.50,native,1.7508,1.7501,+0.043,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=2.50,CGYRO,1.7523,1.7501,+0.127,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.00,rerun,1.7231,1.7225,+0.032,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.00,native,1.7231,1.7225,+0.032,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.00,CGYRO,1.7241,1.7225,+0.092,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.50,rerun,1.7057,1.7057,-0.003,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.50,native,1.7057,1.7057,-0.003,5,pass
+Z4,Z4: GAM frequency against SW (2.9),q=3.50,CGYRO,1.7051,1.7057,-0.040,5,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=1.50,rerun,-0.025884,-0.031251,+17.2,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=1.50,native,-0.025884,-0.031251,+17.2,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=1.50,CGYRO,-0.026012,-0.031251,+16.8,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.00,rerun,-0.012817,-0.0097545,-31.4,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.00,native,-0.012817,-0.0097545,-31.4,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.00,CGYRO,-0.013317,-0.0097545,-36.5,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.50,rerun,-0.011408,-0.0093582,-21.9,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.50,native,-0.011408,-0.0093582,-21.9,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=2.50,CGYRO,-0.011359,-0.0093582,-21.4,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.00,rerun,-0.006218,-0.0055772,-11.5,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.00,native,-0.006218,-0.0055772,-11.5,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.00,CGYRO,-0.006182,-0.0055772,-10.8,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.50,rerun,-0.0027796,-0.0020052,-38.6,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.50,native,-0.0027796,-0.0020052,-38.6,50,pass
+Z4,Z4: GAM damping against SW erratum eq. (3),q=3.50,CGYRO,-0.0024799,-0.0020052,-23.7,50,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.001,rerun,0.243,0.26324,-7.7,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.001,native,0.243,0.26324,-7.7,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.001,CGYRO,0.236,0.26324,-10.3,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.002,rerun,0.263,0.26324,-0.093,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.002,native,0.271,0.26324,+2.9,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.1 nu=0.002,CGYRO,0.266,0.26324,+1.0,15,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.001,rerun,0.4435,0.51501,-13.9,25,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.001,native,0.442,0.51501,-14.2,25,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.001,CGYRO,0.45499,0.51501,-11.7,25,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.002,rerun,0.476,0.51501,-7.6,25,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.002,native,0.474,0.51501,-8.0,25,pass
+C1,C1: decay time tau_d / tau_ii against XCD eq. (26),eps=0.2 nu=0.002,CGYRO,0.48601,0.51501,-5.6,25,pass
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.001,rerun,0.226,0.26324,-14.1,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.001,native,0.2265,0.26324,-14.0,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.001,CGYRO,0.232,0.26324,-11.9,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.002,rerun,0.252,0.26324,-4.3,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.002,native,0.253,0.26324,-3.9,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.1 nu=0.002,CGYRO,0.254,0.26324,-3.5,15,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.001,rerun,0.4155,0.51501,-19.3,25,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.001,native,0.4155,0.51501,-19.3,25,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.001,CGYRO,0.425,0.51501,-17.5,25,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.002,rerun,0.445,0.51501,-13.6,25,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.002,native,0.445,0.51501,-13.6,25,not judged
+C1,"C1, full operator: decay time against XCD eq. (26), not judged",eps=0.2 nu=0.002,CGYRO,0.45,0.51501,-12.6,25,not judged
+S1,S1: slowing down,base: dU/dt(0),rerun,-0.0022254,-0.0022245,-0.040,1,pass
+S1,S1: slowing down,base: dU/dt(0),native,-0.0022407,-0.0022245,-0.726,1,pass
+S1,S1: slowing down,base: identity t=50,rerun,-0.0022894,-0.0022876,-0.078,2,pass
+S1,S1: slowing down,base: identity t=50,native,-0.00229,-0.0022881,-0.081,2,pass
+S1,S1: slowing down,base: identity t=100,rerun,-0.0023655,-0.0023643,-0.051,2,pass
+S1,S1: slowing down,base: identity t=100,native,-0.0023657,-0.002365,-0.029,2,pass
+S1,S1: slowing down,base: identity t=150,rerun,-0.0024532,-0.002452,-0.049,2,pass
+S1,S1: slowing down,base: identity t=150,native,-0.0024531,-0.0024528,-0.012,2,pass
+S1,S1: slowing down,base: identity t=200,rerun,-0.0025495,-0.0025479,-0.061,2,pass
+S1,S1: slowing down,base: identity t=200,native,-0.0025489,-0.0025489,-0.004,2,pass
+S1,S1: slowing down,base: identity t=250,rerun,-0.0026455,-0.0026434,-0.078,2,pass
+S1,S1: slowing down,base: identity t=250,native,-0.0026444,-0.0026445,+0.002,2,pass
+S1,S1: slowing down,base: identity t=300,rerun,-0.0027286,-0.002726,-0.094,2,pass
+S1,S1: slowing down,base: identity t=300,native,-0.002727,-0.0027272,+0.005,2,pass
+S1,S1: slowing down,base: identity t=350,rerun,-0.0027864,-0.0027835,-0.108,2,pass
+S1,S1: slowing down,base: identity t=350,native,-0.0027845,-0.0027847,+0.008,2,pass
+S1,S1: slowing down,base: identity t=400,rerun,-0.0028107,-0.0028074,-0.118,2,pass
+S1,S1: slowing down,base: identity t=400,native,-0.0028084,-0.0028087,+0.010,2,pass
+S1,S1: slowing down,base: identity t=450,rerun,-0.0027978,-0.0027943,-0.125,2,pass
+S1,S1: slowing down,base: identity t=450,native,-0.0027953,-0.0027956,+0.011,2,pass
+S1,S1: slowing down,base: identity t=500,rerun,-0.0027485,-0.0027449,-0.131,2,pass
+S1,S1: slowing down,base: identity t=500,native,-0.002746,-0.0027463,+0.012,2,pass
+S1,S1: slowing down,base: identity t=550,rerun,-0.0026668,-0.0026632,-0.134,2,pass
+S1,S1: slowing down,base: identity t=550,native,-0.0026644,-0.0026648,+0.013,2,pass
+S1,S1: slowing down,fine: dU/dt(0),rerun,-0.002224,-0.0022245,+0.025,1,pass
+S1,S1: slowing down,fine: dU/dt(0),native,-0.0022327,-0.0022245,-0.365,1,pass
+S1,S1: slowing down,fine: identity t=50,rerun,-0.0022886,-0.0022876,-0.044,2,pass
+S1,S1: slowing down,fine: identity t=50,native,-0.0022889,-0.0022879,-0.046,2,pass
+S1,S1: slowing down,fine: identity t=100,rerun,-0.002365,-0.0023643,-0.029,2,pass
+S1,S1: slowing down,fine: identity t=100,native,-0.0023651,-0.0023647,-0.017,2,pass
+S1,S1: slowing down,fine: identity t=150,rerun,-0.0024527,-0.002452,-0.028,2,pass
+S1,S1: slowing down,fine: identity t=150,native,-0.0024526,-0.0024525,-0.007,2,pass
+S1,S1: slowing down,fine: identity t=200,rerun,-0.0025489,-0.002548,-0.034,2,pass
+S1,S1: slowing down,fine: identity t=200,native,-0.0025486,-0.0025485,-0.002,2,pass
+S1,S1: slowing down,fine: identity t=250,rerun,-0.0026448,-0.0026436,-0.044,2,pass
+S1,S1: slowing down,fine: identity t=250,native,-0.0026442,-0.0026442,+0.001,2,pass
+S1,S1: slowing down,fine: identity t=300,rerun,-0.0027278,-0.0027264,-0.053,2,pass
+S1,S1: slowing down,fine: identity t=300,native,-0.0027269,-0.002727,+0.003,2,pass
+S1,S1: slowing down,fine: identity t=350,rerun,-0.0027856,-0.0027839,-0.060,2,pass
+S1,S1: slowing down,fine: identity t=350,native,-0.0027845,-0.0027846,+0.005,2,pass
+S1,S1: slowing down,fine: identity t=400,rerun,-0.0028098,-0.002808,-0.066,2,pass
+S1,S1: slowing down,fine: identity t=400,native,-0.0028085,-0.0028087,+0.006,2,pass
+S1,S1: slowing down,fine: identity t=450,rerun,-0.0027968,-0.0027949,-0.070,2,pass
+S1,S1: slowing down,fine: identity t=450,native,-0.0027955,-0.0027956,+0.007,2,pass
+S1,S1: slowing down,fine: identity t=500,rerun,-0.0027475,-0.0027455,-0.073,2,pass
+S1,S1: slowing down,fine: identity t=500,native,-0.0027461,-0.0027463,+0.007,2,pass
+S1,S1: slowing down,fine: identity t=550,rerun,-0.0026658,-0.0026638,-0.076,2,pass
+S1,S1: slowing down,fine: identity t=550,native,-0.0026645,-0.0026647,+0.008,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.05,rerun,1.4501,1.4459,+0.286,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.05,native,1.4501,1.4459,+0.286,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.05,CGYRO,1.4379,1.4459,-0.555,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.3,rerun,1.426,1.4214,+0.325,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.3,native,1.426,1.4214,+0.325,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.3,CGYRO,1.4121,1.4214,-0.656,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.6,rerun,1.3647,1.3583,+0.470,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.6,native,1.3647,1.3583,+0.470,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=0.6,CGYRO,1.3482,1.3583,-0.740,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.0,rerun,1.2676,1.256,+0.919,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.0,native,1.2676,1.256,+0.919,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.0,CGYRO,1.2537,1.256,-0.182,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.5,rerun,1.1625,1.1472,+1.3,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.5,native,1.1625,1.1472,+1.3,2,pass
+K1,"K1, k_x scan: omega / (k_par v_Ti)",kx=1.5,CGYRO,1.1506,1.1472,+0.301,2,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.05,rerun,-0.59759,-0.60271,+0.849,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.05,native,-0.59759,-0.60271,+0.849,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.05,CGYRO,-0.59999,-0.60271,+0.452,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.3,rerun,-0.62182,-0.62738,+0.886,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.3,native,-0.62182,-0.62738,+0.886,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.3,CGYRO,-0.62398,-0.62738,+0.541,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.6,rerun,-0.68782,-0.69481,+1.0,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.6,native,-0.68782,-0.69481,+1.0,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=0.6,CGYRO,-0.68663,-0.69481,+1.2,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.0,rerun,-0.80573,-0.81737,+1.4,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.0,native,-0.80573,-0.81737,+1.4,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.0,CGYRO,-0.79635,-0.81737,+2.6,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.5,rerun,-0.94895,-0.96936,+2.1,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.5,native,-0.94895,-0.96936,+2.1,5,pass
+K1,"K1, k_x scan: gamma / (k_par v_Ti)",kx=1.5,CGYRO,-0.94096,-0.96936,+2.9,5,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=1.0,rerun,1.4501,1.4459,+0.286,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=1.0,native,1.4501,1.4459,+0.286,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=1.0,CGYRO,1.4379,1.4459,-0.555,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=2.0,rerun,1.6834,1.6814,+0.120,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=2.0,native,1.6834,1.6814,+0.120,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=2.0,CGYRO,1.6796,1.6814,-0.107,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=3.0,rerun,1.8572,1.8549,+0.128,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=3.0,native,1.8572,1.8549,+0.128,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=3.0,CGYRO,1.8533,1.8549,-0.084,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=5.0,rerun,2.1277,2.1247,+0.144,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=5.0,native,2.1277,2.1247,+0.144,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=5.0,CGYRO,2.1277,2.1247,+0.142,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=10.0,rerun,2.6291,2.6246,+0.173,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=10.0,native,2.6291,2.6246,+0.173,2,pass
+K1,"K1, T_e/T_i scan: omega / (k_par v_Ti)",tau=10.0,CGYRO,2.6343,2.6246,+0.372,2,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=1.0,rerun,-0.59759,-0.60271,+0.849,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=1.0,native,-0.59759,-0.60271,+0.849,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=1.0,CGYRO,-0.59999,-0.60271,+0.452,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=2.0,rerun,-0.40305,-0.40314,+0.023,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=2.0,native,-0.40305,-0.40314,+0.023,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=2.0,CGYRO,-0.40328,-0.40314,-0.036,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=3.0,rerun,-0.292,-0.29198,-0.005,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=3.0,native,-0.292,-0.29198,-0.005,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=3.0,CGYRO,-0.29364,-0.29198,-0.568,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=5.0,rerun,-0.16615,-0.1659,-0.150,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=5.0,native,-0.16615,-0.1659,-0.150,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=5.0,CGYRO,-0.16545,-0.1659,+0.270,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=10.0,rerun,-0.043704,-0.0429,-1.9,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=10.0,native,-0.043704,-0.0429,-1.9,5,pass
+K1,"K1, T_e/T_i scan: gamma / (k_par v_Ti)",tau=10.0,CGYRO,-0.040488,-0.0429,+5.6,5,FAIL
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.030,rerun,60.611,60.584,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.030,native,60.611,60.584,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.030,CGYRO,60.642,60.584,+0.094,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.046,rerun,60.622,60.595,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.046,native,60.622,60.595,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.069,rerun,60.645,60.618,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.069,native,60.645,60.618,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.100,rerun,60.69,60.663,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.100,native,60.69,60.663,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.100,CGYRO,60.716,60.663,+0.087,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.105,rerun,60.699,60.672,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.105,native,60.699,60.672,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.160,rerun,60.822,60.795,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.160,native,60.822,60.795,+0.044,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.243,rerun,61.096,61.071,+0.042,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.243,native,61.096,61.071,+0.042,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.300,rerun,61.338,61.313,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.300,native,61.338,61.313,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.300,CGYRO,61.244,61.313,-0.112,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.370,rerun,61.69,61.665,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.370,native,61.69,61.665,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.562,rerun,62.889,62.865,+0.038,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.562,native,62.889,62.865,+0.038,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.854,rerun,65.099,65.075,+0.037,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=0.854,native,65.099,65.075,+0.037,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.000,rerun,66.295,66.27,+0.037,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.000,native,66.295,66.27,+0.037,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.000,CGYRO,70.261,66.27,+6.0,0.2,FAIL
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.299,rerun,68.853,68.824,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.299,native,68.853,68.824,+0.041,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.974,rerun,74.559,74.519,+0.054,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=1.974,native,74.559,74.519,+0.054,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=3.000,rerun,80.715,80.663,+0.064,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=3.000,native,80.715,80.663,+0.064,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-04 kde=3.000,CGYRO,81.878,80.663,+1.5,0.2,FAIL
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.030,rerun,191.5,191.49,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.030,native,191.5,191.49,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.030,CGYRO,191.59,191.49,+0.053,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.046,rerun,191.41,191.4,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.046,native,191.41,191.4,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.069,rerun,191.21,191.2,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.069,native,191.21,191.2,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.100,rerun,190.82,190.81,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.100,native,190.82,190.81,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.100,CGYRO,190.91,190.81,+0.052,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.105,rerun,190.74,190.73,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.105,native,190.74,190.73,+0.005,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.160,rerun,189.68,189.67,+0.006,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.160,native,189.68,189.67,+0.006,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.243,rerun,187.33,187.32,+0.008,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.243,native,187.33,187.32,+0.008,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.300,rerun,185.29,185.27,+0.009,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.300,native,185.29,185.27,+0.009,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.300,CGYRO,185.33,185.27,+0.030,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.370,rerun,182.36,182.34,+0.012,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.370,native,182.36,182.34,+0.012,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.562,rerun,172.84,172.81,+0.017,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.562,native,172.84,172.81,+0.017,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.854,rerun,157.55,157.51,+0.025,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=0.854,native,157.55,157.51,+0.025,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.000,rerun,150.57,150.53,+0.028,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.000,native,150.57,150.53,+0.028,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.000,CGYRO,149,150.53,-1.0,0.2,FAIL
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.299,rerun,138.31,138.26,+0.032,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.299,native,138.31,138.26,+0.032,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.974,rerun,119.49,119.45,+0.035,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=1.974,native,119.49,119.45,+0.035,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=3.000,rerun,104.8,104.76,+0.035,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=3.000,native,104.8,104.76,+0.035,0.2,pass
+E1,E1: omega against the uniform-plasma root,beta=2.72e-05 kde=3.000,CGYRO,104.08,104.76,-0.648,0.2,FAIL
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.030,rerun,-0.027609,-0.020612,-33.9,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.030,native,-0.027609,-0.020612,-33.9,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.030,CGYRO,-0.019083,-0.020612,+7.4,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.046,rerun,-0.054506,-0.04758,-14.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.046,native,-0.054506,-0.04758,-14.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.069,rerun,-0.11648,-0.10972,-6.2,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.069,native,-0.11648,-0.10972,-6.2,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.100,rerun,-0.23412,-0.22766,-2.8,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.100,native,-0.23412,-0.22766,-2.8,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.100,CGYRO,-0.17911,-0.22766,+21.3,10,FAIL
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.105,rerun,-0.25882,-0.25242,-2.5,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.105,native,-0.25882,-0.25242,-2.5,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.160,rerun,-0.5833,-0.57766,-0.976,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.160,native,-0.5833,-0.57766,-0.976,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.243,rerun,-1.3106,-1.3062,-0.332,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.243,native,-1.3106,-1.3062,-0.332,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.300,rerun,-1.9513,-1.9478,-0.176,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.300,native,-1.9513,-1.9478,-0.176,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.300,CGYRO,-1.3757,-1.9478,+29.4,10,FAIL
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.370,rerun,-2.8803,-2.8783,-0.068,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.370,native,-2.8803,-2.8783,-0.068,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.562,rerun,-6.0181,-6.0193,+0.019,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.562,native,-6.0181,-6.0193,+0.019,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.854,rerun,-11.462,-11.468,+0.050,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=0.854,native,-11.462,-11.468,+0.050,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.000,rerun,-14.12,-14.127,+0.052,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.000,native,-14.12,-14.127,+0.052,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.000,CGYRO,0.16374,-14.127,+101.2,10,FAIL
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.299,rerun,-19.007,-19.016,+0.050,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.299,native,-19.007,-19.016,+0.050,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.974,rerun,-26.559,-26.576,+0.061,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=1.974,native,-26.559,-26.576,+0.061,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=3.000,rerun,-31.516,-31.541,+0.079,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=3.000,native,-31.516,-31.541,+0.079,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-04 kde=3.000,CGYRO,-0.22367,-31.541,+99.3,10,FAIL
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.030,rerun,-0.0064326,-0.00029896,-2051.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.030,native,-0.0064326,-0.00029896,-2051.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.030,CGYRO,-0.00070976,-0.00029896,-137.4,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.046,rerun,-0.0068907,-0.00069456,-892.1,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.046,native,-0.0068907,-0.00069456,-892.1,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.069,rerun,-0.007963,-0.0016255,-389.9,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.069,native,-0.007963,-0.0016255,-389.9,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.100,rerun,-0.010032,-0.0034682,-189.3,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.100,native,-0.010032,-0.0034682,-189.3,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.100,CGYRO,-0.00075694,-0.0034682,+78.2,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.105,rerun,-0.010466,-0.0038679,-170.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.105,native,-0.010466,-0.0038679,-170.6,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.160,rerun,-0.016,-0.0095495,-67.5,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.160,native,-0.016,-0.0095495,-67.5,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.243,rerun,-0.031575,-0.025472,-24.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.243,native,-0.031575,-0.025472,-24.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.300,rerun,-0.051558,-0.043688,-18.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.300,native,-0.051558,-0.043688,-18.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.300,CGYRO,-0.00048885,-0.043688,+98.9,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.370,rerun,-0.084615,-0.078376,-8.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.370,native,-0.084615,-0.078376,-8.0,10,not judged
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.562,rerun,-0.30045,-0.29289,-2.6,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.562,native,-0.30045,-0.29289,-2.6,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.854,rerun,-1.2169,-1.2118,-0.425,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=0.854,native,-1.2169,-1.2118,-0.425,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.000,rerun,-2.011,-2.0071,-0.195,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.000,native,-2.011,-2.0071,-0.195,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.000,CGYRO,-2.0604,-2.0071,-2.7,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.299,rerun,-4.2316,-4.2311,-0.011,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.299,native,-4.2316,-4.2311,-0.011,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.974,rerun,-10.447,-10.454,+0.064,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=1.974,native,-10.447,-10.454,+0.064,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=3.000,rerun,-18.697,-18.709,+0.067,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=3.000,native,-18.697,-18.709,+0.067,10,pass
+E1,E1: gamma against the uniform-plasma root,beta=2.72e-05 kde=3.000,CGYRO,0.25493,-18.709,+101.4,10,FAIL

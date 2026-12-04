@@ -1,0 +1,64 @@
+gyaradax Z1 eps=0.05    base 0.07181  fine 0.07151  diff -0.0043  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z1 eps=0.2     base 0.13128  fine 0.13134  diff 0.0004  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.0125  base 0.08356  fine 0.08325  diff -0.0037  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.025   base 0.08368  fine 0.08337  diff -0.0037  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.05    base 0.08415  fine 0.08384  diff -0.0037  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.1     base 0.08556  fine 0.08532  diff -0.0029  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.2     base 0.09034  fine 0.09098  diff 0.007  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.3     base 0.09795  fine 0.09888  diff 0.0095  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.5     base 0.109  fine 0.10984  diff 0.0077  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=0.8     base 0.10584  fine 0.10654  diff 0.0066  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=1.2     base 0.09491  fine 0.09631  diff 0.0147  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z2 kx=2       base 0.09065  fine 0.09657  diff 0.0654  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z3 kappa=1       base 0.08355  fine 0.08324  diff -0.0037  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z3 kappa=2       base 0.18214  fine 0.1817  diff -0.0024  fine grid {'ns': 192, 'nvpar': 192, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z4 q=2       base [ 1.80187 -0.01282]  fine [ 1.80097 -0.0128 ]  diff [-0.0005  0.001 ]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z4 q=3       base [ 1.7231  -0.00622]  fine [ 1.72217 -0.00622]  diff [-0.0005 -0.0008]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 3.0}
+gyaradax Z4 v_max 3 -> 4.5 q=1.5     base [ 1.94953 -0.02588]  fine [ 1.94402 -0.02582]  diff [-0.0028  0.0026]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 4.5}
+gyaradax Z4 v_max 3 -> 4.5 q=2       base [ 1.80187 -0.01282]  fine [ 1.80653 -0.01333]  diff [ 0.0026 -0.0401]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 4.5}
+gyaradax Z4 v_max 3 -> 4.5 q=2.5     base [ 1.75082 -0.01141]  fine [ 1.75379 -0.01131]  diff [0.0017 0.0087]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 4.5}
+gyaradax Z4 v_max 3 -> 4.5 q=3       base [ 1.7231  -0.00622]  fine [ 1.72564 -0.00612]  diff [0.0015 0.0153]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 4.5}
+gyaradax Z4 v_max 3 -> 4.5 q=3.5     base [ 1.70569 -0.00278]  fine [ 1.70654 -0.00247]  diff [0.0005 0.1106]  fine grid {'ns': 128, 'nvpar': 256, 'nmu': 24, 'vpmax': 4.5}
+CGYRO    Z1 eps=0.1     base 0.0959  fine 0.09548  diff -0.0043  fine grid {'N_THETA': 128, 'N_XI': 96, 'N_ENERGY': 32, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    Z2 kx=0.05    base 0.08445  fine 0.08407  diff -0.0045  fine grid {'N_THETA': 128, 'N_XI': 96, 'N_ENERGY': 32, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    Z2 kx=1.2     base 0.10917  fine 0.10886  diff -0.0028  fine grid {'N_THETA': 128, 'N_XI': 96, 'N_ENERGY': 32, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    Z3 kappa=2       base 0.18273  fine 0.18151  diff -0.0067  fine grid {'N_THETA': 128, 'N_XI': 96, 'N_ENERGY': 32, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    Z4: fine grid not run
+CGYRO    Z4 E_MAX 8 -> 16 q=1.5     base [ 1.9419  -0.00588]  fine [ 1.94258 -0.02601]  diff [ 3.0000e-04 -3.4248e+00]  fine grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 64, 'E_MAX': 16.0, 'N_RADIAL': 1}
+CGYRO    Z4 E_MAX 8 -> 16 q=2       base [ 1.79828 -0.01287]  fine [ 1.80503 -0.01332]  diff [ 0.0038 -0.035 ]  fine grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 64, 'E_MAX': 16.0, 'N_RADIAL': 1}
+CGYRO    Z4 E_MAX 8 -> 16 q=2.5     base [ 1.74835 -0.01132]  fine [ 1.75228 -0.01136]  diff [ 0.0022 -0.0032]  fine grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 64, 'E_MAX': 16.0, 'N_RADIAL': 1}
+CGYRO    Z4 E_MAX 8 -> 16 q=3       base [ 1.72103 -0.00592]  fine [ 1.72413 -0.00618]  diff [ 0.0018 -0.0436]  fine grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 64, 'E_MAX': 16.0, 'N_RADIAL': 1}
+CGYRO    Z4 E_MAX 8 -> 16 q=3.5     base [ 1.7013e+00 -3.2000e-04]  fine [ 1.70506 -0.00248]  diff [ 2.200e-03 -6.695e+00]  fine grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 64, 'E_MAX': 16.0, 'N_RADIAL': 1}
+
+gyaradax with the adiabatic-electron background (as GKW): [0.2415 0.259  0.434  0.466 ]
+
+gyaradax full operator with the adiabatic-electron background (as GKW): [0.2245 0.248  0.4055 0.437 ]
+
+gyaradax C1 eps=0.1 nu=0.001: base 0.2430 fine 0.2320 grid {'ns': 96, 'nvpar': 144, 'nmu': 24, 'vpmax': 3.0}
+gyaradax C1 eps=0.1 nu=0.002: base 0.2630 fine 0.2620 grid {'ns': 96, 'nvpar': 144, 'nmu': 24, 'vpmax': 3.0}
+S1: <v_par>(t_end) base 1.4376, fine 1.4381 (grids {'nvpar': 288, 'nmu': 72, 'vpmax': 4.5}, {'nvpar': 384, 'nmu': 96, 'vpmax': 4.5})
+CGYRO    C1 eps=0.1 nu=0.002: base 0.2660 fine 0.2640 grid {'N_THETA': 96, 'N_XI': 64, 'N_ENERGY': 32, 'E_MAX': 8.0, 'N_RADIAL': 1}
+
+gyaradax K1 k_x=0.05: base [ 1.4501 -0.5976] fine [ 1.4497 -0.5969] grid {'ns': 64, 'nvpar': 256, 'nmu': 24, 'vpmax': 5.0}
+gyaradax K1 k_x=1.0: base [ 1.2676 -0.8057] fine [ 1.2671 -0.8053] grid {'ns': 64, 'nvpar': 256, 'nmu': 24, 'vpmax': 5.0}
+gyaradax K1 tau=3.0: base [ 1.8572 -0.292 ] fine [ 1.8566 -0.2912] grid {'ns': 64, 'nvpar': 256, 'nmu': 24, 'vpmax': 5.0}
+CGYRO    K1 k_x=1.0: base [ 1.2537 -0.7963] fine [ 1.2615 -0.7992] grid {'N_THETA': 48, 'N_XI': 96, 'N_ENERGY': 16, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    K1 tau=1.0: base [ 1.4379 -0.6   ] fine [ 1.4459 -0.5937] grid {'N_THETA': 48, 'N_XI': 96, 'N_ENERGY': 16, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO    K1 tau=5.0: base [ 2.1277 -0.1655] fine [ 2.1269 -0.1659] grid {'N_THETA': 48, 'N_XI': 96, 'N_ENERGY': 16, 'E_MAX': 8.0, 'N_RADIAL': 1}
+
+beta = 2.724e-04
+gyaradax base kde=0.030: omega/theory-1 +3.95e-04, gamma -0.06606 (theory -0.02061)
+gyaradax base kde=0.300: omega/theory-1 +4.01e-04, gamma -1.98433 (theory -1.94784)
+gyaradax conv kde=0.030: omega/theory-1 +4.45e-04, gamma -0.02761 (theory -0.02061)
+gyaradax conv kde=0.300: omega/theory-1 +4.15e-04, gamma -1.95126 (theory -1.94784)
+gyaradax fine kde=0.030: omega/theory-1 +4.33e-04, gamma -0.02258 (theory -0.02061)
+gyaradax fine kde=0.300: omega/theory-1 +4.13e-04, gamma -1.94759 (theory -1.94784)
+beta = 2.724e-05
+gyaradax base kde=0.030: omega/theory-1 +3.08e-07, gamma -0.04487 (theory -0.00030)
+gyaradax base kde=0.300: omega/theory-1 +1.73e-04, gamma -0.09171 (theory -0.04369)
+gyaradax conv kde=0.030: omega/theory-1 +4.80e-05, gamma -0.00643 (theory -0.00030)
+gyaradax conv kde=0.300: omega/theory-1 +9.09e-05, gamma -0.05156 (theory -0.04369)
+gyaradax fine kde=0.030: omega/theory-1 +5.06e-05, gamma -0.00148 (theory -0.00030)
+gyaradax fine kde=0.300: omega/theory-1 +7.59e-05, gamma -0.04643 (theory -0.04369)
+CGYRO fine beta=2.72e-04 kde=1.000: omega/theory-1 +2.11e-01, gamma -4.13147 (theory -14.12738), grid {'N_THETA': 32, 'N_XI': 128, 'N_ENERGY': 16, 'E_MAX': 8.0, 'N_RADIAL': 1}
+CGYRO fine beta=2.72e-05 kde=3.000: omega/theory-1 -4.93e-02, gamma -0.85719 (theory -18.70919), grid {'N_THETA': 32, 'N_XI': 128, 'N_ENERGY': 16, 'E_MAX': 8.0, 'N_RADIAL': 1}

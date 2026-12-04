@@ -1,0 +1,4 @@
+trace,mean_phi_80_150,maximum_moment_drift
+corrected-z3-k2-True-t150-skew-moment-curvature.npz,0.18267762815256855,1.165656553703527e-14
+corrected-z3-k2-True-t150-skew-moment-observe.npz,0.15615012679561371,0.16888052927503305
+corrected-z3-k2-True-v320-s64-t150-skew-moment-curvature.npz,0.18098263096793246,6.104797301997958e-15
