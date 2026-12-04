@@ -32,4 +32,4 @@ The audit output reproduces `results/collision-entropy.csv` to a relative differ
 
 ## Provenance
 
-Assembled from master plus the collision commits `a72c433` to `c048cea` of branch `investigate/issue-201-collision-correction`. The packing adapter comes from the archived follow-on at local commit `0fedeb7` on the same branch. That follow-on (an electrostatic Lorentz path acting on the nonadiabatic distribution, optional gyro-orbit diffusion and the one-cell midplane experiments) is not carried over; results.md records its two findings about the stencil.
+Assembled from master plus the collision commits `a72c433` to `c048cea` of the former branch `investigate/issue-201-collision-correction`, now tag `archive/issue-201-collision-correction`. The packing adapter comes from the archived follow-on at commit `0fedeb7`, the tip of that tag. That follow-on (an electrostatic Lorentz path acting on the nonadiabatic distribution, optional gyro-orbit diffusion and the one-cell midplane experiments) is not carried over; results.md records its two findings about the stencil.
