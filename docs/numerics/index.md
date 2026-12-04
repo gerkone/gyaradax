@@ -112,7 +112,18 @@ Left: $1 - J_0(x)$ from `bessel_jn` and from the series. Right: the largest valu
 
 ## Collisions
 
-The linearised Fokker-Planck operator of GKW (`collision_differential_numu`, GKW manual chapter "Collisions"): pitch-angle scattering, energy scattering and friction between every pair of species, in the conservative flux form on the $(v_\parallel, v_\perp)$ grid. Each point gets a 9-point stencil, precomputed in
+For electrostatic test-particle pitch scattering, the collision RHS at each stage is
+
+$$
+C_k h=-V^{-1} A^\ast A F^{-1}h
+-\frac{D_{\theta\theta}(v)}{2}(1+\xi^2)
+  \left(\frac{k_\perp}{\Omega}\right)^2 h,
+\qquad h=f+\frac{Z}{T}F_M J_0\phi .
+$$
+
+Here the diffusivity and gyrofrequency are in physical velocity units, $\xi=v_\parallel/v$, $F$ contains the nodal Maxwellian and $V$ the velocity quadrature. The four edge-pair gradients per velocity rectangle form the weighted pitch derivative $A$. Its Gram matrix fits the nine-point stencil. The default pitch-only model omits the second term. Set `collisions.gyro_diffusion: true` to include gyro-orbit diffusion. The gyro-orbit term uses the same local perpendicular metric and species normalization as the Bessel argument. Together the two terms dissipate electrostatic free energy for every mode. This model applies with energy scattering, friction and both moment-restoration flags disabled. [Abel et al., Appendix B](https://arxiv.org/abs/0808.1300)
+
+Other collision configurations use the linearised Fokker-Planck operator of GKW (`collision_differential_numu`, GKW manual chapter "Collisions"): pitch-angle scattering, energy scattering and friction between every pair of species, in the conservative flux form on the $(v_\parallel, v_\perp)$ grid. Each point gets a 9-point stencil, precomputed in
 {func}`~gyaradax.operators.collisions.precompute_collisions`. At $\mu = 0$ the ghost point is the mirror image of the first $v_\perp$ cell, as in GKW. Optional momentum and energy conservation follow GKW's `cons_type = 'Xu'` on the self-collision part. Frequencies come from `coll_freq` or from Coulomb logarithms at the reference values `rref`, `nref`, `tref`.
 
 ## Time integration
@@ -134,7 +145,7 @@ Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_
 
 Implemented as in GKW: the terms above, electrostatic and electromagnetic
 ($A_\parallel$, $B_\parallel$) fields, adiabatic and kinetic electrons, the
-linearised collision operator, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the CFL estimates, the initial conditions (`finit`) and the GKW input format.
+combined Fokker-Planck model, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the CFL estimates, the initial conditions (`finit`) and the GKW input format.
 
 Choices that differ:
 
@@ -145,6 +156,7 @@ Choices that differ:
 | nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed inverse transforms on CUDA |
 | linear normalisation | one global factor by default | every connected kx chain of every $k_y$ separately |
 | parallel dissipation | plain upwind | plain upwind, optionally conservative (`disp_par_conserve`) |
+| electrostatic test-particle pitch scattering | differential GKW stencil on $f$ | entropy-form Lorentz stencil on $h$ with optional gyro-orbit diffusion |
 | collision CFL | largest single matrix element | summed stencil diagonal (about 1.5x tighter) |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |

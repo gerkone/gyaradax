@@ -504,7 +504,7 @@ class JAXOps(SolverOps):
         if coll_term is not None:
             term_collisions = coll_term
         elif collisions_on(params, pre):
-            term_collisions = collision_term(df, params, pre)
+            term_collisions = collision_term(df, phi, params, pre)
 
         return {
             "I_par_streaming_plus_diss": term_I_par,
@@ -562,7 +562,7 @@ class JAXOps(SolverOps):
         if self.mesh is not None and self.mesh.shape["vp"] > 1:
             extra["vpar_d"] = self._vpar_dual_sharded(df)
         if sharding.splits_velocity(self.mesh) and collisions_on(params, pre):
-            extra["coll_term"] = collision_term(df, params, pre, self.mesh)
+            extra["coll_term"] = collision_term(df, phi, params, pre, self.mesh)
         if df.ndim == 5:
             return self._linear_rhs_core(df, phi, params, pre, apar=apar, bpar=bpar, **extra)
         elif df.ndim == 6:
@@ -590,7 +590,7 @@ class JAXOps(SolverOps):
                 sp_arrays["bpar_chi_factor"] = pre["bpar_chi_factor"]
             # per-species collision stencil shape (nsp, 9, nv, nmu, ns); axis 0 mapped
             if collisions_on(params, pre):
-                for key in (*STENCIL_KEYS, *CONSERVATION_KEYS):
+                for key in (*STENCIL_KEYS, *CONSERVATION_KEYS, "coll_angular", "coll_phase_sq"):
                     if key in pre:
                         sp_arrays[key] = pre[key]
             sp_in_axes = {k: 0 for k in sp_arrays}
@@ -602,6 +602,8 @@ class JAXOps(SolverOps):
                 # static grid spacing (python float; species-independent)
                 "dvp": pre["dvp"],
             }
+
+            shared["coll_on_h"] = pre.get("coll_on_h", False)
 
             def _per_species(df_sp, sp, ex=None):
                 sp_pre = {**sp, **shared}

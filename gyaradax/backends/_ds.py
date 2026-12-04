@@ -75,7 +75,7 @@ def ds_tables(pre, disp_vp: float, drive_scale: float) -> dict:
         "ds_kx_vals": jnp.asarray(pre["kx_b"]).reshape(-1)[:nkx],
         "ds_ky_vals": jnp.asarray(pre["ky_b"]).reshape(-1)[:nky],
     }
-    if "coll_stencil" in pre:
+    if "coll_stencil" in pre and not pre.get("coll_on_h", False):
         coll = sp6(pre["coll_stencil"])
         tables["ds_coll_stencil"] = jnp.broadcast_to(coll, (nsp, 9, nv, nmu, ns))
     return {k: ds_pairs(v) for k, v in tables.items()}

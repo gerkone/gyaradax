@@ -150,7 +150,11 @@ def estimate_linear_timestep(
     if "coll_stencil" in pre:
         st = pre["coll_stencil"]
         # diagonal coefficient: (9, ...) adiabatic, (nsp, 9, ...) kinetic
-        tmax2 = jnp.max(jnp.abs(st[0] if st.ndim == 4 else st[:, 0]))
+        diag = jnp.abs(st[0] if st.ndim == 4 else st[:, 0])
+        if "coll_phase_sq" in pre:
+            max_phase_sq = jnp.max(pre["coll_phase_sq"], axis=(-2, -1))
+            diag = diag + pre["coll_angular"][..., 0, 0] * max_phase_sq
+        tmax2 = jnp.max(diag)
 
     # field CFL: ES mode frequency (time_est_field), kinetic only
     tmax1 = jnp.maximum(tmax1, jnp.asarray(pre.get("tmax_field", 0.0), dtype=jnp.float64))

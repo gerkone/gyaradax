@@ -1,0 +1,31 @@
+&CONTROL
+method='EXP', meth=2, dtim=0.002, ntime=800, naverage=250, normalized=.false.,
+non_linear=.false., parallel_boundary_conditions='open', disp_par=0.,disp_vp=0.,
+collisions=.true., nlapar=.false., nlbpar=.false., uniform_mu_grid=.false.,
+io_format='ascii',io_legacy=.true.,io_testdata=.true.
+/
+&GRIDSIZE
+nx=1,nmod=1,n_s_grid=1,nperiod=1,n_mu_grid=8,n_vpar_grid=16,number_of_species=1,vpmax=4.,mumax=8.
+/
+&MODE
+mode_box=.false.,kthrho=0.5
+/
+&GEOM
+geom_type='s-alpha',q=2000.,shat=0.,eps=0.1
+/
+&SPCGENERAL
+adiabatic_electrons=.true.,beta=0.,finit='gnoise',amp_init=1.e-7
+/
+&SPECIES
+mass=1.,z=10.,temp=1.,dens=1.,rlt=0.,rln=0.,uprim=0.
+/
+&SPECIES
+mass=2.72e-4,z=-1.,temp=1.,dens=10.,rlt=0.,rln=0.,uprim=0.
+/
+&COLLISIONS
+freq_override=.false., rref=100.,nref=0.1,tref=1.,pitch_angle=.true.,mass_conserve=.true.,en_scatter=.false.,
+friction_coll=.false.,mom_conservation=.false.,ene_conservation=.false.
+/
+&DIAGNOSTIC
+lamplitudes=.true., lfrequencies=.true.,lgrowth_rates=.true.
+/

@@ -600,7 +600,7 @@ class CUDAOps(SolverOps):
 
     @staticmethod
     def _fuse_collisions(params, pre) -> bool:
-        return collisions_on(params, pre) and not (
+        return collisions_on(params, pre) and not pre.get("coll_on_h", False) and not (
             params.coll_mom_conservation or params.coll_ene_conservation
         )
 
@@ -770,16 +770,16 @@ class CUDAOps(SolverOps):
                 term = term + conservation_correction(base[0], *weights)[None]
         return term if kinetic else term[0]
 
-    def _collisions(self, f, params, pre):
+    def _collisions(self, f, phi, params, pre):
         if params.fused_linear:
             if _has_collision_rhs:
-                return self._collision_cuda(f, params, pre)
+                return collision_term(f, phi, params, pre, apply_velocity=self._collision_cuda)
             warn_once(
                 log,
                 "fused_linear collisions run the JAX operator: the CUDA library has no "
                 "collision_rhs kernel (rebuild it)",
             )
-        return collision_term(f, params, pre, self.mesh)
+        return collision_term(f, phi, params, pre, self.mesh)
 
     def supports_rk_fused(self, dg, params, pre) -> bool:
         """Whether this call can run the fused RK stage (``fused_linear``, electrostatic only).
@@ -819,7 +819,7 @@ class CUDAOps(SolverOps):
         """
         fuse = self._fuse_collisions(params, pre)
         if collisions_on(params, pre) and not fuse:
-            coll = self._collisions(dg, params, pre)
+            coll = self._collisions(dg, phi, params, pre)
             extra = coll if extra is None else extra + coll
         ds = params.linear_arith == "ds"
         if ds:
@@ -971,7 +971,7 @@ class CUDAOps(SolverOps):
             )
         if collisions_on(params, pre) and not coll_done:
             f_phys = physical_f() if f_phys is None else f_phys
-            rhs = rhs + self._collisions(f_phys, params, pre)
+            rhs = rhs + self._collisions(f_phys, phi, params, pre)
         return rhs
 
     def linear_rhs(

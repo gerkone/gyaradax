@@ -22,6 +22,12 @@ CASES = {
         "kinetic/nonlinear/benchmark.yaml",
         dict(non_linear=False, adaptive_dt=False, collisions=True, coll_freq=1e-3),
     ),
+    "kinetic_lorentz": (
+        "kinetic/nonlinear/benchmark.yaml",
+        dict(non_linear=False, adaptive_dt=False, collisions=True, coll_freq_override=True,
+             coll_freq=1e-3, coll_pitch_angle=True, coll_en_scatter=False, coll_friction=False,
+             coll_mom_conservation=False, coll_ene_conservation=False, nlapar=False, nlbpar=False),
+    ),
     "kinetic_collisions_cons": (
         "kinetic/nonlinear/benchmark.yaml",
         dict(

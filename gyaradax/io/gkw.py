@@ -482,6 +482,7 @@ def load_runtime_params(input_dat_path: str) -> Dict[str, Any]:
             )
         ),
         "collisions": collisions_on,
+        "coll_gyro_diffusion": _coll_bool("gyro_diffusion", False),
         "coll_pitch_angle": _coll_bool("pitch_angle", True),
         "coll_en_scatter": _coll_bool("en_scatter", True),
         "coll_friction": _coll_bool("friction_coll", True),
@@ -700,7 +701,7 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     )
 
     if scalars.get("collisions"):
-        keys = ("pitch_angle", "en_scatter", "friction", "freq_override", "mass_conserve")
+        keys = ("pitch_angle", "gyro_diffusion", "en_scatter", "friction", "freq_override", "mass_conserve")
         keys += ("mom_conservation", "ene_conservation", "rref", "nref", "tref")
         coll = {"enabled": True}
         coll.update({k: scalars[f"coll_{k}"] for k in keys if f"coll_{k}" in scalars})

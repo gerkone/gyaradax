@@ -1,6 +1,7 @@
 """Linearized Fokker-Planck collision operator.
 
-Full multi-species port of GKW's collision_differential_numu
+Pure electrostatic Lorentz scattering uses the gyroaveraged entropy form.
+The other collision models use GKW's collision_differential_numu
 (collisionop.f90:1547-2228). Uniform-in-v_perp mu grid.
 
 Operator pieces (each independently toggleable):
@@ -44,7 +45,12 @@ def _D_thth(v, gamma_pref, vtb_scale=1.0):
     """Pitch-angle diffusion coefficient (freq_override single-species prefactor)."""
     v_safe = jnp.maximum(v, EPS)
     vtb = jnp.maximum(v_safe * vtb_scale, EPS)
-    return gamma_pref * ((2.0 - 1.0 / vtb**2) * erf(vtb) + _erfp(vtb) / vtb) / (4.0 * v_safe)
+    # The two 1/vtb terms cancel near zero, notably for electron baths.
+    small = vtb < 1e-3
+    t = jnp.where(small, 1.0, vtb)
+    numerator = (2.0 - 1.0 / t**2) * erf(t) + _erfp(t) / t
+    series = (8 / (3 * jnp.sqrt(jnp.pi))) * vtb * (1 - vtb**2 / 5 + 3 * vtb**4 / 70)
+    return gamma_pref * jnp.where(small, series, numerator) / (4.0 * v_safe)
 
 
 def _D_vv(v, gamma_pref, vtb_scale=1.0):
@@ -137,48 +143,6 @@ def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b
         return z2 * params.coll_freq * de_b * (L_ab / jnp.maximum(L_ref, EPS)) / tmp_a_safe**2
     c = 6.5141e-5 * params.coll_rref * params.coll_nref / params.coll_tref**2
     return c * de_b * z2 * L_ab / tmp_a_safe**2
-
-
-def _gamma_pref_self(params, de, tmp, signz):
-    """Scalar self-collision prefactor for single-species tests/back-compat."""
-    if params.coll_freq_override:
-        return params.coll_freq * de / jnp.maximum(tmp, EPS) ** 2
-    L = _coulomb_log_pair(
-        signz,
-        signz,
-        tmp,
-        tmp,
-        jnp.asarray(1.0),
-        jnp.asarray(1.0),
-        de,
-        de,
-        jnp.asarray(params.coll_nref, dtype=jnp.float64),
-        params.coll_nref,
-        params.coll_tref,
-    )
-    c = 6.5141e-5 * params.coll_rref * params.coll_nref / params.coll_tref**2
-    return c * de * signz**4 * L / jnp.maximum(tmp, EPS) ** 2
-
-
-def _coulomb_log_ii(signz, tmp, de, nref, tref):
-    """Back-compat wrapper for the old ion-ion self Coulomb log.
-
-    Unchanged interface used by tests; delegates to `_coulomb_log_pair` for
-    the (a=b) ion-ion case.
-    """
-    return _coulomb_log_pair(
-        signz,
-        signz,
-        tmp,
-        tmp,
-        jnp.asarray(1.0),
-        jnp.asarray(1.0),
-        de,
-        de,
-        jnp.asarray(nref, dtype=jnp.float64),
-        nref,
-        tref,
-    )
 
 
 def _build_stencil(
@@ -452,6 +416,70 @@ def collision_frequencies(params: GKParams):
     return over_tgt(tgt_mas, tgt_signz, tgt_tmp, tgt_de, bg_mas, bg_signz, bg_tmp, bg_de)
 
 
+def electrostatic_lorentz(params):
+    """Pure electrostatic test-particle pitch scattering."""
+    return (
+        params.collisions and params.coll_pitch_angle
+        and not (params.nlapar or params.nlbpar or params.coll_en_scatter or params.coll_friction
+                 or params.coll_mom_conservation or params.coll_ene_conservation)
+    )
+
+
+def _lorentz_coefficients(geometry, params, rates, target_speed, bath_speeds):
+    """Pack -V^-1 A.T A F^-1 and the velocity factor of gyro-orbit diffusion.
+
+    A rectangle contributes four pitch gradients, each using the two edges
+    meeting at one vertex. Outside the velocity cutoff the entropy variable
+    is zero for open boundaries. Closed boundaries omit exterior rectangles.
+    """
+    x = jnp.asarray(geometry["vpgr"])[:, None, None]
+    b = jnp.asarray(geometry["bn"])
+    r = jnp.sqrt(2 * jnp.asarray(geometry["mugr"])[:, None] * b)
+    nv, nm = x.shape[0], r.shape[0]
+
+    def diffusion(speed):
+        pair = jax.vmap(lambda rate, bath: _D_thth(speed, rate, target_speed / bath))
+        return target_speed * pair(rates, bath_speeds).sum(axis=0)
+
+    # Work from the actual nodes, including when a geometry dump rounded them.
+    # Mirror across r=0, where the cylindrical integration measure vanishes.
+    dx_lo = x[1] - x[0] if nv > 1 else geometry["dvp"]
+    dx_hi = x[-1] - x[-2] if nv > 1 else geometry["dvp"]
+    dr_hi = r[-1] - r[-2] if nm > 1 else 2 * r[0]
+    x_ext = jnp.concatenate((x[:1] - dx_lo, x, x[-1:] + dx_hi))
+    r_ext = jnp.concatenate((-r[:1], r, r[-1:] + dr_hi))
+    dx, dr = jnp.diff(x_ext, axis=0), jnp.diff(r_ext, axis=0)
+    xc, rc = (x_ext[:-1] + x_ext[1:]) / 2, (r_ext[:-1] + r_ext[1:]) / 2
+    node_energy = x_ext**2 + r_ext**2
+    vc2 = xc**2 + rc**2
+    cell_measure = 2 * jnp.pi * rc * dx * dr
+    safe_vc2 = jnp.maximum(vc2, EPS)
+    weight = cell_measure * diffusion(jnp.sqrt(safe_vc2)) / (4 * safe_vc2)
+    if params.coll_mass_conserve:
+        weight = weight.at[0].set(0).at[-1].set(0).at[:, -1].set(0)
+
+    vertices = ((0, 0), (1, 0), (0, 1), (1, 1))
+    volume = geometry["intvp"][:, None, None] * geometry["intmu"][None, :, None] * b
+    stencil = dict.fromkeys(_SHIFTS, 0.0)
+    for i, j in vertices:
+        gx, gr = (1 - 2 * i) * rc / dx, -(1 - 2 * j) * xc / dr
+        gradient = {(i, j): -gx - gr, (1 - i, j): gx, (i, 1 - j): gr}
+        for (u, t), left in gradient.items():
+            rows = (slice(1 - u, 1 - u + nv), slice(1 - t, 1 - t + nm))
+            for (v, w), right in gradient.items():
+                di, dj = v - u, w - t
+                # F(centre)/F(column), cancelling its species normalization.
+                cols = (slice(1 + di, 1 + di + nv), slice(1 + dj, 1 + dj + nm))
+                exponent = node_energy[cols] - vc2[rows]
+                stencil[di, dj] -= (weight * left * right)[rows] * jnp.exp(exponent) / volume
+    coefficients = {"coll_stencil": jnp.stack([stencil[key] for key in _SHIFTS])}
+    if params.coll_gyro_diffusion:
+        speed2 = x**2 + r**2
+        angular = 0.5 * diffusion(jnp.sqrt(speed2)) * (1 + x**2 / speed2)
+        coefficients["coll_angular"] = angular[..., None, None]
+    return coefficients
+
+
 def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.ndarray]:
     """The 9-point collision stencil in (vpar, mu) and the conservation weights.
 
@@ -467,11 +495,31 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
         Dict with ``coll_stencil``, (9, nv, nmu, ns) for a single ion species and
         (nsp, 9, nv, nmu, ns) otherwise. With momentum or energy conservation also the
         conservation weights and, with more than one background, ``coll_self_stencil``.
-        Empty when collisions are off.
+        With gyro_diffusion enabled, the operator also supplies the velocity-dependent
+        factor of gyro-orbit diffusion, coll_angular. Empty when collisions are off.
     """
     if not params.collisions:
         return {}
 
+    if params.coll_gyro_diffusion and not electrostatic_lorentz(params):
+        raise ValueError("gyro_diffusion requires electrostatic test-particle pitch scattering")
+    if electrostatic_lorentz(params):
+        _, _, _, _, target_speeds, _, _, _, _, bath_speeds, _ = _collect_species_arrays(params)
+        rates = collision_frequencies(params)[1]
+
+        def build(rate, speed):
+            return _lorentz_coefficients(geometry, params, rate, speed, bath_speeds)
+
+        if params.adiabatic_electrons and target_speeds.size == 1:
+            coefficients = build(rates[0], target_speeds[0])
+        else:
+            coefficients = jax.vmap(build)(rates, target_speeds)
+        return {**coefficients, "coll_on_h": True}
+    return _gkw_collision_coefficients(geometry, params)
+
+
+def _gkw_collision_coefficients(geometry, params):
+    """GKW differential collision model with optional moment restoration."""
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
@@ -628,8 +676,23 @@ def collisions_on(params, pre) -> bool:
     return bool(params.collisions) and "coll_stencil" in pre
 
 
-def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
-    """Collision RHS of a 5D or 6D distribution, conservation correction included.
+def collision_term(df, phi, params, pre, mesh=None, *, apply_velocity=None):
+    """Collision contribution to the stage RHS, including the gyro-orbit term."""
+    q = df
+    if pre.get("coll_on_h", False):
+        charge_over_temp = jnp.asarray(pre["signz0"] / pre["tmp0"]).reshape(df.shape[:-5] + (1,) * 5)
+        q = df + charge_over_temp * pre["fmaxwl"] * pre["bessel"] * phi
+    if apply_velocity is None:
+        term = velocity_collision_term(q, params, pre, mesh)
+    else:
+        term = apply_velocity(q, params, pre)
+    if "coll_phase_sq" in pre:
+        term = term - pre["coll_angular"] * pre["coll_phase_sq"] * q
+    return term
+
+
+def velocity_collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
+    """Velocity-neighbour stencil and optional moment restoration on its supplied argument.
 
     Args:
         df: Distribution, 5D or 6D (species first).

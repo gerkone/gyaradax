@@ -19,7 +19,7 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
 from gyaradax.operators.ampere import precompute_bpar
-from gyaradax.operators.collisions import precompute_collisions
+from gyaradax.operators.collisions import electrostatic_lorentz, precompute_collisions
 from gyaradax.operators.poisson import (
     geom_tensors,
     j0,
@@ -399,7 +399,7 @@ def _compute_species_coeffs(
 
     term7_fac = -signz * ffun_b * vthrat * vp * fmax / tmp
 
-    return {
+    out = {
         "bessel": bessel,
         "fmaxwl": fmax,
         "dmaxwel_fm_ek": dmax_ek,
@@ -413,6 +413,10 @@ def _compute_species_coeffs(
         "tmp0": float(tmp) if ndim == 5 else jnp.asarray(tmp.squeeze(), dtype=jnp.float64),
         "signz0": float(signz) if ndim == 5 else jnp.asarray(signz.squeeze(), dtype=jnp.float64),
     }
+    if params.coll_gyro_diffusion and electrostatic_lorentz(params):
+        # Squared J0 argument per unit v_perp^2, including the exact zonal zero.
+        out["coll_phase_sq"] = jnp.maximum(krloc_sq, 0) * (mas * vthrat / (bn_b * sz))**2
+    return out
 
 
 def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":

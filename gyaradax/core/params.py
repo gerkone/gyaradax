@@ -78,6 +78,7 @@ class GKParams:
             ``"curv_only"`` (vpar^2 + B mu), as GKW ``drift_gradp_type``.
         collisions: Enable the linearised Fokker-Planck operator.
         coll_pitch_angle: Pitch-angle scattering.
+        coll_gyro_diffusion: Include gyro-orbit diffusion in electrostatic Lorentz collisions.
         coll_en_scatter: Energy scattering.
         coll_friction: Friction.
         coll_freq: Collision frequency, used with ``coll_freq_override``.
@@ -158,6 +159,7 @@ class GKParams:
 
     collisions: bool = False
     coll_pitch_angle: bool = True
+    coll_gyro_diffusion: bool = False
     coll_en_scatter: bool = True
     coll_friction: bool = True
     coll_freq: float = 0.0
@@ -218,6 +220,7 @@ class GKParams:
         "nlbpar",
         "collisions",
         "coll_pitch_angle",
+        "coll_gyro_diffusion",
         "coll_en_scatter",
         "coll_friction",
         "coll_freq",
@@ -336,6 +339,7 @@ def gkparams_from_runtime(runtime: Dict[str, Any], **overrides: Any) -> GKParams
         "drift_gradp_type": str(runtime.get("drift_gradp_type", "full_drift")),
         "collisions": bool(runtime.get("collisions", False)),
         "coll_pitch_angle": bool(runtime.get("coll_pitch_angle", True)),
+        "coll_gyro_diffusion": bool(runtime.get("coll_gyro_diffusion", False)),
         "coll_en_scatter": bool(runtime.get("coll_en_scatter", True)),
         "coll_friction": bool(runtime.get("coll_friction", True)),
         "coll_freq": float(runtime.get("coll_freq", 0.0)),
@@ -583,6 +587,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
             {
                 "collisions": bool(getattr(coll_cfg, "enabled", True)),
                 "coll_pitch_angle": bool(getattr(coll_cfg, "pitch_angle", True)),
+                "coll_gyro_diffusion": bool(getattr(coll_cfg, "gyro_diffusion", False)),
                 "coll_en_scatter": bool(getattr(coll_cfg, "en_scatter", True)),
                 "coll_friction": bool(getattr(coll_cfg, "friction", True)),
                 "coll_freq": float(getattr(coll_cfg, "freq", 0.0)),

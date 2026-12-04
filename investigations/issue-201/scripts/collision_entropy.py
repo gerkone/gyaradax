@@ -16,8 +16,8 @@ from gyaradax.operators.collisions import (
     _D_thth,
     _D_vv,
     collision_frequencies,
-    collision_term,
-    precompute_collisions,
+    velocity_collision_term,
+    _gkw_collision_coefficients,
 )
 
 
@@ -115,11 +115,11 @@ def audit(case, nv, nm, vmax, eps, all_bg, closed):
     w = (np.outer(geom["intvp"], geom["intmu"]) * B).ravel()
     root = np.sqrt(w * F)
     # Work in Euclidean coordinates y=sqrt(w*F)*h. Each column is a state.
-    pre = precompute_collisions(geom, p)
+    pre = _gkw_collision_coefficients(geom, p)
 
     def native(y, params=p, weights=pre):
         f = (y * (F / root)[:, None]).reshape(nv, nm, 1, 1, -1)
-        rhs = np.asarray(collision_term(f, params, weights)).reshape(len(X), -1)
+        rhs = np.asarray(velocity_collision_term(f, params, weights)).reshape(len(X), -1)
         return rhs * (root / F)[:, None]
 
     gammas = np.asarray(collision_frequencies(p)[1])[0]
