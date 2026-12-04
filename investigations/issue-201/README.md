@@ -38,4 +38,4 @@ Driver commands for each result are in the reproduction section of results.md. D
 
 ## Provenance
 
-This branch was assembled from master plus the orbit and shaped-zonal work at commit `02b1ace` (branch `investigate/issue-201-shaped-z3`). Superseded drivers, intermediate notes and the handover are not carried over; they remain on the earlier branches `investigate/issue-201`, `investigate/issue-201-shaped-z3` and `investigate/issue-201-collision-correction`. The collision stencil work lives on `investigate/issue-201-collision-stencil`.
+This branch was assembled from master plus the orbit and shaped-zonal work at commit `02b1ace` (tag `archive/issue-201-shaped-z3`). Superseded drivers, intermediate notes and the handover are not carried over; the earlier branches were deleted and their tips are kept as the tags `archive/issue-201`, `archive/issue-201-shaped-z3` and `archive/issue-201-collision-correction`. The collision stencil work lives on `investigate/issue-201-collision-stencil`.
