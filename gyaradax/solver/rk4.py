@@ -29,7 +29,7 @@ from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum
+from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
 from gyaradax.sharding import build_mesh
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_nl_timestep
 
@@ -494,7 +494,7 @@ def gkstep_single(
         def _max_grad_inline(p):
             def _per_s(ps):
                 gy = jnp.fft.irfft2(
-                    pack_half_spectrum(
+                    pack_half_spectrum_gather(
                         (1j * pre["nl_ky2d"] * ps)[None, None],
                         pre["nl_jind"],
                         pre["nl_mrad"],
@@ -505,7 +505,7 @@ def gkstep_single(
                     norm="backward",
                 )
                 gx = jnp.fft.irfft2(
-                    pack_half_spectrum(
+                    pack_half_spectrum_gather(
                         (1j * pre["nl_kx2d"] * ps)[None, None],
                         pre["nl_jind"],
                         pre["nl_mrad"],
