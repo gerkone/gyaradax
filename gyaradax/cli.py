@@ -1274,7 +1274,7 @@ def build_parser() -> argparse.ArgumentParser:
         "shard-bench", help="time every valid GPU split of a config and rank it against the model"
     )
     _add_common(shard_p)
-    shard_p.add_argument("--steps", type=int, default=30, help="steps per timed block")
+    shard_p.add_argument("--steps", type=int, default=50, help="steps per timed block")
     shard_p.add_argument("--blocks", type=int, default=3, help="number of timed blocks")
     shard_p.set_defaults(func=_cmd_shard_bench, block_size=0, n_blocks=0, n_steps=0,
                          resume_from=None, save_dumps=False, dry_run=False, output_dir=None,

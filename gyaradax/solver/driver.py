@@ -112,8 +112,14 @@ def gk_init(
         n_species=n_species,
         params=params,
     )
-    phi0 = calculate_phi(geometry, df, params=params)
-    amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
+    def amplitude(d):
+        return mode_amplitude(calculate_phi(geometry, d, params=params), geometry, params.norm_eps)
+
+    if isinstance(df, jax.Array) and len(df.sharding.device_set) > 1:
+        # eager, the full-size field weight would form on one device
+        amp0 = jax.jit(amplitude)(df)
+    else:
+        amp0 = amplitude(df)
     state = dataclasses.replace(default_state(nky=len(geometry["krho"])), window_start_amp=amp0)
     return df, geometry, state
 

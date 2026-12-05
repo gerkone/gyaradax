@@ -80,7 +80,7 @@ parallel:
   reduce: psum      # or ordered
 ```
 
-The planner (`gyaradax.sharding.plan`) lists every split of the GPUs over species, $v_\parallel$ and $\mu$ that divides the grid and leaves at least two $v_\parallel$ points per GPU, estimates the time per step and the memory per GPU of each, and takes the cheapest; ties go to species, then $\mu$. 8 GPUs on a two-species grid with `nmu = 16` give species 2, $\mu$ 4. `--gpus`, `--gpu-split`, `--node-split` and `--reduce` override the config; `--gpus` alone lets the planner choose the split again. `gyaradax shard-bench CONFIG --gpus N` times every valid split for a few dozen steps and ranks them next to the model's prediction. {doc}`../performance/index` discusses when sharding pays off.
+The planner (`gyaradax.sharding.plan`) lists every split of the GPUs over species, $v_\parallel$ and $\mu$ that divides the grid and leaves at least two $v_\parallel$ points per GPU, estimates the time per step and the memory per GPU of each, and takes the cheapest; ties go to species, then $\mu$. 8 GPUs on a two-species grid with `nmu = 16` give species 2, $\mu$ 4. `--gpus`, `--gpu-split`, `--node-split` and `--reduce` override the config; `--gpus` alone lets the planner choose the split again. `gyaradax shard-bench CONFIG --gpus N` times every valid split in blocks of 50 steps (shorter blocks overstate the time per step on several nodes) and ranks them next to the model's prediction. {doc}`../performance/index` discusses when sharding pays off.
 
 **Several nodes.** Start one process per node, each with all of its GPUs; the processes find each other through Slurm (or `JAX_COORDINATOR_ADDRESS`, `JAX_NUM_PROCESSES`, `JAX_PROCESS_ID`). On Slurm:
 
