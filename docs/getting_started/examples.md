@@ -41,7 +41,7 @@ gyaradax run configs/em/nl_em_apar.yaml --backend cuda
 **Sharded runs.** Any config runs on several GPUs. The layout follows the grid, here species first:
 
 ```bash
-gyaradax run configs/kinetic/nonlinear/benchmark.yaml --backend cuda --n-gpus 2
+gyaradax run configs/kinetic/nonlinear/benchmark.yaml --backend cuda --gpus 2
 ```
 
 ## Notebooks

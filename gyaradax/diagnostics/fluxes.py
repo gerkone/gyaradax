@@ -8,9 +8,14 @@ import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
 
+from gyaradax import sharding
 from gyaradax.core.state import Precompute
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import _phi_adiabatic, calculate_phi, geom_tensors
+
+
+def _vsum(x, axis, params):
+    return sharding.velocity_reduce(lambda a: jnp.sum(a, axis=axis), (x,), params)
 
 
 @partial(jax.jit, static_argnames=("reduce",))
@@ -19,6 +24,7 @@ def calculate_fluxes(
     df: jnp.ndarray,
     phi: jnp.ndarray,
     reduce: bool = True,
+    params: Any = None,
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Particle, heat and momentum flux of one species.
 
@@ -28,6 +34,7 @@ def calculate_fluxes(
         phi: Potential, (ns, nkx, nky).
         reduce: Sum over (kx, ky). With False the per-mode flux fields are returned,
             e.g. for quasilinear weights ``Γ(kx, ky) / |φ(kx, ky)|²``.
+        params: Run parameters; they set the velocity sum on a mesh.
 
     Returns:
         ``(pflux, eflux, vflux)``, scalars or (nkx, nky) fields.
@@ -54,7 +61,11 @@ def calculate_fluxes(
     fsa = jnp.sum(ints)
 
     if reduce:
-        return jnp.sum(pflux) / fsa, jnp.sum(eflux) / fsa, jnp.sum(vflux) / fsa
+        return (
+            _vsum(pflux, None, params) / fsa,
+            _vsum(eflux, None, params) / fsa,
+            _vsum(vflux, None, params) / fsa,
+        )
 
     # per-(kx, ky) flux fields: sum over everything except the last two axes.
     # the integrand can pick up an extra singleton leading axis from the
@@ -62,9 +73,9 @@ def calculate_fluxes(
     # tuple dynamically rather than hardcoding (0, 1, 2).
     axes = tuple(range(pflux.ndim - 2))
     return (
-        jnp.sum(pflux, axis=axes) / fsa,
-        jnp.sum(eflux, axis=axes) / fsa,
-        jnp.sum(vflux, axis=axes) / fsa,
+        _vsum(pflux, axes, params) / fsa,
+        _vsum(eflux, axes, params) / fsa,
+        _vsum(vflux, axes, params) / fsa,
     )
 
 
@@ -73,6 +84,7 @@ def calculate_fluxes_kinetic(
     df: jnp.ndarray,
     phi: jnp.ndarray,
     reduce: bool = True,
+    params: Any = None,
 ) -> jnp.ndarray:
     """Particle, heat and momentum flux of every species.
 
@@ -81,6 +93,7 @@ def calculate_fluxes_kinetic(
         df: Distribution, (nsp, nvpar, nmu, ns, nkx, nky).
         phi: Potential, (ns, nkx, nky).
         reduce: Sum over (kx, ky).
+        params: Run parameters; they set the velocity sum on a mesh.
 
     Returns:
         (nsp, 3), or (nsp, 3, nkx, nky) without ``reduce``; columns pflux, eflux, vflux.
@@ -93,7 +106,7 @@ def calculate_fluxes_kinetic(
             if k in geometry and jnp.asarray(geometry[k]).ndim > 0:
                 sp_geom[k] = jnp.asarray(geometry[k])[isp : isp + 1]
         gt = geom_tensors(sp_geom)
-        pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce)
+        pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce, params=params)
         return jnp.stack([pflux, eflux, vflux])  # (3,) or (3, nkx, nky)
 
     return jnp.stack([_flux_single(i) for i in range(nsp)])  # (nsp, 3) or (nsp, 3, nkx, nky)
@@ -189,14 +202,16 @@ def calculate_em_fluxes(
             # matches GKW diagnos_fluxes_vspace.F90:464 (-2·vthrat·vpar in χ)
             # em-fix physics (J0-gyroaveraged apar) + per-mode reduce plumbing
             dum_a = -2.0 * vthrat_val * vpgr_b * dum * jnp.conj(apar_ga)
-            em_pflux = em_pflux + jnp.sum(d3v * jnp.imag(dum_a), axis=sum_axes)
-            em_eflux = em_eflux + jnp.sum(
+            em_pflux = em_pflux + _vsum(d3v * jnp.imag(dum_a), sum_axes, params)
+            em_eflux = em_eflux + _vsum(
                 d3v * (vpgr_b**2 * jnp.imag(dum_a) + 2 * mugr_b * bn_b * jnp.imag(dum_a)),
-                axis=sum_axes,
+                sum_axes,
+                params,
             )
-            em_vflux = em_vflux + jnp.sum(
+            em_vflux = em_vflux + _vsum(
                 d3v * (jnp.imag(dum_a) * vpgr_b * rfun_b * bt_frac_b * signB),
-                axis=sum_axes,
+                sum_axes,
+                params,
             )
         return em_pflux / fsa, em_eflux / fsa, em_vflux / fsa
 
@@ -245,27 +260,31 @@ def calculate_em_fluxes(
                 apar_b = apar.reshape(1, 1, *apar.shape)
                 apar_ga = bessel_6 * apar_b
                 dum_a = -2.0 * vthrat_sp * vpgr_6 * dum * jnp.conj(apar_ga)
-                sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_a), axis=sum_axes_6)
-                sp_ef = sp_ef + jnp.sum(
+                sp_pf = sp_pf + _vsum(d3v * jnp.imag(dum_a), sum_axes_6, params)
+                sp_ef = sp_ef + _vsum(
                     d3v * (vpgr_6**2 * jnp.imag(dum_a) + 2 * mugr_6 * bn_6 * jnp.imag(dum_a)),
-                    axis=sum_axes_6,
+                    sum_axes_6,
+                    params,
                 )
-                sp_vf = sp_vf + jnp.sum(
+                sp_vf = sp_vf + _vsum(
                     d3v * (jnp.imag(dum_a) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
-                    axis=sum_axes_6,
+                    sum_axes_6,
+                    params,
                 )
             if bpar is not None and pre is not None and "bpar_chi_factor" in pre:
                 bpar_b = bpar.reshape(1, 1, *bpar.shape)
                 bpar_chi = pre["bpar_chi_factor"][isp]
                 dum_b = dum * bpar_chi * jnp.conj(bpar_b)
-                sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_b), axis=sum_axes_6)
-                sp_ef = sp_ef + jnp.sum(
+                sp_pf = sp_pf + _vsum(d3v * jnp.imag(dum_b), sum_axes_6, params)
+                sp_ef = sp_ef + _vsum(
                     d3v * (vpgr_6**2 * jnp.imag(dum_b) + 2 * mugr_6 * bn_6 * jnp.imag(dum_b)),
-                    axis=sum_axes_6,
+                    sum_axes_6,
+                    params,
                 )
-                sp_vf = sp_vf + jnp.sum(
+                sp_vf = sp_vf + _vsum(
                     d3v * (jnp.imag(dum_b) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
-                    axis=sum_axes_6,
+                    sum_axes_6,
+                    params,
                 )
             results.append(jnp.stack([sp_pf / fsa, sp_ef / fsa, sp_vf / fsa]))
         return jnp.stack(results)  # (nsp, 3) or (nsp, 3, nkx, nky)
@@ -297,13 +316,13 @@ def get_integrals(
     """
     if not adiabatic_electrons and df.ndim == 6:
         phi = calculate_phi(geometry, df, params=params, pre=pre)
-        fluxes = calculate_fluxes_kinetic(geometry, df, phi)
+        fluxes = calculate_fluxes_kinetic(geometry, df, phi, params=params)
     else:
         gt = geom or (
             pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
         )
-        phi = _phi_adiabatic(gt, df)
-        fluxes = calculate_fluxes(gt, df, phi)
+        phi = _phi_adiabatic(gt, df, params)
+        fluxes = calculate_fluxes(gt, df, phi, params=params)
 
     return phi, fluxes
 

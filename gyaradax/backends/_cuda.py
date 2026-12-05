@@ -27,7 +27,7 @@ from gyaradax.operators.collisions import (
     CONSERVATION_KEYS,
     collision_term,
     collisions_on,
-    conservation_correction,
+    conservation_term,
 )
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import build_jind, prime_factors_smallereq_than
@@ -765,9 +765,9 @@ class CUDAOps(SolverOps):
             base = apply("coll_self_stencil") if "coll_self_stencil" in pre else term
             weights = [jnp.asarray(pre[k]) for k in CONSERVATION_KEYS]
             if kinetic:
-                term = term + jax.vmap(conservation_correction)(base, *weights)
+                term = term + conservation_term(base, weights, params, self.mesh)
             else:
-                term = term + conservation_correction(base[0], *weights)[None]
+                term = term + conservation_term(base[0], weights, params, self.mesh)[None]
         return term if kinetic else term[0]
 
     def _collisions(self, f, params, pre):
@@ -844,8 +844,11 @@ class CUDAOps(SolverOps):
         )
         return acc_out, (stage_out if want_stage else None)
 
-    def _field_moments(self, g, weights, g2f=None, apar=None):
-        """Moments sum_{sp,v,mu} w * f per spatial point for each weight, f = g + g2f*apar if given."""
+    def _field_moments(self, g, weights, g2f=None, apar=None, mode="psum"):
+        """Moments sum_{sp,v,mu} w * f per spatial point for each weight, f = g + g2f*apar if given.
+
+        ``mode`` is how the devices' partial moments are added (:func:`gyaradax.sharding.mesh_sum`).
+        """
         ns, nkx, nky = g.shape[3:]
         n_w = len(weights)
         use_g2f = g2f is not None
@@ -881,7 +884,7 @@ class CUDAOps(SolverOps):
             )
             m = jnp.sum(partial, axis=0)
             if self.mesh is not None:
-                m = jax.lax.psum(m, axis_name=tuple(self.mesh.axis_names))
+                m = sharding.mesh_sum(m, tuple(self.mesh.axis_names), mode)
             return m
 
         if self.mesh is None:
@@ -919,14 +922,15 @@ class CUDAOps(SolverOps):
         ):
             return super().compute_fields(dg, geometry, params, pre)
         _register_ffi()
+        mode = sharding.reduce_mode(params)
         apar = None
         if params.nlapar:
-            (apar_num,) = self._field_moments(dg, [pre["apar_weight"]])
+            (apar_num,) = self._field_moments(dg, [pre["apar_weight"]], mode=mode)
             apar = apar_num / pre["apar_diag"]
         has_bpar = params.nlbpar and "bpar_weight" in pre
         weights = [pre["phi_weight"]] + ([pre["bpar_weight"]] if has_bpar else [])
         g2f = pre["g2f_factor"] if apar is not None else None
-        moments = self._field_moments(dg, weights, g2f=g2f, apar=apar)
+        moments = self._field_moments(dg, weights, g2f=g2f, apar=apar, mode=mode)
         phi = -moments[0] / pre["phi_diag"]
         bpar = -moments[1] / pre["phi_diag"] if has_bpar else None
         return phi, apar, bpar

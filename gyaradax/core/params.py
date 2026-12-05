@@ -11,6 +11,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from gyaradax.core.jax_config import enable_x64
+from gyaradax.core.runtime_config import renamed_key_error
 from gyaradax.io.gkw import as_int, load_runtime_params, load_scalars, parse_input_dat, species_blocks
 
 enable_x64()
@@ -115,9 +116,9 @@ class GKParams:
         kymax: Largest binormal wavenumber (internal units); fallback when the geometry has none.
         dgrid: Grid density normalisation of the Maxwellian.
         tgrid: Grid temperature normalisation.
-        n_gpus_sp: Devices on the species axis.
-        n_gpus_vp: Devices on the vpar axis.
-        n_gpus_mu: Devices on the mu axis.
+        mesh_shape: GPUs per axis (species, vpar, mu); (1, 1, 1) runs on one device.
+        mesh_nodes: Nodes each axis spans (species, vpar, mu).
+        parallel_reduce: Sums over sharded velocity axes, ``psum`` or ``ordered``.
     """
 
     dt: float = 0.01
@@ -201,9 +202,9 @@ class GKParams:
     dgrid: float = 1.0
     tgrid: float = 1.0
 
-    n_gpus_sp: int = 1
-    n_gpus_vp: int = 1
-    n_gpus_mu: int = 1
+    mesh_shape: tuple = (1, 1, 1)
+    mesh_nodes: tuple = (1, 1, 1)
+    parallel_reduce: str = "psum"
 
     # stored as pytree auxiliary data, not leaves
     _STATIC_FIELDS = (
@@ -237,9 +238,9 @@ class GKParams:
         "coll_bg_tmp",
         "coll_bg_de",
         "coll_bg_vthrat",
-        "n_gpus_sp",
-        "n_gpus_vp",
-        "n_gpus_mu",
+        "mesh_shape",
+        "mesh_nodes",
+        "parallel_reduce",
         "dt",
         "naverage",
         "disp_par",
@@ -350,9 +351,9 @@ def gkparams_from_runtime(runtime: Dict[str, Any], **overrides: Any) -> GKParams
         "coll_rref": float(runtime.get("coll_rref", 1.0)),
         "coll_tref": float(runtime.get("coll_tref", 1.0)),
         "coll_nref": float(runtime.get("coll_nref", 1.0)),
-        "n_gpus_sp": int(runtime.get("n_gpus_sp", 1)),
-        "n_gpus_vp": int(runtime.get("n_gpus_vp", 1)),
-        "n_gpus_mu": int(runtime.get("n_gpus_mu", 1)),
+        "mesh_shape": tuple(int(n) for n in runtime.get("mesh_shape", (1, 1, 1))),
+        "mesh_nodes": tuple(int(n) for n in runtime.get("mesh_nodes", (1, 1, 1))),
+        "parallel_reduce": str(runtime.get("parallel_reduce", "psum")),
     }
     for k in ("coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
         if k in runtime:
@@ -519,11 +520,36 @@ def load_config(config_path: str) -> Any:
     return OmegaConf.load(config_path)
 
 
+def grid_facts(config: Any) -> Any:
+    """Grid sizes and switches of a config that :func:`gyaradax.sharding.plan` needs."""
+    from gyaradax.sharding import GridFacts
+
+    grid = getattr(config, "grid", None) or {}
+    solver = getattr(config, "solver", None) or {}
+    physics = getattr(config, "physics", None) or {}
+    coll = getattr(config, "collisions", None)
+    adiabatic = bool(grid.get("adiabatic_electrons", True))
+    mas = physics.get("mas", 1.0)
+    nsp = 1 if adiabatic or not OmegaConf.is_list(mas) else len(mas)
+    return GridFacts(
+        nsp=nsp,
+        nvpar=int(grid.get("nvpar", 32)),
+        nmu=int(grid.get("nmu", 8)),
+        ns=int(grid.get("ns", 16)),
+        nkx=int(grid.get("nkx", 1)),
+        nky=int(grid.get("nky", 1)),
+        collisions=coll is not None and bool(coll.get("enabled", True)),
+        n_fields=1 + int(bool(solver.get("nlapar", False))) + int(bool(solver.get("nlbpar", False))),
+    )
+
+
 def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     """Build GKParams from a YAML run configuration.
 
-    Reads the ``solver``, ``physics``, ``geometry``, ``grid``, ``sharding`` and
-    ``collisions`` sections. Grid spacings (``sgr_dist``, ``dvp``) and the
+    Reads the ``solver``, ``physics``, ``geometry``, ``grid``, ``parallel`` and
+    ``collisions`` sections. The ``parallel`` section is laid out over the GPUs JAX
+    sees with :func:`gyaradax.sharding.plan`, unless ``mesh_shape`` is overridden.
+    Grid spacings (``sgr_dist``, ``dvp``) and the
     largest wavenumbers (``kxmax``, ``kymax``) are derived from ``grid`` when the
     config does not set them.
 
@@ -579,12 +605,18 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "drift_gradp_type": str(getattr(physics_cfg, "drift_gradp_type", "full_drift")),
     }
 
-    # optional sharding: config.sharding.{n_gpus_sp, n_gpus_vp, n_gpus_mu}
-    shard_cfg = getattr(config, "sharding", None)
-    if shard_cfg is not None:
-        params_dict["n_gpus_sp"] = int(getattr(shard_cfg, "n_gpus_sp", 1))
-        params_dict["n_gpus_vp"] = int(getattr(shard_cfg, "n_gpus_vp", 1))
-        params_dict["n_gpus_mu"] = int(getattr(shard_cfg, "n_gpus_mu", 1))
+    from gyaradax import sharding
+
+    if getattr(config, "sharding", None) is not None:
+        sharding.check_old_keys(config.sharding, "sharding")
+        raise ValueError(renamed_key_error("sharding", ""))
+    sharding.check_old_keys(overrides, "override")
+    parallel_cfg = getattr(config, "parallel", None)
+    request = sharding.parse_parallel(parallel_cfg)
+    params_dict["parallel_reduce"] = request.reduce
+    if parallel_cfg is not None and request.gpus != 1 and "mesh_shape" not in overrides:
+        layout = sharding.plan(request, grid_facts(config), sharding.topology())
+        params_dict["mesh_shape"], params_dict["mesh_nodes"] = layout.shape, layout.nodes
 
     # collision operator: optional 'collisions' section in the YAML config
     coll_cfg = getattr(config, "collisions", None)

@@ -5,13 +5,17 @@ from typing import Any, Dict, Mapping, Optional
 import jax.numpy as jnp
 from jax.scipy.special import i0e
 
+from gyaradax import sharding
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
 from gyaradax.operators.poisson import _species_bessel_gamma, i1e, j1_hat
 
 
 def ampere_gamma_num(
-    geometry: Dict[str, jnp.ndarray], dgrid: Any = 1.0, bessel: Optional[jnp.ndarray] = None
+    geometry: Dict[str, jnp.ndarray],
+    dgrid: Any = 1.0,
+    bessel: Optional[jnp.ndarray] = None,
+    params: Any = None,
 ) -> jnp.ndarray:
     """Velocity-grid moment ``Gamma_num`` of the Ampere diagonal (GKW ``ampere_dia``).
 
@@ -24,6 +28,7 @@ def ampere_gamma_num(
             ``vthrat`` (e.g. the one built in :func:`precompute_apar`).
         dgrid: Grid density normalisation of the Maxwellian.
         bessel: J0 per species, (nsp, nvpar, nmu, ns, nkx, nky); computed when None.
+        params: Run parameters; they set the velocity sum on a mesh.
 
     Returns:
         ``Gamma_num``, (nsp, ns, nkx, nky).
@@ -41,9 +46,11 @@ def ampere_gamma_num(
     dgrid = jnp.asarray(dgrid, dtype=jnp.float64)
     # Maxwellian on the actual grid (GKW init.f90:1977-1983, tmp/tgrid = 1).
     fmaxwl = (de_6d / dgrid) * jnp.exp(-(vpgr**2 + 2.0 * bn * mugr)) / jnp.pi**1.5
-    gamma_num = jnp.sum(
-        2.0 * bn * intmu * intvp * bessel**2 * vpgr**2 * fmaxwl,
-        axis=(1, 2),
+    gamma_num = sharding.velocity_reduce(
+        lambda x: jnp.sum(x, axis=(1, 2)),
+        (2.0 * bn * intmu * intvp * bessel**2 * vpgr**2 * fmaxwl,),
+        params,
+        keep_species=True,
     )
     return gamma_num
 
@@ -119,9 +126,11 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
     # diagonal exactly cancels the discrete g2f source.  The kinetic 6D path in
     # precompute.py recomputes the identical moment from its sp arrays.
     dgrid = getattr(params, "dgrid", 1.0) if params is not None else 1.0
-    gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel)  # (nsp, ns, nkx, nky)
+    gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel, params=params)  # (nsp, ns, nkx, nky)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
-    diag_em = beta * jnp.sum(diag_per_sp, axis=0)
+    diag_em = beta * sharding.velocity_reduce(
+        lambda x: jnp.sum(x, axis=0), (diag_per_sp[:, None, None],), params
+    ).reshape(diag_per_sp.shape[1:])
     kperp_sq_3d = kperp_sq.reshape(kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1])
 
     apar_diag = kperp_sq_3d + diag_em
@@ -155,7 +164,9 @@ def calculate_apar(
         apar_diag = pre["apar_diag"]
     else:
         apar_weight, apar_diag, _ = precompute_apar(geometry, params)
-    apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg)
+    apar_num = sharding.velocity_reduce(
+        lambda w, f: jnp.einsum("avmjkl,avmjkl->jkl", w, f), (apar_weight, dg), params
+    )
     return apar_num / apar_diag
 
 
@@ -222,10 +233,13 @@ def precompute_bpar(
 
     # coupling coefficients (summed over species)
     gamma0_for_fsp1 = jnp.where(krloc_is_zero, 1.0, gamma0)
-    F_sp1 = jnp.sum(signz_6**2 * de_6 * (gamma0_for_fsp1 - 1.0) / tmp_6, axis=0, keepdims=True)
-    F_sp2 = jnp.sum(signz_6 * beta * de_6 * gamma_diff / (2.0 * bn_6), axis=0, keepdims=True)
-    B_sp1 = jnp.sum(signz_6 * de_6 * gamma_diff / bn_6, axis=0, keepdims=True)
-    B_sp2 = jnp.sum(tmp_6 * de_6 * beta * gamma_diff / bn_6**2, axis=0, keepdims=True)
+    def species_sum(x):
+        return sharding.velocity_reduce(lambda a: jnp.sum(a, axis=0, keepdims=True), (x,), params)
+
+    F_sp1 = species_sum(signz_6**2 * de_6 * (gamma0_for_fsp1 - 1.0) / tmp_6)
+    F_sp2 = species_sum(signz_6 * beta * de_6 * gamma_diff / (2.0 * bn_6))
+    B_sp1 = species_sum(signz_6 * de_6 * gamma_diff / bn_6)
+    B_sp2 = species_sum(tmp_6 * de_6 * beta * gamma_diff / bn_6**2)
 
     cdiag = F_sp1 * (1.0 + B_sp2) - F_sp2 * B_sp1
     cdiag_3d = cdiag.reshape(cdiag.shape[-3], cdiag.shape[-2], cdiag.shape[-1])
