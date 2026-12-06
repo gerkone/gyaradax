@@ -1,7 +1,6 @@
 """Production stage and full-box work tests for the common-norm SBP closures."""
 
 from dataclasses import replace
-from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +18,7 @@ from gyaradax.operators.sbp_parallel import (
     _curvature,
     _derivative,
     _inverse,
+    block_weights,
     precompute_sbp_parallel,
 )
 from gyaradax.solver.cfl import estimate_linear_timestep
@@ -26,7 +26,6 @@ from gyaradax.solver.driver import gk_init
 from gyaradax.solver.rk4 import gksolve
 
 SCHEMES = ("sbp_4_1", "sbp_4_2")
-PROTOTYPE = Path(__file__).resolve().parents[2] / "investigations/issue-201/prototype"
 
 
 def _case(scheme, model, *, box=True, ns=8, signB=1.0):
@@ -191,56 +190,57 @@ def test_full_box_work(scheme, model):
     np.testing.assert_allclose(np.vdot(h, metric * (rhs + nl)).real, -face - square, rtol=5e-14)
 
 
-@pytest.mark.parametrize("scheme,reference", zip(SCHEMES, ("U2", "Q4")))
-def test_single_open_orbit_matches_prototype(scheme, reference, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROTOTYPE))
-    from damping import LocalFieldInverse, scalar_square
-    from open_orbit import OpenOrbit
-
-    geom, params, pre, ops = _case(scheme, "compressive", box=False)
-    g = _state(pre)
-    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    sbp = pre["sbp"]
-    native = linear_precompute(geom, replace(params, parallel_closure="native"))
-    inverse = LocalFieldInverse.from_pre(native, sbp["maxwell"])
-    orbit = OpenOrbit(native, sbp["mass"], inverse, scheme=reference)
-    kappa = params.disp_par * pre["abs_dum2_par"] / (12 * pre["sgr_dist"])
-    square = scalar_square(
-        f, sbp["mass"], kappa, periodic=False, weights=orbit.weights / pre["sgr_dist"]
-    )
-    drift = -1j * (pre["drift_x"] * pre["kx_b"] + pre["drift_y"] * pre["ky_b"]) * h
-    expected = drift + orbit(h) + inverse(square)
-    actual = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
-    np.testing.assert_allclose(actual, expected, rtol=2e-12, atol=2e-14)
-
-
-@pytest.mark.parametrize("scheme,reference,ns", [("sbp_4_1", "U2", 5), ("sbp_4_2", "Q4", 8)])
-def test_linked_stencils_match_dense_assembly(scheme, reference, ns, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROTOTYPE))
-    from multiblock_sbp import multiblock
-
+@pytest.mark.parametrize("scheme,ns,order", [("sbp_4_1", 5, 1), ("sbp_4_2", 8, 2)])
+def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
+    """Verify exact SBP identity, boundary polynomial accuracy, and linked-cycle skewness."""
     _, _, pre, _ = _case(scheme, "adiabatic", ns=ns, signB=-1.0)
     sbp = pre["sbp"]
-    f = np.asarray(_state(pre))
-    derivative, delta = np.asarray(_derivative(f, sbp)), np.asarray(_curvature(f, sbp))
-    for iy, cycle in [(0, True), (1, False)]:
-        chain = [0] if cycle else [int(np.flatnonzero(np.asarray(sbp["minus"][:, iy]) < 0)[0])]
-        while not cycle and (ix := int(sbp["plus"][chain[-1], iy])) >= 0:
-            chain.append(ix)
-        if cycle:
-            chain = [1]  # active zonal harmonic
-        else:
-            assert len(chain) == f.shape[-2]
-        op = multiblock(reference, ns, blocks=len(chain), spacing=pre["sgr_dist"], cycle=cycle)
+    norm = np.asarray(sbp["norm"]).ravel()
+    ds = float(pre["sgr_dist"])
+    np.testing.assert_allclose(norm, block_weights(scheme, ns) * ds, rtol=1e-14)
+    # Build dense derivative on a closed zonal line (iy=0, ix=1) and verify skew-symmetry in N
+    shape = pre["phi_weight"].shape
+    D = np.zeros((ns, ns))
+    for j in range(ns):
+        e = np.zeros(shape, dtype=np.complex128)
+        e[0, 0, j, 1, 0] = 1.0
+        D[:, j] = np.asarray(_derivative(jnp.asarray(e), sbp))[0, 0, :, 1, 0].real
+    Q = norm[:, None] * D
+    np.testing.assert_allclose(Q + Q.T, 0.0, atol=1e-13)
+    # Constant vector lies in the null space of both _derivative and _curvature
+    ones = np.zeros(shape, dtype=np.complex128)
+    ones[0, 0, :, 1, 0] = 1.0
+    np.testing.assert_allclose(np.asarray(_derivative(jnp.asarray(ones), sbp))[0, 0, :, 1, 0], 0.0, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(_curvature(jnp.asarray(ones), sbp))[0, 0, :, 1, 0], 0.0, atol=1e-13)
+    # Open-chain polynomial exactness up to boundary order on a single open block
+    _, _, pre_open, _ = _case(scheme, "compressive", box=False, ns=max(ns, 10))
+    sbp_o = pre_open["sbp"]
+    nso = len(sbp_o["norm"].ravel())
+    s_grid = (np.arange(nso) + 0.5) * float(pre_open["sgr_dist"])
+    for deg in range(order + 1):
+        arr = np.zeros(pre_open["phi_weight"].shape, dtype=np.complex128)
+        arr[0, 0, 0, :, 0, 0] = s_grid**deg
+        deriv = np.asarray(_derivative(jnp.asarray(arr), sbp_o))[0, 0, 0, :, 0, 0].real
+        expected = np.zeros_like(s_grid) if deg == 0 else deg * s_grid ** (deg - 1)
+        np.testing.assert_allclose(deriv, expected, atol=1e-12)
 
-        def unfold(a, chain=chain, iy=iy):
-            return np.concatenate([a[..., ix, iy] for ix in chain], axis=-1)
 
-        np.testing.assert_allclose(unfold(derivative), unfold(f) @ op.derivative.T, atol=3e-14)
-        expected = unfold(f) @ op.curvature.T
-        if not cycle:
-            expected = np.pad(expected, [(0, 0)] * (expected.ndim - 1) + [(1, 1)])
-        np.testing.assert_allclose(unfold(delta), expected, atol=3e-14)
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_adiabatic_electron_temperature_work(scheme):
+    """Exact K^-1 and free-energy balance hold when adiabatic electrons have tmp_e != tmp."""
+    geom, params, _, _ = _case(scheme, "adiabatic")
+    params = replace(params, tmp_e=2.5, de_e=1.0)
+    pre = linear_precompute(geom, params)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    g = _state(pre)
+    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
+    recovered, _ = _inverse(h, pre)
+    np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+    work = np.vdot(h, metric * rhs).real
+    face, square = _box_losses(f, h, geom, params, pre, ops)
+    np.testing.assert_allclose(work, -face - square, rtol=5e-14)
 
 
 def test_guards():
