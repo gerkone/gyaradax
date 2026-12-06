@@ -869,8 +869,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     _configure_env(args, facts)
 
     if len(args.configs) > 1:
-        if args.stop_on_banding:
-            raise SystemExit("error: --stop-on-banding takes one config; run the configs one at a time")
+        if args.stop_on_banding or args.stop_on_settle:
+            raise SystemExit(
+                "error: --stop-on-banding and --stop-on-settle take one config; run the configs one at a time"
+            )
         return _run_batched(args, run_dirs)
     return _run_single(args, args.configs[0], run_dirs[0])
 
@@ -1001,9 +1003,14 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
     import jax
 
     from gyaradax.diagnostics.banding import BandingStop
+    from gyaradax.diagnostics.settle import SettleStop
     from gyaradax.solver.driver import EXIT_INTERRUPTED, gksimulate
 
     setup = _setup_run(config_path, args, run_dir=run_dir)
+    if args.stop_on_settle and setup["params"].non_linear:
+        raise SystemExit("error: --stop-on-settle is for linear runs (solver.non_linear: false)")
+    if args.stop_on_settle and args.stop_on_banding:
+        raise SystemExit("error: use one of --stop-on-banding and --stop-on-settle")
     _describe(setup, config_path)
     if args.dry_run:
         print("\ndry run: setup complete, not stepping.")
@@ -1014,6 +1021,8 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
 
     telemetry = _start_run(setup)
     monitor = BandingStop() if args.stop_on_banding else None
+    if args.stop_on_settle:
+        monitor = SettleStop(history=os.path.join(setup["output_dir"], "growth.npz"))
     t0 = time.time()
     with _stop_on_sigterm():
         final_df, final_phi, _, final_state = gksimulate(
@@ -1041,6 +1050,10 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
         )
     jax.effects_barrier()
     runtime = time.time() - t0
+    if monitor is not None and monitor.message and monitor.exit_code == 0:
+        print(f"\nstopped: {monitor.message}")
+        _write_linear(setup, final_df, final_phi, final_state)
+        return _finish_run(setup)
     if monitor is not None and monitor.message:
         code = _finish_run(setup) or monitor.exit_code
         print(f"exit {code}: stopped, {monitor.message}", file=sys.stderr)
@@ -1507,6 +1520,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--stop-on-banding", action="store_true",
         help="stop with exit 6 and an error once the zonal phi piles up at the s-Nyquist mode "
              "(share above 0.3 for 3 frames)",
+    )
+    run_p.add_argument(
+        "--stop-on-settle", action="store_true",
+        help="linear runs: stop with exit 0 and write the eigenmode once the unstable ky's growth "
+             "rates vary by less than 1e-5 relative over 6 time units, or every ky's mean growth "
+             "rate over 200 time units is below 0.02 (default: run to t_end)",
     )
     run_p.add_argument("--dry-run", action="store_true", help="set up and report, do not step")
     run_p.add_argument(

@@ -285,3 +285,33 @@ def test_linear_run_with_a_dataset_attaches_the_eigenmode_to_the_run_folder(tmp_
     with open(os.path.join(traj, "manifest.json")) as fh:
         man = json.load(fh)
     assert "linear" in man["contents"] and man["arrays"]["f_linear"]["shape"] == [2, *shape]
+
+def test_settle_stop_ends_a_linear_run_and_writes_its_eigenmode(tmp_path, tiny_config, monkeypatch):
+    from gyaradax.diagnostics import settle
+    from gyaradax.io import dataset as ds
+
+    seen = []
+
+    def observe(self, state, fluxes, phi):
+        seen.append(float(state.time))
+        self.message = "settled: test"
+        return "settled" if len(seen) == 2 else None
+
+    monkeypatch.setattr(settle.SettleStop, "observe", observe)
+    root = str(tmp_path / "data")
+    _run(tiny_config, "--from-scratch", "--backend", "jax", "--n-steps", "4", "--block-size", "2",
+         "--output-dir", str(tmp_path / "nl"), "--dataset", root, "--dataset-name", "kv9_00000")
+    cfg = OmegaConf.load(tiny_config)
+    cfg.solver.non_linear = False
+    path = tmp_path / "linear.yaml"
+    OmegaConf.save(cfg, path)
+    linear = ["--from-scratch", "--backend", "jax", "--n-steps", "40", "--block-size", "4",
+              "--output-dir", str(tmp_path / "lin"), "--dataset", root, "--dataset-name", "kv9_00000"]
+    with pytest.raises(SystemExit, match="for linear runs"):
+        _run(tiny_config, "--from-scratch", "--backend", "jax", "--n-steps", "4", "--stop-on-settle",
+             "--output-dir", str(tmp_path / "nl2"))
+    _run(str(path), *linear, "--stop-on-settle")
+    # stopped after the second block, with its snapshot and the eigenmode in the run folder
+    assert len(seen) == 2 and os.path.exists(os.path.join(tmp_path, "lin", "step_000008.npz"))
+    traj = ds.trajectory_path(root, "kv9_00000")
+    assert os.path.isfile(os.path.join(traj, "linear", "linear.bin"))
