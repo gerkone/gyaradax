@@ -21,6 +21,7 @@ from gyaradax.operators.sbp_parallel import (
     _inverse,
     precompute_sbp_parallel,
 )
+from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.driver import gk_init
 from gyaradax.solver.rk4 import gksolve
 
@@ -34,7 +35,7 @@ def _case(scheme, model, *, box=True, ns=8, signB=1.0):
         parallel_closure=scheme,
         adiabatic_electrons=adiabatic,
         nlapar=model in ("em", "compressive", "adiabatic_em"),
-        nlbpar=model == "compressive",
+        nlbpar=model in ("compressive", "bpar_only"),
         beta=0.01,
         drive_scale=0,
         disp_vp=0,
@@ -152,7 +153,9 @@ def _box_losses(f, h, geom, params, pre, ops):
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
-@pytest.mark.parametrize("model", ["kinetic", "em", "compressive", "adiabatic", "adiabatic_em"])
+@pytest.mark.parametrize(
+    "model", ["kinetic", "em", "bpar_only", "compressive", "adiabatic", "adiabatic_em"]
+)
 def test_full_box_work(scheme, model):
     geom, params, pre, ops = _case(scheme, model)
     g = _state(pre)
@@ -330,3 +333,43 @@ def test_gksolve_rollout():
         return np.vdot(x, metric * _stage(x, geom, params, pre, ops)[1]).real / 2
 
     assert 0 < energy(out) < energy(g)
+
+
+def test_cfl_sbp_4_2_streaming_stability():
+    """sbp_4_2 periodic/linked cycles need a tighter streaming CFL than native/sbp_4_1."""
+    geom = compute_geometry(
+        q=0.05, shat=0.0, eps=1e-3, ns=16, nkx=3, nky=1, nvpar=16, nmu=4, kxmax=0.1, krhomax=0.0
+    )
+    base = GKParams(
+        adiabatic_electrons=True,
+        non_linear=False,
+        disp_par=1.0,
+        disp_vp=0.0,
+        disp_x=0.0,
+        disp_y=0.0,
+        drive_scale=0,
+        mixed_precision=False,
+        q=0.05,
+        eps=1e-3,
+        shat=0.0,
+        dvp=float(geom["dvp"]),
+        sgr_dist=float(geom["sgr_dist"]),
+        kxmax=float(geom["kxmax"]),
+        kymax=0.0,
+    )
+    dts = {}
+    for closure in ("native", "sbp_4_1", "sbp_4_2"):
+        p = replace(base, parallel_closure=closure)
+        pre = linear_precompute(geom, p)
+        dts[closure] = float(estimate_linear_timestep(pre, params=p))
+    assert dts["sbp_4_1"] == dts["native"]
+    np.testing.assert_allclose(dts["sbp_4_2"], dts["native"] * (2.0 / 3.5), rtol=1e-12)
+
+    # Periodic streaming-limited rollout must stay bounded at sbp_4_2's CFL step
+    p42 = replace(base, parallel_closure="sbp_4_2", dt=dts["sbp_4_2"], naverage=10**8)
+    pre42 = linear_precompute(geom, p42)
+    _, geom_init, state = gk_init(geom, p42)
+    g = _state(pre42)
+    out, _, _ = gksolve(g, geom_init, p42, state, n_steps=80, pre=pre42)
+    assert np.isfinite(out).all()
+    assert float(np.linalg.norm(out)) <= float(np.linalg.norm(g)) * 1.05
