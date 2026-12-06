@@ -289,6 +289,8 @@ class CUDAOps(SolverOps):
         mesh=None,
         fused_bracket: bool = False,
     ):
+        if "sbp" in pre:
+            raise NotImplementedError("SBP parallel closure requires the JAX backend")
         _register_ffi()
         if use_z2z:
             log.warning("CUDA backend: use_z2z=True ignored (CUDA is Z2Z-only)")

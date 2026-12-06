@@ -49,6 +49,11 @@ def create_ops(
     Returns:
         A :class:`SolverOps` instance.
     """
+    if "sbp" in pre:
+        if backend == "cuda":
+            raise NotImplementedError("SBP parallel closure requires the JAX backend")
+        if backend == "auto":
+            backend = "jax"
     if backend == "jax":
         z2z_str = " (z2z)" if use_z2z else ""
         mp_str = " (mixed)" if mixed_precision else " (fp64)"
