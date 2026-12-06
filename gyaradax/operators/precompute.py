@@ -26,6 +26,7 @@ from gyaradax.operators.poisson import (
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
 )
+from gyaradax.operators.sbp_parallel import precompute_sbp_parallel
 
 enable_x64()
 
@@ -117,7 +118,6 @@ def _precompute_shared(
     geometry, params, kx, ky, ns, nkx, nky, vpgr, mugr, bn, ffun, gfun, dfun, efun
 ):
     """Species-independent precomputed quantities shared by both paths."""
-    pos_par = jnp.asarray(geometry["pos_par_grid_class"], dtype=jnp.int32)
     # concrete python ints: these land in GKPre's aux (jit-static metadata), so
     # they must be hashable. Topology entries are always concrete, even when
     # (q, shat, eps) are traced in the torax-plugin path.
@@ -129,10 +129,6 @@ def _precompute_shared(
     )
     mphi, mphiw3 = extended_firstdim_fft_size(nky)
     mrad = extended_seconddim_fft_size(nkx)
-
-    def _parallel_coefficients(pos_par_class, table):
-        idx = jnp.clip(jnp.asarray(pos_par_class, dtype=jnp.int32) + 2, 0, 4)
-        return jnp.moveaxis(jnp.asarray(table)[idx] / 12.0, -1, 0)
 
     kx_b = jnp.reshape(kx, (1, 1, 1, -1, 1))
     ky_b = jnp.reshape(ky, (1, 1, 1, 1, -1))
@@ -169,16 +165,20 @@ def _precompute_shared(
         * (kx_b / jnp.maximum(kxmax_n, EPS)) ** jnp.where(params.disp_x < 0.0, 2.0, 4.0)
     )
 
+    native_topology = {}
+    if params.parallel_closure == "native":
+        pos_par = jnp.asarray(geometry["pos_par_grid_class"], dtype=jnp.int32)
+        native_topology = {
+            "par_stencil_class": jnp.clip(pos_par + 2, 0, 4).astype(jnp.int32),
+            "s_shift": jnp.asarray(geometry["s_shift"], dtype=jnp.int32),
+            "kx_shift": jnp.asarray(geometry["kx_shift"], dtype=jnp.int32),
+            "valid_shift": jnp.asarray(geometry["valid_shift"], dtype=jnp.bool_),
+        }
     return {
         "kx_b": kx_b,
         "ky_b": ky_b,
         "hyper": hyper,
-        "s_d1_ipos": _parallel_coefficients(pos_par, stencils.D1_IPW_POS),
-        "s_d1_ineg": _parallel_coefficients(pos_par, stencils.D1_IPW_NEG),
-        "s_d4_ipos": _parallel_coefficients(pos_par, stencils.D4_IPW_POS),
-        "s_d4_ineg": _parallel_coefficients(pos_par, stencils.D4_IPW_NEG),
-        # stencil-table row of each point, the idx used by _parallel_coefficients
-        "par_stencil_class": jnp.clip(pos_par + 2, 0, 4).astype(jnp.int32),
+        **native_topology,
         # grid spacings: static python floats, set by the geometry builders
         "dvp": _static(float, geometry["dvp"], "geometry['dvp']"),
         "vpmax": jnp.max(jnp.abs(vpgr)),
@@ -196,9 +196,6 @@ def _precompute_shared(
         "nl_kx2d": jnp.broadcast_to(jnp.reshape(kx, (nkx, 1)), (nkx, nky)),
         "nl_ky2d": jnp.broadcast_to(jnp.reshape(ky, (1, nky)), (nkx, nky)),
         "nl_dum_s": -jnp.asarray(efun, dtype=jnp.float64),
-        "s_shift": jnp.asarray(geometry["s_shift"], dtype=jnp.int32),
-        "kx_shift": jnp.asarray(geometry["kx_shift"], dtype=jnp.int32),
-        "valid_shift": jnp.asarray(geometry["valid_shift"], dtype=jnp.bool_),
     }
 
 
@@ -410,8 +407,8 @@ def _compute_species_coeffs(
         "abs_dum2_par": abs_par,
         "abs_dum2_vp": abs_vp,
         "term7_fac": term7_fac,
-        "tmp0": float(tmp) if ndim == 5 else jnp.asarray(tmp.squeeze(), dtype=jnp.float64),
-        "signz0": float(signz) if ndim == 5 else jnp.asarray(signz.squeeze(), dtype=jnp.float64),
+        "tmp0": float(tmp) if ndim == 5 else jnp.reshape(tmp, (-1,)),
+        "signz0": float(signz) if ndim == 5 else jnp.reshape(signz, (-1,)),
     }
 
 
@@ -500,10 +497,11 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
                 jnp.abs(vthrat_6 * bn_6 * gfun_6 * mu_rms),
             )
 
-        sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-            sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
-        )
-        if params.disp_par_conserve:
+        if params.parallel_closure == "native":
+            sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
+                sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
+            )
+        if params.parallel_closure == "native" and params.disp_par_conserve:
             # conservative parallel dissipation (CGYRO trick, cgyro_upwind.F90):
             # the RHS subtracts disp(P[g]) where P projects g onto the
             # F_M*J0*{1, vpar} components that source Poisson/Ampere. On the
@@ -697,10 +695,11 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
                 jnp.abs(params.vthrat * bn_b * gfun_b * mu_rms),
             )
 
-        sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-            sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
-        )
-        if params.disp_par_conserve:
+        if params.parallel_closure == "native":
+            sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
+                sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
+            )
+        if params.parallel_closure == "native" and params.disp_par_conserve:
             # conservative parallel dissipation: see kinetic branch above
             sp["s_disp_par_tab"] = s_disp_tab
             intmu_p = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(
@@ -787,13 +786,17 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
 
     if params.linear_arith not in ("fp64", "ds"):
         raise ValueError(f"linear_arith must be 'fp64' or 'ds', got {params.linear_arith!r}")
-    if params.linear_arith == "ds" and params.backend == "jax":
+    if params.linear_arith == "ds" and (
+        params.backend == "jax" or params.parallel_closure != "native"
+    ):
         raise ValueError("linear_arith='ds' needs backend='cuda' (or 'auto' on a GPU)")
     if params.linear_arith == "ds":
         from gyaradax.backends._ds import ds_tables
 
         out.update(ds_tables(out, params.disp_vp, params.drive_scale))
 
+    if params.parallel_closure != "native":
+        out["sbp"] = precompute_sbp_parallel(geometry, params, out)
     return GKPre(out)
 
 

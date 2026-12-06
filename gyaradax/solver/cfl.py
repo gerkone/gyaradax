@@ -119,8 +119,13 @@ def estimate_linear_timestep(
         return jnp.minimum(dt_par, dt_trap)
 
     # max stencil coefficients: boundary D1/D4 = 24/12 = 2.0,
-    # interior VPAR_D1 = 8/12, VPAR_D4 = 6/12
-    _D1S = jnp.asarray(2.0, dtype=jnp.float64)
+    # interior VPAR_D1 = 8/12, VPAR_D4 = 6/12.
+    # For sbp_4_2, the central SAT join on periodic/linked cycles raises the
+    # dimensionless streaming spectral radius to 3.48 (RK4 CFL 0.813), so use
+    # _D1S = 3.5 (giving C <= 0.65 at fac=0.95). sbp_4_1 (RK4 CFL 1.56) stays
+    # within the native _D1S = 2.0 bound (C <= 1.14).
+    closure = getattr(params, "parallel_closure", "native") if params is not None else "native"
+    _D1S = jnp.asarray(3.5 if closure == "sbp_4_2" else 2.0, dtype=jnp.float64)
     _D4S = jnp.asarray(2.0, dtype=jnp.float64)
     _D1V = jnp.asarray(8.0 / 12.0, dtype=jnp.float64)
     _D4V = jnp.asarray(6.0 / 12.0, dtype=jnp.float64)
