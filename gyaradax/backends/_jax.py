@@ -25,6 +25,7 @@ from gyaradax.operators.collisions import (
     collisions_on,
 )
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
+from gyaradax.operators.sbp_parallel import sbp_parallel_rhs
 
 
 # budget for one full-batch real-space bracket intermediate before the bracket is looped
@@ -96,6 +97,8 @@ class JAXOps(SolverOps):
     """
 
     def __init__(self, pre: GKPre, use_z2z: bool = False, mixed_precision: bool = True, mesh=None):
+        if mesh is not None and "sbp" in pre:
+            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
         super().__init__(pre, use_z2z, mixed_precision, mesh)
 
     def _apply_vpar(self, field: jnp.ndarray, coeffs) -> jnp.ndarray:
@@ -415,7 +418,7 @@ class JAXOps(SolverOps):
         """Return each linear-RHS term as a dict entry.
 
         Implements Terms I, II, IV, V, VII, VIII, X, XI + dissipation + collisions.
-        The total RHS is the sum of all values in the returned dict.
+        The SBP orbit and damping couple species and are added after the per-species sum.
 
         chi = J0*phi - 2*vR*vpar*J0*apar + (2*mu*T/Z)*J1hat*bpar
         Drive terms V, VIII use chi/phi; Term VII uses gyro_phi only.
@@ -434,18 +437,20 @@ class JAXOps(SolverOps):
             gyro_chi = gyro_chi + pre["bpar_chi_factor"] * bpar_b
 
         # parallel stencil (fused: streaming + parallel dissipation + Landau)
-        par_class = self.pre["par_stencil_class"]
-        s_t7 = _StencilTable(pre["s_t7_tab"], par_class)
-        term_I_par, term_VII_landau = self._apply_parallel_dual(
-            df, gyro_phi, _StencilTable(pre["s_upar_tab"], par_class), s_t7
-        )
-
-        # vpar stencil (trapping + vpar dissipation; 5-point central)
-        if vpar_d is None:
-            out_d1, out_d4 = self._apply_vpar_dual(df, stencils.VPAR_D1, stencils.VPAR_D4)
+        native = params.parallel_closure == "native"
+        if native:
+            par_class = self.pre["par_stencil_class"]
+            s_t7 = _StencilTable(pre["s_t7_tab"], par_class)
+            term_I_par, term_VII_landau = self._apply_parallel_dual(
+                df, gyro_phi, _StencilTable(pre["s_upar_tab"], par_class), s_t7
+            )
+            if vpar_d is None:
+                out_d1, out_d4 = self._apply_vpar_dual(df, stencils.VPAR_D1, stencils.VPAR_D4)
+            else:
+                out_d1, out_d4 = vpar_d
+            term_IV_trapping = pre["utrap"] * out_d1 / pre["dvp"]
         else:
-            out_d1, out_d4 = vpar_d
-        term_IV_trapping = pre["utrap"] * out_d1 / pre["dvp"]
+            out_d4 = self._apply_vpar(df, stencils.VPAR_D4)
         term_IV_vp_diss = params.disp_vp * pre["abs_dum2_vp"] * out_d4 / pre["dvp"]
 
         kdotvd = pre["drift_x"] * pre["kx_b"] + pre["drift_y"] * pre["ky_b"]
@@ -457,9 +462,11 @@ class JAXOps(SolverOps):
         term_V_drive_chi = 1j * params.drive_scale * pre["dmaxwel_fm_ek"] * gyro_chi
 
         # term VIII: curvature drift × F_M × phi (NOT chi -- verified vs GKW iphi_ga)
+        # In the SBP energy the magnetic drift acts on h, even at zero gradient drive.
+        curvature_scale = params.drive_scale if native else 1.0
         term_VIII_curv_phi = (
             -1j
-            * params.drive_scale
+            * curvature_scale
             * pre["signz0"]
             * kdotvd
             * (pre["fmaxwl"] / jnp.maximum(pre["tmp0"], 1e-15))
@@ -475,10 +482,11 @@ class JAXOps(SolverOps):
         if bpar is not None and "bpar_chi_factor" in pre:
             bpar_b = bpar[None, None, :, :, :]
             gyro_bpar_scaled = pre["bpar_chi_factor"] * bpar_b
-            term_X_bpar_par = self._apply_parallel(gyro_bpar_scaled, s_t7)
+            if native:
+                term_X_bpar_par = self._apply_parallel(gyro_bpar_scaled, s_t7)
             term_XI_curv_bpar = (
                 -1j
-                * params.drive_scale
+                * curvature_scale
                 * pre["signz0"]
                 * kdotvd
                 * (pre["fmaxwl"] / jnp.maximum(pre["tmp0"], 1e-15))
@@ -506,6 +514,16 @@ class JAXOps(SolverOps):
         elif collisions_on(params, pre):
             term_collisions = collision_term(df, params, pre)
 
+        if not native:
+            return {
+                "II_drift_df": term_II_drift_df,
+                "IV_vp_diss": term_IV_vp_diss,
+                "V_drive_chi": term_V_drive_chi,
+                "VIII_curv_phi": term_VIII_curv_phi,
+                "XI_curv_bpar": term_XI_curv_bpar,
+                "hyper_diss": term_hyper_diss,
+                "collisions": term_collisions,
+            }
         return {
             "I_par_streaming_plus_diss": term_I_par,
             "II_drift_df": term_II_drift_df,
@@ -540,11 +558,10 @@ class JAXOps(SolverOps):
         terms = self._linear_rhs_terms(
             df, phi, params, pre, apar=apar, bpar=bpar, vpar_d=vpar_d, coll_term=coll_term
         )
-        total = terms["I_par_streaming_plus_diss"]
-        for k, v in terms.items():
-            if k == "I_par_streaming_plus_diss":
-                continue
-            total = total + v
+        values = iter(terms.values())
+        total = next(values)
+        for value in values:
+            total = total + value
         return total
 
     def linear_rhs(
@@ -564,7 +581,7 @@ class JAXOps(SolverOps):
         if sharding.splits_velocity(self.mesh) and collisions_on(params, pre):
             extra["coll_term"] = collision_term(df, params, pre, self.mesh)
         if df.ndim == 5:
-            return self._linear_rhs_core(df, phi, params, pre, apar=apar, bpar=bpar, **extra)
+            total = self._linear_rhs_core(df, phi, params, pre, apar=apar, bpar=bpar, **extra)
         elif df.ndim == 6:
             sp_arrays = {
                 "bessel": pre["bessel"],
@@ -576,9 +593,10 @@ class JAXOps(SolverOps):
                 "abs_dum2_vp": pre["abs_dum2_vp"],
                 "tmp0": pre["tmp0"],
                 "signz0": pre["signz0"],
-                "s_upar_tab": pre["s_upar_tab"],
-                "s_t7_tab": pre["s_t7_tab"],
             }
+            if params.parallel_closure == "native":
+                sp_arrays["s_upar_tab"] = pre["s_upar_tab"]
+                sp_arrays["s_t7_tab"] = pre["s_t7_tab"]
             if "s_disp_par_tab" in pre:
                 sp_arrays["s_disp_par_tab"] = pre["s_disp_par_tab"]
                 for k in ("dproj_w0", "dproj_w1", "dproj_e0", "dproj_e1"):
@@ -610,10 +628,15 @@ class JAXOps(SolverOps):
                 )
 
             if extra:
-                return jax.vmap(_per_species, in_axes=(0, sp_in_axes, 0))(df, sp_arrays, extra)
-            return jax.vmap(_per_species, in_axes=(0, sp_in_axes))(df, sp_arrays)
+                total = jax.vmap(_per_species, in_axes=(0, sp_in_axes, 0))(df, sp_arrays, extra)
+            else:
+                total = jax.vmap(_per_species, in_axes=(0, sp_in_axes))(df, sp_arrays)
         else:
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
+        if params.parallel_closure != "native":
+            total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
+            total = jnp.where(pre["sbp"]["active"], total, 0)
+        return total
 
 
 def _pack_full_z2z(field, kx_vec, ky_vec, jind, rev_jind, mrad, mphi, mphiw3, nky, dtype):

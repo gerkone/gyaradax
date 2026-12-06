@@ -11,6 +11,9 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
 
 
+# The precomputed adiabatic surface solve replaces smaller diagonals by one.
+ADIABATIC_SURFACE_FLOOR = 1e-15
+
 # bessel_jn's backward recurrence overflows below this argument
 _BESSEL_SERIES_X = 2e-5
 
@@ -75,6 +78,12 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
     geom_["mugr"] = rearrange(geometry["mugr"], "mu -> 1 1 mu 1 1 1")
     geom_["bn"] = rearrange(geometry["bn"], "s -> 1 1 1 s 1 1")
     geom_["ffun"] = rearrange(geometry["ffun"], "s -> 1 1 1 s 1 1")
+    if getattr(params, "parallel_closure", "native") != "native":
+        from gyaradax.operators.sbp_parallel import block_weights
+
+        norm = block_weights(params.parallel_closure, len(geometry["ints"]))[:, None, None]
+        measure = norm / (geom_["bn"] * jnp.abs(geom_["ffun"]))
+        geom_["zonal_weights"] = measure / jnp.sum(measure)
     geom_["efun"] = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")
     geom_["rfun"] = rearrange(geometry["rfun"], "s -> 1 1 1 s 1 1")
     geom_["bt_frac"] = rearrange(geometry["bt_frac"], "s -> 1 1 1 s 1 1")
@@ -143,6 +152,9 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     df: (nvpar, nmu, ns, nkx, nky).
     Internal: use calculate_phi() as the public interface.
     """
+    if "zonal_weights" in geom:
+        # Use the same field equation in initialization, diagnostics and RK stages.
+        return calculate_phi_adiabatic(df, *_adiabatic_weights(geom))
     de = geom["de"]
     signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
     tmp_e, de_e = geom["tmp_e"], geom["de_e"]
@@ -206,17 +218,17 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
         ``(phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints,
         has_zonal, ixzero, iyzero)``, the arguments of :func:`calculate_phi_adiabatic` after ``df``.
     """
-    geom = geom_tensors(geometry, params=params)
+    return _adiabatic_weights(geom_tensors(geometry, params=params))
 
-    # squeeze leading nsp=1 dimension to simplify to 5D: (v, mu, s, kx, ky)
-    for k in list(geom.keys()):
-        if isinstance(geom[k], jnp.ndarray) and geom[k].ndim > 0:
-            geom[k] = jnp.squeeze(geom[k], axis=0)
 
+def _adiabatic_weights(geom):
+    # Remove the singleton species axis for the 5D field solve.
+    geom = {k: v[0] if v.ndim else v for k, v in geom.items()}
     de = geom["de"]
     signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
     tmp_e, de_e = geom["tmp_e"], geom["de_e"]
-    ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
+    ints = geom.get("zonal_weights", geom["ints"])
+    intvp, intmu = geom["intvp"], geom["intmu"]
     bessel, gamma = geom["bessel"], geom["gamma"]
 
     # weights for the first reduction: (nv, nmu, ns, nkx, nky)
@@ -229,12 +241,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
     denom = jnp.where(jnp.abs(denom) < 1e-15, 1.0, denom)
     matz = -ints / (signz * de * denom)
 
-    # zonal mode detection
-    krho_flat = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    kxrh_flat = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
-    iyzero = jnp.argmin(jnp.abs(krho_flat))
-    ixzero = jnp.argmin(jnp.abs(kxrh_flat))
-    has_zonal = jnp.where(jnp.abs(krho_flat[iyzero]) < 1e-10, 1.0, 0.0)
+    has_zonal, ixzero, iyzero = geom["has_zonal"], geom["ixzero"], geom["iyzero"]
 
     # zonal mode correction (sum over ns); zero matz for non-zonal ky
     ky_is_zonal = jnp.arange(matz.shape[-1]) == iyzero
@@ -297,7 +304,7 @@ def calculate_phi_adiabatic(
     x_mask = jnp.zeros((1, 1, 1, nkx, 1), dtype=phi_raw.dtype).at[..., ixzero, :].set(1.0)
 
     maty_val = jnp.where(x_mask > 0, 1.0 + 0j, maty)
-    maty_val = jnp.where(jnp.abs(maty_val) < 1e-15, 1.0, maty_val)
+    maty_val = jnp.where(jnp.abs(maty_val) < ADIABATIC_SURFACE_FLOOR, 1.0, maty_val)
     phi_corr = phi_raw + (1.0 / maty_val) * bufphi * y_mask
 
     poisson_diag = exp_cfen * (signz**2) * de * (gamma - 1.0) / tmp
