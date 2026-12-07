@@ -19,10 +19,10 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
 from gyaradax.operators.ampere import precompute_bpar
+from gyaradax.operators.bessel import j0
 from gyaradax.operators.collisions import precompute_collisions
 from gyaradax.operators.poisson import (
     geom_tensors,
-    j0,
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
 )

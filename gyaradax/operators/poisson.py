@@ -1,65 +1,15 @@
 """Quasineutrality: Bessel helpers and the adiabatic / kinetic phi solve."""
 
-from functools import partial
-from math import factorial
 from typing import Any, Dict, Optional
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from einops import rearrange
 from jax.scipy.special import i0e
-from scipy import special
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
-
-
-def _scipy_gyroaverage(order, x):
-    """Normalized Bessel function n! (2/x)^n J_n(x), evaluated on the host."""
-    r = np.abs(np.asarray(x, dtype=np.float64))
-    if order == 0:
-        return special.jv(0, r).astype(x.dtype)
-
-    # The equivalent 0F1 form includes the limit at zero and avoids dividing
-    # two underflowing quantities when evaluating small arguments or gradients.
-    small = r <= 1
-    result = np.empty_like(r)
-    result[small] = special.hyp0f1(order + 1, -(r[small] / 2)**2)
-    large_r = r[~small]
-    result[~small] = special.jv(order, large_r) * (2 / large_r)**order * factorial(order)
-    return result.astype(x.dtype)
-
-
-@partial(jax.custom_jvp, nondiff_argnums=(0,))
-def _gyroaverage(order, x):
-    x = jnp.asarray(x, dtype=jnp.result_type(x, 1.0))
-    return jax.pure_callback(
-        partial(_scipy_gyroaverage, order),
-        jax.ShapeDtypeStruct(x.shape, x.dtype),
-        x,
-        vmap_method="expand_dims",
-    )
-
-
-@_gyroaverage.defjvp
-def _gyroaverage_jvp(order, primals, tangents):
-    (x,), (dx,) = primals, tangents
-    # F_n'(x) = -x F_{n+1}(x) / (2(n+1)), including the origin.
-    return _gyroaverage(order, x), dx * (-x / (2 * (order + 1))) * _gyroaverage(order + 1, x)
-
-
-def j0(x):
-    """Ordinary Bessel J0 for the electrostatic and parallel-current gyroaverages."""
-    return _gyroaverage(0, x)
-
-
-def j1_hat(x):
-    """Return 2 J1(x)/x for B_par, including its limit of one at the origin.
-
-    GKW uses a distinct value of 0.5 for the zero mode in precompute_bpar.
-    """
-    return _gyroaverage(1, x)
+from gyaradax.operators.bessel import j0
 
 
 def i1e(b):
