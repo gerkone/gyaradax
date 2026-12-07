@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.state import GKPre, Precompute
-from gyaradax.operators.precompute import pack_half_spectrum
+from gyaradax.operators.precompute import pack_half_spectrum_gather
 
 if TYPE_CHECKING:
     from gyaradax.core.params import GKParams
@@ -58,7 +58,7 @@ def estimate_nl_timestep(
 
         def _to_real(spec):
             return jnp.fft.irfft2(
-                pack_half_spectrum(spec[None, None, :, :], jind, mrad, mphiw3),
+                pack_half_spectrum_gather(spec[None, None, :, :], jind, mrad, mphiw3),
                 s=(mrad, mphi),
                 axes=(-2, -1),
                 norm="backward",
