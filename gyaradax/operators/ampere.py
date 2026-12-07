@@ -7,7 +7,8 @@ from jax.scipy.special import i0e
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
-from gyaradax.operators.poisson import _species_bessel_gamma, i1e, j1_hat
+from gyaradax.operators.bessel import j1_hat
+from gyaradax.operators.poisson import _species_bessel_gamma, i1e
 
 
 def ampere_gamma_num(

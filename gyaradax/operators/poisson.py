@@ -4,40 +4,12 @@ from typing import Any, Dict, Optional
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.special import i0e, bessel_jn
 from einops import rearrange
+from jax.scipy.special import i0e
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
-
-
-# bessel_jn's backward recurrence overflows below this argument
-_BESSEL_SERIES_X = 2e-5
-
-
-def j0(x):
-    small = jnp.abs(x) < _BESSEL_SERIES_X
-    x2 = jnp.where(small, x, 0.0) ** 2
-    return jnp.where(small, 1.0 - x2 / 4.0 + x2 * x2 / 64.0, bessel_jn(jnp.where(small, 1.0, x), v=0)[0])
-
-
-def j1_hat(x):
-    """``2 J_1(x) / x``, the gyro-average of B_par, with value 1 at x = 0.
-
-    GKW ``mod_besselj1_gkw`` (functions.f90). :func:`~gyaradax.operators.ampere.precompute_bpar`
-    sets 0.5 at ``k_perp = 0`` instead, as GKW does there.
-
-    Args:
-        x: Argument ``k_perp rho``.
-
-    Returns:
-        ``2 J_1(x) / x``, same shape as ``x``.
-    """
-    small = jnp.abs(x) < _BESSEL_SERIES_X
-    safe_x = jnp.where(small, 1.0, x)
-    x2 = jnp.where(small, x, 0.0) ** 2
-    # bessel_jn(x, v=n) returns [J_0, J_1, ..., J_n]; index [1] for J_1
-    return jnp.where(small, 1.0 - x2 / 8.0 + x2 * x2 / 192.0, 2.0 * bessel_jn(safe_x, v=1)[1] / safe_x)
+from gyaradax.operators.bessel import j0
 
 
 def i1e(b):
@@ -52,7 +24,9 @@ def i1e(b):
     return jax.scipy.special.i1e(b)
 
 
-def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[str, jnp.ndarray]:
+def geom_tensors(
+    geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None
+) -> Dict[str, jnp.ndarray]:
     """Geometry arrays broadcast to 6D, with the single-species J0 and Gamma_0.
 
     Species scalars are reshaped to (1, 1, 1, 1, 1, 1); the leading axis is the
@@ -61,6 +35,7 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
     Args:
         geometry: Geometry dict.
         params: Run parameters; their species scalars override the geometry's.
+        bessel: Optional precomputed J0 for this species, with a singleton species axis.
 
     Returns:
         Dict of broadcast arrays (``krho``, ``ints``, ``bn``, ...) plus ``bessel``,
@@ -112,13 +87,12 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
     )
     krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
 
-    mugr_bn = jnp.maximum(2.0 * geom_["mugr"] / geom_["bn"], EPS)
-
     sz = jnp.where(jnp.abs(geom_["signz"]) < EPS, 1.0, geom_["signz"])
-    bessel_arg = jnp.sqrt(mugr_bn) / sz
-    bessel_arg = geom_["mas"] * vthrat * krloc * bessel_arg
-    bessel_arg = jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg)
-    geom_["bessel"] = j0(bessel_arg)
+    if bessel is None:
+        mugr_bn = jnp.maximum(2.0 * geom_["mugr"] / geom_["bn"], EPS)
+        bessel_arg = geom_["mas"] * vthrat * krloc * (jnp.sqrt(mugr_bn) / sz)
+        bessel = j0(jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg))
+    geom_["bessel"] = bessel
 
     gamma_arg = geom_["mas"] * vthrat * krloc
     gamma_arg = 0.5 * (gamma_arg / (sz * geom_["bn"])) ** 2

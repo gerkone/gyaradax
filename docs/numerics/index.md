@@ -102,12 +102,16 @@ The fields are solved at every RK stage. Apart from the zonal correction, which 
   ({mod}`gyaradax.operators.ampere`).
 - **$B_\parallel$** (perpendicular Ampère) is coupled to quasineutrality through $\Gamma_0 - \Gamma_1$. The 2x2 system is solved in closed form at every point, with $\hat J_1 = 2J_1(x)/x$ for the gyro-average.
 
-$J_0$ and $\hat J_1$ come from `jax.scipy.special.bessel_jn`, a backward recurrence from order 50. Below $x = 1.8\times10^{-5}$ its values overflow FP64 and it returns NaN, or 0 just above that. Such arguments occur with kinetic electrons at low shear, where the smallest $k_x$ of the zonal row scales with $|\hat s|$. Below $x = 2\times10^{-5}$ both functions use their Taylor series instead ($1 - x^2/4 + x^4/64$ and $1 - x^2/8 + x^4/192$), exact to rounding there.
+The solver computes $J_0(x)$ and $2J_1(x)/x$ on the device during setup and reuses the tables in Runge–Kutta stages and flux diagnostics. Both functions are even and equal one at the origin. The perpendicular Ampère operator separately applies GKW's zero-mode value of one half.
 
-```{figure} ../_static/figs/numerics/bessel_small_x.png
+For $|x|<2$, the implementation uses the first 13 terms of the even power series. For $2\leq |x|<26$, it evaluates degree-26 Taylor polynomials centred at 4, 8, 12, 16, 20 and 24. For either order $n=0,1$, the normalized function $F_n=n!(2/x)^n J_n$ satisfies $x F_n''+(2n+1)F_n'+xF_n=0$. This gives the local coefficients from the value and slope at the centre. The tabulated $J_0$ and $J_1$ at each centre were evaluated at 256-bit precision and rounded to binary64.
+
+For $|x|\geq26$, the first 23 terms of [Hankel’s expansion](https://dlmf.nist.gov/10.17#i) give the oscillatory tail. The fixed phase rotation is applied to $\sin |x|$ and $\cos |x|$ after argument reduction. This preserves the phase at large representable arguments. JAX differentiates the same polynomials and trigonometric expressions. The tests cover the interval boundaries, roots, the high-shear field tables and high-precision reference values through $|x|=10^{12}$.
+
+```{figure} ../_static/figs/numerics/bessel_gyroaverages.png
 :width: 100%
 
-Left: $1 - J_0(x)$ from `bessel_jn` and from the series. Right: the largest value in the recurrence against the FP64 maximum.
+The high-shear adiabatic grid reaches $|x|=60.224$. The right panel shows error relative to each function’s oscillation envelope, so the scale stays meaningful at its zeros.
 ```
 
 ## Collisions

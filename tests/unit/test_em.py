@@ -28,12 +28,12 @@ from gyaradax.core.params import (
 )
 from gyaradax.geometry import compute_geometry_from_input
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import init_f, default_state
+from gyaradax.solver.rk4 import init_f, default_state, gkstep_single
 from gyaradax.solver.driver import gk_run
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.operators.ampere import precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.io.gkw import load_gkw_dump, parse_input_dat
+from gyaradax.io.gkw import load_gkw_dump, parse_input_dat, read_gkw_dump_dtim
 from gyaradax import load_geometry
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -1055,8 +1055,6 @@ class TestEMBackwardsCompat:
 
     def test_gkstep_nlapar_false_matches_es(self):
         """gkstep_single with nlapar=False produces finite results (backwards compat)."""
-        from gyaradax.solver.rk4 import gkstep_single
-
         case_dir = _load_em_case("em_bpar_waltz")
         geometry = _load_em_geometry(case_dir)
         params_base = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
@@ -1141,10 +1139,8 @@ class TestEMFDSParity:
         pre = linear_precompute(geom, params)
         df = init_f(geom, finit="cosine2", amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=nky)
-        for s in range(params.naverage):
-            from gyaradax.solver.rk4 import gkstep_single as _step
-
-            df, _, state = _step(df, geom, params, state, pre)
+        for _ in range(params.naverage):
+            df, _, state = gkstep_single(df, geom, params, state, pre)
 
         # Correlation (mode shape match, amplitude-independent)
         def _corr(a, b):
@@ -1385,7 +1381,7 @@ class TestGeneratedEMValidationData:
     def test_generated_fds_evolution_parity(self, case, step):
         """Generated EM FDS evolution matches GKW with GKW normalization flags honored."""
         case_dir = _load_generated_em_case(case, step)
-        geometry, params, pre, nsp, dg_gkw, _ = _generated_case_state(case_dir)
+        geometry, params, pre, nsp, dg_gkw, info = _generated_case_state(case_dir)
         n_steps = _generated_case_ntimes(case_dir)
         assert n_steps == step
 
@@ -1398,7 +1394,13 @@ class TestGeneratedEMValidationData:
 
         dg = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=len(geometry["krho"]))
-        dg, _, _, _ = gk_run(dg, geometry, params, state, n_steps=n_steps, pre=pre)
+        # match the fixed timestep recorded by the reference solver
+        dt = read_gkw_dump_dtim(os.path.join(case_dir, "FDS.dat"))
+        assert dt > 0
+        advance = jax.jit(gkstep_single)
+        for _ in range(n_steps):
+            dg, _, state = advance(dg, geometry, params, state, pre, dt_override=dt)
+        np.testing.assert_allclose(state.time, info["time"], rtol=1e-14, atol=0)
 
         rel_l2 = float(jnp.linalg.norm((dg - dg_gkw).ravel()) / jnp.linalg.norm(dg_gkw.ravel()))
         assert rel_l2 < 1e-5, f"generated {case} steps={step} rel_l2={rel_l2:.6e} >= 1e-5"

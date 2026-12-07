@@ -32,7 +32,7 @@ qi, qe, pfe = ql_at_point(base, geometry, (24, 8, 16, 9, 8), rule="sat2", cn=cn,
 
 - With adiabatic electrons there is no electron channel: `qe` repeats `qi` and `pfe` is zero.
 - With kinetic electrons the three channels share one saturated intensity and one calibration; they differ only in their weight $W$.
-- Electromagnetic runs add the magnetic flutter flux of $A_\parallel$ to the weight.
+- Electromagnetic runs include the $A_\parallel$ and $B_\parallel$ flux contributions for each enabled field and species.
 
 The heat fluxes are clipped to [0, 1000], the particle flux to [-1000, 1000], and fluxes below $10^{-8}$ are set to zero.
 
