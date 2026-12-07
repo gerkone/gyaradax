@@ -1,6 +1,7 @@
 """Production stage and full-box work tests for the common-norm SBP closures."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -10,7 +11,7 @@ import pytest
 from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams
-from gyaradax.geometry import compute_geometry
+from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute
@@ -18,6 +19,7 @@ from gyaradax.operators.sbp_parallel import (
     _curvature,
     _derivative,
     _inverse,
+    _sampled_face_geometry,
     block_weights,
     precompute_sbp_parallel,
 )
@@ -288,7 +290,8 @@ def test_metric_validation(defect):
 @pytest.mark.parametrize(
     "scheme,shat,ix,em", [("sbp_4_2", 3.0, 7, False), ("sbp_4_1", 4.0, 0, True)]
 )
-def test_high_shear_open_block_rollout(scheme, shat, ix, em):
+@pytest.mark.parametrize("cell_only", [False, True])
+def test_high_shear_open_block_rollout(scheme, shat, ix, em, cell_only):
     """Isolate a failing (kx, ky) from the 65 x 16 high-shear box at its original resolution."""
     dky = 1.4 / 15
     geom = compute_geometry(
@@ -311,11 +314,65 @@ def test_high_shear_open_block_rollout(scheme, shat, ix, em):
         mixed_precision=False,
         dt=1e-4,
     )
+    if cell_only:
+        geom = {k: v for k, v in geom.items() if not k.startswith("face_")}
     g, geom, state = gk_init(geom, p)
     pre = linear_precompute(geom, p)
     result, (phi, _), state = gksolve(g, geom, p, state, n_steps=4, pre=pre)
     assert int(state.step) == 4 and np.isfinite(result).all() and np.isfinite(phi).all()
     assert np.linalg.norm(result - g) > 0
+
+
+@pytest.mark.parametrize("scheme,degree", [("sbp_4_1", 1), ("sbp_4_2", 2)])
+def test_sampled_geometry_face_work(scheme, degree):
+    """Manufacture exact face primitives, then probe the stage field solve there."""
+    geom, params, _, _ = _case(scheme, "compressive")
+    geom = {k: v for k, v in geom.items() if not k.startswith("face_")}
+
+    def profile(s):
+        x = s + 0.3 * s**degree
+        radial = np.exp(-0.2 * x)
+        shear = 2 * x - 0.4
+        binormal = np.exp(0.4 * x) + radial * shear**2
+        return {
+            "bn": jnp.exp(0.3 * x),
+            "ffun": -jnp.exp(-0.1 * x),
+            "little_g": jnp.stack((binormal, radial * shear, radial), -1),
+        }
+
+    geom.update(profile(np.asarray(geom["sgrid"])))
+    pre = linear_precompute(geom, params)
+    exact = profile(np.array([-0.5, 0.5]))
+    reconstructed = _sampled_face_geometry(geom, np.asarray(pre["sbp"]["trace"]))
+    for key in exact:
+        np.testing.assert_allclose(reconstructed[key], exact[key], rtol=3e-15, atol=1e-15)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    g = _state(pre)
+    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * geom["parseval"]
+    reference = {**geom, **{"face_" + k: v for k, v in exact.items()}}
+    face, square = _box_losses(f, h, reference, params, pre)
+    assert face > 0 and square > 0
+    np.testing.assert_allclose(np.vdot(h, metric * rhs).real, -face - square, rtol=5e-14)
+
+
+def test_geom_dat_slab_open_faces():
+    path = Path(__file__).resolve().parents[1] / "data/gkw_cases/slab_itg/input.dat"
+    geom = geometry_from_geom_dat_and_input(str(path))
+    params = GKParams(parallel_closure="sbp_4_2", dt=1e-4, mixed_precision=False)
+    g, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    sbp = pre["sbp"]
+    assert len(sbp["faces"]) > 0
+    face = _sampled_face_geometry(geom, np.asarray(sbp["trace"]))
+    # GKW's slab has gxx=1, shear=s and residual=1, rounded in geom.dat.
+    np.testing.assert_allclose(face["little_g"], [[1.25, -0.5, 1], [1.25, 0.5, 1]], atol=2e-5)
+    invalid = {**geom, "little_g": geom["little_g"].at[0, 0].set(0)}
+    with pytest.raises(ValueError, match="positive perpendicular Schur complement"):
+        _sampled_face_geometry(invalid, np.asarray(sbp["trace"]))
+    out, (phi, _), state = gksolve(g, geom, params, state, n_steps=4, pre=pre)
+    assert int(state.step) == 4 and np.isfinite(out).all() and np.isfinite(phi).all()
 
 
 def test_zonal_inverse_with_guarded_surface_diagonal():

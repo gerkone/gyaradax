@@ -200,9 +200,49 @@ def _mode_response(pre, params, mass, fz):
     return mode
 
 
-def _endpoint_response(geometry, params, cell_pre):
+def _sampled_face_geometry(geometry, trace):
+    """Reconstruct geometry on both faces of a cell-centred SBP block."""
+    # Read each stencil from the boundary inwards, omitting zero trace weights.
+    offsets = np.flatnonzero(trace)
+    indices = np.stack((offsets, -1 - offsets))
+    weights = trace[offsets]
+    bn = np.asarray(geometry["bn"], dtype=np.float64)[indices]
+    ffun = np.asarray(geometry["ffun"], dtype=np.float64)[indices]
+    gyy, gyx, gxx = np.moveaxis(np.asarray(geometry["little_g"], dtype=np.float64)[indices], -1, 0)
+
+    def positive_face(values, name):
+        if not np.all(np.isfinite(values) & (values > 0)):
+            raise ValueError(f"SBP face reconstruction requires finite positive {name} samples")
+        with np.errstate(over="ignore"):
+            result = np.exp(np.log(values) @ weights)
+        if not np.all(np.isfinite(result) & (result > 0)):
+            raise ValueError(f"Reconstructed {name} is outside the floating-point range")
+        return result
+
+    # k_perp^2 = residual * ky^2 + gxx * (kx + shear * ky)^2.
+    # Extrapolating the two positive factors in log coordinates preserves
+    # definiteness even when the off-diagonal shear changes rapidly.
+    radial = positive_face(gxx, "radial metric")
+    shear = gyx / gxx
+    residual = positive_face(gyy - gyx * shear, "perpendicular Schur complement")
+    shear_face = shear @ weights
+    cross = radial * shear_face
+    binormal = residual + cross * shear_face
+    if not np.all(np.isfinite(binormal) & (binormal - cross * (cross / radial) > 0)):
+        raise ValueError("Reconstructed perpendicular metric lost positive definiteness")
+    return {
+        "bn": jnp.asarray(positive_face(bn, "magnetic field")),
+        "ffun": jnp.asarray(np.sign(ffun[:, 0]) * positive_face(np.abs(ffun), "|F|")),
+        "little_g": jnp.asarray(np.stack((binormal, cross, radial), axis=-1)),
+    }
+
+
+def _endpoint_response(geometry, params, cell_pre, trace):
     """Build the local g -> h field map at the physical endpoints."""
-    samples = {k: geometry["face_" + k] for k in ("bn", "ffun", "little_g")}
+    if "face_bn" in geometry:
+        samples = {k: geometry["face_" + k] for k in ("bn", "ffun", "little_g")}
+    else:
+        samples = _sampled_face_geometry(geometry, trace)
     face = {**geometry, **samples}
     for key in ("de", "mas", "signz", "tmp", "vthrat"):
         face[key] = jnp.atleast_1d(getattr(params, key))
@@ -278,22 +318,13 @@ def _field_data(geometry, pre, params, sbp):
     faces = np.argwhere(np.stack((sbp["minus"], sbp["plus"])) < 0).astype(np.int32)
     incoming = np.zeros((len(faces), nv, nv))
     if len(faces):
-        endpoints = _endpoint_response(geometry, params, pre) if "face_bn" in geometry else None
+        endpoints = _endpoint_response(geometry, params, pre, sbp["trace"])
         identity = np.eye(nv)
         for index, (side, ix, iy) in enumerate(faces):
             if not sbp["active"][ix, iy]:
                 continue
-            if endpoints is None:
-                # Cell-sampled geometry supplies only the volume field response.
-                _, _, c, r = cells(ix, iy)
-                trace = sbp["trace"]
-                indices = np.arange(len(trace))
-                if side:
-                    indices = ns - 1 - indices
-                energy = identity + np.einsum("s,svi,swi->vw", trace, c[indices], r[indices])
-            else:
-                _, _, fc, fr = endpoints(ix, iy)
-                energy = identity + fc[side] @ fr[side].T
+            _, _, fc, fr = endpoints(ix, iy)
+            energy = identity + fc[side] @ fr[side].T
             incoming[index] = _incoming(energy, 2 * side - 1, velocity)
     sbp.update(field_rows=field_rows, faces=faces, incoming=incoming)
 

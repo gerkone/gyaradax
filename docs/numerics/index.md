@@ -99,6 +99,30 @@ x_f^*(D/2-\Sigma)x_f =
 -\tfrac12\big\||A|^{1/2}E^{-1/2}x_f\big\|_2^2\le0 .
 $$
 
+### SBP open faces with sampled geometry
+
+The open-face characteristic split needs the same field response as a stage solve,
+evaluated half a grid spacing beyond the last cell centre. A signed extrapolation
+of positive-definite cell response matrices can have a negative eigenvalue.
+For cell-sampled geometry the solver instead reconstructs the inputs to the field
+solve. Write the perpendicular wave number as
+
+$$
+k_\perp^2 = a(k_x + u k_y)^2 + d k_y^2,\qquad
+a=g^{xx},\quad u=g^{xy}/a,\quad d=g^{yy}-g^{xy}u .
+$$
+
+A positive-definite metric has $a,d>0$. From each boundary inward, let $T$
+be the one-sided trace with weights $(3,-1)/2$ for `sbp_4_1` or
+$(15,-10,3)/8$ for `sbp_4_2`. Set $a_f=\exp(T\log a)$,
+$d_f=\exp(T\log d)$ and $u_f=Tu$. Reassemble the face metric as
+$(g_f^{yy},g_f^{xy},g_f^{xx})=(d_f+a_fu_f^2,a_fu_f,a_f)$.
+Its determinant is $a_fd_f>0$. Apply the same log reconstruction to $B$ and
+$|F|$, retaining the fixed orientation of $F$. The traces reproduce linear
+and quadratic polynomials, respectively. For smooth, resolved inputs the
+face geometry therefore has error $O(\Delta s^2)$ and $O(\Delta s^3)$,
+respectively, up to input rounding.
+
 ## Velocity derivatives
 
 The mirror term IV uses the fourth-order central difference in $v_\parallel$ with zero values outside the grid, and a fourth-derivative dissipation with coefficient `disp_vp` (`idisp` selects GKW's velocity scaling). Perpendicular hyper-dissipation is spectral, `disp_x` $(k_x/k_{x,\max})^4$ + `disp_y` $(k_y/k_{y,\max})^4$ (second order for negative coefficients).
