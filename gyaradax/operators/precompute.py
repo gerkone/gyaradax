@@ -130,10 +130,6 @@ def _precompute_shared(
     mphi, mphiw3 = extended_firstdim_fft_size(nky)
     mrad = extended_seconddim_fft_size(nkx)
 
-    def _parallel_coefficients(pos_par_class, table):
-        idx = jnp.clip(jnp.asarray(pos_par_class, dtype=jnp.int32) + 2, 0, 4)
-        return jnp.moveaxis(jnp.asarray(table)[idx] / 12.0, -1, 0)
-
     kx_b = jnp.reshape(kx, (1, 1, 1, -1, 1))
     ky_b = jnp.reshape(ky, (1, 1, 1, 1, -1))
 
@@ -173,11 +169,7 @@ def _precompute_shared(
         "kx_b": kx_b,
         "ky_b": ky_b,
         "hyper": hyper,
-        "s_d1_ipos": _parallel_coefficients(pos_par, stencils.D1_IPW_POS),
-        "s_d1_ineg": _parallel_coefficients(pos_par, stencils.D1_IPW_NEG),
-        "s_d4_ipos": _parallel_coefficients(pos_par, stencils.D4_IPW_POS),
-        "s_d4_ineg": _parallel_coefficients(pos_par, stencils.D4_IPW_NEG),
-        # stencil-table row of each point, the idx used by _parallel_coefficients
+        # Stencil-table row of each point.
         "par_stencil_class": jnp.clip(pos_par + 2, 0, 4).astype(jnp.int32),
         # grid spacings: static python floats, set by the geometry builders
         "dvp": _static(float, geometry["dvp"], "geometry['dvp']"),
@@ -410,13 +402,13 @@ def _compute_species_coeffs(
         "abs_dum2_par": abs_par,
         "abs_dum2_vp": abs_vp,
         "term7_fac": term7_fac,
-        "tmp0": float(tmp) if ndim == 5 else jnp.asarray(tmp.squeeze(), dtype=jnp.float64),
-        "signz0": float(signz) if ndim == 5 else jnp.asarray(signz.squeeze(), dtype=jnp.float64),
+        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).squeeze(),
+        "signz0": jnp.asarray(signz, dtype=jnp.float64).squeeze(),
     }
 
 
-def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":
-    """Core implementation of linear_precompute (no auto-sharding logic)."""
+def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":
+    """Build the coefficients for a linear stage on the supplied grid."""
     kx = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     ky = jnp.asarray(geometry["krho"], dtype=jnp.float64)
     if kx.ndim == 2:
@@ -501,7 +493,8 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             )
 
         sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-            sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
+            sp.pop("upar"), sp.pop("abs_dum2_par"), sp.pop("term7_fac"),
+            params.disp_par, out["sgr_dist"],
         )
         if params.disp_par_conserve:
             # conservative parallel dissipation (CGYRO trick, cgyro_upwind.F90):
@@ -625,35 +618,6 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             # with the behavior-preserving kinetic multi-species B_parallel helper.
             out.update(precompute_bpar(geom_sp, params, sp))
 
-        # field CFL: Alfvén wave limit (time_est_field, matdat.F90:1859-1919).
-        # ES: sqrt(mir*kmin2*mer); EM: sqrt(mir*(beta+kmin2*mer)) -- beta adds Alfven coupling
-        signz_arr = jnp.asarray(params.signz, dtype=jnp.float64)
-        de_arr = jnp.asarray(params.de, dtype=jnp.float64)
-        mir = jnp.sum(jnp.where(signz_arr > 0, mas_arr * de_arr, 0.0))
-        mer = jnp.sum(jnp.where(signz_arr < 0, mas_arr / jnp.maximum(de_arr, EPS), 0.0))
-        ky_min = jnp.where(nky > 1, ky[1], ky[0])
-        kmin2 = ky_min**2 * little_g[:, 0]
-        # matdat.F90:1911-1914: fall back to 2π*lxinv = kx_min when smaller than ky_min²·g_yy
-        ixz_arr = jnp.asarray(geometry["ixzero"], dtype=jnp.int32)
-        if nkx > 1:
-            idx = jnp.clip(ixz_arr + 1, 0, nkx - 1)
-            kx_min_abs = jnp.abs(kx[idx])
-            in_range = (ixz_arr + 1 < nkx) & (kx_min_abs > EPS)
-            kmin2 = jnp.where(in_range, jnp.minimum(kx_min_abs, kmin2), kmin2)
-        q_val = jnp.asarray(geometry.get("q", getattr(params, "q", 1.0)), dtype=jnp.float64)
-        beta_cfl = jnp.asarray(params.beta, dtype=jnp.float64)
-        field_cfl_arg = mir * (beta_cfl + kmin2 * mer)
-        field_period = (
-            2.0 * jnp.pi * q_val * out["sgr_dist"] * bn * jnp.sqrt(jnp.maximum(field_cfl_arg, EPS))
-        )
-        time_field = jnp.min(jnp.where(field_period > EPS, field_period, 1e30))
-        out["tmax_field"] = jnp.where(time_field < 1e20, 1.0 / time_field, 0.0)
-
-        # g2f -> A_par Alfven coupling is captured by tmax_field; em_streaming_cfl
-        # is kept as a pass-through so dt matches GKW's dtim_est.
-        if params.nlapar:
-            out["em_streaming_cfl"] = jnp.asarray(1.0, dtype=jnp.float64)
-
     else:
         sp = _compute_species_coeffs(
             params.mas,
@@ -698,7 +662,8 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
             )
 
         sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-            sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
+            sp.pop("upar"), sp.pop("abs_dum2_par"), sp.pop("term7_fac"),
+            params.disp_par, out["sgr_dist"],
         )
         if params.disp_par_conserve:
             # conservative parallel dissipation: see kinetic branch above
@@ -797,32 +762,23 @@ def _linear_precompute_core(geometry: Dict[str, jnp.ndarray], params: GKParams) 
     return GKPre(out)
 
 
-def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":
-    """Precompute the static coefficients of a run.
+def stage_coefficients(geometry, params) -> GKPre:
+    """Build field and RHS coefficients, distributed on the run's velocity mesh."""
+    from gyaradax.sharding import build_mesh, grid_shape_from, sharded_coefficients
 
-    Called once before time stepping; the result is reused by every RK4 stage.
-    With a multi-GPU mesh in ``params`` the coefficients are built already
-    distributed (:func:`gyaradax.sharding.precompute_sharded`).
+    mesh = build_mesh(params)
+    if mesh is None:
+        return _linear_coefficients(geometry, params)
+    return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
 
-    Args:
-        geometry: Geometry dict.
-        params: Run parameters (concrete grid sizes; build outside ``jit``).
 
-    Returns:
-        :class:`~gyaradax.core.state.GKPre` with the coefficient arrays and the
-        static FFT sizes (``nl_mrad``, ``nl_mphi``, ...).
-    """
-    n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-    n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-    n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-    if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-        import gyaradax.sharding as sharding
+def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:
+    """Build and cache stage coefficients and their RK4 limit for a run."""
+    from gyaradax.solver.cfl import linear_stability_limit
 
-        mesh = sharding.build_mesh(params)
-        if mesh is not None:
-            grid = sharding.grid_shape_from(params, geometry)
-            return sharding.precompute_sharded(geometry, params, mesh, grid)
-    return _linear_precompute_core(geometry, params)
+    pre = stage_coefficients(geometry, params)
+    limit = linear_stability_limit(geometry, params, pre)
+    return GKPre({**dict(pre.items()), "linear_dt_limit": limit})
 
 
 def pack_half_spectrum(

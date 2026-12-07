@@ -228,7 +228,7 @@ def test_cbc_linear_itg_peak_growth(backend, use_z2z, mixed_precision):
         norm_eps=1e-14,
         drive_scale=1.0,
         idisp=2,
-        cfl_safety=0.95,
+        fac_dtim_nl=0.95,
         mixed_precision=mixed_precision,
         backend=backend,
         use_z2z=use_z2z,

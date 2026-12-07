@@ -43,16 +43,6 @@ def test_gkw_runtime_fac_dtim_est_and_fac_dtim_nl_parse_separately(tmp_path: Pat
     assert params.adaptive_dt is True
     assert params.fac_dtim_est == 0.77
     assert params.fac_dtim_nl == 0.33
-    # Backward-compatible alias for legacy nonlinear-CFL callers/configs.
-    assert params.cfl_safety == 0.33
-
-
-def test_gkw_runtime_spectral_radius_does_not_enable_adaptive() -> None:
-    params = gkparams_from_runtime(
-        {"non_linear": False, "nl_dtim_est": True, "spectral_radius": True}
-    )
-    assert params.spectral_radius is True
-    assert params.adaptive_dt is False
 
 
 def test_yaml_adaptive_dt_default_remains_false() -> None:
@@ -70,7 +60,7 @@ def test_yaml_adaptive_dt_default_remains_false() -> None:
     assert params.fac_dtim_nl == 0.95
 
 
-def test_yaml_adaptive_dt_true_without_safety_preserves_legacy_cfl_default() -> None:
+def test_yaml_adaptive_dt_true_without_safety_uses_default_nonlinear_safety() -> None:
     cfg = OmegaConf.create(
         {
             "solver": {"adaptive_dt": True, "non_linear": True},
@@ -81,33 +71,4 @@ def test_yaml_adaptive_dt_true_without_safety_preserves_legacy_cfl_default() -> 
     )
     params = gkparams_from_config(cfg)
     assert params.adaptive_dt is True
-    assert params.cfl_safety == 0.95
     assert params.fac_dtim_nl == 0.95
-
-
-def test_yaml_cfl_safety_keeps_legacy_nonlinear_safety_alias() -> None:
-    cfg = OmegaConf.create(
-        {
-            "solver": {"cfl_safety": 0.42},
-            "physics": {},
-            "geometry": {},
-            "grid": {"adiabatic_electrons": True},
-        }
-    )
-    params = gkparams_from_config(cfg)
-    assert params.cfl_safety == 0.42
-    assert params.fac_dtim_nl == 0.42
-
-
-def test_yaml_fac_dtim_nl_wins_over_cfl_safety_alias() -> None:
-    cfg = OmegaConf.create(
-        {
-            "solver": {"adaptive_dt": True, "cfl_safety": 0.42, "fac_dtim_nl": 0.73},
-            "physics": {},
-            "geometry": {},
-            "grid": {"adiabatic_electrons": True},
-        }
-    )
-    params = gkparams_from_config(cfg)
-    assert params.cfl_safety == 0.73
-    assert params.fac_dtim_nl == 0.73

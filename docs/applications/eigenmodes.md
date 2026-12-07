@@ -31,7 +31,7 @@ What separates the modes is the time window $n\,\Delta t$ of one product, not th
 
 - a window of a few time units works. Here $250 \times 0.01 = 2.5$ gives residuals below $10^{-7}$ for every unstable $k_y$ of the spectrum below. A window of 0.5 leaves some at $10^{-4}$ to $10^{-1}$ after the default 40 restarts.
 - with kinetic electrons the stable `dt` is about 30 times smaller than with adiabatic ones, so raise `n_steps_per_matvec` by the same factor.
-- `dt` (default `params.dt`) must be stable for RK4.
+- By default the product uses the smaller of `params.dt` and the linear RK4 estimate. An explicit `dt` must be stable for RK4.
 
 `mode="rhs"` applies $L$ directly. It needs no time step but converges slowly.
 

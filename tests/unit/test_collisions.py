@@ -328,7 +328,7 @@ def test_yaml_collisions_section_sets_references():
 
 
 def test_kinetic_timestep_bound_includes_electron_collisions():
-    """The collision bound of the linear time step takes every species' diagonal."""
+    """Electron collisions shorten the timestep of the coupled stage."""
     from gyaradax.operators.precompute import linear_precompute
     from gyaradax.solver.cfl import estimate_linear_timestep
     from gyaradax.solver.driver import gk_init
@@ -342,10 +342,11 @@ def test_kinetic_timestep_bound_includes_electron_collisions():
     _, geom, _ = gk_init(geom, p, n_species=2)
     pre = linear_precompute(geom, p)
     st = np.asarray(pre["coll_stencil"])
-    tmax2 = np.abs(st[:, 0]).max()
     assert np.abs(st[1, 0]).max() > 10 * np.abs(st[0]).max()
     dt = float(estimate_linear_timestep(pre, params=p))
-    np.testing.assert_allclose(dt, p.fac_dtim_est / tmax2, rtol=1e-12)
+    collisionless = replace(p, collisions=False)
+    free_dt = estimate_linear_timestep(linear_precompute(geom, collisionless), collisionless)
+    assert 0 < dt < float(free_dt)
 
 
 def test_kinetic_conservation_uses_self_collisions():

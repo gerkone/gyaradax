@@ -7,7 +7,7 @@ from gyaradax.operators.precompute import (
     build_jind,
     extended_firstdim_fft_size,
     extended_seconddim_fft_size,
-    linear_precompute,
+    stage_coefficients,
     pack_half_spectrum,
     unpack_half_spectrum,
 )
@@ -74,7 +74,7 @@ def term_iii_rhs(
     """
     if params is None:
         params = GKParams()
-    pre = linear_precompute(geometry, params)
+    pre = stage_coefficients(geometry, params)
     from gyaradax.operators.poisson import calculate_phi
 
     phi = calculate_phi(geometry, df, params=params)

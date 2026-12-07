@@ -158,6 +158,12 @@ class SolverOps(ABC):
     def compute_fields(self, dg: jnp.ndarray, geometry, params, pre):
         return _compute_fields(dg, geometry, params, pre)
 
+    def linear_stage(self, dg, geometry, params, pre):
+        """Apply the field-coupled linear stage to the evolved distribution."""
+        phi, apar, bpar = self.compute_fields(dg, geometry, params, pre)
+        slope = self.linear_rhs_from_g(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        return slope, phi, apar, bpar
+
     def linear_rhs_from_g(
         self,
         dg: jnp.ndarray,

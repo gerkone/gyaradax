@@ -1018,33 +1018,12 @@ class TestAlfvenCFL:
     """Test the Alfven CFL constraint."""
 
     def test_alfven_cfl_finite(self):
-        """With finite beta and kinetic electrons, tmax_field should be finite and positive."""
+        """The coupled electromagnetic stage has a finite RK4 crossing."""
         case_dir = _load_em_case("em_bpar_waltz")
         geometry = _load_em_geometry(case_dir)
         params = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
-        pre = linear_precompute(geometry, params)
-
-        tmax_field = float(pre.get("tmax_field", 0.0))
-        assert tmax_field > 0, "tmax_field should be positive for kinetic electrons"
-        assert jnp.isfinite(jnp.asarray(tmax_field))
-
-    def test_alfven_cfl_changes_with_beta(self):
-        """EM CFL (tmax_field) should differ from ES when beta > 0."""
-        case_dir = _load_em_case("em_bpar_waltz")
-        geometry = _load_em_geometry(case_dir)
-        params_em = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
-        params_es = replace(params_em, nlapar=False, nlbpar=False, beta=0.0)
-
-        pre_em = linear_precompute(geometry, params_em)
-        pre_es = linear_precompute(geometry, params_es)
-
-        tmax_em = float(pre_em.get("tmax_field", 0.0))
-        tmax_es = float(pre_es.get("tmax_field", 0.0))
-        # Both should be positive
-        assert tmax_es > 0
-        assert tmax_em > 0
-        # With finite beta the field CFL changes (beta enters sqrt argument)
-        assert tmax_em != tmax_es, "tmax_field should differ between ES and EM"
+        limit = float(linear_precompute(geometry, params)["linear_dt_limit"])
+        assert 0 < limit < np.inf
 
 
 # ── 6. Backward compatibility ────────────────────────────────────────────────

@@ -13,7 +13,6 @@ import jax.numpy as jnp
 from gyaradax.diagnostics.fluxes import calculate_fluxes
 from gyaradax.operators.poisson import geom_tensors
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.rk4 import default_state, gksolve
 
 from .rules import (
@@ -241,9 +240,6 @@ def _linear_harvest(
     df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp) if df0 is None else jnp.asarray(df0, jnp.complex128)
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
-    if kinetic:
-        # electron streaming sets the limit: the input dt is a cap, as in the stored linear runs
-        params = dataclasses.replace(params, dt=jnp.minimum(params.dt, estimate_linear_timestep(pre, params)))
     opts = dict(early_stop_opts or {})
     if early_stop:
         df_final, phi, sim_final, n_blocks = linear_early_stop(

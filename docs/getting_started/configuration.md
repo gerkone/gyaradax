@@ -75,13 +75,13 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dt` | 0.01 | timestep. With `adaptive_dt` the starting value and the upper bound |
+| `dt` | 0.01 | upper bound on the timestep in fixed and adaptive runs |
 | `n_steps` | | total steps of the run |
 | `naverage` | 40 | steps per normalisation and growth-rate window |
 | `dump_interval` | | blocks are `dump_interval * naverage` steps long |
 | `non_linear` | false | include the ExB nonlinearity |
 | `adaptive_dt` | false | adapt dt to the CFL limit every step (nonlinear runs) |
-| `fac_dtim_est` | 0.95 | safety factor of the linear CFL estimate |
+| `fac_dtim_est` | 0.95 | fraction of the estimated linear RK4 stability crossing |
 | `fac_dtim_nl` | 0.95 | safety factor of the nonlinear CFL estimate |
 
 ### Initial condition

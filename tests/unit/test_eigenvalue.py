@@ -155,7 +155,7 @@ def _kinetic_case(
 ):
     """Small kinetic 2-species case (Waltz-minrepro-like at reduced grid).
 
-    dt is clipped to the von Neumann linear estimate so RK4 is stable for
+    dt is clipped to the coupled RK4 stability estimate so RK4 is stable for
     both the IVP run and the 'exp' eigensolve matvec.
     """
     input_path = os.path.join(tmp_path, "input.dat")

@@ -55,10 +55,8 @@ class GKParams:
         amp_init: Initial amplitude.
         adiabatic_electrons: Adiabatic (Boltzmann) electrons instead of a kinetic species.
         adaptive_dt: Adapt dt every step from the CFL estimate (nonlinear runs).
-        cfl_safety: Not read by the solver (``fac_dtim_nl`` is used); kept for old configs.
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
-        spectral_radius: Not read by the solver; kept for old configs.
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (CUDA always uses Z2Z).
@@ -137,10 +135,8 @@ class GKParams:
     amp_init: float = 1.0e-4
     adiabatic_electrons: bool = True
     adaptive_dt: bool = False
-    cfl_safety: float = 0.95
     fac_dtim_est: float = 0.95
     fac_dtim_nl: float = 1.0
-    spectral_radius: bool = True
     mixed_precision: bool = True
     backend: str = "jax"
     use_z2z: bool = False
@@ -251,10 +247,8 @@ class GKParams:
         "disp_par_conserve_kycut",
         "drive_scale",
         "norm_eps",
-        "cfl_safety",
         "fac_dtim_est",
         "fac_dtim_nl",
-        "spectral_radius",
         "amp_init",
         "dvp",
         "sgr_dist",
@@ -325,10 +319,8 @@ def gkparams_from_runtime(runtime: Dict[str, Any], **overrides: Any) -> GKParams
         "amp_init": float(runtime.get("amp_init", 1.0e-4)),
         "adiabatic_electrons": bool(runtime.get("adiabatic_electrons", True)),
         "adaptive_dt": non_linear and nl_dtim_est,
-        "cfl_safety": fac_dtim_nl,
         "fac_dtim_est": fac_dtim_est,
         "fac_dtim_nl": fac_dtim_nl,
-        "spectral_radius": bool(runtime.get("spectral_radius", True)),
         "backend": str(runtime.get("backend", "jax")),
         "fused_linear": bool(runtime.get("fused_linear", False)),
         "fused_bracket": bool(runtime.get("fused_bracket", False)),
@@ -538,10 +530,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     physics_cfg = getattr(config, "physics", {})
     geometry_cfg = getattr(config, "geometry", {})
 
-    fac_dtim_nl = float(
-        getattr(solver_cfg, "fac_dtim_nl", getattr(solver_cfg, "cfl_safety", 0.95))
-    )
-    cfl_safety = fac_dtim_nl
+    fac_dtim_nl = float(getattr(solver_cfg, "fac_dtim_nl", 0.95))
 
     params_dict: dict[str, Any] = {
         "dt": float(getattr(solver_cfg, "dt", 0.01)),
@@ -561,10 +550,8 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "drive_scale": float(getattr(solver_cfg, "drive_scale", 1.0)),
         "adiabatic_electrons": bool(getattr(config.grid, "adiabatic_electrons", True)),
         "adaptive_dt": bool(getattr(solver_cfg, "adaptive_dt", False)),
-        "cfl_safety": cfl_safety,
         "fac_dtim_est": float(getattr(solver_cfg, "fac_dtim_est", 0.95)),
         "fac_dtim_nl": fac_dtim_nl,
-        "spectral_radius": bool(getattr(solver_cfg, "spectral_radius", True)),
         "backend": str(getattr(solver_cfg, "backend", "jax")),
         "nlapar": bool(getattr(solver_cfg, "nlapar", False)),
         "nlbpar": bool(getattr(solver_cfg, "nlbpar", False)),

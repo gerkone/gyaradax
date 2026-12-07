@@ -9,9 +9,9 @@ import pytest
 from conftest import noisy_case  # type: ignore[import-not-found]
 from omegaconf import OmegaConf
 
-from gyaradax.cfl import estimate_linear_timestep
+from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.cli import main
-from gyaradax.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver import gksolve
 
 GRID = dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5)
@@ -21,7 +21,9 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 def _case(dt_factor):
     df, geometry, params, state = noisy_case(
-        "kinetic/nonlinear/benchmark.yaml", GRID, dict(non_linear=False, adaptive_dt=False, backend="jax")
+        "kinetic/nonlinear/benchmark.yaml",
+        GRID,
+        dict(non_linear=False, adaptive_dt=False, backend="jax"),
     )
     pre = linear_precompute(geometry, params)
     dt_lin = float(estimate_linear_timestep(pre, params=params))
@@ -67,7 +69,9 @@ def test_traced_precompute_caps_the_step_dt():
 
 
 def test_cli_reports_and_uses_the_reduced_dt(tmp_path, capsys):
-    cfg = OmegaConf.load(os.path.join(REPO_ROOT, "configs", "kinetic", "nonlinear", "benchmark.yaml"))
+    cfg = OmegaConf.load(
+        os.path.join(REPO_ROOT, "configs", "kinetic", "nonlinear", "benchmark.yaml")
+    )
     for key, value in GRID.items():
         cfg.grid[key] = value
     cfg.solver.non_linear = False
@@ -92,3 +96,89 @@ def test_cli_reports_and_uses_the_reduced_dt(tmp_path, capsys):
     snap = max(f for f in os.listdir(out) if f.startswith("step_") and f.endswith(".npz"))
     with np.load(os.path.join(out, snap)) as ck:
         assert 0.0 < float(ck["time"]) < 4 * 1.0 * 0.5
+
+
+@pytest.mark.parametrize("model", ["adiabatic", "kinetic_es", "kinetic_em"])
+def test_modal_limit_matches_the_full_operator(model):
+    """Use the full-grid stage for the reference, including its zonal response."""
+    import jax.numpy as jnp
+    from scipy.optimize import brentq
+
+    from gyaradax.backends import create_ops
+    from gyaradax.core.params import GKParams
+    from gyaradax.geometry import compute_geometry
+
+    geo = compute_geometry(
+        q=1.5,
+        shat=3.0,
+        eps=0.18,
+        ns=8,
+        nkx=3,
+        nky=2,
+        nvpar=4,
+        nmu=2,
+        ikxspace=1,
+        krhomax=0.4,
+        kxmax=0.5,
+    )
+    p = GKParams(backend="jax")
+    if model != "adiabatic":
+        em = model == "kinetic_em"
+        p = replace(
+            p,
+            adiabatic_electrons=False,
+            beta=0.005 if em else 0.0,
+            nlapar=em,
+            nlbpar=em,
+            mas=jnp.array([1.0, 0.04]),
+            vthrat=jnp.array([1.0, 5.0]),
+            signz=jnp.array([1.0, -1.0]),
+            tmp=jnp.ones(2),
+            de=jnp.ones(2),
+            rlt=jnp.ones(2),
+            rln=jnp.ones(2),
+        )
+    pre = linear_precompute(geo, p)
+    ops = create_ops(pre, "jax")
+    shape = jnp.broadcast_shapes(pre["bessel"].shape, pre["fmaxwl"].shape)
+    n = np.prod(shape[:-1])
+
+    def column(x):
+        g = jnp.broadcast_to(x.reshape(shape[:-1] + (1,)), shape)
+        return ops.linear_stage(g, geo, p, pre)[0].reshape(n, shape[-1])
+
+    cols = jax.jit(jax.vmap(column))(jnp.eye(n, dtype=jnp.complex128))
+    spectrum = np.linalg.eigvals(np.asarray(cols).transpose(2, 1, 0)).ravel()
+    damped = spectrum[spectrum.real <= 0]
+
+    def gain(h):
+        z = h * damped
+        return np.max(np.abs(1 + z + z**2 / 2 + z**3 / 6 + z**4 / 24))
+
+    # Stationary modes can give exactly unit gain throughout the stable interval.
+    # Solve on each nonzero ray independently.
+    def crossing(value):
+        ray = value / abs(value)
+
+        def boundary(r):
+            z = r * ray
+            return abs(1 + z + z**2 / 2 + z**3 / 6 + z**4 / 24) - 1
+
+        return brentq(boundary, 2.5, 3.1) / abs(value)
+
+    expected = min(crossing(v) for v in damped if v != 0)
+    assert float(pre["linear_dt_limit"]) == pytest.approx(expected, rel=1e-6)
+    assert gain(float(estimate_linear_timestep(pre, p))) <= 1 + 1e-12
+
+
+def test_rk4_modal_rays_and_stationary_operator():
+    import jax.numpy as jnp
+    from gyaradax.solver.cfl import _block_limit, _rk4_crossings
+
+    modes = jnp.array([0, -1, 1j, 2j, 1e-14 + 1j, 0.5 + 2j])
+    limits = np.asarray(_rk4_crossings(modes))
+    assert np.isposinf(limits[0])
+    np.testing.assert_allclose(limits[1:-1], [2.785293563, np.sqrt(8), np.sqrt(2), np.sqrt(8)])
+    assert np.isposinf(limits[-1])
+    limit, residual = _block_limit(jnp.zeros_like, (5,), jax.random.key(42), True)
+    assert np.isposinf(float(limit)) and float(residual) == 0

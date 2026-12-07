@@ -18,7 +18,6 @@ from gyaradax.core.jax_config import enable_x64
 enable_x64()
 
 import functools
-from dataclasses import replace
 from typing import Any, Dict, Tuple, Optional
 
 from gyaradax.backends import create_ops
@@ -31,7 +30,7 @@ from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum
 from gyaradax.sharding import build_mesh
-from gyaradax.solver.cfl import estimate_linear_timestep, estimate_nl_timestep
+from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
 
 
 def default_state(nky: int = 1) -> GKState:
@@ -445,11 +444,7 @@ def gkstep_single(
     dt = dt_override if dt_override is not None else jnp.array(params.dt, dtype=jnp.float64)
 
     def _rhs(dg):
-        phi_local, apar_local, bpar_local = ops.compute_fields(dg, geometry, params, pre)
-        # linear terms act on f, not g (GKW exp_integration.F90:802-814 fdis_tmp = f)
-        rhs = ops.linear_rhs_from_g(
-            dg, phi_local, geometry, params, pre, apar=apar_local, bpar=bpar_local
-        )
+        rhs, phi_local, apar_local, bpar_local = ops.linear_stage(dg, geometry, params, pre)
         if params.non_linear:
             # the bracket advects g with chi = J0*phi - 2*vR*vpar*J0*apar + bpar term
             rhs = rhs + ops.nonlinear_term_iii(
@@ -649,6 +644,7 @@ def _gksolve(
 
     dt_input_scalar = jnp.array(params.dt, dtype=jnp.float64)
 
+    dt_lin = estimate_linear_timestep(pre, params)
     if params.adaptive_dt and params.non_linear:
         # adaptive CFL path: carry dt as part of scan state
         dt_input = dt_input_scalar
@@ -661,7 +657,6 @@ def _gksolve(
             )
             # inline substage CFL from gkstep_single + linear CFL
             substage_dt = out[1][2]
-            dt_lin = estimate_linear_timestep(pre, params=params)
             dt_nl = jnp.minimum(cfl_safety * substage_dt, dt_input)
             dt_cfl = jnp.minimum(dt_nl, dt_lin)
             # Ramp-up rule: dt grows at most by 5% per step
@@ -674,11 +669,7 @@ def _gksolve(
         # to avoid resetting dt at every block boundary when gksolve is called
         # in a block loop with growing NL fields (blow-up observed at β=0.01).
         phi_init, apar_init, _ = ops.compute_fields(df, geometry, params, pre)
-        dt_nl_init = estimate_nl_timestep(
-            phi_init, pre, pre["bessel"], dt_input, cfl_safety, apar=apar_init
-        )
-        dt_lin_init = estimate_linear_timestep(pre, params=params)
-        init_dt = jnp.minimum(jnp.minimum(dt_input, dt_lin_init), dt_nl_init)
+        init_dt = estimate_timestep(phi_init, pre, dt_input, params, apar=apar_init)
         (final_df, final_state, _), dt_stack = jax.lax.scan(
             _scan_body, (df, state, init_dt), None, length=n_steps
         )
@@ -691,23 +682,12 @@ def _gksolve(
         }
     else:
         # fixed dt path, capped at the linear stability estimate (GKW linear_terms.f90:318)
-        dt_lin = estimate_linear_timestep(pre, params=params)
-        dt_override = None
-        try:
-            dt_cap = float(dt_lin)
-        except jax.errors.ConcretizationTypeError:
-            dt_cap = None
-            dt_override = jnp.minimum(dt_input_scalar, dt_lin)
-        if dt_cap is not None and dt_cap < params.dt:
-            params = replace(params, dt=dt_cap)
-        dt_fixed = (
-            dt_override if dt_override is not None else jnp.array(params.dt, dtype=jnp.float64)
-        )
+        dt_fixed = jnp.minimum(dt_input_scalar, dt_lin)
 
         def _scan_body_fixed(carry, _):
             curr_df, curr_state = carry
             next_df, out, next_state = gkstep_single(
-                curr_df, geometry, params, curr_state, pre, ops, dt_override=dt_override
+                curr_df, geometry, params, curr_state, pre, ops, dt_override=dt_fixed
             )
             return (next_df, next_state), None
 
