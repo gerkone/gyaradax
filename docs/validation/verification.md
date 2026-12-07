@@ -117,6 +117,10 @@ Kinetic electrons: time-averaged $k_y$ and $k_x$ spectra.
 
 Electromagnetic nonlinear runs with kinetic electrons on the Cyclone geometry give ion and electron heat fluxes within 4 % of GKW at $\beta = 0.001$ (ratios 1.04 and 1.02) and within 5 % at $\beta = 0.01$ (0.97 and 0.95), with $k_y$-spectrum Pearson correlation 1.00.
 
+## Other codes
+
+The linear Cyclone cases of GX's benchmark suite (adiabatic electrons in Miller and s-alpha geometry, kinetic electrons) and its nonlinear adiabatic Cyclone case, run in gyaradax, GKW, CGYRO, GENE and GX from decks written from one case: {doc}`crosscode`. Throughput and memory of the same codes on H100 and B300 are in {doc}`../performance/index`.
+
 ## Differentiable experiments
 
 - **Inverse problem.** The temperature gradient is recovered from a target potential: a 400-step linear run at $R/L_T = 6.9$ ($q = 1.4$, $\hat s = 0.78$, $\varepsilon = 0.19$, grid 24, 8, 16, 9, 8) gives $\phi^*$, and Adam on the mean squared potential mismatch, with gradients by reverse-mode AD through all 400 steps, goes from $R/L_T = 10$ to 6.908 (`notebooks/inverse_problem.ipynb`).

@@ -1,0 +1,43 @@
+run:
+  name: cyclone_kinetic_miller
+solver:
+  backend: jax
+  mixed_precision: false
+  nlapar: true
+  nlbpar: true
+  non_linear: false
+  adaptive_dt: false
+  dt: 0.00025
+  n_steps: 81600
+  naverage: 400
+  disp_par: 0.1
+  disp_vp: 0.2
+  disp_x: 0
+  disp_y: 0
+  finit: cosine2
+physics:
+  beta: 0.00001
+  betaprime: 0
+  mas: [1, 0.00027]
+  signz: [1, -1]
+  tmp: [1, 1]
+  de: [1, 1]
+  rlt: [6.9166722, 6.9166722]
+  rln: [2.222224, 2.222224]
+geometry:
+  geometry_model: miller
+  gradp_type: beta_prime
+  q: 1.4
+  shat: 0.8
+  eps: 0.18
+grid:
+  nkx: 1
+  nky: 8
+  ns: 448
+  nvpar: 64
+  nmu: 16
+  nperiod: 4
+  krhomax: 0.846
+  ikxspace: 1
+  adiabatic_electrons: false
+  vpar_max: 4
