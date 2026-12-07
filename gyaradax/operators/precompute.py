@@ -19,10 +19,10 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
 from gyaradax.operators.ampere import precompute_bpar
+from gyaradax.operators.bessel import j0
 from gyaradax.operators.collisions import precompute_collisions
 from gyaradax.operators.poisson import (
     geom_tensors,
-    j0,
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
 )
@@ -800,6 +800,27 @@ def pack_half_spectrum(
     nky = spec_kxky.shape[-1]
     return out.at[..., jind, :nky].set(spec_kxky)
 
+
+def pack_half_spectrum_gather(
+    spec_kxky: jnp.ndarray, jind: jnp.ndarray, mrad: int, mphiw3: int
+) -> jnp.ndarray:
+    """:func:`pack_half_spectrum` as a gather, which stays one kernel under ``vmap``.
+
+    Args:
+        spec_kxky: Modes, (..., nkx, nky).
+        jind: FFT-order index of each kx mode.
+        mrad: Dealiased x length.
+        mphiw3: Half-spectrum y length.
+
+    Returns:
+        Half spectrum, (..., mrad, mphiw3).
+    """
+    nkx, nky = spec_kxky.shape[-2:]
+    spec = spec_kxky.astype(jnp.complex128)
+    zero_row = jnp.zeros(spec.shape[:-2] + (1, nky), dtype=jnp.complex128)
+    rows = jnp.full((mrad,), nkx, dtype=jnp.int32).at[jind].set(jnp.arange(nkx, dtype=jnp.int32))
+    out = jnp.take(jnp.concatenate([spec, zero_row], axis=-2), rows, axis=-2)
+    return jnp.pad(out, [(0, 0)] * (out.ndim - 1) + [(0, mphiw3 - nky)])
 
 def unpack_half_spectrum(spec_half: jnp.ndarray, jind: jnp.ndarray, nky: int) -> jnp.ndarray:
     return spec_half[..., jind, :nky]

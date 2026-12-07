@@ -11,7 +11,6 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.diagnostics.fluxes import calculate_fluxes
-from gyaradax.operators.poisson import geom_tensors
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import default_state, gksolve
 
@@ -143,8 +142,8 @@ def ql_at_point(
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Linear solve and saturation rule at one point, in GKW gyro-Bohm units.
 
-    Electromagnetic runs convert g to f for the diagnostics and add the A_par
-    flutter flux to the QL weight. The QL weights are taken on the kx = 0 chain. Kinetic
+    Electromagnetic runs use the physical distribution f and include the enabled
+    A_par and B_par contributions in each species flux. The QL weights are taken on the kx = 0 chain. Kinetic
     runs evaluate the rule per flux channel (ion heat, electron heat, electron particle)
     against one shared saturated intensity with one calibration: the channels differ
     only in their QL weights.
@@ -253,31 +252,32 @@ def _linear_harvest(
         )
         n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
 
-    gt = geom_tensors(geom)
     diag_df = df_final
-    if params.nlapar:
+    if params.nlapar or params.nlbpar:
         from gyaradax.operators.fields import _compute_fields, g_to_f
         from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 
-        _phi2, apar, _bpar = _compute_fields(df_final, geom, params, pre)
+        _, apar, bpar = _compute_fields(df_final, geom, params, pre)
         diag_df = g_to_f(df_final, apar, params, pre)
     flux_kxy_sp = None
     if kinetic:
         from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 
         flux_kxy_sp = calculate_fluxes_kinetic(
-            _species_geom(geom, params), diag_df, phi, reduce=False
+            _species_geom(geom, params), diag_df, phi, reduce=False, pre=pre
         )
         eflux_kxy = flux_kxy_sp[0, 1]
     else:
-        _p, eflux_kxy, _v = calculate_fluxes(gt, diag_df, phi, reduce=False)
-    if params.nlapar:
-        _ep, em_eflux_kxy, _ev = calculate_em_fluxes(
-            geom, diag_df, apar, params=params, bpar=None, pre=pre, reduce=False
+        _p, eflux_kxy, _v = calculate_fluxes(pre["geom_tensors"], diag_df, phi, reduce=False)
+    if params.nlapar or params.nlbpar:
+        flutter = calculate_em_fluxes(
+            geom, diag_df, apar, params=params, bpar=bpar, pre=pre, reduce=False
         )
-        eflux_kxy = eflux_kxy + em_eflux_kxy
         if kinetic:
-            flux_kxy_sp = flux_kxy_sp.at[0, 1].set(eflux_kxy)
+            flux_kxy_sp = flux_kxy_sp + flutter
+            eflux_kxy = flux_kxy_sp[0, 1]
+        else:
+            eflux_kxy = eflux_kxy + flutter[1]
 
     ints = jnp.asarray(geom["ints"])
     phi2 = jnp.abs(phi) ** 2
@@ -352,16 +352,15 @@ def nl_at_point(
     df = jnp.asarray(df_init) if warm else initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
-    gt = geom_tensors(geom)
     sp_geom = _species_geom(geom, params) if kinetic else None
 
     def fluxes(df_n, phi_n):
         if kinetic:
             from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 
-            f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n)
+            f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n, pre=pre)
             return jnp.stack([f[0, 1], f[1, 1], f[1, 0]])
-        _pf, ef, _vf = calculate_fluxes(gt, df_n, phi_n, reduce=True)
+        _pf, ef, _vf = calculate_fluxes(pre["geom_tensors"], df_n, phi_n, reduce=True)
         return jnp.stack([ef, ef, jnp.zeros_like(ef)])
 
     burn = int(n_steps) - int(tail_blocks) * int(block)

@@ -73,6 +73,8 @@ def calculate_fluxes_kinetic(
     df: jnp.ndarray,
     phi: jnp.ndarray,
     reduce: bool = True,
+    *,
+    pre: Optional[Precompute] = None,
 ) -> jnp.ndarray:
     """Particle, heat and momentum flux of every species.
 
@@ -81,6 +83,7 @@ def calculate_fluxes_kinetic(
         df: Distribution, (nsp, nvpar, nmu, ns, nkx, nky).
         phi: Potential, (ns, nkx, nky).
         reduce: Sum over (kx, ky).
+        pre: Precomputed coefficients supplying each species' J0.
 
     Returns:
         (nsp, 3), or (nsp, 3, nkx, nky) without ``reduce``; columns pflux, eflux, vflux.
@@ -92,7 +95,8 @@ def calculate_fluxes_kinetic(
         for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
             if k in geometry and jnp.asarray(geometry[k]).ndim > 0:
                 sp_geom[k] = jnp.asarray(geometry[k])[isp : isp + 1]
-        gt = geom_tensors(sp_geom)
+        bessel = pre["bessel"][isp : isp + 1] if pre is not None else None
+        gt = geom_tensors(sp_geom, bessel=bessel)
         pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce)
         return jnp.stack([pflux, eflux, vflux])  # (3,) or (3, nkx, nky)
 
@@ -160,7 +164,7 @@ def calculate_em_fluxes(
         else:
             bessel = jnp.asarray(geom_tensors(geometry, params=params)["bessel"], dtype=jnp.float64)
 
-        vthrat_val = float(getattr(params, "vthrat", 1.0)) if params else 1.0
+        vthrat_val = jnp.asarray(getattr(params, "vthrat", 1.0), dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
         bn_b = bn.reshape(1, 1, -1, 1, 1)
@@ -214,8 +218,9 @@ def calculate_em_fluxes(
                     continue
                 idx = isp if vals.shape[0] == nsp else 0
                 sp_geom[k] = vals[idx : idx + 1]
-            vthrat_sp = float(jnp.asarray(sp_geom["vthrat"])[0])
-            gt = geom_tensors(sp_geom)
+            vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]
+            bessel = pre["bessel"][isp : isp + 1] if pre is not None and "bessel" in pre else None
+            gt = geom_tensors(sp_geom, bessel=bessel)
 
             parseval = gt["parseval"]
             vpgr_6 = gt["vpgr"]
@@ -297,7 +302,7 @@ def get_integrals(
     """
     if not adiabatic_electrons and df.ndim == 6:
         phi = calculate_phi(geometry, df, params=params, pre=pre)
-        fluxes = calculate_fluxes_kinetic(geometry, df, phi)
+        fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
         gt = geom or (
             pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
