@@ -117,11 +117,11 @@ class _RitzSearch(NamedTuple):
     restarts: int
 
 
-def _block_limit(matvec, shape, key, refine):
+def _block_limit(matvec, shape, key, refine, *, retained=4, max_restarts=32):
     """Rank Ritz pairs by their RK4 crossing and converge the limiting pair."""
     n = math.prod(shape)
     m = min(32, n)
-    keep = min(4, m - 1)
+    keep = min(retained, m - 1)
     dtype = jnp.complex128
     start = jax.random.normal(key, (n,), dtype=dtype)
     V = jnp.zeros((m + 1, n), dtype).at[0].set(start / jnp.linalg.norm(start))
@@ -160,7 +160,7 @@ def _block_limit(matvec, shape, key, refine):
             return analyze(V, H, state.restarts + 1)
 
         state = jax.lax.while_loop(
-            lambda s: (s.residual > 1e-7) & (s.restarts < 32), restart, state
+            lambda s: (s.residual > 1e-7) & (s.restarts < max_restarts), restart, state
         )
     mode = state.vectors[:, 0] @ state.basis[:-1]
     direct = jnp.linalg.norm(apply(mode) - state.value * mode)
@@ -190,9 +190,21 @@ def linear_stability_limit(geometry, params, pre):
             coeff = _linear_coefficients(block, params)
         ops = create_ops(coeff, params.backend, mesh=build_mesh(params))
         key = jax.random.fold_in(jax.random.key(int(refine)), iky)
-        return _block_limit(
-            lambda x: ops.linear_stage(x, block, params, coeff)[0], shape[:-1] + (1,), key, refine
-        )
+
+        def apply(x):
+            return ops.linear_stage(x, block, params, coeff)[0]
+
+        block_shape = shape[:-1] + (1,)
+        limit, residual = _block_limit(apply, block_shape, key, refine)
+        if refine and math.prod(block_shape) > 32:
+            # Clustered modes can be lost when a restart retains only four
+            # Ritz vectors. Retry with half the window and the same memory bound.
+            limit, residual = jax.lax.cond(
+                residual > 1e-6,
+                lambda: _block_limit(apply, block_shape, key, True, retained=16, max_restarts=64),
+                lambda: (limit, residual),
+            )
+        return limit, residual
 
     indices = jnp.arange(nky)
     if nky == 1:
