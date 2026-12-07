@@ -256,8 +256,11 @@ def test_spectrum_parity_with_gkw(adiabatic_dir, adiabatic_geom, adiabatic_shape
 @pytest.mark.parametrize("apar_on,bpar_on", [(True, False), (False, True), (True, True)])
 def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
     from dataclasses import replace
+
+    import jax
     from conftest import noisy_case
     from gyaradax.operators.fields import _compute_fields, g_to_f
+    from gyaradax.operators.precompute import linear_precompute
     from gyaradax.quasilinear.linear_pipeline import _harvest
     from gyaradax.quasilinear.point_eval import _linear_harvest
 
@@ -266,13 +269,20 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
         backend="jax", mixed_precision=False,
     )
     params = replace(params, non_linear=False, nlapar=apar_on, nlbpar=bpar_on)
-    spec, _, _, _, fluxes, final = _linear_harvest(
-        params, geom, df.shape[-5:], n_steps_linear=1, early_stop=False,
-        early_stop_opts=None, df0=df,
-    )
-    g, phi, state, pre, params = final
+
+    @jax.jit
+    def harvest(initial):
+        spec, _, _, _, fluxes, final = _linear_harvest(
+            params, geom, initial.shape[-5:], n_steps_linear=1, early_stop=False,
+            early_stop_opts=None, df0=initial,
+        )
+        g, phi, state, _, _ = final
+        return spec["flux_kxy"], fluxes, g, phi, state
+
+    ion_heat, fluxes, g, phi, state = harvest(df)
+    pre = linear_precompute(geom, params)
     _, apar, bpar = _compute_fields(g, geom, params, pre)
     f = g_to_f(g, apar, params, pre)
     reference = _harvest(geom, f, phi, state, params=params, apar=apar, bpar=bpar, pre=pre)
     np.testing.assert_allclose(fluxes, reference["fluxes_kxy_sp"], rtol=2e-13, atol=1e-16)
-    np.testing.assert_array_equal(spec["flux_kxy"], fluxes[0, 1])
+    np.testing.assert_array_equal(ion_heat, fluxes[0, 1])

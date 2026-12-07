@@ -164,7 +164,7 @@ def calculate_em_fluxes(
         else:
             bessel = jnp.asarray(geom_tensors(geometry, params=params)["bessel"], dtype=jnp.float64)
 
-        vthrat_val = float(getattr(params, "vthrat", 1.0)) if params else 1.0
+        vthrat_val = jnp.asarray(getattr(params, "vthrat", 1.0), dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
         bn_b = bn.reshape(1, 1, -1, 1, 1)
@@ -218,7 +218,7 @@ def calculate_em_fluxes(
                     continue
                 idx = isp if vals.shape[0] == nsp else 0
                 sp_geom[k] = vals[idx : idx + 1]
-            vthrat_sp = float(jnp.asarray(sp_geom["vthrat"])[0])
+            vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]
             bessel = pre["bessel"][isp : isp + 1] if pre is not None and "bessel" in pre else None
             gt = geom_tensors(sp_geom, bessel=bessel)
 

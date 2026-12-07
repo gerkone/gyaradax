@@ -8,6 +8,11 @@ One-time precompute, field solves, the collision operator and finite-difference 
 
 .. automodule:: gyaradax.operators.precompute
 
+``gyaradax.operators.bessel``
+-----------------------------
+
+.. automodule:: gyaradax.operators.bessel
+
 ``gyaradax.operators.poisson``
 ------------------------------
 
