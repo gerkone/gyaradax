@@ -179,7 +179,7 @@ The section switches collisions on (`enabled: true` by default once present). Th
 |---|---|---|
 | `pitch_angle`, `en_scatter`, `friction` | true | the three parts of the operator |
 | `freq_override` | false | use `freq` instead of the Coulomb-log frequencies |
-| `freq` | 0 | ion-ion collision frequency, with `freq_override` |
+| `freq` | 0 | reference collision prefactor with `freq_override`; equals the ion-ion rate for singly charged ions with unit reference density, temperature and mass |
 | `rref`, `nref`, `tref` | 1 | references of the Coulomb logs: m, 10^19 m^-3, keV |
 | `mass_conserve` | false | zero flux through the velocity boundaries |
 | `mom_conservation`, `ene_conservation` | false | momentum and energy conservation (Xu) |
