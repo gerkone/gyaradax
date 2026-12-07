@@ -37,9 +37,11 @@ def test_gather_matches_scatter(nkx, nky, mrad, mphiw3, dtype):
     np.testing.assert_array_equal(_bits(vmapped), _bits(ref))
 
 
-def _em_case():
+def _em_case(**overrides):
     return noisy_case(
-        "em/nl_em_apar.yaml", GRID, dict(non_linear=True, adaptive_dt=True, backend="jax")
+        "em/nl_em_apar.yaml",
+        GRID,
+        dict(non_linear=True, adaptive_dt=True, backend="jax", **overrides),
     )
 
 
@@ -66,13 +68,20 @@ def test_nl_timestep_matches_scatter(monkeypatch):
 
 
 def test_adaptive_trajectory_matches_scatter(monkeypatch):
-    df, geometry, params, state = _em_case()
+    df, geometry, params, state = _em_case(fac_dtim_nl=1e-5)
     pre = linear_precompute(geometry, params)
 
     def run():
         jax.clear_caches()
         df_out, (phi, _), _, info = gksolve(df, geometry, params, state, 4, pre=pre, return_dt_info=True)
-        return df_out, phi, info["dt_used"], info["dt_nl"]
+        dt_used = np.asarray(info["dt_used"])
+        dt_nl = np.asarray(info["dt_nl"])
+        # A substage estimate from step i must set the timestep for step i+1.
+        binding = dt_nl[:-1] < np.minimum(info["dt_input"], info["dt_lin"][:-1])
+        assert np.any(binding & (dt_used[1:] == dt_nl[:-1])), (
+            "nonlinear CFL never set the next timestep"
+        )
+        return df_out, phi, dt_used, dt_nl
 
     new = run()
     monkeypatch.setattr(rk4, "pack_half_spectrum_gather", pack_half_spectrum)
