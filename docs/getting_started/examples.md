@@ -50,9 +50,9 @@ The notebooks in [`notebooks/`](https://github.com/gerkone/gyaradax/tree/master/
 
 | Notebook | Content |
 |---|---|
-| `analytical.ipynb` | Rosenbluth-Hinton zonal-flow residual and Cyclone Base Case growth rates |
-| `kinetic_analytical.ipynb` | kinetic-electron benchmarks at $\beta = 0$ |
-| `em_analytical.ipynb` | electromagnetic benchmarks: $\beta$ scan through the ITG to KBM transition and more |
+| `validation/` | Zonal flow, GAM, collision, ion-acoustic and kinetic Alfvén wave tests |
+| `kinetic_analytical.ipynb` | drift waves, trapped-electron modes and a Cyclone electron-model example |
+| `em_analytical.ipynb` | Waltz $\beta$ scan and eigenmode structure |
 | `gkw_cases.ipynb` | growth rates of GKW's standard test cases against the GKW reference |
 | `inverse_problem.ipynb` | recovering $R/L_T$ from the potential by gradient descent through the solver |
 | `sensitivity_analysis.ipynb` | $\partial\gamma(k_y)/\partial(R/L_T)$ by automatic differentiation |

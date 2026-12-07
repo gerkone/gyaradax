@@ -149,6 +149,7 @@ Rigid toroidal rotation (`vcor`, `uprim`) is read from GKW input files only.
 | `q`, `shat`, `eps` | safety factor, magnetic shear, inverse aspect ratio |
 | `signB`, `Rref` | sign of the field, reference major radius |
 | `kappa`, `delta`, `square`, `skappa`, `sdelta`, `ssquare`, `Zmil`, `dRmil`, `dZmil` | Miller shape |
+| `gradp`, `gradp_type` | Miller pressure gradient of the equilibrium, as GKW's `geom` namelist: `gradp_type` is `alpha`, `alpha_mhd`, `pprime`, `beta_prime_input` (each takes `gradp`) or `beta_prime` (takes `physics.betaprime`, so the equilibrium and the drift share one value); supply the corresponding value explicitly, including zero; omitting both geometry keys leaves the Miller equilibrium unshifted |
 
 Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp`, `sgr_dist`, `kxmax`, `kymax`). They are recomputed when absent.
 
@@ -178,7 +179,7 @@ The section switches collisions on (`enabled: true` by default once present). Th
 |---|---|---|
 | `pitch_angle`, `en_scatter`, `friction` | true | the three parts of the operator |
 | `freq_override` | false | use `freq` instead of the Coulomb-log frequencies |
-| `freq` | 0 | ion-ion collision frequency, with `freq_override` |
+| `freq` | 0 | reference collision prefactor with `freq_override`; equals the ion-ion rate for singly charged ions with unit reference density, temperature and mass |
 | `rref`, `nref`, `tref` | 1 | references of the Coulomb logs: m, 10^19 m^-3, keV |
 | `mass_conserve` | false | zero flux through the velocity boundaries |
 | `mom_conservation`, `ene_conservation` | false | momentum and energy conservation (Xu) |

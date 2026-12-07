@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+from warnings import warn
 
 
 def _section_get(section: Any, key: str, default: Any = None) -> Any:
@@ -82,6 +83,43 @@ class GeometrySpec:
 
 
 MILLER_KEYS = ("kappa", "delta", "square", "skappa", "sdelta", "ssquare", "Zmil", "dRmil", "dZmil")
+GRADP_TYPES = ("alpha", "alpha_mhd", "pprime", "beta_prime_input", "beta_prime")
+
+
+def miller_gradp_from_config(geometry: Any, physics: Any) -> dict[str, Any]:
+    """Pressure-gradient keys of a Miller geometry from the ``geometry`` and ``physics`` sections.
+
+    ``gradp_type`` names the meaning of ``gradp`` as in GKW's ``geom`` namelist
+    (``alpha``, ``alpha_mhd``, ``pprime``, ``beta_prime_input``). ``beta_prime``
+    takes ``physics.betaprime`` instead of ``gradp``, so the equilibrium and the
+    curvature drift share one value, as GKW's ``gradp_type = 'beta_prime'``.
+
+    Args:
+        geometry: The ``geometry`` section.
+        physics: The ``physics`` section.
+
+    Returns:
+        ``{"gradp", "gradp_type"}`` for the Miller model, empty without either key.
+    """
+    gradp = _section_get(geometry, "gradp", None)
+    gradp_type = _section_get(geometry, "gradp_type", None)
+    if gradp is None and gradp_type is None:
+        return {}
+    if gradp_type is None:
+        raise ValueError("geometry: gradp needs gradp_type (" + ", ".join(GRADP_TYPES) + ")")
+    gradp_type = str(gradp_type).strip().lower()
+    if gradp_type not in GRADP_TYPES:
+        raise ValueError(f"geometry: gradp_type {gradp_type!r} is not one of {GRADP_TYPES}")
+    if gradp_type == "beta_prime":
+        if gradp is not None:
+            raise ValueError("geometry: gradp_type beta_prime reads physics.betaprime; drop gradp")
+        betaprime = _section_get(physics, "betaprime", None)
+        if betaprime is None:
+            raise ValueError("geometry: gradp_type beta_prime needs physics.betaprime")
+        return {"gradp": float(betaprime), "gradp_type": "beta_prime_input"}
+    if gradp is None:
+        raise ValueError(f"geometry: gradp_type {gradp_type} needs gradp")
+    return {"gradp": float(gradp), "gradp_type": gradp_type}
 
 
 def geometry_spec_from_compute_kwargs(
@@ -157,7 +195,8 @@ def geometry_spec_from_config(cfg: Any) -> GeometrySpec:
 
     Only values present in the config are passed on. Anything it omits takes the
     ``GeometrySpec`` default: ``circ`` geometry and ``nperiod = 1`` (one poloidal
-    turn, as GKW's ``gridsize`` namelist).
+    turn, as GKW's ``gridsize`` namelist). Miller also reads the pressure gradient,
+    see :func:`miller_gradp_from_config`.
 
     Args:
         cfg: Config (OmegaConf or dict).
@@ -199,4 +238,7 @@ def geometry_spec_from_config(cfg: Any) -> GeometrySpec:
             val = _section_get(gc, key, None)
             if val is not None:
                 kwargs[key] = float(val)
+        kwargs.update(miller_gradp_from_config(gc, _section_get(cfg, "physics", {})))
+    elif any(_section_get(gc, key) is not None for key in ("gradp", "gradp_type")):
+        warn("geometry: gradp and gradp_type apply only to Miller geometry", stacklevel=2)
     return geometry_spec_from_compute_kwargs(**kwargs)

@@ -6,6 +6,7 @@ Besides time stepping, `gyx` gives three tools built on the same linear operator
 - {doc}`quasilinear`: turbulent fluxes from one linear solve and a saturation rule.
 - {doc}`differentiable`: gradients of anything computed from a run, by JAX automatic differentiation, for sensitivities and inverse problems.
 - {doc}`torax`: the `ql-gyx` and `nl-gyx` turbulent transport models for the TORAX transport code.
+- {doc}`interop`: inputs, units and integrated outputs of GKW, CGYRO, GENE and GX.
 
 {doc}`production` runs the reference configurations of the test dataset from scratch and compares them with long GKW runs.
 
@@ -42,4 +43,5 @@ quasilinear
 torax
 differentiable
 production
+interop
 ```
