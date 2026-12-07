@@ -1055,8 +1055,6 @@ class TestEMBackwardsCompat:
 
     def test_gkstep_nlapar_false_matches_es(self):
         """gkstep_single with nlapar=False produces finite results (backwards compat)."""
-        from gyaradax.solver.rk4 import gkstep_single
-
         case_dir = _load_em_case("em_bpar_waltz")
         geometry = _load_em_geometry(case_dir)
         params_base = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
@@ -1141,10 +1139,8 @@ class TestEMFDSParity:
         pre = linear_precompute(geom, params)
         df = init_f(geom, finit="cosine2", amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=nky)
-        for s in range(params.naverage):
-            from gyaradax.solver.rk4 import gkstep_single as _step
-
-            df, _, state = _step(df, geom, params, state, pre)
+        for _ in range(params.naverage):
+            df, _, state = gkstep_single(df, geom, params, state, pre)
 
         # Correlation (mode shape match, amplitude-independent)
         def _corr(a, b):
@@ -1398,7 +1394,7 @@ class TestGeneratedEMValidationData:
 
         dg = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=len(geometry["krho"]))
-        # The fixture records fixed RK4 steps. The driver can cap the input timestep.
+        # match the fixed timestep recorded by the reference solver
         dt = read_gkw_dump_dtim(os.path.join(case_dir, "FDS.dat"))
         assert dt > 0
         advance = jax.jit(gkstep_single)
