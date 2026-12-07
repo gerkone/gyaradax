@@ -143,8 +143,8 @@ def ql_at_point(
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Linear solve and saturation rule at one point, in GKW gyro-Bohm units.
 
-    Electromagnetic runs convert g to f for the diagnostics and add the A_par
-    flutter flux to the QL weight. The QL weights are taken on the kx = 0 chain. Kinetic
+    Electromagnetic runs use the physical distribution f and include the enabled
+    A_par and B_par contributions in each species flux. The QL weights are taken on the kx = 0 chain. Kinetic
     runs evaluate the rule per flux channel (ion heat, electron heat, electron particle)
     against one shared saturated intensity with one calibration: the channels differ
     only in their QL weights.
@@ -257,11 +257,11 @@ def _linear_harvest(
         n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
 
     diag_df = df_final
-    if params.nlapar:
+    if params.nlapar or params.nlbpar:
         from gyaradax.operators.fields import _compute_fields, g_to_f
         from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 
-        _phi2, apar, _bpar = _compute_fields(df_final, geom, params, pre)
+        _, apar, bpar = _compute_fields(df_final, geom, params, pre)
         diag_df = g_to_f(df_final, apar, params, pre)
     flux_kxy_sp = None
     if kinetic:
@@ -273,13 +273,15 @@ def _linear_harvest(
         eflux_kxy = flux_kxy_sp[0, 1]
     else:
         _p, eflux_kxy, _v = calculate_fluxes(pre["geom_tensors"], diag_df, phi, reduce=False)
-    if params.nlapar:
-        _ep, em_eflux_kxy, _ev = calculate_em_fluxes(
-            geom, diag_df, apar, params=params, bpar=None, pre=pre, reduce=False
+    if params.nlapar or params.nlbpar:
+        flutter = calculate_em_fluxes(
+            geom, diag_df, apar, params=params, bpar=bpar, pre=pre, reduce=False
         )
-        eflux_kxy = eflux_kxy + em_eflux_kxy
         if kinetic:
-            flux_kxy_sp = flux_kxy_sp.at[0, 1].set(eflux_kxy)
+            flux_kxy_sp = flux_kxy_sp + flutter
+            eflux_kxy = flux_kxy_sp[0, 1]
+        else:
+            eflux_kxy = eflux_kxy + flutter[1]
 
     ints = jnp.asarray(geom["ints"])
     phi2 = jnp.abs(phi) ** 2

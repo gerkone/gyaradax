@@ -251,3 +251,28 @@ def test_spectrum_parity_with_gkw(adiabatic_dir, adiabatic_geom, adiabatic_shape
     # kx_spec sums over ky with Parseval weights; the lowest-kx edge mode
     # can differ by ~1-2% due to GKW diagnostic timing vs K-dump timing
     np.testing.assert_allclose(pred_kx, ref_kx, rtol=2e-2, atol=1e-6)
+
+
+@pytest.mark.parametrize("apar_on,bpar_on", [(True, False), (False, True), (True, True)])
+def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
+    from dataclasses import replace
+    from conftest import noisy_case
+    from gyaradax.operators.fields import _compute_fields, g_to_f
+    from gyaradax.quasilinear.linear_pipeline import _harvest
+    from gyaradax.quasilinear.point_eval import _linear_harvest
+
+    df, geom, params, _ = noisy_case(
+        "em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3),
+        backend="jax", mixed_precision=False,
+    )
+    params = replace(params, non_linear=False, nlapar=apar_on, nlbpar=bpar_on)
+    spec, _, _, _, fluxes, final = _linear_harvest(
+        params, geom, df.shape[-5:], n_steps_linear=1, early_stop=False,
+        early_stop_opts=None, df0=df,
+    )
+    g, phi, state, pre, params = final
+    _, apar, bpar = _compute_fields(g, geom, params, pre)
+    f = g_to_f(g, apar, params, pre)
+    reference = _harvest(geom, f, phi, state, params=params, apar=apar, bpar=bpar, pre=pre)
+    np.testing.assert_allclose(fluxes, reference["fluxes_kxy_sp"], rtol=2e-13, atol=1e-16)
+    np.testing.assert_array_equal(spec["flux_kxy"], fluxes[0, 1])
