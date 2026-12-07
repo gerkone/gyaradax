@@ -81,6 +81,24 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
+### SBP open faces
+
+The cell-centred SBP grid ends half a grid spacing inside each physical face.
+For analytic geometry, both SBP closures evaluate $B$, $F$, and the perpendicular
+metric at the face coordinates $s=\pm(n_{\rm period}-1/2)$. The circular
+geometry model keeps the poloidal winding when evaluating the shear term there.
+The face geometry enters the same gyroaverage, polarization, and magnetic
+field response as a stage solve. To see the sign of the boundary
+work, let $E$ be the resulting positive-definite field-energy matrix, $D$ the
+diagonal outward signed velocity, and $x_f$ the SBP trace of the scaled energy
+variable. With $A=E^{1/2}DE^{1/2}$ the incoming penalty is
+$\Sigma=E^{-1/2}A_+E^{-1/2}$. Since $2A_+-A=|A|$, the net contribution is
+
+$$
+x_f^*(D/2-\Sigma)x_f =
+-\tfrac12\big\||A|^{1/2}E^{-1/2}x_f\big\|_2^2\le0 .
+$$
+
 ## Velocity derivatives
 
 The mirror term IV uses the fourth-order central difference in $v_\parallel$ with zero values outside the grid, and a fourth-derivative dissipation with coefficient `disp_vp` (`idisp` selects GKW's velocity scaling). Perpendicular hyper-dissipation is spectral, `disp_x` $(k_x/k_{x,\max})^4$ + `disp_y` $(k_y/k_{y,\max})^4$ (second order for negative coefficients).

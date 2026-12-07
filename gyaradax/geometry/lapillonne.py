@@ -25,18 +25,14 @@ def _poloidal_angle(sgrid, eps, geom_type="circ", n_iter=10):
 def _dzetadeps(theta, q, shat, eps, signB, signJ):
     """Metric coupling g_{psi,zeta} = d(zeta)/d(eps) at fixed s.
 
-    Branch-tracked atan with monotonicity correction
-    (geom.f90:1492-1511). Carries ~0.1% model-level error into
-    zeta-direction tensors: inherent to the Lapillonne approximation.
+    Use the angle relative to theta/2 to keep its winding number even
+    when evaluating isolated faces several poloidal turns apart.
     """
-    raw = jnp.arctan(jnp.sqrt((1 - eps) / (1 + eps)) * jnp.tan(theta / 2))
-    # cumulative pi jumps detect branch-cut crossings of atan
-    jumps = jnp.where(jnp.diff(raw) < 0, jnp.pi, 0.0)
-    dzde = raw + jnp.concatenate([jnp.zeros(1), jnp.cumsum(jumps)])
-    dzde = dzde - jnp.pi * jnp.floor((dzde[0] - theta[0] / 2) / jnp.pi)
-
-    t2 = jnp.tan(theta / 2)
-    corr = eps / jnp.sqrt(1 - eps**2) * t2 / (1 + t2**2 + eps * (1 - t2**2))
+    half = theta / 2
+    sn, cs = jnp.sin(half), jnp.cos(half)
+    k = jnp.sqrt((1 - eps) / (1 + eps))
+    dzde = half + jnp.arctan2((k - 1) * sn * cs, cs**2 + k * sn**2)
+    corr = eps / jnp.sqrt(1 - eps**2) * sn * cs / (1 + eps * jnp.cos(theta))
     return signB * signJ / jnp.pi * q / eps * (shat * dzde - corr)
 
 

@@ -161,8 +161,7 @@ def _compute_geometry_impl(
 
     sgrid = _parallel_grid(ns, nperiod)
 
-    cg = model.continuous_geometry(
-        sgrid=sgrid,
+    model_args = dict(
         q=q,
         shat=shat,
         eps=eps,
@@ -171,6 +170,10 @@ def _compute_geometry_impl(
         signJ=signJ,
         model_params=miller_params,
     )
+
+    cg = model.continuous_geometry(sgrid=sgrid, **model_args)
+    ends = jnp.array([0.5 - nperiod, nperiod - 0.5])
+    face = model.continuous_geometry(sgrid=ends, **model_args)
 
     efun_3x3, dfun, hfun, ifun, jfun, kfun = _calc_geom_tensors(cg, signJ=signJ, signB=signB)
 
@@ -219,6 +222,7 @@ def _compute_geometry_impl(
     return assemble_geometry_dict(
         spec=spec,
         cg=cg,
+        face=face,
         tensors=(efun_3x3, dfun, hfun, ifun, jfun, kfun),
         sgrid=sgrid,
         kthnorm=kthnorm,

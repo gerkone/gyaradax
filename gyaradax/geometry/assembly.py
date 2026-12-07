@@ -23,10 +23,15 @@ def _i32(x: Any) -> jnp.ndarray:
     return jnp.array(x, dtype=jnp.int32)
 
 
+def _perpendicular_metric(cg):
+    return jnp.stack([cg["metric"][:, 1, 1], cg["dzetadeps"], cg["metric"][:, 0, 0]], axis=-1)
+
+
 def assemble_geometry_dict(
     *,
     spec: GeometrySpec,
     cg: dict[str, Any],
+    face: dict[str, Any],
     tensors: tuple[Any, Any, Any, Any, Any, Any],
     sgrid: Any,
     kthnorm: Any,
@@ -53,6 +58,7 @@ def assemble_geometry_dict(
     Args:
         spec: Geometry specification.
         cg: Continuous geometry of the model.
+        face: Continuous geometry at the left and right block endpoints.
         tensors: ``(efun, dfun, hfun, ifun, jfun, kfun)`` drift and metric tensors.
         sgrid: Parallel grid.
         kthnorm: Binormal wavenumber normalisation.
@@ -81,7 +87,6 @@ def assemble_geometry_dict(
     Rref = spec.Rref
 
     bn, R = cg["bn"], cg["R"]
-    little_g = jnp.stack([cg["metric"][:, 1, 1], cg["dzetadeps"], cg["metric"][:, 0, 0]], axis=-1)
 
     return {
         "kthnorm": _f64(kthnorm),
@@ -111,7 +116,10 @@ def assemble_geometry_dict(
         "bt_frac": _f64(cg["bt_frac"]),
         # gkw sets R = 1 without finite epsilon (s-alpha)
         "rfun": _f64(R if cg.get("finite_epsilon", True) else jnp.ones_like(R)),
-        "little_g": _f64(little_g),
+        "little_g": _f64(_perpendicular_metric(cg)),
+        "face_ffun": _f64(face["ffun"]),
+        "face_bn": _f64(face["bn"]),
+        "face_little_g": _f64(_perpendicular_metric(face)),
         "dfun": _f64(dfun),
         "hfun": _f64(hfun),
         "ifun": _f64(ifun),

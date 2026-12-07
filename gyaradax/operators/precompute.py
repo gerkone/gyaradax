@@ -18,7 +18,7 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
-from gyaradax.operators.ampere import precompute_bpar
+from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.bessel import j0
 from gyaradax.operators.collisions import precompute_collisions
 from gyaradax.operators.poisson import (
@@ -330,11 +330,7 @@ def _compute_species_coeffs(
     # Maxwellian (GKW init.f90:1977-1979): fmax = (de/dgrid)*exp(-vp²-2*B*mu)/π^{3/2}.
     # GKW always sets tmp/tgrid = 1, so no t_rat appears. vpgr is in species-normalized
     # units (v_ths); streaming = vthrat*vpgr gives v in v_thi.
-    fmax = (
-        (de / jnp.asarray(params.dgrid, dtype=jnp.float64))
-        * jnp.exp(-(vp2 + 2.0 * bn_b * mu))
-        / jnp.pi**1.5
-    )
+    fmax = maxwellian(de, params.dgrid, vp2, bn_b, mu)
     et = (vp2 + 2.0 * bn_b * mu) - 1.5
     # rotation: uprim (toroidal velocity gradient) drive in the Maxwellian
     # gradient bracket (GKW dmaxwel, linear_terms.f90:4769-4771):
@@ -565,63 +561,10 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         geom_sp["tmp"] = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(-1)
         geom_sp["de"] = jnp.asarray(params.de, dtype=jnp.float64).reshape(-1)
         geom_sp["vthrat"] = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(-1)
-        phi_w, phi_d = precompute_phi_kinetic(geom_sp)
-        out["phi_weight"] = phi_w
-        out["phi_diag"] = phi_d
-
-        if params.nlapar:
-            from gyaradax.operators.ampere import precompute_apar
-
-            # precompute_apar's diag is the same numerical gamma_num moment; it is
-            # recomputed below from the sp arrays (bessel/fmaxwl) for exact parity
-            # with the RHS coefficients.
-            apar_w, _apar_d_dup, kperp_sq = precompute_apar(geometry, params)
-            out["apar_weight"] = apar_w
-            out["kperp_sq"] = kperp_sq
-
-            signz_6 = jnp.asarray(params.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            tmp_6 = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            vthrat_6 = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            vpgr_6 = jnp.reshape(vpgr, (1, -1, 1, 1, 1, 1))
-            mas_6 = jnp.asarray(params.mas, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            de_6 = jnp.asarray(params.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            intmu_6 = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
-            intvp_6 = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
-            bn_6 = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
-
-            # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785):
-            # gamma_num = sum(2*B*intmu*intvp * J0^2 * vpgr^2 * fmaxwl) per species,
-            # shared velocity grid for all species (velocitygrid.f90:197).
-            gamma_num = jnp.sum(
-                2.0 * bn_6 * intmu_6 * intvp_6 * sp["bessel"] ** 2 * vpgr_6**2 * sp["fmaxwl"],
-                axis=(1, 2),
-                keepdims=True,
-            )
-            diag_per_sp = signz_6**2 * de_6 * gamma_num / mas_6
-            diag_em = params.beta * jnp.sum(diag_per_sp, axis=0)
-            diag_em = diag_em.reshape(diag_em.shape[-3], diag_em.shape[-2], diag_em.shape[-1])
-            kperp_sq_3d = kperp_sq.reshape(
-                kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1]
-            )
-            apar_d = kperp_sq_3d + diag_em
-            apar_d = jnp.where(jnp.abs(apar_d) < EPS, 1.0, apar_d)
-            out["apar_diag"] = apar_d
-
-            # g2f_factor matches GKW g2f_correct: -2*signz*vthrat*vpgr*J0*fmaxwl/tmp
-            g2f = -2.0 * signz_6 * vthrat_6 * vpgr_6 * sp["bessel"] * sp["fmaxwl"] / tmp_6
-            out["g2f_factor"] = g2f
-            out["apar_g2f_correction"] = jnp.einsum("avmjkl,avmjkl->jkl", apar_w, g2f)
-            # chi factor: gyro_chi = gyro_phi + apar_chi_factor*apar with
-            # chi = phi - 2*v_R*v_par*A_par (generalized EM potential)
-            out["apar_chi_factor"] = -2.0 * vthrat_6 * vpgr_6 * sp["bessel"]
-            # velocity factors of g2f_factor / apar_chi_factor (compact CUDA kernel inputs)
-            out["g2f_vfac"] = -2.0 * signz_6 * vthrat_6 * vpgr_6
-            out["apar_chi_vfac"] = -2.0 * vthrat_6 * vpgr_6
-
         if params.nlbpar:
-            # phi/bpar form a coupled 2x2 system; override phi_weight/phi_diag
-            # with the behavior-preserving kinetic multi-species B_parallel helper.
             out.update(precompute_bpar(geom_sp, params, sp))
+        else:
+            out["phi_weight"], out["phi_diag"] = precompute_phi_kinetic(geom_sp)
 
     else:
         sp = _compute_species_coeffs(
@@ -733,27 +676,8 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         out["phi_ixzero"] = ixzero
         out["phi_iyzero"] = iyzero
 
-        if params.nlapar:
-            from gyaradax.operators.ampere import precompute_apar
-
-            # apar_d carries the numerical gamma_num diagonal (GKW ampere_dia),
-            # matching the kinetic 6D path; the analytic Gamma_0 loses the
-            # discrete cancellation against the g2f correction (large errors
-            # at high beta / low kthrho on coarse vpar grids).
-            apar_w, apar_d, kperp_sq = precompute_apar(geometry, params)
-            out["apar_weight"] = apar_w
-            out["apar_diag"] = apar_d
-            out["kperp_sq"] = kperp_sq
-            signz_b = jnp.asarray(params.signz, dtype=jnp.float64)
-            tmp_b = jnp.asarray(params.tmp, dtype=jnp.float64)
-            vthrat_b = jnp.asarray(params.vthrat, dtype=jnp.float64)
-            vpgr_5 = jnp.reshape(vpgr, (-1, 1, 1, 1, 1))
-            g2f = -2.0 * signz_b * vthrat_b * vpgr_5 * sp["bessel"] * sp["fmaxwl"] / tmp_b
-            out["g2f_factor"] = g2f
-            out["apar_g2f_correction"] = jnp.einsum("vmjkl,vmjkl->jkl", apar_w[0], g2f)
-            out["apar_chi_factor"] = -2.0 * vthrat_b * vpgr_5 * sp["bessel"]
-            out["g2f_vfac"] = -2.0 * signz_b * vthrat_b * vpgr_5
-            out["apar_chi_vfac"] = -2.0 * vthrat_b * vpgr_5
+    if params.nlapar:
+        out.update(apar_response(geometry, params, sp["bessel"], sp["fmaxwl"]))
 
     if params.linear_arith not in ("fp64", "ds"):
         raise ValueError(f"linear_arith must be 'fp64' or 'ds', got {params.linear_arith!r}")

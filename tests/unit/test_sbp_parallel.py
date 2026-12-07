@@ -98,19 +98,29 @@ def _stage(g, geom, params, pre, ops):
     return f, f + (z / temp) * pre["fmaxwl"] * psi, (phi, apar, bpar)
 
 
-def _box_losses(f, h, geom, params, pre, ops):
+def _box_losses(f, h, geom, params, pre):
     """Independent neighbour enumeration and generalized face characteristics."""
     sbp = pre["sbp"]
     m = np.broadcast_to(np.asarray(sbp["mass"]), f.shape)
     ns, nx, ny = f.shape[-3:]
     nvel = int(np.prod(f.shape[:-3]))
     f = np.asarray(f)
-    # Probe the actual g -> h field solve with a velocity basis. Each nonzonal
-    # cell is local, so all cell matrices can be probed simultaneously.
+    # Probe the ordinary stage field solve at the physical endpoints. Only
+    # nonzonal modes have open faces, so their response is local in s.
+    sample = dict(geom)
+    ends = jnp.array([0, ns - 1])
+    for key in ("bn", "little_g", "ffun"):
+        sample[key] = geom[key].at[ends].set(geom["face_" + key])
+    p_sample = replace(params, parallel_closure="native")
+    pre_sample = linear_precompute(sample, p_sample)
+    ops_sample = create_ops(pre_sample, "jax", mixed_precision=False)
+    m_sample = m * np.asarray(pre["fmaxwl"] / pre_sample["fmaxwl"])
+    m_sample *= np.asarray(abs(geom["ffun"] / sample["ffun"]))[:, None, None]
     eye = np.eye(nvel).reshape((nvel,) + f.shape[:-3] + (1, 1, 1))
-    probes = jnp.broadcast_to(eye, (nvel,) + f.shape) / np.sqrt(m)
-    H = jax.vmap(lambda g: _stage(g, geom, params, pre, ops)[1])(probes)
-    energy = np.asarray(H * np.sqrt(m)).reshape(nvel, nvel, ns, nx, ny).transpose(2, 3, 4, 1, 0)
+    probes = jnp.broadcast_to(eye, (nvel,) + f.shape) / np.sqrt(m_sample)
+    H = jax.vmap(lambda g: _stage(g, sample, p_sample, pre_sample, ops_sample)[1])(probes)
+    energy = np.asarray(H * np.sqrt(m_sample)).reshape(nvel, nvel, ns, nx, ny)
+    energy = energy.transpose(2, 3, 4, 1, 0)
     multiplicity = np.where(np.abs(geom["krho"]) < 1e-10, 1, 2)
     minus, plus = np.asarray(geom["ixminus"]), np.asarray(geom["ixplus"])
     speed = np.broadcast_to(np.asarray(pre["upar"]), f.shape).reshape(nvel, ns, nx, ny)
@@ -131,7 +141,7 @@ def _box_losses(f, h, geom, params, pre, ops):
             cells = np.arange(len(trace))
             if normal == 1:
                 cells = ns - 1 - cells
-            face_energy = np.einsum("s,sij->ij", trace, energy[cells, ix, iy])
+            face_energy = energy[cells[0], ix, iy]
             eig, basis = np.linalg.eigh(face_energy)
             assert eig.min() > 0
             root = (basis * np.sqrt(eig)) @ basis.T
@@ -178,7 +188,7 @@ def test_full_box_work(scheme, model):
     Hrhs = _stage(rhs, geom, params, pre, ops)[1]
     work = np.vdot(h, metric * rhs)
     np.testing.assert_allclose(np.vdot(g, metric * Hrhs), work, rtol=1e-13)
-    face, square = _box_losses(f, h, geom, params, pre, ops)
+    face, square = _box_losses(f, h, geom, params, pre)
     assert face > 0 and square > 0
     np.testing.assert_allclose(work.real, -face - square, rtol=5e-14)
 
@@ -239,7 +249,7 @@ def test_adiabatic_electron_temperature_work(scheme):
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
     metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
     work = np.vdot(h, metric * rhs).real
-    face, square = _box_losses(f, h, geom, params, pre, ops)
+    face, square = _box_losses(f, h, geom, params, pre)
     np.testing.assert_allclose(work, -face - square, rtol=5e-14)
 
 
@@ -261,23 +271,51 @@ def test_guards():
     assert isinstance(create_ops(pre, "auto"), JAXOps)
 
 
-@pytest.mark.parametrize("defect", ["reciprocity", "cell", "face"])
+@pytest.mark.parametrize("defect", ["reciprocity", "cell"])
 def test_metric_validation(defect):
     geom, params, pre, _ = _case(SCHEMES[0], "kinetic", box=False)
     weights = pre["phi_weight"]
     if defect == "reciprocity":
         weights = weights.at[0, 0].multiply(2)
         message = "Nonreciprocal cell"
-    elif defect == "cell":
+    else:
         weights = -1e4 * weights
         message = "Cell field energy"
-    else:
-        # Positive local charge response at every cell, but the negative
-        # coefficient of the left trace extrapolates an indefinite face.
-        weights = weights.at[..., 1, :, :].multiply(1e4)
-        message = "Extrapolated face energy"
     with pytest.raises(ValueError, match=message):
         precompute_sbp_parallel(geom, params, {**dict(pre.items()), "phi_weight": weights})
+
+
+@pytest.mark.parametrize(
+    "scheme,shat,ix,em", [("sbp_4_2", 3.0, 7, False), ("sbp_4_1", 4.0, 0, True)]
+)
+def test_high_shear_open_block_rollout(scheme, shat, ix, em):
+    """Isolate a failing (kx, ky) from the 65 x 16 high-shear box at its original resolution."""
+    dky = 1.4 / 15
+    geom = compute_geometry(
+        q=1.5, shat=shat, eps=0.18, ns=16, nkx=1, nky=1, nvpar=8, nmu=4, krhomax=14 * dky
+    )
+    kx = (ix - 32) * 1.5 * shat * dky / (0.18 * 5 * geom["kthnorm"])
+    geom.update(kxrh=jnp.array([kx]), kxmax=abs(kx))
+    p = GKParams(
+        parallel_closure=scheme,
+        adiabatic_electrons=False,
+        nlapar=em,
+        beta=0.005 if em else 0.0,
+        mas=jnp.array([1.0, 2.72e-4]),
+        signz=jnp.array([1.0, -1.0]),
+        vthrat=jnp.array([1.0, 60.6]),
+        de=jnp.ones(2),
+        tmp=jnp.ones(2),
+        rlt=jnp.ones(2),
+        rln=jnp.ones(2),
+        mixed_precision=False,
+        dt=1e-4,
+    )
+    g, geom, state = gk_init(geom, p)
+    pre = linear_precompute(geom, p)
+    result, (phi, _), state = gksolve(g, geom, p, state, n_steps=4, pre=pre)
+    assert int(state.step) == 4 and np.isfinite(result).all() and np.isfinite(phi).all()
+    assert np.linalg.norm(result - g) > 0
 
 
 def test_zonal_inverse_with_guarded_surface_diagonal():

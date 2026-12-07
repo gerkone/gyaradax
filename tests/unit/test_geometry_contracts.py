@@ -14,6 +14,7 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from omegaconf import OmegaConf
 
 import gyaradax.geometry as geometry_api
@@ -270,6 +271,26 @@ def test_load_geometry_reads_reference_geom_dat_not_analytic_geometry(tmp_path: 
 
     assert np.isclose(float(loaded["bn"][0]), 9.87654)
     assert not np.isclose(float(computed["bn"][0]), 9.87654)
+
+
+@pytest.mark.parametrize("model", ["circ", "s-alpha"])
+@pytest.mark.parametrize("nperiod", [1, 3])
+def test_analytic_geometry_at_block_faces(model, nperiod):
+    """At an odd half-turn the perpendicular cross metric retains the full shear winding."""
+    args = dict(_BASE_KWARGS, nperiod=nperiod, signB=-1.0, signJ=1.0)
+    geom = compute_geometry(**args, geom_type=model)
+    q, shat, eps = (args[key] for key in ("q", "shat", "eps"))
+    ends = np.array([0.5 - nperiod, nperiod - 0.5])
+    cross = -q * shat * ends / eps
+    if model == "circ":
+        bn = np.sqrt(1 + eps**2 / (q**2 * (1 - eps**2))) / (1 - eps)
+        base = (1 + (1 - eps**2) * (q / eps)**2) / (2 * np.pi * (1 - eps))**2
+    else:
+        bn = 1 / (1 - eps)
+        base = (q / (2 * np.pi * eps))**2
+    np.testing.assert_allclose(geom["face_bn"], bn, rtol=2e-14)
+    expected = np.stack((base + cross**2, cross, np.ones(2)), axis=-1)
+    np.testing.assert_allclose(geom["face_little_g"], expected, rtol=2e-14)
 
 
 def test_compute_geometry_representative_keys_shapes_dtypes_for_models() -> None:

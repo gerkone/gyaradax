@@ -195,6 +195,11 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
     return _adiabatic_weights(geom_tensors(geometry, params=params))
 
 
+def _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn):
+    weight = signz * de * intmu * intvp * bessel * bn
+    return jnp.where(jnp.abs(intvp) < 1e-9, 0.0, weight)
+
+
 def _adiabatic_weights(geom):
     # Remove the singleton species axis for the 5D field solve.
     geom = {k: v[0] if v.ndim else v for k, v in geom.items()}
@@ -206,8 +211,7 @@ def _adiabatic_weights(geom):
     bessel, gamma = geom["bessel"], geom["gamma"]
 
     # weights for the first reduction: (nv, nmu, ns, nkx, nky)
-    phi_weight = signz * de * intmu * intvp * bessel * bn
-    phi_weight = jnp.where(jnp.abs(intvp) < 1e-9, 0.0, phi_weight)
+    phi_weight = _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn)
 
     cfen = 0.0
     diagz = signz * (gamma - 1.0) * jnp.exp(-cfen) / tmp
@@ -341,8 +345,10 @@ def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
         and the diagonal ``sum_s Z^2 n (Gamma_0 - 1) / T``, (ns, nkx, nky), set to 1
         at (kx, ky) = (0, 0).
     """
-    bessel, gamma = _species_bessel_gamma(geometry)
+    return _kinetic_phi_weights(geometry, *_species_bessel_gamma(geometry))
 
+
+def _kinetic_phi_weights(geometry, bessel, gamma):
     mas = jnp.asarray(geometry["mas"], dtype=jnp.float64)
     signz = jnp.asarray(geometry["signz"], dtype=jnp.float64)
     tmp = jnp.asarray(geometry["tmp"], dtype=jnp.float64)
