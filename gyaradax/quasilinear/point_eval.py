@@ -11,7 +11,6 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.diagnostics.fluxes import calculate_fluxes
-from gyaradax.operators.poisson import geom_tensors
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.rk4 import default_state, gksolve
@@ -257,7 +256,6 @@ def _linear_harvest(
         )
         n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
 
-    gt = geom_tensors(geom)
     diag_df = df_final
     if params.nlapar:
         from gyaradax.operators.fields import _compute_fields, g_to_f
@@ -270,11 +268,11 @@ def _linear_harvest(
         from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 
         flux_kxy_sp = calculate_fluxes_kinetic(
-            _species_geom(geom, params), diag_df, phi, reduce=False
+            _species_geom(geom, params), diag_df, phi, reduce=False, pre=pre
         )
         eflux_kxy = flux_kxy_sp[0, 1]
     else:
-        _p, eflux_kxy, _v = calculate_fluxes(gt, diag_df, phi, reduce=False)
+        _p, eflux_kxy, _v = calculate_fluxes(pre["geom_tensors"], diag_df, phi, reduce=False)
     if params.nlapar:
         _ep, em_eflux_kxy, _ev = calculate_em_fluxes(
             geom, diag_df, apar, params=params, bpar=None, pre=pre, reduce=False
@@ -356,16 +354,15 @@ def nl_at_point(
     df = jnp.asarray(df_init) if warm else initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
-    gt = geom_tensors(geom)
     sp_geom = _species_geom(geom, params) if kinetic else None
 
     def fluxes(df_n, phi_n):
         if kinetic:
             from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 
-            f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n)
+            f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n, pre=pre)
             return jnp.stack([f[0, 1], f[1, 1], f[1, 0]])
-        _pf, ef, _vf = calculate_fluxes(gt, df_n, phi_n, reduce=True)
+        _pf, ef, _vf = calculate_fluxes(pre["geom_tensors"], df_n, phi_n, reduce=True)
         return jnp.stack([ef, ef, jnp.zeros_like(ef)])
 
     burn = int(n_steps) - int(tail_blocks) * int(block)

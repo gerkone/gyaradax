@@ -1,4 +1,4 @@
-"""J0 at small argument: jax bessel_jn, the series fix and scipy, and the size of bessel_jn's backward recurrence.
+"""J0 at small argument: jax bessel_jn, the SciPy gyroaverage, and the size of bessel_jn's backward recurrence.
 usage: python docs/_static/figs/numerics/make_bessel.py docs/_static/figs/numerics/bessel_small_x.png
 """
 import sys
@@ -47,9 +47,9 @@ fig, ax = plt.subplots(1, 2, figsize=(12, 4.4), constrained_layout=True)
 a = ax[0]
 a.axvspan(x[nan].min(), x[nan].max(), color="0.92", lw=0)
 a.text(np.sqrt(x[nan].min() * x[nan].max()), 1e-3, "bessel_jn\nreturns NaN", ha="center", va="center", color=muted, fontsize=11)
-a.plot(x, 1 - ss.j0(x), color=muted, lw=1.2, ls=(0, (4, 3)), label="exact (scipy)", zorder=3)
+a.plot(x, 1 - ss.j0(x), color=muted, lw=1.2, ls=(0, (4, 3)), label="SciPy j0 (Cephes)", zorder=3)
 a.plot(x, np.where(nan, np.nan, 1 - old), color=c_old, lw=2.2, label="jax bessel_jn (before)")
-a.plot(x, 1 - new, color=c_new, lw=1.4, label="series below x = 2e-5 (after)", zorder=4)
+a.plot(x, 1 - new, color=c_new, lw=1.4, label="Gyaradax (SciPy jv)", zorder=4)
 a.annotate("finite but wrong: J0 = 0", xy=(x[wrong].mean(), 1.0), xytext=(6e-5, 3e-2),
            arrowprops=dict(arrowstyle="-", color=muted, lw=0.8), color=ink, fontsize=10)
 a.set_xscale("log"); a.set_yscale("log"); a.set_ylim(1e-16, 30)

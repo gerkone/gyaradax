@@ -77,7 +77,7 @@ def term_iii_rhs(
     pre = linear_precompute(geometry, params)
     from gyaradax.operators.poisson import calculate_phi
 
-    phi = calculate_phi(geometry, df, params=params)
+    phi = calculate_phi(geometry, df, params=params, pre=pre)
     return nonlinear_term_iii(
         df,
         phi,

@@ -1,43 +1,65 @@
 """Quasineutrality: Bessel helpers and the adiabatic / kinetic phi solve."""
 
+from functools import partial
+from math import factorial
 from typing import Any, Dict, Optional
 
 import jax
 import jax.numpy as jnp
-from jax.scipy.special import i0e, bessel_jn
+import numpy as np
 from einops import rearrange
+from jax.scipy.special import i0e
+from scipy import special
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
 
 
-# bessel_jn's backward recurrence overflows below this argument
-_BESSEL_SERIES_X = 2e-5
+def _scipy_gyroaverage(order, x):
+    """Normalized Bessel function n! (2/x)^n J_n(x), evaluated on the host."""
+    r = np.abs(np.asarray(x, dtype=np.float64))
+    if order == 0:
+        return special.jv(0, r).astype(x.dtype)
+
+    # The equivalent 0F1 form includes the limit at zero and avoids dividing
+    # two underflowing quantities when evaluating small arguments or gradients.
+    small = r <= 1
+    result = np.empty_like(r)
+    result[small] = special.hyp0f1(order + 1, -(r[small] / 2)**2)
+    large_r = r[~small]
+    result[~small] = special.jv(order, large_r) * (2 / large_r)**order * factorial(order)
+    return result.astype(x.dtype)
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(0,))
+def _gyroaverage(order, x):
+    x = jnp.asarray(x, dtype=jnp.result_type(x, 1.0))
+    return jax.pure_callback(
+        partial(_scipy_gyroaverage, order),
+        jax.ShapeDtypeStruct(x.shape, x.dtype),
+        x,
+        vmap_method="expand_dims",
+    )
+
+
+@_gyroaverage.defjvp
+def _gyroaverage_jvp(order, primals, tangents):
+    (x,), (dx,) = primals, tangents
+    # F_n'(x) = -x F_{n+1}(x) / (2(n+1)), including the origin.
+    return _gyroaverage(order, x), dx * (-x / (2 * (order + 1))) * _gyroaverage(order + 1, x)
 
 
 def j0(x):
-    small = jnp.abs(x) < _BESSEL_SERIES_X
-    x2 = jnp.where(small, x, 0.0) ** 2
-    return jnp.where(small, 1.0 - x2 / 4.0 + x2 * x2 / 64.0, bessel_jn(jnp.where(small, 1.0, x), v=0)[0])
+    """Ordinary Bessel J0 for the electrostatic and parallel-current gyroaverages."""
+    return _gyroaverage(0, x)
 
 
 def j1_hat(x):
-    """``2 J_1(x) / x``, the gyro-average of B_par, with value 1 at x = 0.
+    """Return 2 J1(x)/x for B_par, including its limit of one at the origin.
 
-    GKW ``mod_besselj1_gkw`` (functions.f90). :func:`~gyaradax.operators.ampere.precompute_bpar`
-    sets 0.5 at ``k_perp = 0`` instead, as GKW does there.
-
-    Args:
-        x: Argument ``k_perp rho``.
-
-    Returns:
-        ``2 J_1(x) / x``, same shape as ``x``.
+    GKW uses a distinct value of 0.5 for the zero mode in precompute_bpar.
     """
-    small = jnp.abs(x) < _BESSEL_SERIES_X
-    safe_x = jnp.where(small, 1.0, x)
-    x2 = jnp.where(small, x, 0.0) ** 2
-    # bessel_jn(x, v=n) returns [J_0, J_1, ..., J_n]; index [1] for J_1
-    return jnp.where(small, 1.0 - x2 / 8.0 + x2 * x2 / 192.0, 2.0 * bessel_jn(safe_x, v=1)[1] / safe_x)
+    return _gyroaverage(1, x)
 
 
 def i1e(b):
@@ -52,7 +74,9 @@ def i1e(b):
     return jax.scipy.special.i1e(b)
 
 
-def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[str, jnp.ndarray]:
+def geom_tensors(
+    geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None
+) -> Dict[str, jnp.ndarray]:
     """Geometry arrays broadcast to 6D, with the single-species J0 and Gamma_0.
 
     Species scalars are reshaped to (1, 1, 1, 1, 1, 1); the leading axis is the
@@ -61,6 +85,7 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
     Args:
         geometry: Geometry dict.
         params: Run parameters; their species scalars override the geometry's.
+        bessel: Optional precomputed J0 for this species, with a singleton species axis.
 
     Returns:
         Dict of broadcast arrays (``krho``, ``ints``, ``bn``, ...) plus ``bessel``,
@@ -112,13 +137,12 @@ def geom_tensors(geometry: Dict[str, jnp.ndarray], params: Any = None) -> Dict[s
     )
     krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
 
-    mugr_bn = jnp.maximum(2.0 * geom_["mugr"] / geom_["bn"], EPS)
-
     sz = jnp.where(jnp.abs(geom_["signz"]) < EPS, 1.0, geom_["signz"])
-    bessel_arg = jnp.sqrt(mugr_bn) / sz
-    bessel_arg = geom_["mas"] * vthrat * krloc * bessel_arg
-    bessel_arg = jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg)
-    geom_["bessel"] = j0(bessel_arg)
+    if bessel is None:
+        mugr_bn = jnp.maximum(2.0 * geom_["mugr"] / geom_["bn"], EPS)
+        bessel_arg = geom_["mas"] * vthrat * krloc * (jnp.sqrt(mugr_bn) / sz)
+        bessel = j0(jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg))
+    geom_["bessel"] = bessel
 
     gamma_arg = geom_["mas"] * vthrat * krloc
     gamma_arg = 0.5 * (gamma_arg / (sz * geom_["bn"])) ** 2

@@ -82,6 +82,33 @@ def test_kinetic_geom_tensors_per_species(kinetic_geom):
     assert elec_dev < ion_dev
 
 
+def test_kinetic_fluxes_reuse_gyroaverages(monkeypatch):
+    from conftest import noisy_case
+    from gyaradax.diagnostics.fluxes import calculate_em_fluxes
+    from gyaradax.operators import poisson
+    from gyaradax.operators.fields import _compute_fields
+    from gyaradax.operators.precompute import linear_precompute
+
+    df, geom, params, _ = noisy_case(
+        "em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3),
+        backend="jax", mixed_precision=False,
+    )
+    pre = linear_precompute(geom, params)
+    _, apar, _ = _compute_fields(df, geom, params, pre)
+    phi = calculate_phi(geom, df, params=params, pre=pre)
+    es = calculate_fluxes_kinetic(geom, df, phi)
+    em = calculate_em_fluxes(geom, df, apar, params=params)
+
+    def unexpected_call(*args):
+        pytest.fail("flux diagnostics rebuilt the gyroaverage after precompute")
+
+    monkeypatch.setattr(poisson, "j0", unexpected_call)
+    _, cached_es = get_integrals(df, geom, params=params, pre=pre, adiabatic_electrons=False)
+    cached_em = calculate_em_fluxes(geom, df, apar, params=params, pre=pre)
+    np.testing.assert_allclose(cached_es, es, rtol=2e-13, atol=1e-16)
+    np.testing.assert_allclose(cached_em, em, rtol=2e-13, atol=1e-16)
+
+
 def test_kinetic_k_dump_loading(kinetic_dir, kinetic_shape):
     ks = K_files(kinetic_dir)
     if len(ks) == 0:

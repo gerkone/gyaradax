@@ -102,12 +102,25 @@ The fields are solved at every RK stage. Apart from the zonal correction, which 
   ({mod}`gyaradax.operators.ampere`).
 - **$B_\parallel$** (perpendicular Ampère) is coupled to quasineutrality through $\Gamma_0 - \Gamma_1$. The 2x2 system is solved in closed form at every point, with $\hat J_1 = 2J_1(x)/x$ for the gyro-average.
 
-$J_0$ and $\hat J_1$ come from `jax.scipy.special.bessel_jn`, a backward recurrence from order 50. Below $x = 1.8\times10^{-5}$ its values overflow FP64 and it returns NaN, or 0 just above that. Such arguments occur with kinetic electrons at low shear, where the smallest $k_x$ of the zonal row scales with $|\hat s|$. Below $x = 2\times10^{-5}$ both functions use their Taylor series instead ($1 - x^2/4 + x^4/64$ and $1 - x^2/8 + x^4/192$), exact to rounding there.
+During setup, SciPy evaluates the gyroaverages at cell centres on the host. The solver reuses the resulting tables for Runge–Kutta
+stages and flux diagnostics. Both $J_0(x)$ and $2J_1(x)/x$ are even and equal
+one at the origin.
+
+The host evaluator uses SciPy's `jv`. For the normalized function
+$F_n(x)=n!(2/x)^n J_n(x)$ with $n>0$ and $|x|\le1$, it uses the equivalent
+$ {}_0F_1(;n+1;-x^2/4)$ supplied by `hyp0f1`. This form includes the zero
+limit and avoids loss of accuracy when dividing by a small argument. A JAX
+callback allows compiled setup to call SciPy. Geometry derivatives use
+$F_n'(x)=-x F_{n+1}(x)/(2(n+1))$. Reference tests compare both gyroaverages
+with 256-bit MPFR values at selected arguments through $10^{12}$. At extreme
+arguments such as $10^{20}$, SciPy can lose oscillation phase.
+[SciPy Bessel functions](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.jv.html)
+· [SciPy normalized hypergeometric function](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.hyp0f1.html)
 
 ```{figure} ../_static/figs/numerics/bessel_small_x.png
 :width: 100%
 
-Left: $1 - J_0(x)$ from `bessel_jn` and from the series. Right: the largest value in the recurrence against the FP64 maximum.
+The left panel compares the small-argument gyroaverage with the former order-50 recurrence. The right panel shows where that recurrence exceeds the FP64 range.
 ```
 
 ## Collisions

@@ -59,10 +59,10 @@ def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=No
     if is_kinetic:
         # calculate_fluxes_kinetic needs raw geometry with per-species arrays
         geometry_sp = _ensure_species_arrays(geometry, params) if params is not None else geometry
-        fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False)
+        fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False, pre=pre)
     else:
         fluxes_sp = None
-        gt = geom_tensors(geometry)
+        gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry)
         pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(gt, df, phi, reduce=False)
 
     # em flutter contributions; kinetic returns a stacked (nsp, 3, nkx, nky) array
