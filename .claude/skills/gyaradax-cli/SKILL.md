@@ -18,7 +18,7 @@ Start from the closest config in `configs/{adiabatic,kinetic}/{nonlinear,linear}
 | electromagnetic | `solver.nlapar` / `nlbpar` and `physics.beta > 0` |
 | collisions | a `collisions:` section (`rref`, `nref`, `tref` in m, 1e19 m^-3, keV) |
 | shaped geometry | `geometry.geometry_model: miller` and the Miller keys |
-| several GPUs | `sharding.n_gpus: N` |
+| several GPUs | `parallel.gpus: N` or `all` (or `--gpus N`); default 1; nodes x GPUs and the split are detected and chosen in code |
 
 Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192, and `ikxspace` = floor(6.53 |shat|) for them. Label any other grid as a test grid. Never set `drive_scale: 0`.
 

@@ -7,7 +7,7 @@
 | production nonlinear runs | `--backend cuda`, mixed precision (the default), `--fused-linear` |
 | on B300 (weak FP64) | additionally `--linear-arith ds --fused-bracket` |
 | gradients, bitwise references | `backend: jax` (the CUDA kernels are not differentiable) |
-| grids that do not fit one GPU | `--n-gpus N`; close to the limit, `--mem-fraction 0.95` |
+| grids that do not fit one GPU | `--gpus N` (or a `parallel:` section); close to the limit, `--mem-fraction 0.95` |
 
 Every switch keeps the physics: the kernels are checked against the JAX reference per evaluation, and against previous versions over long runs
 ({doc}`../validation/development`). `gyaradax info` shows which kernels the installed library
@@ -227,3 +227,22 @@ The distribution function is sharded over species, $v_\parallel$ and $\mu$
 through `shard_map`. Only the field moments are summed across devices, plus a two-plane $v_\parallel$ halo per stage when $v_\parallel$ is split (and one plane for the collision stencil). Species and $\mu$ need no halo. All three axes run at about the same speed.
 
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
+
+### Choosing the split
+
+`parallel.gpus` (or `--gpus`) sets the GPU count, 1 by default and `all` for every GPU of the allocation; the split over species, $v_\parallel$ and $\mu$ and over nodes is chosen by `gyaradax.sharding.plan`. It keeps the splits that divide the grid with at least two $v_\parallel$ points per GPU, and across nodes splits only species and then $\mu$ (`node_split`), so $v_\parallel$ halos never leave a node. Each candidate gets a modelled time per RK4 step: compute per local grid point, the $v_\parallel$ halos (two planes per side and stage, three with collisions), the $\mu$ halo of the collision stencil, and the field-moment all-reduce, each over NVLink or the network. The constants (`COST_*`, `MEMORY_BYTES_PER_POINT` in `gyaradax/sharding.py`) come from the single-GPU numbers above, peak device memory measured on H100 (about 200 bytes per local grid point, kinetic and three-species EM grids) and 1, 2 and 4 node runs on MUSICA H100 nodes (4 H100 per node); `gyaradax shard-bench CONFIG --gpus N` measures every candidate and prints the measured and modelled ranks, which is how the constants are refit. The choice is deterministic: no timing at run time.
+
+### Several nodes
+
+One JAX process runs per node with all of its GPUs (`srun --ntasks-per-node=1 --gpu-bind=none`); `gyaradax.sharding.initialize` starts the multi-process runtime when the job has several tasks. Each node holds a contiguous block of the mesh. `parallel.gpus` must be a whole number of nodes and use every node of the job. Process 0 writes the run directory; snapshots are gathered to it from all processes, in slices of at most 1 GiB so the gather fits next to the run. A run started from scratch builds its initial distribution on the host CPU of each process and places only the local blocks, so no GPU holds the whole array. For the `noise` and `cosine2` initial conditions this gives the same bits as a GPU start; the others, and `normalize_per_toroidal_mode`, differ in the last bit. Restarts from a snapshot place the same values on any layout.
+
+kinetic rv1teps_020 restarted at nky 64, nvpar 64 (2, 64, 12, 18, 191, 64), CUDA, mixed precision, H100, steady steps per second:
+
+| GPUs | layout (species, vpar, mu; across nodes) | steps/s | speed-up |
+|---|---|---|---|
+| 1 | | 3.7 | 1.0 |
+| 4 (1 node) | 2, 1, 2 | 12.1 | 3.3 |
+| 8 (2 nodes) | 2, 1, 4; species | 18.6 | 5.0 |
+| 16 (4 nodes) | 2, 2, 4; species, mu | 23.2 | 6.3 |
+
+The all-reduce of the field moments over the network takes most of the extra time per step. The three valid 16-GPU layouts measured within 6 % of each other. The NCCL all-reduce adds the partial moments in an order that depends on how the devices are placed, so a run on several nodes matches one node at round-off, not bitwise. In full FP64 (`--dp`) 4 GPUs on 2 nodes stay within about 1e-15 of 1 node over 400 steps (adiabatic and kinetic production grids, H100). With mixed precision, the default, the FP32 nonlinear term amplifies any change of summation order to about 1e-9 after 400 steps; master shows the same between 1 and 2 GPUs.

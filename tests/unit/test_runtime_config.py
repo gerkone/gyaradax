@@ -111,7 +111,7 @@ def test_multi_gpu_axes_append_existing_xla_flags(monkeypatch) -> None:
     module = _load_runtime_config()
     monkeypatch.setenv("XLA_FLAGS", "--existing=true")
 
-    module.configure_runtime_env(n_gpus_sp=1, n_gpus_vp=2, n_gpus_mu=1)
+    module.configure_runtime_env(multi_gpu=True)
 
     xla_flags = module.os.environ["XLA_FLAGS"]
     assert xla_flags.startswith("--existing=true ")

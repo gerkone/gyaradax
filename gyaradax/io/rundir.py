@@ -45,8 +45,10 @@ def save_dumps(
         block_start_step: First step of the block.
         block_start_time: Time at the start of the block.
         snapshot_f32: Store df and phi as complex64 in the snapshot.
+
+    In a multi-process run every process calls it; process 0 writes the files.
     """
-    os.makedirs(output_dir, exist_ok=True)
+    from gyaradax import sharding
 
     ky_spec, kx_spec = phi_spectra(phi, geometry)
 
@@ -58,6 +60,11 @@ def save_dumps(
     # the EM vflux (flutter momentum flux). A_par + B_par contributions are
     # summed into one triple; GKW writes them as separate fluxes_em/fluxes_bpar.
     em_fluxes_arr = _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_arr.shape)
+    # collective: every process gathers, only process 0 writes
+    df_host = sharding.to_host(df) if save_dumps else None
+    if not sharding.is_writer():
+        return
+    os.makedirs(output_dir, exist_ok=True)
 
     diags = {
         "fluxes": fluxes_arr,
@@ -147,7 +154,7 @@ def save_dumps(
         ckpt_name = f"step_{int(state.step):06d}.npz"
         path = os.path.join(output_dir, ckpt_name)
         # halve on-disk size: 5D df/phi to complex64, diagnostics stay f64
-        df_out = np.asarray(df)
+        df_out = df_host
         phi_out = np.asarray(phi)
         if snapshot_f32:
             df_out = df_out.astype(np.complex64)

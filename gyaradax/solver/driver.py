@@ -20,7 +20,9 @@ from gyaradax.core.jax_config import enable_x64
 enable_x64()
 
 import gyaradax.diagnostics.telemetry as telemetry_mod
+from gyaradax import sharding
 from gyaradax.core.params import gkparams_from_config, load_config, GKParams
+from gyaradax.core.runtime_config import parse_parallel
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.fluxes import get_integrals
 from gyaradax.geometry import compute_geometry_from_config
@@ -111,8 +113,13 @@ def gk_init(
         n_species=n_species,
         params=params,
     )
-    phi0 = calculate_phi(geometry, df, params=params)
-    amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
+    def amplitude(d):
+        return mode_amplitude(calculate_phi(geometry, d, params=params), geometry, params.norm_eps)
+
+    if not isinstance(df, jax.core.Tracer) and len(df.sharding.device_set) > 1:
+        amp0 = jax.jit(amplitude)(df)
+    else:
+        amp0 = amplitude(df)
     state = dataclasses.replace(default_state(nky=len(geometry["krho"])), window_start_amp=amp0)
     return df, geometry, state
 
@@ -196,6 +203,12 @@ def gk_run_batched(
 
 def _diagnostics(df, geometry, params, pre):
     # fields and fluxes of the physical f (g -> f in EM runs), as gksolve reports them
+    if jax.process_count() > 1:
+        return jax.jit(lambda d, p: _diagnostics_body(d, geometry, params, p))(df, pre)
+    return _diagnostics_body(df, geometry, params, pre)
+
+
+def _diagnostics_body(df, geometry, params, pre):
     if not params.nlapar:
         return get_integrals(
             df, geometry, params=params, adiabatic_electrons=params.adiabatic_electrons
@@ -410,11 +423,11 @@ def _simulate(
         st = view(state, i)
         history = os.path.join(out, "fluxes.npz") if out is not None else None
         written = False
-        if history is not None and os.path.exists(history):
+        if history is not None and sharding.is_writer() and os.path.exists(history):
             with np.load(history) as data:
                 written = "step" in data.files and bool(np.any(data["step"] == int(st.step)))
+        written = sharding.agree(written)
         if out is not None and not written:
-            os.makedirs(out, exist_ok=True)
             d = view(df, i)
             phi_init, fluxes_init = _diagnostics(d, run["geometry"], run["params"], run["pre"])
             save_dumps_fn(
@@ -439,7 +452,7 @@ def _simulate(
     alive = [True] * len(runs)
     stopped: List[Optional[Tuple[int, float]]] = [None] * len(runs)
     previous = [run["previous_snapshot"] for run in runs]
-    profile_next = profile and runs[0]["output_dir"] is not None
+    profile_next = profile and runs[0]["output_dir"] is not None and sharding.is_writer()
     blocks_done = 0
 
     # warmup compile with the same return_dt_info as the body loop, otherwise
@@ -499,7 +512,7 @@ def _simulate(
                 )
                 tag = f" ({run['label']})" if run["label"] else ""
                 print(f"\n*** DIVERGED{tag}: {msg}")
-                if out is not None:
+                if out is not None and sharding.is_writer():
                     with open(os.path.join(out, "DIVERGED"), "w") as fh:
                         fh.write(msg + "\n")
                 alive[i] = False
@@ -532,7 +545,8 @@ def _simulate(
 
                 if snapshot and keep_latest_snapshot and not save_snapshots:
                     latest = os.path.join(out, f"step_{int(st.step):06d}.npz")
-                    if previous[i] and os.path.abspath(previous[i]) != os.path.abspath(latest):
+                    stale = previous[i] and os.path.abspath(previous[i]) != os.path.abspath(latest)
+                    if stale and sharding.is_writer():
                         with contextlib.suppress(OSError):
                             os.remove(previous[i])
                     previous[i] = latest
@@ -635,8 +649,10 @@ def gk_from_config(
     """Set up a cold-started run from a YAML config.
 
     The geometry is computed from the config, or loaded from ``run.data_dir``
-    when that points to a GKW run. Resuming from a snapshot or a K-file is done
-    by the CLI (``gyaradax run RUN_DIR``) or by the caller.
+    when that points to a GKW run. A ``parallel`` section is laid out over the
+    GPUs JAX sees (:func:`gyaradax.sharding.plan_config`) unless ``mesh_shape``
+    is overridden. Resuming from a snapshot or a K-file is done by the CLI
+    (``gyaradax run RUN_DIR``) or by the caller.
 
     Args:
         config_path: Path to the YAML config.
@@ -646,6 +662,10 @@ def gk_from_config(
         ``(df, geometry, params, state, pre)``.
     """
     cfg = load_config(config_path)
+    request = parse_parallel(getattr(cfg, "parallel", None))
+    if getattr(cfg, "parallel", None) is not None and request.gpus != 1 and "mesh_shape" not in overrides:
+        layout = sharding.plan_config(cfg, request)
+        overrides = {**overrides, "mesh_shape": layout.shape, "mesh_nodes": layout.nodes}
     params = gkparams_from_config(cfg, **overrides)
 
     data_dir = getattr(cfg.run, "data_dir", None)
