@@ -1,7 +1,7 @@
 """Writes a campaign's configs from a base config and parameter ranges: scrambled Sobol points, then reserves.
 
-Kinetic runs get ikxspace = floor(6.53 |shat|) (at least 1); adiabatic runs get the ikxspace whose radial box equals
-that of the base eps under the base ikxspace, so dx and dy match the stored adiabatic set at any eps. With TREF set,
+Each run's ikxspace comes from ikxspace() (default: the one that keeps the base config's radial box at the run's
+shat and eps; replace it with any rule of the design point and grid). With TREF set,
 each run gets a collisions section with physical references (rref m, nref 1e19 m^-3, tref keV log-uniform).
 Writes CAMPAIGN/configs/NAME.yaml (main runs), CAMPAIGN/reserves/NAME.yaml and CAMPAIGN/design.csv. Edit the
 block of constants for each campaign.
@@ -11,7 +11,6 @@ usage: PYTHONPATH=<gyaradax checkout> make_configs.py CAMPAIGN
 
 import copy
 import csv
-import math
 import os
 import sys
 
@@ -49,6 +48,12 @@ def box_length(cfg):
     return 2 * np.pi / np.min(np.diff(kx))
 
 
+def ikxspace(base, cfg, p):
+    cfg = copy.deepcopy(cfg)
+    cfg["grid"]["ikxspace"] = 1
+    return int(max(1, round(box_length(base) / box_length(cfg))))
+
+
 def config_for(base, name, p, tref):
     cfg = copy.deepcopy(base)
     cfg["run"] = {"name": name}
@@ -61,15 +66,8 @@ def config_for(base, name, p, tref):
     for key in ("kthnorm", "kxmax", "kymax"):
         ge.pop(key, None)
     ge.update(q=p["q"], shat=p["shat"])
-    if kinetic:
-        ge["eps"] = p["eps"]
-        cfg["grid"]["ikxspace"] = max(1, math.floor(6.53 * abs(p["shat"])))
-    else:
-        target = box_length(cfg)
-        ge["eps"] = p["eps"]
-        cfg["grid"]["ikxspace"] = int(
-            max(1, round(base["grid"]["ikxspace"] * target / box_length(cfg)))
-        )
+    ge["eps"] = p["eps"]
+    cfg["grid"]["ikxspace"] = ikxspace(base, cfg, p)
     if tref is not None:
         cfg["collisions"] = {
             "enabled": True,

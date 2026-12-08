@@ -20,7 +20,7 @@ CAMPAIGN/
   runs/               run directories, batch scripts, job ids and logs written by gyaradax datagen
 ```
 
-`example/` is a complete starting point: `configs/kinetic.yaml` and `configs/adiabatic.yaml` are production configs (kinetic 2x32x12x18x192x32, adiabatic 32x8x16x85x32; adaptive dt with the eigenvalue cap, frames every 2.2 t to t 500), and `make_configs.py` samples the ranges with scrambled Sobol, sets ikxspace (kinetic floor(6.53 |shat|); adiabatic rescaled so dx matches the stored set at any eps), adds optional collisions and writes reserves.
+`example/` is a complete starting point: `configs/kinetic.yaml` and `configs/adiabatic.yaml` are production configs (kinetic 2x32x12x18x192x32, adiabatic 32x8x16x85x32; adaptive dt with the eigenvalue cap, frames every 2.2 t to t 500), and `make_configs.py` samples the ranges with scrambled Sobol, sets each run's ikxspace with `ikxspace()` (by default the base config's radial box at every shat and eps; Lx = ikxspace / (|shat| ky_min), replace the function for another rule), adds optional collisions and writes reserves.
 
 ## Steps
 

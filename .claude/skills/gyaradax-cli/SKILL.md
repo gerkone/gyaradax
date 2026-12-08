@@ -20,7 +20,7 @@ Start from the closest config in `configs/{adiabatic,kinetic}/{nonlinear,linear}
 | shaped geometry | `geometry.geometry_model: miller` and the Miller keys |
 | several GPUs | `sharding.n_gpus: N` |
 
-Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192, and `ikxspace` = floor(6.53 |shat|) for them. Label any other grid as a test grid. Never set `drive_scale: 0`.
+Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192. `ikxspace` sets the radial box, Lx = ikxspace / (|shat| ky_min); keep it comparable to the binormal box 2 pi / ky_min. Label any other grid as a test grid. Never set `drive_scale: 0`.
 
 ## Run
 
