@@ -236,13 +236,13 @@ On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes f
 
 One JAX process runs per node with all of its GPUs (`srun --ntasks-per-node=1 --gpu-bind=none`); `gyaradax.sharding.initialize` starts the multi-process runtime when the job has several tasks. Each node holds a contiguous block of the mesh. `parallel.gpus` must be a whole number of nodes and use every node of the job. Process 0 writes the run directory; snapshots are gathered to it from all processes, in slices of at most 1 GiB so the gather fits next to the run. A run started from scratch builds its initial distribution on the host CPU of each process and places only the local blocks, so no GPU holds the whole array. For the `noise` and `cosine2` initial conditions this gives the same bits as a GPU start; the others, and `normalize_per_toroidal_mode`, differ in the last bit. Restarts from a snapshot place the same values on any layout.
 
-kinetic rv1teps_020 restarted at nky 64, nvpar 64 (2, 64, 12, 18, 191, 64), CUDA, mixed precision, H100, steady steps per second:
+kinetic rv1teps_020 grid at nky 64, nvpar 64 (2, 64, 12, 18, 191, 64), CUDA, mixed precision, H100, median steps per second over 120-step blocks:
 
 | GPUs | layout (species, vpar, mu; across nodes) | steps/s | speed-up |
 |---|---|---|---|
-| 1 | | 3.7 | 1.0 |
-| 4 (1 node) | 2, 1, 2 | 12.1 | 3.3 |
-| 8 (2 nodes) | 2, 1, 4; species | 18.6 | 5.0 |
-| 16 (4 nodes) | 2, 2, 4; species, mu | 23.2 | 6.3 |
+| 1 | | 3.83 | 1.0 |
+| 4 (1 node) | 2, 1, 2 | 14.36 | 3.75 |
+| 8 (2 nodes) | 2, 1, 4; species | 25.20 | 6.58 |
+| 16 (4 nodes) | 2, 2, 4; species, mu | 36.23 | 9.46 |
 
 The all-reduce of the field moments over the network takes most of the extra time per step. The three valid 16-GPU layouts measured within 6 % of each other. The NCCL all-reduce adds the partial moments in an order that depends on how the devices are placed, so a run on several nodes matches one node at round-off, not bitwise. In full FP64 (`--dp`) 4 GPUs on 2 nodes stay within about 1e-15 of 1 node over 400 steps (adiabatic and kinetic production grids, H100). With mixed precision, the default, the FP32 nonlinear term amplifies any change of summation order to about 1e-9 after 400 steps; master shows the same between 1 and 2 GPUs.
