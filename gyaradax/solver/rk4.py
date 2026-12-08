@@ -18,6 +18,7 @@ from gyaradax.core.jax_config import enable_x64
 enable_x64()
 
 import functools
+import math
 from dataclasses import replace
 from typing import Any, Dict, Tuple, Optional
 
@@ -196,11 +197,9 @@ def init_f(
     """
     # auto-detect multi-GPU sharding when params indicates it (don't override explicit)
     if out_sharding is None and params is not None:
-        n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-        n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-        n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-        if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-            import gyaradax.sharding as sharding
+        import gyaradax.sharding as sharding
+
+        if math.prod(sharding.layout(params)[0]) > 1:
             from jax.sharding import NamedSharding, PartitionSpec
 
             mesh = sharding.build_mesh(params)
@@ -212,6 +211,18 @@ def init_f(
                 else:
                     spec = PartitionSpec(sharding._AXIS_VP, sharding._AXIS_MU, None, None, None)
                 out_sharding = NamedSharding(mesh, spec)
+
+    if out_sharding is not None and jax.process_count() > 1:
+        # build on the host cpu, then each process places its own blocks
+        host_geometry = {k: np.asarray(v) if isinstance(v, jax.Array) else v for k, v in geometry.items()}
+        with jax.default_device(jax.local_devices(backend="cpu")[0]):
+            host = np.asarray(
+                init_f(
+                    host_geometry, finit, amp_init_real, amp_init_imag,
+                    normalize_per_toroidal_mode, norm_eps, n_species, seed,
+                )
+            )
+        return jax.make_array_from_callback(host.shape, out_sharding, lambda idx: host[idx])
 
     nv, nmu, ns, nkx, nky = (
         len(geometry["intvp"]),

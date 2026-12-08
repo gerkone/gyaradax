@@ -812,12 +812,9 @@ def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GK
         :class:`~gyaradax.core.state.GKPre` with the coefficient arrays and the
         static FFT sizes (``nl_mrad``, ``nl_mphi``, ...).
     """
-    n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-    n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-    n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-    if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-        import gyaradax.sharding as sharding
+    import gyaradax.sharding as sharding
 
+    if math.prod(sharding.layout(params)[0]) > 1:
         mesh = sharding.build_mesh(params)
         if mesh is not None:
             grid = sharding.grid_shape_from(params, geometry)
