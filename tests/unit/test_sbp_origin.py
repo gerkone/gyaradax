@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from omegaconf import OmegaConf
 
 from gyaradax.backends import create_ops
 from gyaradax.core.params import (
@@ -226,6 +227,8 @@ def test_identities(case):
     projected = project_origin(unprojected, params, o)
     z = projected[..., 0, 0] / fm
     _check("projection_charge", np.sum(m * z), np.sum(abs(m * z)), 1e-14)
+    raw = unprojected[..., 0, 0] / fm
+    _check("adiabatic_shift", z - act * (raw - np.sum(m * raw) / np.sum(m)), z)
     assert not np.any(z[~act])
     _check("idempotence", project_origin(projected, params, o) - projected, projected, 1e-14)
     np.testing.assert_array_equal(projected[..., 1].tobytes(), unprojected[..., 1].tobytes())
@@ -335,7 +338,6 @@ def test_defaults_and_guards(tmp_path):
     assert p.sbp_origin == "frozen"
     for kw in (
         dict(parallel_closure="native"),
-        dict(adiabatic_electrons=False),
         dict(nlapar=True),
         dict(nlbpar=True),
     ):
@@ -423,7 +425,7 @@ def test_single_energy_shell():
                  coll_mom_conservation=True, coll_ene_conservation=True)
     mass = np.full((2, 1, 1), 0.3)
     coeff = _corner_coefficients(np.array([-0.7, 0.7]), np.array([0.31]),
-                                 np.array([0.94]), 1.4, mass, p)
+                                 np.array([0.94]), 1.4, mass, p, 0)
     basis = coeff["pairs"][0]["basis"]
     np.testing.assert_array_equal(_moment_project(np.ones_like(mass), mass, basis), 1)
 
@@ -435,7 +437,8 @@ def test_cold_background():
     p = _with_background(p, True, False, False)
     o = precompute_sbp_origin(geom, p, coeff)
     x = np.random.default_rng(42).normal(size=o["mass"].shape)
-    rate = np.asarray(_corner_pair(x, o["mass"], o["gradients"], o["pairs"][1]))
+    c = o["corners"][0]
+    rate = np.asarray(_corner_pair(x, o["mass"], c["gradients"], c["pairs"][1]))
     assert np.isfinite(rate).all() and np.any(rate)
     _check("cold_pair_density", rate.sum((0, 1)), abs(rate).sum((0, 1)))
 
@@ -486,9 +489,10 @@ def test_corner_identities(full, mom, ene, te):
     h = x + p.signz / p.tmp * _potential(f, p, o)
     power = np.sum(h * _dissipation(h, o))
     frequencies = collision_frequencies(p)[1][0]
-    for b, pair in enumerate(o["pairs"]):
+    corner = o["corners"][0]
+    for b, pair in enumerate(corner["pairs"]):
         def apply(y):
-            return _corner_pair(y, mass, o["gradients"], pair)
+            return _corner_pair(y, mass, corner["gradients"], pair)
 
         power += np.sum(h * apply(h))
         rates = np.asarray(apply(x))
@@ -583,7 +587,8 @@ def test_corner_accuracy(full):
                 derivative = (l * z ** (l - 1) - z ** (l + 1) / 2) * np.exp(-z**2 / 4)
                 flux = z**2 * np.exp(-z**2) * radial * derivative
                 exact += poly * flux.imag / (1e-20 * s**2 * np.exp(-s**2))
-            corner = -_corner_pair(x, o["mass"], o["gradients"], o["pairs"][0]) / o["mass"]
+            c = o["corners"][0]
+            corner = -_corner_pair(x, o["mass"], c["gradients"], c["pairs"][0]) / o["mass"]
             gkw = collision_rhs((o["fm"] * x)[..., None, None], stencil)[..., 0, 0] / o["fm"]
             scale = exact if full or l else p.coll_freq * x
             norm = np.linalg.norm(weight * scale[interior])
@@ -628,3 +633,135 @@ def test_s2_moments(full, conserve):
             flux = m * moment * increment
             _check("s2_moment", flux.sum((0, 1)), abs(flux).sum((0, 1)))
         x += p.dt * increment
+
+
+def _kinetic(p, ratio, te):
+    return replace(
+        p,
+        adiabatic_electrons=False,
+        signz=jnp.array([1., -1.]),
+        mas=jnp.array([1., ratio]),
+        tmp=jnp.array([1., te]),
+        de=jnp.ones(2),
+        vthrat=jnp.array([1., np.sqrt(te / ratio)]),
+        rln=jnp.ones(2),
+        rlt=jnp.full(2, 3.),
+    )
+
+
+@pytest.mark.parametrize("scheme,ns,nv,nmu,model,sign,ratio,te,disp,collision", [
+    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off"),
+    ("sbp_4_2", 11, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full"),
+    ("sbp_4_2", 9, 8, 2, "circ", 1, 0.01, 1.72, 0., "pitch"),
+    ("sbp_4_1", 11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full"),
+])
+def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, collision):
+    geom, p = _case(scheme, ns, nv, nmu, model, sign, te, disp)
+    p = replace(_kinetic(p, ratio, te), collisions=collision != "off", coll_freq_override=True,
+                coll_freq=0.1, coll_en_scatter=collision == "full", coll_friction=collision == "full",
+                coll_mom_conservation=True, coll_ene_conservation=True)
+    o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
+    m, fm, s, u = (o[key] for key in ("mass", "fm", "s", "u"))
+    q, a = o["charge"] * fm, o["current"] * u
+    active = m > 0
+    axes = (0, 1, 2)
+    rng = np.random.default_rng(42)
+
+    def project(z):
+        df = (fm * z)[..., None, None]
+        return project_origin(df, p, o)[..., 0, 0] / fm
+
+    def rate(z):
+        return origin_rate((fm * z)[..., None, None], p, o)[..., 0, 0] / fm
+
+    def check_constraints(z):
+        _check("cell_charge", (q * z).sum(axes), abs(q * z).sum(axes))
+        _check("current_divergence", s @ (a * z).sum(axes), abs(a * z).sum(axes))
+
+    z, w = rng.normal(size=(2, *m.shape)) + 1j * rng.normal(size=(2, *m.shape))
+    x, y = project(z), project(w)
+    check_constraints(x)
+    _check("idempotence", project(x) - x, x)
+    _check("orthogonal", jnp.sum(m * (z - x).conj() * y), jnp.sum(abs(m * z * y)))
+    phi = rng.normal(size=ns)
+    force = _orbit(active * u * phi, o)
+    _check("gauge", _orbit(active * u * (1 + phi), o) - force, force)
+    response = (o["current_dual"] * force).sum(axes)
+    assert np.all(o["sigma"] > 0)
+    _check("conductivity", response + o["sigma"] * (s @ phi), response)
+    dx = rate(x)
+    check_constraints(dx)
+    damping = _dissipation(x, o)
+    f = fm * x
+    curvature = jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
+    raw_power = (o["parallel_weight"] * abs(curvature)**2).sum()
+    raw_power += (o["velocity_weight"] * abs(jnp.diff(x, n=2, axis=-3))**2).sum()
+    _check("charge_projected_damping", jnp.vdot(x, damping) - raw_power, raw_power)
+    if p.collisions:
+        assert all(len(c["pairs"]) == 2 for c in o["corners"])
+        damping += jnp.stack([
+            sum(_corner_pair(x[i], m[i], c["gradients"], pair) for pair in c["pairs"])
+            for i, c in enumerate(o["corners"])
+        ])
+    loss = jnp.vdot(x, damping).real
+    if te == 1 or collision != "full":
+        assert loss >= 0
+    _check("power_balance", jnp.vdot(x, m * dx).real + loss, jnp.sum(abs(x * m * dx)))
+    if not disp and collision == "off":
+        _check("skew", jnp.vdot(x, m * rate(y)) + jnp.vdot(dx, m * y), jnp.sum(abs(dx * m * y)))
+    if te == 1 or collision != "full":
+        equilibrium = active * jnp.ones_like(x)
+        check_constraints(equilibrium)
+        undamped = {**o, "parallel_weight": jnp.zeros_like(o["parallel_weight"])}
+        equilibrium_rate = origin_rate((fm * equilibrium)[..., None, None], p, undamped)
+        _check("neutral_maxwellian", equilibrium_rate[..., 0, 0] / fm, dx)
+
+
+@pytest.mark.parametrize("nonlinear", [False, True])
+def test_kinetic_steps(nonlinear):
+    geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
+    p = replace(_kinetic(p, 0.000272, 1.), non_linear=nonlinear, naverage=2)
+    frozen = replace(p, sbp_origin="frozen")
+    df, geom, state = gk_init(geom, p)
+    pre, other = (linear_precompute(geom, params) for params in (p, frozen))
+    o = pre["sbp"]["origin"]
+    m, fm, ix = (o[key] for key in ("mass", "fm", "ix"))
+    mask = np.asarray(pre["sbp"]["active"])
+    rng = np.random.default_rng(12)
+    df += 1e-4 * fm[..., None, None] * rng.normal(size=df.shape)
+    frozen_df, frozen_state = df, state
+    x = project_origin(df, p, o)[..., ix, 0] / fm
+    energy = jnp.sum(m * abs(x)**2)
+    for step in range(3):
+        if step == 0:
+            df, _, _, state = gk_run(df, geom, p, state, 1, pre=pre)
+            frozen_df, _, _, frozen_state = gk_run(frozen_df, geom, frozen, frozen_state, 1, pre=other)
+        else:
+            df, _, state = gksolve(df, geom, p, state, 1, pre=pre)
+            frozen_df, _, frozen_state = gksolve(frozen_df, geom, frozen, frozen_state, 1, pre=other)
+        x = df[..., ix, 0] / fm
+        next_energy = jnp.sum(m * abs(x)**2)
+        assert 0 < next_energy <= energy
+        energy = next_energy
+        for weight, derivative in ((fm * o["charge"], jnp.eye(9)), (o["u"] * o["current"], o["s"])):
+            moment = weight * x
+            _check("step_constraint", derivative @ moment.sum((0, 1, 2)), abs(moment).sum((0, 1, 2)))
+        assert df[..., mask].tobytes() == frozen_df[..., mask].tobytes()
+
+
+def test_kinetic_config_grid(tmp_path):
+    config = Path(__file__).resolve().parents[2] / "configs/kinetic/nonlinear/benchmark.yaml"
+    cfg = load_config(config)
+    cfg.solver.parallel_closure = "sbp_4_1"
+    cfg.solver.sbp_origin = "constrained"
+    path = tmp_path / "kinetic.yaml"
+    OmegaConf.save(cfg, path)
+    with pytest.raises(ValueError, match="odd ns"):
+        gkparams_from_config(load_config(path))
+    cfg.grid.ns = 19
+    OmegaConf.save(cfg, path)
+    p = gkparams_from_config(load_config(path))
+    assert p.sbp_origin == "constrained" and not p.adiabatic_electrons
+    geom, _ = _case("sbp_4_1", 10, 8, 2, "circ", 1, 1.0, 0.6)
+    with pytest.raises(ValueError, match="odd ns"):
+        precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))

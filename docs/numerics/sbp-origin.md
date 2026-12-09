@@ -1,12 +1,16 @@
 # Constrained origin for the SBP closures
 
-**Status.** The adiabatic-electron origin is implemented for electrostatic runs with `sbp_origin: constrained`. The default is `frozen`. Origin collisions support pitch scattering alone or all three collision terms, with either self moment correction. Kinetic-electron and electromagnetic origins remain designs. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy rate is nonpositive for pairs with unit equilibrium ratio, including pitch-only pairs at any temperature.
+**Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`. The default is `frozen`. Origin collisions support pitch scattering alone or all three collision terms, with either self moment correction. The electromagnetic origin remains a design. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy rate is nonpositive for pairs with unit equilibrium ratio, including pitch-only pairs at any temperature.
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
 ## Adiabatic electrons
 
 The periodic origin evolves $x=f/F_M$ with the orbit, numerical dissipation and collisions acting on $h=x+(Z/T)\phi$. The physical current uses $-\mathtt{upar}$ because the stage stores the coefficient on the right-hand side of the streaming equation. The Boltzmann field uses the cut weights $\theta$ in the ion charge and subtracts its flux-surface average. Initialization and restart project out the total charge. The orbit preserves this constraint because $1^T S=0$, and the dissipation annihilates the cell charge directions. The field requires no multiplier solve and admits even and odd parallel grid sizes. Linear eigenmode normalization skips this plane to preserve its physical energy.
+
+## Kinetic electrons
+
+The periodic electrostatic origin requires odd `ns`. Each stage computes the current rate from the species orbits, damping and collisions on $x=f/F_M$. The precomputed pseudoinverse of $S^T\operatorname{diag}(\sigma)S$ gives the potential multiplier. Its gradient enters the orbit force. Parallel damping projects out the cell charge direction across species. Initialization, restart and each completed RK4 step project the distribution onto zero charge in each cell and uniform parallel current in the cut-cell energy metric.
 
 ## Why the default origin is frozen
 
@@ -177,4 +181,4 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 
 1. Validate collisional relaxation on production grids, including the first magnetic-moment row.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
-3. Implementation of the kinetic and electromagnetic origins, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
+3. Implementation of the electromagnetic origin, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
