@@ -355,6 +355,8 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
 @pytest.mark.parametrize("krhomax", (0.0, 0.5), ids=("origin", "finite_ky"))
 def test_stage_rhs_applies_collisions(closure, krhomax):
     """Assembled linear_rhs includes the collision operator for every parallel closure."""
+    if closure != "native" and krhomax == 0.0:
+        pytest.skip("SBP origin collisions use the corner form (sbp_origin), not the GKW stencil")
     from gyaradax.backends import create_ops
     from gyaradax.operators.collisions import collision_term
     from gyaradax.operators.precompute import linear_precompute
