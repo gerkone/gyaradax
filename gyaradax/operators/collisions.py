@@ -387,6 +387,21 @@ def collision_frequencies(params: GKParams):
     return over_tgt(tgt_mas, tgt_signz, tgt_tmp, tgt_de, bg_mas, bg_signz, bg_tmp, bg_de)
 
 
+def _collision_pairs(params):
+    """Collect target and background species and bind their common Coulomb reference."""
+    species = _collect_species_arrays(params)
+    targets, backgrounds, ne19 = species[:5], species[5:10], species[-1]
+    reference = _reference_log(params, *backgrounds[:4], ne19)
+
+    def coefficients(a, b):
+        ma, za, ta, da, va = a
+        mb, zb, tb, db, vb = b
+        gamma = _gamma_pair(params, za, ma, ta, da, zb, mb, tb, db, ne19, reference)
+        return gamma, va / jnp.maximum(vb, EPS), ma / jnp.maximum(mb, EPS)
+
+    return targets, backgrounds, coefficients
+
+
 def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.ndarray]:
     """The 9-point collision stencil in (vpar, mu) and the conservation weights.
 
@@ -421,39 +436,20 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
         params.coll_mass_conserve,
     )
 
-    (
-        tgt_mas,
-        tgt_signz,
-        tgt_tmp,
-        tgt_de,
-        tgt_vthrat,
-        bg_mas,
-        bg_signz,
-        bg_tmp,
-        bg_de,
-        bg_vthrat,
-        ne19,
-    ) = _collect_species_arrays(params)
+    tgt, bg, coefficients = _collision_pairs(params)
 
-    L_ref = _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19)
-
-    def pair_stencil(mas_a, signz_a, tmp_a, de_a, vthrat_a, mas_b, signz_b, tmp_b, de_b, vthrat_b):
-        gp = _gamma_pair(
-            params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b, ne19, L_ref
-        )
-        vtb_scale = vthrat_a / jnp.maximum(vthrat_b, EPS)
-        mrat = mas_a / jnp.maximum(mas_b, EPS)
-        return _build_stencil(vpgr, mugr, bn, dvp, dvperp, gp, vthrat_a, vtb_scale, mrat, *flags)
+    def pair_stencil(a, b):
+        gp, vtb_scale, mrat = coefficients(a, b)
+        return _build_stencil(vpgr, mugr, bn, dvp, dvperp, gp, a[4], vtb_scale, mrat, *flags)
 
     def stencil_for_target(*a):
-        per_bg = jax.vmap(lambda *b: pair_stencil(*a, *b))
-        return jnp.sum(per_bg(bg_mas, bg_signz, bg_tmp, bg_de, bg_vthrat), axis=0)
+        per_bg = jax.vmap(lambda *b: pair_stencil(a, b))
+        return jnp.sum(per_bg(*bg), axis=0)
 
     def self_stencil(*a):
-        return pair_stencil(*a, *a)
+        return pair_stencil(a, a)
 
-    tgt = (tgt_mas, tgt_signz, tgt_tmp, tgt_de, tgt_vthrat)
-    single = params.adiabatic_electrons and tgt_signz.shape[0] == 1
+    single = params.adiabatic_electrons and tgt[0].shape[0] == 1
 
     def per_target(fn):
         return fn(*(x[0] for x in tgt)) if single else jax.vmap(fn)(*tgt)
@@ -462,7 +458,7 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
     if params.coll_mom_conservation or params.coll_ene_conservation:
         out.update(_precompute_conservation(geometry, params, vpgr, mugr, bn))
         # moments of the self-collision part only (GKW selfcollcon, collisionop.f90:2931)
-        if bg_signz.shape[0] > 1:
+        if bg[0].shape[0] > 1:
             out["coll_self_stencil"] = per_target(self_stencil)
     return out
 

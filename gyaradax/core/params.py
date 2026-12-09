@@ -214,11 +214,16 @@ class GKParams:
             or not self.adiabatic_electrons
             or self.nlapar
             or self.nlbpar
-            or self.collisions
         ):
             raise ValueError(
                 "sbp_origin='constrained' requires an SBP closure, adiabatic electrons, "
-                "nlapar=False, nlbpar=False and collisions=False"
+                "nlapar=False and nlbpar=False"
+            )
+        if self.sbp_origin == "constrained" and self.collisions and (
+            not self.coll_pitch_angle or self.coll_en_scatter != self.coll_friction
+        ):
+            raise ValueError(
+                "sbp_origin requires pitch scattering alone or with energy diffusion and friction"
             )
         if self.parallel_closure not in ("native", "sbp_4_1", "sbp_4_2"):
             raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
