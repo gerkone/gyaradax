@@ -1,4 +1,4 @@
-"""Charge-conserving periodic SBP orbit for the adiabatic Fourier origin."""
+"""Charge-conserving periodic SBP orbit for the electrostatic Fourier origin."""
 
 import jax
 import jax.numpy as jnp
@@ -62,11 +62,11 @@ def _velocity_flux(x, first, second):
 
 
 def _plane(coeff, key, shape):
-    """Origin-independent stage coefficient broadcast to (vpar, mu, s)."""
+    """Broadcast a stage coefficient to the origin phase-space grid."""
     return np.broadcast_to(np.asarray(coeff[key]), shape + (1, 1))[..., 0, 0]
 
 
-def _corner_coefficients(v, mu, bn, dv, mass, params):
+def _corner_coefficients(v, mu, bn, dv, mass, params, target_index):
     """Build masked corner gradients and equilibrium-weighted pair tensors.
 
     Args:
@@ -76,6 +76,7 @@ def _corner_coefficients(v, mu, bn, dv, mass, params):
         dv: Parallel velocity spacing.
         mass: Cut-box Maxwellian mass in (vpar, mu, s) order.
         params: Species data and collision switches.
+        target_index: Index of the scattered species.
 
     Returns:
         Signed inverse spacings masked at each face, and for each background
@@ -104,7 +105,7 @@ def _corner_coefficients(v, mu, bn, dv, mass, params):
         gradients.append(tuple(faces))
 
     targets, backgrounds, coefficients = _collision_pairs(params)
-    target = tuple(a[0] for a in targets)
+    target = tuple(a[target_index] for a in targets)
     pairs = []
     for background in zip(*backgrounds):
         gamma, scale, _ = coefficients(target, background)
@@ -181,14 +182,14 @@ def precompute_sbp_origin(geometry, params, coeff):
 
     Args:
         geometry: Geometry and quadrature for one flux tube.
-        params: Adiabatic, electrostatic SBP run parameters.
+        params: Electrostatic SBP run parameters.
         coeff: Linear stage coefficients (``fmaxwl``, ``upar``, ``abs_dum2_par``,
             ``abs_dum2_vp``), so the origin shares the stage's Maxwellian, streaming
             speed and dissipation speeds.
 
     Returns:
-        Origin coefficients in (vpar, mu, s) order, two upper bands in
-        (mu, s, vpar) order, and a shared periodic SBP matrix.
+        Origin coefficients in (vpar, mu, s) order and two upper bands in
+        (mu, s, vpar) order. Kinetic runs have a leading species axis.
     """
     kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
     xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)
@@ -198,6 +199,7 @@ def precompute_sbp_origin(geometry, params, coeff):
         np.ravel(geometry[k]) for k in ("vpgr", "mugr", "bn", "ffun", "intvp", "intmu")
     )
     ns, nv = len(bn), len(v)
+    params.validate_origin_grid(ns)
     dv = float(geometry["dvp"])
     centres = (np.arange(nv) - (nv - 1) / 2) * dv
     if (
@@ -218,10 +220,16 @@ def precompute_sbp_origin(geometry, params, coeff):
     )
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
     theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
-    shape = (nv, len(mu), ns)
+    species_shape = () if params.adiabatic_electrons else (len(params.mas),)
+    shape = (*species_shape, nv, len(mu), ns)
+    density, temperature, charge = (
+        np.asarray(value).reshape(*species_shape, 1, 1, 1)
+        for value in (params.de, params.tmp, params.signz)
+    )
+    u = charge / temperature
     fm = _plane(coeff, "fmaxwl", shape)
-    quadrature = np.asarray(params.de) * intvp[:, None, None] * intmu[:, None]
-    kinetic_mass = np.asarray(params.tmp) * quadrature / (np.abs(ffun) * fm)
+    quadrature = density * intvp[:, None, None] * intmu[:, None]
+    kinetic_mass = temperature * quadrature / (np.abs(ffun) * fm)
     mass = kinetic_mass * norm * fm**2 * theta
     # the stage stores the streaming coefficient with right-hand-side sign
     speed = -_plane(coeff, "upar", shape)
@@ -239,44 +247,69 @@ def precompute_sbp_origin(geometry, params, coeff):
     measure = norm / (bn * np.abs(ffun))
     ix, iy = xs[0], ys[0]
     velocity_weight = mass * params.disp_vp * abs_vp / (12 * dv)
-    return jax.tree.map(
-        jnp.asarray,
-        {
-            **(_corner_coefficients(v, mu, bn, dv, mass, params) if params.collisions else {}),
-            "fm": fm,
-            "theta": theta,
-            "mass": mass,
-            "current": current,
-            "velocity_first": first,
-            "velocity_second": second,
-            "edge": edge,
-            "s": norm[:, None] * np.asarray(derivative),
-            "surface": measure / measure.sum(),
-            "charge": params.signz * quadrature * bn * theta,
-            "parallel_weight": params.disp_par / 12 * kinetic_mass * abs_par * active,
-            "velocity_weight": velocity_weight[1:-1] * active[:-2] * active[2:],
-            "ix": ix,
-            "iy": iy,
-            "present": True,
-        },
-    )
+    s = norm[:, None] * np.asarray(derivative)
+    cell_axes = tuple(range(mass.ndim - 1))
+    charge_norm = (mass * u**2).sum(axis=cell_axes)
+    charge_gram = charge_norm.sum() if params.adiabatic_electrons else charge_norm
+    origin = {
+        "fm": fm,
+        "theta": theta,
+        "mass": mass,
+        "current": current,
+        "velocity_first": first,
+        "velocity_second": second,
+        "edge": edge,
+        "s": s,
+        "surface": measure / measure.sum(),
+        "charge": charge * quadrature * bn * theta,
+        "u": u,
+        "charge_norm": charge_norm,
+        "charge_inverse": 1 / charge_gram,
+        "parallel_weight": params.disp_par / 12 * kinetic_mass * abs_par * active,
+        "velocity_weight": velocity_weight[..., 1:-1, :, :] * active[:-2] * active[2:],
+        "ix": ix,
+        "iy": iy,
+        "present": True,
+    }
+    if params.collisions:
+        origin["corners"] = tuple(
+            _corner_coefficients(v, mu, bn, dv, m, params, index)
+            for index, m in enumerate(mass.reshape(-1, nv, len(mu), ns))
+        )
+    if not params.adiabatic_electrons:
+        current_dual = u * current / np.where(active, mass, 1)
+        origin["current_dual"] = current_dual
+
+        def response(phi):
+            return jnp.sum(current_dual * _orbit(active * u * phi, origin), axis=cell_axes)
+
+        response_matrix = np.asarray(jax.lax.map(response, jnp.eye(ns))).T
+        sigma = -(response_matrix * s).sum(axis=1) / (s**2).sum(axis=1)
+        origin["sigma"] = sigma
+        origin["field_inverse"] = np.linalg.pinv(s.T @ (sigma[:, None] * s), hermitian=True)
+    return jax.tree.map(jnp.asarray, origin)
 
 
 def _orbit(z, origin):
     """Extend to each cell's velocity edges, apply the mixed flux, then fold back."""
-    edge, current = origin["edge"], origin["current"]
-    ext = jnp.take_along_axis(z, edge, axis=0)
-
-    def ds(x):
-        return jnp.einsum("ib,vmb->vmi", origin["s"], x)
-
-    def cv(x):
-        return _velocity_flux(x, origin["velocity_first"], origin["velocity_second"])
-
-    dz = ds(ext)
-    flux = -0.5 * (current * dz + ds(current * ext - cv(ext)) + cv(dz))
+    edge = origin["edge"]
     mu, cell = jnp.indices(edge.shape[1:])
-    return jnp.zeros_like(z).at[edge, mu, cell].add(flux)
+
+    def species_flux(x, current, first, second):
+        ext = jnp.take_along_axis(x, edge, axis=0)
+
+        def ds(y):
+            return jnp.einsum("ib,vmb->vmi", origin["s"], y)
+
+        def cv(y):
+            return _velocity_flux(y, first, second)
+
+        dz = ds(ext)
+        flux = -0.5 * (current * dz + ds(current * ext - cv(ext)) + cv(dz))
+        return jnp.zeros_like(x).at[edge, mu, cell].add(flux)
+
+    apply = species_flux if z.ndim == 3 else jax.vmap(species_flux)
+    return apply(z, origin["current"], origin["velocity_first"], origin["velocity_second"])
 
 
 def _potential(f, params, origin):
@@ -296,22 +329,25 @@ def _dissipation(z, origin):
     """Apply the projected parallel curvature form and interior velocity curvature form."""
     mass, fm = origin["mass"], origin["fm"]
     active = mass > 0
-    fraction = mass / mass.sum(axis=(0, 1))
-    projected = jnp.where(active, z - (fraction * z).sum(axis=(0, 1)), 0)
+    axes = tuple(range(z.ndim - 1))
+    u = origin["u"]
+    dual = mass * u / origin["charge_norm"]
+    projected = jnp.where(active, z - u * (dual * z).sum(axis=axes), 0)
 
     def curvature(f):
-        return jnp.roll(f, 1, axis=2) - 2 * f + jnp.roll(f, -1, axis=2)
+        return jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
 
     weighted_curvature = origin["parallel_weight"] * curvature(fm * projected)
     raw = jnp.where(active, fm * curvature(weighted_curvature), 0)
-    parallel = raw - fraction * raw.sum(axis=(0, 1))
-    weighted = origin["velocity_weight"] * (z[:-2] - 2 * z[1:-1] + z[2:])
+    parallel = raw - dual * (u * raw).sum(axis=axes)
+    weighted = origin["velocity_weight"] * jnp.diff(z, n=2, axis=-3)
+    prefix = ((0, 0),) * (z.ndim - 3)
     pads = ((0, 0), (0, 0))
     return (
         parallel
-        + jnp.pad(weighted, ((2, 0), *pads))
-        - 2 * jnp.pad(weighted, ((1, 1), *pads))
-        + jnp.pad(weighted, ((0, 2), *pads))
+        + jnp.pad(weighted, (*prefix, (2, 0), *pads))
+        - 2 * jnp.pad(weighted, (*prefix, (1, 1), *pads))
+        + jnp.pad(weighted, (*prefix, (0, 2), *pads))
     )
 
 
@@ -320,11 +356,21 @@ def origin_rate(df, params, origin):
     ix, iy = origin["ix"], origin["iy"]
     f = df[..., ix, iy]
     fm, mass = origin["fm"], origin["mass"]
-    h = f / fm + (params.signz / params.tmp) * _potential(f, params, origin)
+    h = f / fm
+    if params.adiabatic_electrons:
+        h = h + origin["u"] * _potential(f, params, origin)
     rhs = _orbit(h, origin) - _dissipation(h, origin)
     if params.collisions:
-        for pair in origin["pairs"]:
-            rhs -= _corner_pair(h, mass, origin["gradients"], pair)
+        blocks = []
+        for i, corner in enumerate(origin["corners"]):
+            x, m = (h, mass) if params.adiabatic_electrons else (h[i], mass[i])
+            blocks.append(sum(_corner_pair(x, m, corner["gradients"], p) for p in corner["pairs"]))
+        rhs -= blocks[0] if params.adiabatic_electrons else jnp.stack(blocks)
+    if not params.adiabatic_electrons:
+        s = origin["s"]
+        current_rate = jnp.sum(origin["current_dual"] * rhs, axis=(0, 1, 2))
+        phi = origin["field_inverse"] @ (s.T @ current_rate)
+        rhs -= origin["u"] * origin["current"] * (s @ phi)
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
     return (
         jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
@@ -332,12 +378,19 @@ def origin_rate(df, params, origin):
 
 
 def project_origin(df, params, origin):
-    """Enforce total charge neutrality by a Maxwellian shift on active velocity nodes."""
+    """Project the origin onto its charge and current constraints in the energy metric."""
     ix, iy = origin["ix"], origin["iy"]
     mass, fm = origin["mass"], origin["fm"]
     f = df[..., ix, iy]
     x = jnp.where(mass > 0, f / fm, 0)
-    # the single species charge-to-temperature ratio cancels from the density shift
-    shift = jnp.sum(mass * x) / jnp.sum(mass)
+    axes = tuple(range(x.ndim - 1))
+    u = origin["u"]
+    residual = jnp.sum(mass * u * x, axis=None if params.adiabatic_electrons else axes)
+    shift = u * (origin["charge_inverse"] * residual)
+    if not params.adiabatic_electrons:
+        # velocity parity decouples charge and current, whose gram equals the field matrix
+        s = origin["s"]
+        current = jnp.sum(origin["current"] * u * x, axis=axes)
+        shift += origin["current_dual"] * (s.T @ (origin["field_inverse"] @ (s @ current)))
     projected = jnp.where(mass > 0, fm * (x - shift), 0)
     return df.at[..., ix, iy].set(jnp.where(origin["present"], projected, f))
