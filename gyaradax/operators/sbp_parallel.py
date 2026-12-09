@@ -261,9 +261,33 @@ def precompute_sbp_parallel(geometry, params, pre):
         "amplitude": np.sqrt(mass * scale),
     }
     _field_data(pre, params, sbp)
+    if plus.shape[1] > 1:
+        # A fixed row width lets the CFL search map over ky under jit. Only
+        # indices are padded, never the dense velocity-space penalty matrices.
+        face_ky = sbp["faces"][:, 2]
+        by_ky = [np.flatnonzero(face_ky == iy) for iy in range(plus.shape[1])]
+        slots = np.full((len(by_ky), max(map(len, by_ky))), -1, dtype=np.int32)
+        for iy, indices in enumerate(by_ky):
+            slots[iy, : len(indices)] = indices
+        sbp["ky_face_indices"] = slots
     sbp = jax.tree.map(jnp.asarray, sbp)
     sbp["field_gradient"] = -pre["upar"] * _derivative(fz, sbp)
     return sbp
+
+
+def slice_sbp_ky(sbp, iky):
+    """Restrict the precomputed operator and its physical face penalties to one ky."""
+    block = dict(sbp)
+    for key in ("minus", "plus", "active", "field_rows", "field_gradient", "zonal_lift"):
+        if key in block:
+            block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=-1)
+    slots = block.pop("ky_face_indices")[iky]
+    indices = jnp.maximum(slots, 0)
+    faces = sbp["faces"][indices].at[:, 2].set(0)
+    # Padded entries scatter beyond the kx grid and contribute no lift.
+    block["faces"] = faces.at[:, 1].set(jnp.where(slots >= 0, faces[:, 1], sbp["plus"].shape[0]))
+    block["incoming"] = sbp["incoming"][indices]
+    return block
 
 
 def _gyro_field(phi, bpar, pre):

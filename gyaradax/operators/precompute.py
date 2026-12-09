@@ -766,8 +766,6 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
         out.update(ds_tables(out, params.disp_vp, params.drive_scale))
 
-    if params.parallel_closure != "native":
-        out["sbp"] = precompute_sbp_parallel(geometry, params, out)
     return GKPre(out)
 
 
@@ -777,7 +775,11 @@ def stage_coefficients(geometry, params) -> GKPre:
 
     mesh = build_mesh(params)
     if mesh is None:
-        return _linear_coefficients(geometry, params)
+        pre = _linear_coefficients(geometry, params)
+        if params.parallel_closure != "native":
+            sbp = precompute_sbp_parallel(geometry, params, pre)
+            return GKPre({**dict(pre.items()), "sbp": sbp})
+        return pre
     return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
 
 

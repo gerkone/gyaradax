@@ -105,6 +105,10 @@ def linear_stability_limit(geometry, params, pre):
             # Keep grid topology concrete while mapping over ky under jit.
             block.update({k: pre[k] for k in ("ixzero", "dvp", "sgr_dist")})
             coeff = _linear_coefficients(block, params)
+            if "sbp" in pre:
+                from gyaradax.operators.sbp_parallel import slice_sbp_ky
+
+                coeff = GKPre({**dict(coeff.items()), "sbp": slice_sbp_ky(pre["sbp"], iky)})
         ops = create_ops(coeff, params.backend, mesh=build_mesh(params))
 
         def apply(x):
