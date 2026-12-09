@@ -209,15 +209,13 @@ class GKParams:
     def __post_init__(self):
         if self.sbp_origin not in ("frozen", "constrained"):
             raise ValueError(f"Unknown sbp_origin {self.sbp_origin!r}")
-        if self.sbp_origin == "constrained" and (
-            self.parallel_closure == "native"
-            or self.nlapar
-            or self.nlbpar
-        ):
-            raise ValueError(
-                "sbp_origin='constrained' requires an SBP closure, "
-                "nlapar=False and nlbpar=False"
-            )
+        if self.sbp_origin == "constrained":
+            if self.parallel_closure == "native":
+                raise ValueError("sbp_origin='constrained' requires an SBP closure")
+            if self.nlbpar and not self.nlapar:
+                raise ValueError("sbp_origin with nlbpar requires nlapar")
+            if self.nlapar and self.adiabatic_electrons:
+                raise ValueError("sbp_origin with nlapar requires kinetic electrons")
         if self.sbp_origin == "constrained" and self.collisions and (
             not self.coll_pitch_angle or self.coll_en_scatter != self.coll_friction
         ):
@@ -232,7 +230,7 @@ class GKParams:
             raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
 
     def validate_origin_grid(self, ns):
-        if self.sbp_origin == "constrained" and not self.adiabatic_electrons and ns % 2 == 0:
+        if self.sbp_origin == "constrained" and not self.adiabatic_electrons and not self.nlapar and ns % 2 == 0:
             raise ValueError("kinetic sbp_origin='constrained' requires odd ns")
 
     # stored as pytree auxiliary data, not leaves
