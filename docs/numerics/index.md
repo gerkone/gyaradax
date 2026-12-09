@@ -226,3 +226,9 @@ Choices that differ:
 Limitation: kinetic species with `de` other than `dgrid` (for example impurities) get a Maxwellian scaled by their density at every $k$, in the drive, the field solves and the collision operators. Use unit densities. The interop layer refuses other densities; YAML and GKW input do not check this.
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
+
+```{toctree}
+:hidden:
+
+sbp-origin
+```
