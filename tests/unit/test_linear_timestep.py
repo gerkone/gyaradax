@@ -99,8 +99,9 @@ def test_cli_reports_and_uses_the_reduced_dt(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic_es", "kinetic_em"])
-def test_modal_limit_matches_the_full_operator(model):
-    """Use the full-grid stage for the reference, including its zonal response."""
+@pytest.mark.parametrize("collisions", [False, True], ids=["collisionless", "collisional"])
+def test_filtered_cap_against_the_full_operator(model, collisions):
+    """Use the full-grid stage for the reference, including its zonal response and collisions."""
     import jax.numpy as jnp
     from scipy.optimize import brentq
 
@@ -121,7 +122,12 @@ def test_modal_limit_matches_the_full_operator(model):
         krhomax=0.4,
         kxmax=0.5,
     )
-    p = GKParams(backend="jax")
+    p = GKParams(
+        backend="jax",
+        collisions=collisions,
+        coll_freq=0.2 if collisions else 0.0,
+        coll_freq_override=collisions,
+    )
     if model != "adiabatic":
         em = model == "kinetic_em"
         p = replace(
@@ -167,18 +173,108 @@ def test_modal_limit_matches_the_full_operator(model):
         return brentq(boundary, 2.5, 3.1) / abs(value)
 
     expected = min(crossing(v) for v in damped if v != 0)
-    assert float(pre["linear_dt_limit"]) == pytest.approx(expected, rel=1e-6)
+    limit = float(pre["linear_dt_limit"])
+    assert 0.80 * expected <= limit <= expected * (1 + 1e-12)
     assert gain(float(estimate_linear_timestep(pre, p))) <= 1 + 1e-12
 
 
-def test_rk4_modal_rays_and_stationary_operator():
+def test_filtered_cap_on_origin_only_collisional_grid():
+    """Origin-only (kx=0, ky=0) collisional grid produces a tight, valid RK4 modal cap."""
     import jax.numpy as jnp
-    from gyaradax.solver.cfl import _block_limit, _rk4_crossings
+    from scipy.optimize import brentq
 
-    modes = jnp.array([0, -1, 1j, 2j, 1e-14 + 1j, 0.5 + 2j])
-    limits = np.asarray(_rk4_crossings(modes))
-    assert np.isposinf(limits[0])
-    np.testing.assert_allclose(limits[1:-1], [2.785293563, np.sqrt(8), np.sqrt(2), np.sqrt(8)])
-    assert np.isposinf(limits[-1])
-    limit, residual = _block_limit(jnp.zeros_like, (5,), jax.random.key(42), True)
-    assert np.isposinf(float(limit)) and float(residual) == 0
+    from gyaradax.backends import create_ops
+    from gyaradax.core.params import GKParams
+    from gyaradax.geometry import compute_geometry
+
+    geo = compute_geometry(
+        q=1.5, shat=0.8, eps=0.15, ns=8, nkx=1, nky=1, nvpar=8, nmu=4, kxmax=0.0, krhomax=0.0
+    )
+    p = GKParams(backend="jax", collisions=True, coll_freq=0.5, coll_freq_override=True)
+    pre = linear_precompute(geo, p)
+    ops = create_ops(pre, "jax")
+    shape = jnp.broadcast_shapes(pre["bessel"].shape, pre["fmaxwl"].shape)
+    n = np.prod(shape)
+
+    def column(x):
+        return ops.linear_stage(x.reshape(shape), geo, p, pre)[0].reshape(n)
+
+    cols = jax.jit(jax.vmap(column))(jnp.eye(n, dtype=jnp.complex128))
+    spectrum = np.linalg.eigvals(np.asarray(cols).T)
+    damped = spectrum[spectrum.real <= 1e-12]
+
+    def crossing(value):
+        ray = (min(value.real, 0.0) + 1j * value.imag) / abs(value)
+        return brentq(
+            lambda r: abs(1 + r * ray * (1 + r * ray * (0.5 + r * ray * (1 / 6 + r * ray / 24)))) - 1,
+            2.5,
+            3.1,
+        ) / abs(value)
+
+    expected = min(crossing(v) for v in damped if abs(v) > 1e-12)
+    limit = float(pre["linear_dt_limit"])
+    assert 0.80 * expected <= limit <= expected * (1 + 1e-12)
+
+
+def test_filtered_probe_on_dense_nonnormal_and_slow_operators():
+    import jax.numpy as jnp
+    from scipy.optimize import brentq
+
+    from gyaradax.solver.filtered_probe import block_stability_limit
+
+    def crossing(value):
+        def boundary(radius):
+            z = radius * value / abs(value)
+            return abs(1 + z + z**2 / 2 + z**3 / 6 + z**4 / 24) - 1
+
+        return brentq(boundary, 2.5, 3.1) / abs(value)
+
+    # Non-normal upper-triangular mixture with stationary, damped, oscillatory, and growing modes.
+    modes = jnp.array([0.0, -70.0, 90j, -40.0 - 85j, 1.0 + 3j], dtype=jnp.complex128)
+    upper = jnp.diag(modes) + jnp.diag(jnp.array([0.0, 15.0, 20.0, 10.0], dtype=jnp.complex128), k=1)
+    q, _ = jnp.linalg.qr(jax.random.normal(jax.random.key(42), (5, 5), dtype=jnp.complex128))
+    operator = q @ upper @ q.conj().T
+    cap = float(
+        jax.jit(lambda key: block_stability_limit(lambda g: operator @ g, (5,), key))(
+            jax.random.key(4)
+        )
+    )
+    first_exit = min(crossing(complex(v)) for v in modes[1:4])
+    assert 0.85 * first_exit <= cap <= first_exit
+
+    # Slow operator with h* > 5 must not be clamped to tau <= 1.
+    slow_modes = jnp.array([0.0, -0.4, 0.5j], dtype=jnp.complex128)
+    slow_op = jnp.diag(slow_modes)
+    slow_cap = float(
+        jax.jit(lambda key: block_stability_limit(lambda g: slow_op @ g, (3,), key))(
+            jax.random.key(7)
+        )
+    )
+    slow_exit = min(crossing(complex(v)) for v in slow_modes[1:])
+    assert slow_exit > 5.0
+    assert 0.85 * slow_exit <= slow_cap <= slow_exit
+
+
+def test_filtered_probe_on_stationary_operator_is_finite():
+    import jax.numpy as jnp
+
+    from gyaradax.solver.filtered_probe import block_stability_limit
+
+    cap = jax.jit(lambda: block_stability_limit(jnp.zeros_like, (5,), jax.random.key(42)))()
+    assert 0 < float(cap) < np.inf
+
+
+def test_linear_stability_limit_rejects_nan_operator():
+    import jax.numpy as jnp
+
+    from gyaradax.core.params import GKParams
+    from gyaradax.geometry import compute_geometry
+    from gyaradax.solver.cfl import linear_stability_limit
+
+    geo = compute_geometry(q=1.5, shat=0.8, eps=0.15, ns=8, nkx=1, nky=1, nvpar=4, nmu=2, krhomax=0.4)
+    p = GKParams(backend="jax")
+    pre = linear_precompute(geo, p)
+    bad_pre = dict(pre.items())
+    bad_pre["fmaxwl"] = jnp.full_like(pre["fmaxwl"], jnp.nan)
+    with pytest.raises((ValueError, jax.errors.JaxRuntimeError), match="RK4 CFL stability estimate failed"):
+        linear_stability_limit(geo, p, type(pre)(bad_pre))
