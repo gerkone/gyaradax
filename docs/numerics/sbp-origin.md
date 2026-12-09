@@ -1,12 +1,12 @@
 # Constrained origin for the SBP closures
 
-**Status.** The adiabatic-electron origin is implemented for collisionless electrostatic runs with `sbp_origin: constrained`. The default is `frozen`. The kinetic-electron, electromagnetic and collisional extensions below are designs. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy identity applies to the self and equal-temperature test-particle operators below.
+**Status.** The adiabatic-electron origin is implemented for electrostatic runs with `sbp_origin: constrained`. The default is `frozen`. Origin collisions support pitch scattering alone or all three collision terms, with either self moment correction. Kinetic-electron and electromagnetic origins remain designs. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy rate is nonpositive for pairs with unit equilibrium ratio, including pitch-only pairs at any temperature.
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
 ## Adiabatic electrons
 
-The periodic origin evolves $x=f/F_M$ with the orbit and dissipation acting on $h=x+(Z/T)\phi$. The physical current uses $-\mathtt{upar}$ because the stage stores the coefficient on the right-hand side of the streaming equation. The Boltzmann field uses the cut weights $\theta$ in the ion charge and subtracts its flux-surface average. Initialization and restart project out the total charge. The orbit preserves this constraint because $1^T S=0$, and the dissipation annihilates the cell charge directions. The field requires no multiplier solve and admits even and odd parallel grid sizes. Linear eigenmode normalization skips this plane to preserve its physical energy.
+The periodic origin evolves $x=f/F_M$ with the orbit, numerical dissipation and collisions acting on $h=x+(Z/T)\phi$. The physical current uses $-\mathtt{upar}$ because the stage stores the coefficient on the right-hand side of the streaming equation. The Boltzmann field uses the cut weights $\theta$ in the ion charge and subtracts its flux-surface average. Initialization and restart project out the total charge. The orbit preserves this constraint because $1^T S=0$, and the dissipation annihilates the cell charge directions. The field requires no multiplier solve and admits even and odd parallel grid sizes. Linear eigenmode normalization skips this plane to preserve its physical energy.
 
 ## Why the default origin is frozen
 
@@ -136,7 +136,7 @@ A Galerkin weak form with bilinear functions in $(v_\parallel, r)$, integrated o
 
 For the optional self-collision moment correction, use $D_\mathrm{self}\leftarrow P_m^T D_\mathrm{self}P_m$, where $P_m$ is the orthogonal projector in the cut-cell Maxwellian mass metric off $v_\parallel$ and the mass-centred $v_\parallel^2+2\mu B$. This retains the sign, annihilates both moments, and leaves the constant mode unchanged. The pair operators retain the momentum and energy exchange of the fixed-background GKW test-particle model. This projected form is not GKW's Xu correction, which the $k \ne 0$ modes keep. The difference is acceptable because the origin is decoupled from them.
 
-With $B_\parallel$ the collisions act on $h = Hx = x + \zeta B_\parallel$, as the gyrokinetic collision operator does: $\mathsf M\,\partial_t x = -D H x$. Because $\mathsf M H$ is symmetric, the energy rate is $\partial_t(\tfrac12 x^T \mathsf M H x) = -(Hx)^T D (Hx) \le 0$. Particle conservation makes the species constants left null vectors of $D$, so $U^T D = 0$ and the charge rate vanishes without a projection. This also holds for unequal-temperature pairs. The $-H^{-T} P^T D P$ form of the numerical dissipation is not used for collisions. It matches neither $C(f)$ nor $C(h)$, and $H^{-T}$ adds a term proportional to $\mathsf M\zeta$ that is nonlocal in velocity.
+With $B_\parallel$ the collisions act on $h = Hx = x + \zeta B_\parallel$, as the gyrokinetic collision operator does: $\mathsf M\,\partial_t x = -D H x$. Because $\mathsf M H$ is symmetric, the energy rate is $\partial_t(\tfrac12 x^T \mathsf M H x) = -(Hx)^T D (Hx)$. The rate is nonpositive when every pair has unit equilibrium ratio. Particle conservation makes the species constants left null vectors of $D$, so $U^T D = 0$ and the charge rate vanishes without a projection. This also holds for unequal-temperature pairs. The $-H^{-T} P^T D P$ form of the numerical dissipation is not used for collisions. It matches neither $C(f)$ nor $C(h)$, and $H^{-T}$ adds a term proportional to $\mathsf M\zeta$ that is nonlocal in velocity.
 
 ### Unequal-temperature pairs
 
@@ -173,6 +173,6 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 
 ## Open items
 
-1. Choose the unequal-temperature collision model for the constrained origin. The corner form provides a dissipative self and equal-temperature operator. Retaining fixed-background unequal-temperature GKW pairs requires a qualified energy statement. Production support also needs the collision switch semantics and relaxation benchmarks. The corner form is less accurate than GKW in the first $\mu$ row on the production grid.
+1. Validate collisional relaxation on production grids, including the first magnetic-moment row.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
 3. Implementation of the kinetic and electromagnetic origins, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
