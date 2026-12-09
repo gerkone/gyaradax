@@ -1,10 +1,14 @@
 # Constrained origin for the SBP closures
 
-**Status: design, not implemented.** The SBP closures currently set the whole linear time derivative of the Fourier origin $k_x = k_y = 0$ to zero (`total = jnp.where(pre["sbp"]["active"], total, 0)` in `gyaradax/backends/_jax.py`). This page derives a replacement in which the origin evolves under streaming, the mirror force, dissipation and collisions, with quasineutrality imposed as a constraint. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy identity applies to the self and equal-temperature test-particle operators below.
+**Status.** The adiabatic-electron origin is implemented for collisionless electrostatic runs with `sbp_origin: constrained`. The default is `frozen`. The kinetic-electron, electromagnetic and collisional extensions below are designs. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy identity applies to the self and equal-temperature test-particle operators below.
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
-## Why the origin is frozen today
+## Adiabatic electrons
+
+The periodic origin evolves $x=f/F_M$ with the orbit and dissipation acting on $h=x+(Z/T)\phi$. The physical current uses $-\mathtt{upar}$ because the stage stores the coefficient on the right-hand side of the streaming equation. The Boltzmann field uses the cut weights $\theta$ in the ion charge and subtracts its flux-surface average. Initialization and restart project out the total charge. The orbit preserves this constraint because $1^T S=0$, and the dissipation annihilates the cell charge directions. The field requires no multiplier solve and admits even and odd parallel grid sizes. Linear eigenmode normalization skips this plane to preserve its physical energy.
+
+## Why the default origin is frozen
 
 At $k_\perp = 0$ the polarization vanishes. With kinetic electrons, quasineutrality becomes the constraint $\rho(s) = 0$ at every $s$, and $E_\parallel$ is the multiplier that maintains it. The current stage instead uses the regularized fields of GKW (Poisson diagonal set to one, an extra constant in the adiabatic surface average), which have no consistent inverse in the SBP energy metric. The output mask avoids that, at the cost of removing collisions at the origin.
 
@@ -67,7 +71,7 @@ $$
 
 is invariant, and zero flux through its edge is the continuum behaviour. Its offset $\tfrac12\exp(-V^2 - 2\mu B_\mathrm{min})$ is the same in every cell and cancels in $C_i - C_j$, so the interior mirror rows are those of the unbounded line.
 
-On the fixed $v_\parallel$ grid the edge falls between nodes. The cut weight $\theta_{ie}$ of the outermost active node is chosen so that the discrete lower tail, $\sum$ over nodes below the box plus $(1-\theta_{ie})\,a_{ie}$, equals the tail of the cell with $B_\mathrm{min}$. That makes the offsets equal exactly. When $\theta_{ie} < 1/2$ the node is merged into its inner neighbour, whose weight becomes $1 + \theta_{ie}\,a_{ie}/a_{i,e+1}$; the tail and the offset are unchanged. The threshold keeps every weight in $[1/2, 3/2)$ and returns the original grid when $B$ is uniform. Merging every cut node instead dropped 912 nodes on the benchmark grid at $\epsilon = 10^{-6}$.
+On the fixed $v_\parallel$ grid the edge falls between nodes. The cut weight $\theta_{ie}$ of the outermost active node is chosen so that the discrete lower tail, $\sum$ over nodes below the box plus $(1-\theta_{ie})\,a_{ie}$, equals the tail of the cell with $B_\mathrm{min}$. That makes the offsets equal exactly. When $\theta_{ie} < 1/2$ the node is merged into its inner neighbour, whose weight becomes $1 + \theta_{ie}\,a_{ie}/a_{i,e+1}$; the tail and the offset are unchanged. If the cut reaches the innermost pair, it retains its fractional weight because no distinct inner pair can receive its current. On the benchmark grid the merged weights lie in $[1/2, 3/2)$. Uniform $B$ returns the original grid. Merging every cut node instead dropped 912 nodes on the benchmark grid at $\epsilon = 10^{-6}$.
 
 Neighbouring cells can have different active sets. In $X^{ij}$, built for the cell with the smaller set as output, a row for a node outside that set has zero sum. It is moved onto the outermost active node on the same side, which keeps both margins. The transposed block follows from $X^{ji} = (X^{ij})^T$.
 
@@ -171,5 +175,4 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 
 1. Choose the unequal-temperature collision model for the constrained origin. The corner form provides a dissipative self and equal-temperature operator. Retaining fixed-background unequal-temperature GKW pairs requires a qualified energy statement. Production support also needs the collision switch semantics and relaxation benchmarks. The corner form is less accurate than GKW in the first $\mu$ row on the production grid.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
-3. Adiabatic electrons, where only $\langle\rho_i\rangle = 0$ is constrained and the field $\rho_i/\eta$ is regular.
-4. Implementation, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
+3. Implementation of the kinetic and electromagnetic origins, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
