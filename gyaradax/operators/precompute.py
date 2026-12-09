@@ -703,9 +703,20 @@ def stage_coefficients(geometry, params) -> GKPre:
         pre = _linear_coefficients(geometry, params)
         if params.parallel_closure != "native":
             sbp = precompute_sbp_parallel(geometry, params, pre)
+            tables = dict(pre.items())
             if params.sbp_origin == "constrained":
-                sbp["origin"] = precompute_sbp_origin(geometry, params, pre)
-            return GKPre({**dict(pre.items()), "sbp": sbp})
+                origin = precompute_sbp_origin(geometry, params, pre)
+                sbp["origin"] = origin
+                if params.nlbpar and origin is not None:
+                    ix, iy = origin["ix"], origin["iy"]
+                    weight = pre["bpar_weight"]
+                    # the field solve divides the pressure numerator by the coupled diagonal
+                    pressure = origin["pressure"] / origin["fm"]
+                    value = pressure * origin["kappa"] * pre["phi_diag"][:, ix, iy]
+                    tables["bpar_weight"] = weight.at[..., ix, iy].set(
+                        value
+                    )
+            return GKPre({**tables, "sbp": sbp})
         return pre
     return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
 

@@ -120,6 +120,9 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     apar_weight = beta * signz_6d * de_6d * vthrat_6d * vpgr * bessel * bn * intvp * intmu
     apar_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, apar_weight)
 
+    if getattr(params, "sbp_origin", None) == "constrained":
+        apar_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, apar_weight)
+
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
     # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
