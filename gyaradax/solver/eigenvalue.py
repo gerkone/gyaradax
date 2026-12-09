@@ -47,6 +47,7 @@ Example::
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import jax
@@ -55,7 +56,9 @@ import numpy as np
 import scipy.sparse.linalg as spla
 
 from gyaradax.backends import create_ops
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.solver.cfl import estimate_linear_timestep
+from gyaradax.solver.krylov import arnoldi_factory, restart_basis, slice_ky_geometry
 
 
 def _df_shape(geometry: Dict[str, jnp.ndarray], n_species: int, kinetic: bool) -> Tuple[int, ...]:
@@ -85,36 +88,6 @@ def _check_linear(params: Any) -> None:
         )
 
 
-# every ky-dependent geometry array carries ky as its trailing axis
-_KY_GEOM_KEYS = (
-    "ixminus", "ixplus", "krho", "kx_shift", "mode_label", "parseval",
-    "pos_par_grid_class", "s_shift", "valid_shift",
-)
-
-
-def _slice_ky_geometry(geometry: Dict[str, jnp.ndarray], iky: int) -> Dict[str, jnp.ndarray]:
-    """Geometry restricted to a single ky.
-
-    The linear operator is exactly block-diagonal over ky, so one block is an
-    independent problem of size n/nky. Restricting beats masking the full grid:
-    the work drops by nky and the masked-out directions no longer sit in the
-    Krylov space as an artificial kernel.
-    """
-    nky = int(np.shape(geometry["krho"])[0])
-    if not (0 <= iky < nky):
-        raise ValueError(f"ky_select={iky} out of range [0, {nky})")
-    out = dict(geometry)
-    for key in _KY_GEOM_KEYS:
-        v = geometry[key]
-        if int(np.shape(v)[-1]) != nky:
-            raise ValueError(
-                f"geometry[{key!r}] has shape {np.shape(v)}, expected a trailing "
-                f"ky axis of size {nky}"
-            )
-        out[key] = v[..., iky:iky + 1]
-    return out
-
-
 def _embed_ky(vecs: np.ndarray, full_shape: Tuple[int, ...], iky: int) -> np.ndarray:
     """Scatter single-ky eigenvectors back into the full df shape."""
     out = np.zeros((vecs.shape[0],) + tuple(full_shape), dtype=vecs.dtype)
@@ -131,10 +104,15 @@ def _build_rhs_matvec(geometry, params, pre, ops):
 
     @jax.jit
     def matvec(df):
-        phi, apar, bpar = ops.compute_fields(df, geometry, params, pre)
-        return ops.linear_rhs_from_g(df, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        return ops.linear_stage(df, geometry, params, pre)[0]
 
     return matvec
+
+
+def _exp_timestep(dt, pre, params):
+    if dt is not None:
+        return float(dt)
+    return min(float(params.dt), float(estimate_linear_timestep(pre, params)))
 
 
 def _build_exp_matvec(geometry, params, pre, ops, dt, n_steps=1):
@@ -234,7 +212,7 @@ def eigensolve_linear(
         v0: optional initial Arnoldi vector (flat complex128).
         maxiter: ARPACK iteration limit.
         ncv: ARPACK Krylov subspace size.
-        dt: time step for mode='exp' (defaults to params.dt; must be RK4-stable).
+        dt: time step for mode='exp' (defaults to the capped RK4 step; must be RK4-stable).
         n_steps_per_matvec: RK4 steps per matvec for mode='exp'.
         ky_select: restrict the solve to one ky block (see module docstring); ``pre``
             is then rebuilt for that block.
@@ -258,13 +236,14 @@ def eigensolve_linear(
     full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
     if iky is not None:
-        geometry = _slice_ky_geometry(geometry, iky)
-        pre = linear_precompute(geometry, params)
+        geometry = slice_ky_geometry(geometry, iky)
+        pre = None
     df_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     n = int(np.prod(df_shape))
 
     if pre is None:
-        pre = linear_precompute(geometry, params)
+        build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
+        pre = build(geometry, replace(params, backend=backend))
 
     ops = create_ops(
         pre,
@@ -278,7 +257,7 @@ def eigensolve_linear(
         jmatvec = rhs_matvec
         which = which or "LR"
     else:
-        dt_val = float(dt) if dt is not None else float(params.dt)
+        dt_val = _exp_timestep(dt, pre, params)
         jmatvec = _build_exp_matvec(
             geometry,
             params,
@@ -376,7 +355,6 @@ def eigensolve_ky_spectrum(
     geometry: Dict[str, jnp.ndarray],
     params: Any,
     *,
-    pre=None,
     kys=None,
     k: int = 2,
     solver: str = "jax",
@@ -390,7 +368,6 @@ def eigensolve_ky_spectrum(
     Args:
         geometry: Geometry dict.
         params: Run parameters.
-        pre: Precomputed coefficients, or None.
         kys: ky indices to solve; all of them when None.
         k: Eigenpairs per block.
         solver: ``"jax"`` or ``"arpack"``.
@@ -399,46 +376,17 @@ def eigensolve_ky_spectrum(
     Returns:
         ``{iky: (eigenvalues, residuals)}``, each sorted by descending growth rate.
     """
-    if pre is None:
-        pre = linear_precompute(geometry, params)
     nky = int(np.asarray(geometry["krho"]).shape[0])
     if kys is None:
         kys = range(nky)
     out = {}
     for iky in kys:
         vals, _vecs, res = eigensolve(
-            geometry, params, solver=solver, pre=pre, k=k, ky_select=int(iky),
+            geometry, params, solver=solver, k=k, ky_select=int(iky),
             return_residuals=True, **kwargs
         )
         out[int(iky)] = (vals, res)
     return out
-
-def _arnoldi_factory(matvec_flat: Callable, m: int, dtype, start: int = 0):
-    """Jitted Arnoldi filling columns `start`..m-1, two-pass Gram-Schmidt.
-
-    With ``start > 0`` the first `start` basis vectors and the leading block
-    of H are taken as given, which is what a thick restart needs.
-    """
-
-    @jax.jit
-    def arnoldi(V, H):
-        def step(j, state):
-            V, H = state
-            w = matvec_flat(V[j]).astype(dtype)
-            keep = jnp.arange(m + 1) <= j
-            c1 = jnp.where(keep, V.conj() @ w, 0)
-            w = w - c1 @ V
-            c2 = jnp.where(keep, V.conj() @ w, 0)
-            w = w - c2 @ V
-            nw = jnp.linalg.norm(w)
-            col = jnp.where(keep, c1 + c2, 0).at[j + 1].set(nw)
-            safe = jnp.where(nw > 1e-30, nw, 1.0)
-            return V.at[j + 1].set(w / safe), H.at[:, j].set(col)
-
-        return jax.lax.fori_loop(start, m, step, (V, H))
-
-    return arnoldi
-
 
 def _thick_restart(V, H, m, k, wanted):
     """Collapse an m-step factorization onto the k wanted Ritz directions.
@@ -451,16 +399,9 @@ def _thick_restart(V, H, m, k, wanted):
     h_last = complex(np.asarray(H[m, m - 1]))
     theta, Y = np.linalg.eig(Hs)
     sel = np.argsort(wanted(theta))[:k]
-    Q, _ = np.linalg.qr(Y[:, sel])
-    T = Q.conj().T @ Hs @ Q
     resid = (np.abs(h_last) * np.abs(Y[m - 1, sel])
              / np.maximum(np.abs(theta[sel]), 1e-300))
-
-    Vk = jnp.asarray(Q, dtype=V.dtype).T @ V[:m]
-    V_new = jnp.zeros_like(V).at[:k].set(Vk).at[k].set(V[m])
-    H_new = jnp.zeros_like(H)
-    H_new = H_new.at[:k, :k].set(jnp.asarray(T, dtype=H.dtype))
-    H_new = H_new.at[k, :k].set(jnp.asarray(h_last * Q[m - 1, :], dtype=H.dtype))
+    V_new, H_new = restart_basis(V, H, jnp.asarray(Y[:, sel]))
     return V_new, H_new, float(np.max(resid))
 
 
@@ -504,7 +445,7 @@ def eigensolve_linear_jax(
         backend: Backend of the matvec.
         seed: Seed of the start vector.
         v0: Start vector (flat complex128), or None.
-        dt: Timestep of ``mode="exp"``; ``params.dt`` when None.
+        dt: Timestep of ``mode="exp"``; the capped RK4 step when None.
         n_steps_per_matvec: RK4 steps per matvec in ``mode="exp"``.
         ky_select: Solve only this ky block; ``pre`` is then rebuilt for it.
         refine: Re-evaluate each eigenvalue as a Rayleigh quotient of L (``mode="exp"``).
@@ -527,13 +468,14 @@ def eigensolve_linear_jax(
     full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
     if iky is not None:
-        geometry = _slice_ky_geometry(geometry, iky)
-        pre = linear_precompute(geometry, params)
+        geometry = slice_ky_geometry(geometry, iky)
+        pre = None
     df_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     n = int(np.prod(df_shape))
 
     if pre is None:
-        pre = linear_precompute(geometry, params)
+        build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
+        pre = build(geometry, replace(params, backend=backend))
     ops = create_ops(
         pre,
         backend=backend,
@@ -546,7 +488,7 @@ def eigensolve_linear_jax(
         _mv = rhs_mv
         dt_eff = None
     else:
-        dt_val = float(dt) if dt is not None else float(params.dt)
+        dt_val = _exp_timestep(dt, pre, params)
         _mv = _build_exp_matvec(
             geometry, params, pre, ops, jnp.asarray(dt_val, dtype=jnp.float64),
             n_steps=n_steps_per_matvec,
@@ -565,8 +507,8 @@ def eigensolve_linear_jax(
         v = jnp.asarray(v0, dtype=jnp.complex128).reshape(-1)
     v = v / jnp.linalg.norm(v)
 
-    first = _arnoldi_factory(matvec_flat, ncv, jnp.complex128, start=0)
-    cont = _arnoldi_factory(matvec_flat, ncv, jnp.complex128, start=k)
+    first = arnoldi_factory(matvec_flat, ncv, jnp.complex128, start=0)
+    cont = arnoldi_factory(matvec_flat, ncv, jnp.complex128, start=k)
     # step operator wants the largest |mu|, L the largest real part
     wanted = (lambda w: -np.abs(w)) if mode == "exp" else (lambda w: -w.real)
 

@@ -189,9 +189,8 @@ def test_cfl_timestep_estimate(nonlin_dir, nonlin_geom, nonlin_shape):
     pre = linear_precompute(nonlin_geom, params)
 
     phi = calculate_phi(geom_tensors(nonlin_geom, params=params), df)
-    bessel = pre["bessel"]
 
-    dt_est = estimate_nl_timestep(phi, pre, bessel, dt_input=float(params.dt), safety_factor=0.95)
+    dt_est = estimate_nl_timestep(phi, pre, dt_input=float(params.dt), safety_factor=0.95)
 
     dt_est_val = float(dt_est)
     assert np.isfinite(dt_est_val), "cfl estimate should be finite"
@@ -208,10 +207,9 @@ def test_cfl_zero_phi_returns_dt_input(nonlin_dir, nonlin_geom, nonlin_shape):
     params = gkparams_from_input_dat(os.path.join(nonlin_dir, "input.dat"), non_linear=True)
     pre = linear_precompute(nonlin_geom, params)
     phi_zero = jnp.zeros(nonlin_shape[2:], dtype=jnp.complex128)
-    bessel = pre["bessel"]
 
     dt_est = estimate_nl_timestep(
-        phi_zero, pre, bessel, dt_input=float(params.dt), safety_factor=0.95
+        phi_zero, pre, dt_input=float(params.dt), safety_factor=0.95
     )
     assert float(dt_est) == float(params.dt), "zero phi should give dt_input"
 
@@ -233,7 +231,7 @@ def test_linear_cfl_kinetic_restricts_dt(kinetic_dir, kinetic_geom, kinetic_shap
     )
     pre = linear_precompute(kinetic_geom, params)
 
-    dt_lin = float(estimate_linear_timestep(pre, safety_factor=0.5))
+    dt_lin = float(estimate_linear_timestep(pre, params))
 
     assert np.isfinite(dt_lin), "linear CFL estimate should be finite"
     assert dt_lin > 0, "linear CFL estimate should be positive"
@@ -251,7 +249,7 @@ def test_linear_cfl_adiabatic_is_loose(nonlin_dir, nonlin_geom, nonlin_shape):
     params = gkparams_from_input_dat(os.path.join(nonlin_dir, "input.dat"), non_linear=True)
     pre = linear_precompute(nonlin_geom, params)
 
-    dt_lin = float(estimate_linear_timestep(pre, safety_factor=0.5))
+    dt_lin = float(estimate_linear_timestep(pre, params))
 
     assert np.isfinite(dt_lin), "linear CFL estimate should be finite"
     assert dt_lin > 0, "linear CFL estimate should be positive"
@@ -279,12 +277,10 @@ def test_combined_cfl_tighter_than_nl_alone(kinetic_dir, kinetic_geom, kinetic_s
     pre = linear_precompute(kinetic_geom, params)
     phi = calculate_phi_kinetic(kinetic_geom, df)
 
-    # ion Bessel for CFL (drop species dim)
-    bessel = pre["bessel"][0]
     dt_input = float(params.dt)
 
-    dt_nl = float(estimate_nl_timestep(phi, pre, bessel, dt_input, 0.95))
-    dt_combined = float(estimate_timestep(phi, pre, bessel, dt_input, 0.95, params=params))
+    dt_nl = float(estimate_nl_timestep(phi, pre, dt_input, params.fac_dtim_nl))
+    dt_combined = float(estimate_timestep(phi, pre, dt_input, params=params))
 
     assert dt_combined <= dt_nl + 1e-15, (
         f"combined CFL {dt_combined:.6e} should not exceed " f"nonlinear-only CFL {dt_nl:.6e}"
@@ -322,9 +318,8 @@ def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_geom, kinetic
     )
     pre = linear_precompute(kinetic_geom, params)
     phi = calculate_phi_kinetic(kinetic_geom, df)
-    bessel = pre["bessel"][0]
 
-    dt_combined = float(estimate_timestep(phi, pre, bessel, float(params.dt), 0.95, params=params))
+    dt_combined = float(estimate_timestep(phi, pre, float(params.dt), params=params))
 
     # Our estimate should be within a factor of 3 of GKW's adaptive dtim
     ratio = dt_combined / gkw_dtim

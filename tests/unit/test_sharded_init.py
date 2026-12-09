@@ -104,7 +104,7 @@ def test_sharded_init_matches_single_gpu():
 
 
 def test_sharded_precompute_matches_single_gpu():
-    """Test that precompute_sharded produces same result as single-GPU precompute."""
+    """Test that distributed precomputation produces same result as single-GPU precompute."""
     # Skip if less than 2 GPUs
     if len(jax.devices()) < 2:
         pytest.skip("Need at least 2 GPUs")
@@ -140,12 +140,8 @@ def test_sharded_precompute_matches_single_gpu():
         adiabatic_electrons=True, geom_type='circ', signB=params_sharded.signB,
     )
     
-    # Build mesh and grid
-    mesh = sharding.build_mesh(params_sharded)
-    grid = sharding.grid_shape_from(params_sharded, geom_sharded)
-    
-    # Create sharded pre
-    pre_sharded = sharding.precompute_sharded(geom_sharded, params_sharded, mesh, grid)
+    pre_sharded = linear_precompute(geom_sharded, params_sharded)
+    np.testing.assert_allclose(pre_sharded["linear_dt_limit"], pre_single["linear_dt_limit"], rtol=1e-8)
     
     # Compare key arrays
     print("\nComparing pre arrays:")

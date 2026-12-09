@@ -143,7 +143,7 @@ def linear_from_fds(gkw_dir, dump="FDS"):
         Dict of the QL inputs (growth rates, spectra, per-mode fluxes, geometry).
     """
     from gyaradax.operators.fields import _compute_fields
-    from gyaradax.operators.precompute import linear_precompute
+    from gyaradax.operators.precompute import stage_coefficients
     from gyaradax.io.gkw import load_gkw_k_dump
 
     geometry, params = _setup_params(gkw_dir, disable_per_ky_norm=True)
@@ -153,7 +153,7 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     df_raw = load_gkw_k_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
     df = jnp.asarray(df_raw, dtype=jnp.complex128)
 
-    pre = linear_precompute(geometry, params)
+    pre = stage_coefficients(geometry, params)
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
 
     # converged γ from growth.dat last row

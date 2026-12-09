@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -11,6 +11,8 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.state import GKPre, Precompute
 from gyaradax.operators.precompute import pack_half_spectrum_gather
+from gyaradax.solver.filtered_probe import block_stability_limit
+from gyaradax.solver.krylov import slice_ky_geometry
 
 if TYPE_CHECKING:
     from gyaradax.core.params import GKParams
@@ -22,10 +24,9 @@ enable_x64()
 def estimate_nl_timestep(
     phi: jnp.ndarray,
     pre: Precompute,
-    bessel: jnp.ndarray,
     dt_input: Any,
     safety_factor: Any = 0.95,
-    apar: Optional[jnp.ndarray] = None,
+    apar: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Nonlinear CFL timestep from the largest ExB velocity.
 
@@ -36,7 +37,6 @@ def estimate_nl_timestep(
     Args:
         phi: Potential, (ns, nkx, nky).
         pre: Precomputed coefficients (FFT sizes and wavenumbers).
-        bessel: Unused, kept for the call signature.
         dt_input: Upper bound on the timestep.
         safety_factor: Factor on the CFL estimate.
         apar: Parallel vector potential, or None.
@@ -85,121 +85,72 @@ def estimate_nl_timestep(
     return jnp.minimum(dt_est, jnp.asarray(dt_input, dtype=jnp.float64))
 
 
-def estimate_linear_timestep(
-    pre: GKPre,
-    params: Optional["GKParams"] = None,
-    fac_dtim_est: float = 0.95,
-    safety_factor: Optional[float] = None,
-) -> jnp.ndarray:
-    """Von Neumann stability timestep of the linear terms (GKW matdat.F90:1440-1510).
+@jax.jit
+def linear_stability_limit(geometry, params, pre):
+    """Estimate the RK4 modal cap of the coupled stage over all ky blocks."""
+    from gyaradax.backends import create_ops
+    from gyaradax.operators.precompute import _linear_coefficients
+    from gyaradax.sharding import build_mesh
 
-    The bound is split by derivative order with the RK4 stability factor 2.4,
-    ``tmax = max(tmax1 / 2.4, tmax2, tmax4 / 2.4, 40)`` and ``dt = fac_dtim_est / tmax``:
-    tmax1 from streaming, trapping and (kinetic electrons) the field frequency, tmax2
-    from the collision stencil, tmax4 from the fourth-order dissipation.
+    # Treat adaptive step selection as discrete control in differentiated runs.
+    geometry, params, pre = jax.tree.map(jax.lax.stop_gradient, (geometry, params, pre))
+    shape = jnp.broadcast_shapes(pre["fmaxwl"].shape, pre["bessel"].shape)
+    nky = shape[-1]
 
-    Args:
-        pre: Precomputed coefficients.
-        params: Run parameters; supply ``disp_par``, ``disp_vp`` and ``fac_dtim_est``.
-        fac_dtim_est: Safety factor when ``params`` is None.
-        safety_factor: If given, return the simple bound ``safety_factor * dx / max|u|``
-            of streaming and trapping instead.
+    def estimate(iky):
+        if nky == 1:
+            block, coeff = geometry, pre
+        else:
+            block = slice_ky_geometry(geometry, iky)
+            # Keep grid topology concrete while mapping over ky under jit.
+            block.update({k: pre[k] for k in ("ixzero", "dvp", "sgr_dist")})
+            coeff = _linear_coefficients(block, params)
+        ops = create_ops(coeff, params.backend, mesh=build_mesh(params))
 
-    Returns:
-        The timestep.
-    """
-    sgr_dist = jnp.asarray(pre["sgr_dist"], dtype=jnp.float64)
-    dvp = jnp.asarray(pre["dvp"], dtype=jnp.float64)
-    max_upar = jnp.max(jnp.abs(pre["upar"]))
-    max_utrap = jnp.max(jnp.abs(pre["utrap"]))
+        def apply(x):
+            return ops.linear_stage(x, block, params, coeff)[0]
 
-    if safety_factor is not None:
-        dt_par = jnp.where(max_upar > EPS, safety_factor * sgr_dist / max_upar, 1e10)
-        dt_trap = jnp.where(max_utrap > EPS, safety_factor * dvp / max_utrap, 1e10)
-        return jnp.minimum(dt_par, dt_trap)
+        key = jax.random.fold_in(jax.random.key(0), iky)
+        return block_stability_limit(apply, shape[:-1] + (1,), key, delta=1e-16 / nky)
 
-    # max stencil coefficients: boundary D1/D4 = 24/12 = 2.0,
-    # interior VPAR_D1 = 8/12, VPAR_D4 = 6/12
-    _D1S = jnp.asarray(2.0, dtype=jnp.float64)
-    _D4S = jnp.asarray(2.0, dtype=jnp.float64)
-    _D1V = jnp.asarray(8.0 / 12.0, dtype=jnp.float64)
-    _D4V = jnp.asarray(6.0 / 12.0, dtype=jnp.float64)
+    limit = jnp.min(jax.lax.map(estimate, jnp.arange(nky)))
+    valid = jnp.isfinite(limit) & (limit > 0)
 
-    # ideriv=1: streaming + trapping
-    tmax1 = jnp.maximum(
-        jnp.where(max_upar > EPS, max_upar * _D1S / sgr_dist, 0.0),
-        jnp.where(max_utrap > EPS, max_utrap * _D1V / dvp, 0.0),
-    )
+    def fail(_):
+        def report(ok, value):
+            # Under vmap both arms of a batched cond may execute.
+            if not ok:
+                raise ValueError(f"RK4 CFL stability estimate failed (limit={value})")
 
-    # ideriv=4: parallel and velocity dissipation
-    disp_par_val = jnp.abs(
-        jnp.asarray(params.disp_par if params is not None else 1.0, dtype=jnp.float64)
-    )
-    disp_vp_val = jnp.abs(
-        jnp.asarray(params.disp_vp if params is not None else 0.2, dtype=jnp.float64)
-    )
-    max_abs_par = jnp.max(jnp.abs(pre["abs_dum2_par"]))
-    max_abs_vp = jnp.max(jnp.abs(pre["abs_dum2_vp"]))
-    tmax4 = jnp.maximum(
-        disp_par_val * jnp.where(max_abs_par > EPS, max_abs_par * _D4S / sgr_dist, 0.0),
-        disp_vp_val * jnp.where(max_abs_vp > EPS, max_abs_vp * _D4V / dvp, 0.0),
-    )
+        jax.debug.callback(report, valid, limit)
+        return jnp.nan
 
-    # ideriv=2: collision 2nd-derivative; kept undivided in the RK4 max (matdat.F90:1498)
-    tmax2 = jnp.asarray(0.0, dtype=jnp.float64)
-    if "coll_stencil" in pre:
-        st = pre["coll_stencil"]
-        # diagonal coefficient: (9, ...) adiabatic, (nsp, 9, ...) kinetic
-        tmax2 = jnp.max(jnp.abs(st[0] if st.ndim == 4 else st[:, 0]))
+    return jax.lax.cond(valid, lambda _: limit, fail, None)
 
-    # field CFL: ES mode frequency (time_est_field), kinetic only
-    tmax1 = jnp.maximum(tmax1, jnp.asarray(pre.get("tmax_field", 0.0), dtype=jnp.float64))
 
-    em_streaming_factor = jnp.asarray(pre.get("em_streaming_cfl", 1.0), dtype=jnp.float64)
-    tmax1 = tmax1 * em_streaming_factor
-
-    # RK4 von Neumann (meth=2, matdat.F90:1498): tmax = max(tmax1/2.4, tmax2, tmax4/2.4)
-    rk4 = jnp.asarray(2.4, dtype=jnp.float64)
-    tmax = jnp.maximum(
-        jnp.maximum(jnp.maximum(tmax1 / rk4, tmax2), tmax4 / rk4),
-        jnp.asarray(40.0, dtype=jnp.float64),
-    )
-
-    if params is not None:
-        fac_dtim_est = float(getattr(params, "fac_dtim_est", fac_dtim_est))
-    fac = jnp.asarray(fac_dtim_est, dtype=jnp.float64)
-    return jnp.where(tmax > EPS, fac / tmax, jnp.asarray(1e10, dtype=jnp.float64))
+def estimate_linear_timestep(pre: GKPre, params: "GKParams") -> jnp.ndarray:
+    """Apply the run's safety factor to the cached RK4 modal cap."""
+    return params.fac_dtim_est * pre["linear_dt_limit"]
 
 
 def estimate_timestep(
     phi: jnp.ndarray,
     pre: GKPre,
-    bessel: jnp.ndarray,
     dt_input: float,
-    safety_factor: float = 1.0,
-    params: Optional["GKParams"] = None,
-    apar: Optional[jnp.ndarray] = None,
+    params: "GKParams",
+    apar: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """Combined CFL timestep: the smaller of the nonlinear and the linear estimate.
 
     Args:
         phi: Potential, (ns, nkx, nky).
         pre: Precomputed coefficients.
-        bessel: Unused, kept for the call signature.
         dt_input: Upper bound on the timestep.
-        safety_factor: Factor on the nonlinear estimate (``params.fac_dtim_nl`` wins).
-        params: Run parameters. Without them the linear part is the simple bound
-            ``dx / max|u| / 3`` of streaming and trapping.
+        params: Run parameters with the linear and nonlinear safety factors.
         apar: Parallel vector potential, or None.
 
     Returns:
         The timestep.
     """
-    if params is not None:
-        safety_factor = float(getattr(params, "fac_dtim_nl", safety_factor))
-    dt_nl = estimate_nl_timestep(phi, pre, bessel, dt_input, safety_factor, apar=apar)
-    if params is not None:
-        dt_lin = estimate_linear_timestep(pre, params=params)
-    else:
-        dt_lin = estimate_linear_timestep(pre, safety_factor=1.0 / 3.0)
-    return jnp.minimum(dt_nl, dt_lin)
+    dt_nl = estimate_nl_timestep(phi, pre, dt_input, params.fac_dtim_nl, apar=apar)
+    return jnp.minimum(dt_nl, estimate_linear_timestep(pre, params))

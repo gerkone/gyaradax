@@ -244,7 +244,7 @@ def shard_df(df, mesh: Optional[Mesh], grid: Optional[GridShape]):
 def shard_pre(pre: _P, mesh: Optional[Mesh], grid: Optional[GridShape]) -> _P:
     """Place each leaf of ``pre`` on the mesh according to its shape.
 
-    Builds on one device first; :func:`precompute_sharded` avoids that for large grids.
+    Builds on one device first; :func:`sharded_coefficients` avoids that for large grids.
 
     Args:
         pre: Precomputed coefficients.
@@ -267,7 +267,7 @@ def shard_pre(pre: _P, mesh: Optional[Mesh], grid: Optional[GridShape]) -> _P:
     return jax.tree_util.tree_map(_maybe_shard, pre)
 
 
-def precompute_sharded(geometry, params, mesh: Optional[Mesh], grid: GridShape):
+def sharded_coefficients(geometry, params, mesh: Mesh, grid: GridShape):
     """Build the precomputed coefficients already sharded across the mesh.
 
     ``GKPre`` keeps the static metadata out of its leaves, so ``jax.eval_shape``
@@ -277,17 +277,14 @@ def precompute_sharded(geometry, params, mesh: Optional[Mesh], grid: GridShape):
     Args:
         geometry: Geometry dict.
         params: Run parameters.
-        mesh: Device mesh; None runs :func:`~gyaradax.operators.precompute.linear_precompute`.
+        mesh: Device mesh.
         grid: Grid shape.
 
     Returns:
         The sharded GKPre.
     """
-    from gyaradax.operators.precompute import linear_precompute
+    from gyaradax.operators.precompute import _linear_coefficients
     import jax.numpy as jnp
-
-    if mesh is None:
-        return linear_precompute(geometry, params)
 
     replicated = NamedSharding(mesh, PartitionSpec())
 
@@ -315,15 +312,12 @@ def precompute_sharded(geometry, params, mesh: Optional[Mesh], grid: GridShape):
     # Return pre._items (plain dict) so the jit output pytree is a clean
     # dict/array structure: GKPre's custom flatten routes non-array leaves
     # into aux, which trips up tree_map(_leaf_sharding, ...).
-    # Use _linear_precompute_core to avoid auto-sharding recursion.
     # non-array items stay static: collected while tracing, re-attached after the jit
     statics: dict[str, Any] = {}
 
     def _wrapped(geom, p):
-        from gyaradax.operators.precompute import _linear_precompute_core
-
         geom_with_scalars: dict[str, Any] = {**geom, **int_scalars}
-        pre = _linear_precompute_core(geom_with_scalars, p)
+        pre = _linear_coefficients(geom_with_scalars, p)
         for k, v in pre._items.items():
             if not hasattr(v, "shape") and not isinstance(v, dict):
                 statics[k] = v

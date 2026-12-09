@@ -8,9 +8,9 @@ from conftest import noisy_case  # type: ignore[import-not-found]
 
 import gyaradax.solver.cfl as cfl
 import gyaradax.solver.rk4 as rk4
-from gyaradax.precompute import linear_precompute
 from gyaradax.operators.precompute import (
     build_jind,
+    linear_precompute,
     pack_half_spectrum,
     pack_half_spectrum_gather,
 )
@@ -52,7 +52,7 @@ def test_nl_timestep_matches_scatter(monkeypatch):
     rng = np.random.default_rng(0)
 
     def estimate(phi, apar):
-        return jax.jit(lambda p, a: cfl.estimate_nl_timestep(p, pre, None, 1e30, 0.95, apar=a))(phi, apar)
+        return jax.jit(lambda p, a: cfl.estimate_nl_timestep(p, pre, 1e30, 0.95, apar=a))(phi, apar)
 
     fields = []
     for amp in (1e-8, 1e-3, 1.0, 1e3):

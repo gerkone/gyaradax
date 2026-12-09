@@ -123,9 +123,9 @@ The linearised Fokker-Planck operator of GKW (`collision_differential_numu`, GKW
 
 Explicit fourth-order Runge-Kutta (GKW `rk4`, {func}`~gyaradax.solver.rk4.gkstep_single`), with each stage a full field solve and RHS evaluation, and the steps of a block fused into one `jax.lax.scan`.
 
-- **Timestep.** The linear bound follows GKW's von Neumann estimate
-  (`get_estimated_timestep`): $\Delta t = 0.95/t_\max$ with
-  $t_\max = \max(t_1/2.4,\; t_2,\; t_4/2.4,\; 40)$, where $t_1$ comes from streaming, trapping and, with kinetic electrons, the field (electrostatic or shear-Alfvén) frequency, $t_2$ from the collision stencil and $t_4$ from the fourth-order dissipation. A fixed `dt` larger than this bound is reduced to it. With `adaptive_dt` the nonlinear bound is taken as well. It is $2/m$ times `fac_dtim_nl`, with $m$ the largest over the four stages of $\max|\nabla\phi|$ and $2 v_{R,\max} v_{\parallel,\max} \max|\nabla A_\parallel|$. dt grows by at most 5 % per step.
+- **Linear timestep.** At setup we bound the RK4 modal stability cap of the field-coupled linear stage in each independent $k_y$ block, including $k_y=0$. A 32-vector Arnoldi pilot chooses a trial scale $\tau$, and two independent circular complex Gaussian probes apply 256 powers of the filtered polynomial $p(\tau L) = (\tau L) R(\tau L)$ with union-bounded failure probability $\Delta = 10^{-16}$ across all blocks. Mapping the measured filter level to the outermost left-half-plane exit of $|R(z)| \le 1$ yields a lower bound on the first RK4 crossing without converging eigenvectors or depending on cluster spacing. Stationary modes and physically growing modes impose no absolute-stability restriction; use timestep refinement to resolve the frequency, damping and transport accuracy of driven modes.
+- Both fixed and adaptive runs cap the input step at the cached modal cap times `fac_dtim_est` (default 0.95). Rebuild the coefficients when the linear operator changes. Autodiff treats timestep selection as discrete control and differentiates the dynamics at the selected step.
+- **Nonlinear timestep.** With `adaptive_dt`, the additional limit is $2/m$ times `fac_dtim_nl`, with $m$ the largest over the four stages of $\max|\nabla\phi|$ and $2v_{R,\max}v_{\parallel,\max}\max|\nabla A_\parallel|$. The step grows by at most 5% per iteration.
 - **Linear runs** renormalise every `naverage` steps. The growth rate of each $k_y$ is $\gamma = \ln(A_\mathrm{end}/A_\mathrm{start})/\Delta t_\mathrm{window}$ with the amplitude $A(k_y)^2 = \Delta s \sum_s\sum_{k_x\in\mathrm{chain}} |\phi|^2$ over the chain through $k_x = 0$ (GKW `diagnos_growth_freq`). The linear operator is also available to an eigenvalue solver
   ({func}`~gyaradax.solver.eigenvalue.eigensolve`, GKW `eiv_integration`), which
   finds subdominant and damped modes.
@@ -138,7 +138,7 @@ Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_
 
 Implemented as in GKW: the terms above, electrostatic and electromagnetic
 ($A_\parallel$, $B_\parallel$) fields, adiabatic and kinetic electrons, the
-linearised collision operator, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the CFL estimates, the initial conditions (`finit`) and the GKW input format.
+linearised collision operator, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the nonlinear CFL estimate, the initial conditions (`finit`) and the GKW input format.
 
 Choices that differ:
 
@@ -149,7 +149,7 @@ Choices that differ:
 | nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed inverse transforms on CUDA |
 | linear normalisation | one global factor by default | every connected kx chain of every $k_y$ separately |
 | parallel dissipation | plain upwind | plain upwind, optionally conservative (`disp_par_conserve`) |
-| collision CFL | largest single matrix element | summed stencil diagonal (about 1.5x tighter) |
+| linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |
 

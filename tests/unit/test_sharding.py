@@ -266,7 +266,7 @@ def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
     ref = gksolve(df, geometry, params, state, n_steps=3, pre=linear_precompute(geometry, params))
     mesh = sharding.build_mesh(sharded_params)
     grid = sharding.grid_shape_from(sharded_params, geometry)
-    pre = sharding.precompute_sharded(geometry, sharded_params, mesh, grid)
+    pre = linear_precompute(geometry, sharded_params)
     df_sharded = sharding.shard_df(df, mesh, grid)
     run = jax.jit(lambda d, s, p: gksolve(d, geometry, sharded_params, s, n_steps=3, pre=p))
     out = run(df_sharded, state, pre)

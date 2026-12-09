@@ -438,14 +438,11 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     mesh = _sharding.build_mesh(params)
     if mesh is not None:
         grid = _sharding.grid_shape_from(params, geometry)
-        # sharded precompute: full-size arrays never land on one device
-        pre = _sharding.precompute_sharded(geometry, params, mesh, grid)
         df = _sharding.shard_df(df, mesh, grid)
-    else:
-        pre = linear_precompute(geometry, params)
+    pre = linear_precompute(geometry, params)
 
     if not (params.adaptive_dt and params.non_linear):
-        from gyaradax.cfl import estimate_linear_timestep
+        from gyaradax.solver.cfl import estimate_linear_timestep
 
         dt_lin = float(estimate_linear_timestep(pre, params=params))
         if dt_lin < params.dt:
