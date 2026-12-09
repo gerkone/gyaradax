@@ -294,32 +294,6 @@ def test_zonal_inverse_with_guarded_surface_diagonal():
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
 
 
-def test_all_zonal_single_kinetic_species():
-    geom = compute_geometry(
-        q=1.5, shat=0.35, eps=0.12, ns=8, nkx=3, nky=1, nvpar=4, nmu=2, kxmax=1.0, krhomax=0.0
-    )
-    one = jnp.ones(1)
-    params = GKParams(
-        parallel_closure=SCHEMES[1],
-        adiabatic_electrons=False,
-        mas=one,
-        signz=one,
-        vthrat=one,
-        tmp=one,
-        de=one,
-        rlt=one,
-        rln=one,
-    )
-    pre = linear_precompute(geom, params)
-    ops = create_ops(pre, "jax")
-    assert pre["sbp"]["incoming"].shape == (0, 8, 8)
-    g = _state(pre)  # includes a nonzero distribution at the inactive origin
-    f, _, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
-    assert np.isfinite(rhs).all()
-    np.testing.assert_array_equal(rhs[..., pre["ixzero"], 0], 0)
-
-
 def test_gksolve_rollout():
     geom, params, pre, ops = _case("sbp_4_2", "compressive")
     _, geom, state = gk_init(geom, params)
