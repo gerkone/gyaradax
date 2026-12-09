@@ -84,6 +84,14 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 | `fac_dtim_est` | 0.95 | fraction of the estimated linear RK4 stability crossing |
 | `fac_dtim_nl` | 0.95 | safety factor of the nonlinear CFL estimate |
 
+### Parallel closure
+
+Both SBP closures split incoming and outgoing characteristics using the field response
+at the open block endpoint. Analytic geometries supply endpoint values directly.
+For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
+magnetic field and perpendicular metric before evaluating the endpoint field response.
+The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
+
 ### Initial condition
 
 | Key | Default | Meaning |

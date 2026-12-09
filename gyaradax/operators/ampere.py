@@ -11,6 +11,11 @@ from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _species_bessel_gamma, i1e
 
 
+def maxwellian(de, dgrid, vp_squared, bn, mu):
+    """Discrete Maxwellian on broadcast species and velocity grids (tmp/tgrid = 1)."""
+    return (de / dgrid) * jnp.exp(-(vp_squared + 2.0 * bn * mu)) / jnp.pi**1.5
+
+
 def ampere_gamma_num(
     geometry: Dict[str, jnp.ndarray], dgrid: Any = 1.0, bessel: Optional[jnp.ndarray] = None
 ) -> jnp.ndarray:
@@ -21,7 +26,7 @@ def ampere_gamma_num(
     solve exactly. The analytic ``Gamma_0`` equals it only in the continuum limit.
 
     Args:
-        geometry: Geometry dict with per-species ``mas``, ``signz``, ``tmp``, ``de``,
+        geometry: Geometry dict with per-species ``mas``, ``signz``, ``de``,
             ``vthrat`` (e.g. the one built in :func:`precompute_apar`).
         dgrid: Grid density normalisation of the Maxwellian.
         bessel: J0 per species, (nsp, nvpar, nmu, ns, nkx, nky); computed when None.
@@ -41,7 +46,7 @@ def ampere_gamma_num(
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
     dgrid = jnp.asarray(dgrid, dtype=jnp.float64)
     # Maxwellian on the actual grid (GKW init.f90:1977-1983, tmp/tgrid = 1).
-    fmaxwl = (de_6d / dgrid) * jnp.exp(-(vpgr**2 + 2.0 * bn * mugr)) / jnp.pi**1.5
+    fmaxwl = maxwellian(de_6d, dgrid, vpgr**2, bn, mugr)
     gamma_num = jnp.sum(
         2.0 * bn * intmu * intvp * bessel**2 * vpgr**2 * fmaxwl,
         axis=(1, 2),
@@ -49,7 +54,7 @@ def ampere_gamma_num(
     return gamma_num
 
 
-def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
+def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None):
     """Static arrays of the Ampere solve for A_par (GKW ``ampere_int`` and ``ampere_dia``).
 
     Solves ``[k_perp^2 + beta sum_s Z^2 n / m Gamma_num] A_par = beta sum_s Z v_R n
@@ -59,6 +64,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
     Args:
         geometry: Geometry dict.
         params: Run parameters (``beta``, species, ``dgrid``).
+        bessel: Optional precomputed species gyroaverages on these geometry samples.
 
     Returns:
         ``(apar_weight, apar_diag, kperp_sq)``: the numerator weight,
@@ -78,7 +84,6 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
 
     mas = _sp_arr("mas")
     signz = _sp_arr("signz")
-    tmp = _sp_arr("tmp")
     de = _sp_arr("de")
     vthrat = _sp_arr("vthrat")
     nsp = mas.shape[0]
@@ -86,10 +91,10 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
     geom_sp = dict(geometry)
     geom_sp["mas"] = mas
     geom_sp["signz"] = signz
-    geom_sp["tmp"] = tmp
     geom_sp["de"] = de
     geom_sp["vthrat"] = vthrat
-    bessel, _gamma_analytic = _species_bessel_gamma(geom_sp)
+    if bessel is None:
+        bessel, _ = _species_bessel_gamma(geom_sp)
 
     signz_6d = signz.reshape(nsp, 1, 1, 1, 1, 1)
     de_6d = de.reshape(nsp, 1, 1, 1, 1, 1)
@@ -117,8 +122,8 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
-    # diagonal exactly cancels the discrete g2f source.  The kinetic 6D path in
-    # precompute.py recomputes the identical moment from its sp arrays.
+    # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
+    # use this same discrete moment.
     dgrid = getattr(params, "dgrid", 1.0) if params is not None else 1.0
     gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel)  # (nsp, ns, nkx, nky)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
@@ -128,6 +133,34 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None):
     apar_diag = kperp_sq_3d + diag_em
     apar_diag = jnp.where(jnp.abs(apar_diag) < EPS, 1.0, apar_diag)
     return apar_weight, apar_diag, kperp_sq
+
+
+def apar_response(geometry, params, bessel, fmax):
+    """Ampère weights and g-to-f factors on either cell or endpoint samples."""
+    adiabatic = params.adiabatic_electrons
+
+    def species(x):
+        return jnp.asarray(x).reshape(() if adiabatic else (-1, 1, 1, 1, 1, 1))
+
+    vp = geometry["vpgr"].reshape((-1, 1, 1, 1, 1))
+    vfac = -2.0 * species(params.vthrat) * vp
+    gfac = species(params.signz) * vfac
+    g2f = gfac * bessel * fmax / species(params.tmp)
+    weight, diag, kperp_sq = precompute_apar(
+        geometry, params, bessel=bessel[None] if adiabatic else bessel
+    )
+    # The field solve carries a species axis even for a single adiabatic ion.
+    correction = jnp.einsum("avmjkl,avmjkl->jkl", weight, g2f[None] if adiabatic else g2f)
+    return {
+        "apar_weight": weight,
+        "apar_diag": diag,
+        "kperp_sq": kperp_sq,
+        "g2f_factor": g2f,
+        "apar_g2f_correction": correction,
+        "apar_chi_factor": vfac * bessel,
+        "g2f_vfac": gfac,
+        "apar_chi_vfac": vfac,
+    }
 
 
 def calculate_apar(

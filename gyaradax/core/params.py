@@ -46,7 +46,7 @@ class GKParams:
             Poisson moment, 3 removes one ``|vpar|``-weighted moment (as CGYRO).
         disp_par_conserve_kycut: Apply the conservative projection only to modes
             with ``0 < krho * kthnorm <= kycut``; ``<= 0`` applies it to every ky.
-        drive_scale: Scale of the gradient drives (Terms V and VIII); keep at 1.
+        drive_scale: Scale of the gradient drive (V). Native also scales curvature (VIII, XI).
         norm_eps: Floor of the per-ky mode amplitude in the normalisation.
         non_linear: Include the ExB nonlinearity (Term III).
         disable_per_ky_norm: Skip the per-ky amplitude renormalisation of linear runs.
@@ -58,6 +58,7 @@ class GKParams:
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
+        parallel_closure: Parallel orbit and damping ("native", "sbp_4_1" or "sbp_4_2").
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (CUDA always uses Z2Z).
         fused_linear: CUDA: one fused electrostatic linear kernel (with
@@ -201,6 +202,16 @@ class GKParams:
     n_gpus_vp: int = 1
     n_gpus_mu: int = 1
 
+    parallel_closure: str = "native"
+
+    def __post_init__(self):
+        if self.parallel_closure not in ("native", "sbp_4_1", "sbp_4_2"):
+            raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
+        if self.parallel_closure != "native" and self.backend == "cuda":
+            raise NotImplementedError("SBP parallel closure requires the JAX backend")
+        if self.parallel_closure != "native" and self.n_gpus_sp * self.n_gpus_vp * self.n_gpus_mu > 1:
+            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
+
     # stored as pytree auxiliary data, not leaves
     _STATIC_FIELDS = (
         "finit",
@@ -210,6 +221,7 @@ class GKParams:
         "adaptive_dt",
         "mixed_precision",
         "backend",
+        "parallel_closure",
         "use_z2z",
         "fused_linear",
         "fused_bracket",
@@ -321,6 +333,7 @@ def gkparams_from_runtime(runtime: Dict[str, Any], **overrides: Any) -> GKParams
         "adaptive_dt": non_linear and nl_dtim_est,
         "fac_dtim_est": fac_dtim_est,
         "fac_dtim_nl": fac_dtim_nl,
+        "parallel_closure": str(runtime.get("parallel_closure", "native")),
         "backend": str(runtime.get("backend", "jax")),
         "fused_linear": bool(runtime.get("fused_linear", False)),
         "fused_bracket": bool(runtime.get("fused_bracket", False)),
@@ -552,6 +565,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "adaptive_dt": bool(getattr(solver_cfg, "adaptive_dt", False)),
         "fac_dtim_est": float(getattr(solver_cfg, "fac_dtim_est", 0.95)),
         "fac_dtim_nl": fac_dtim_nl,
+        "parallel_closure": str(getattr(solver_cfg, "parallel_closure", "native")),
         "backend": str(getattr(solver_cfg, "backend", "jax")),
         "nlapar": bool(getattr(solver_cfg, "nlapar", False)),
         "nlbpar": bool(getattr(solver_cfg, "nlbpar", False)),

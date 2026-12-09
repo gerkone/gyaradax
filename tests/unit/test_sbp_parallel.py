@@ -1,0 +1,443 @@
+"""Production stage and full-box work tests for the common-norm SBP closures."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from gyaradax.backends import create_ops
+from gyaradax.backends._jax import JAXOps
+from gyaradax.core.params import GKParams
+from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
+from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.poisson import calculate_phi
+from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.sbp_parallel import (
+    _curvature,
+    _derivative,
+    _inverse,
+    _sampled_face_geometry,
+    block_weights,
+    precompute_sbp_parallel,
+)
+from gyaradax.solver.cfl import estimate_linear_timestep
+from gyaradax.solver.driver import gk_init
+from gyaradax.solver.rk4 import gksolve
+
+SCHEMES = ("sbp_4_1", "sbp_4_2")
+
+
+def _case(scheme, model, *, box=True, ns=8, signB=1.0):
+    adiabatic = model.startswith("adiabatic")
+    params = GKParams(
+        parallel_closure=scheme,
+        adiabatic_electrons=adiabatic,
+        nlapar=model in ("em", "compressive", "adiabatic_em"),
+        nlbpar=model in ("compressive", "bpar_only"),
+        beta=0.01,
+        drive_scale=0,
+        disp_vp=0,
+        disp_x=0,
+        disp_y=0,
+        disp_par=0.38,
+        disp_par_conserve=2,
+        mixed_precision=False,
+        dt=1e-4,
+        non_linear=box,
+    )
+    if not adiabatic:
+        params = replace(
+            params,
+            mas=jnp.array([1.0, 0.04]),
+            signz=jnp.array([1.0, -1.0]),
+            vthrat=jnp.array([1.0, 5.0]),
+            de=jnp.ones(2),
+            tmp=jnp.ones(2),
+            rlt=jnp.ones(2),
+            rln=jnp.ones(2),
+        )
+    geom = compute_geometry(
+        q=1.5,
+        shat=0.35,
+        eps=0.12,
+        ns=ns,
+        nkx=5 if box else 1,
+        nky=3 if box else 1,
+        signB=signB,
+        nvpar=4,
+        nmu=2,
+        ikxspace=1,
+        krhomax=1.0,
+    )
+    if adiabatic:
+        # Exercise N/c on a surface with nonconstant c = B |b_s|.
+        geom["ffun"] *= 1 + 0.2 * jnp.cos(2 * jnp.pi * jnp.arange(ns) / ns)
+    pre = linear_precompute(geom, params)
+    return geom, params, pre, create_ops(pre, "jax", mixed_precision=False)
+
+
+def _state(pre):
+    rng = np.random.default_rng(42)
+    shape = pre["phi_weight"].shape
+    g = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    if shape[-1] > 1:
+        g[..., 0] = (g[..., 0] + g[..., ::-1, 0].conj()) / 2
+        g[..., pre["ixzero"], pre["iyzero"]] = 0
+    return jnp.asarray(g) * jnp.sqrt(pre["fmaxwl"])
+
+
+def _stage(g, geom, params, pre, ops):
+    phi, apar, bpar = ops.compute_fields(g, geom, params, pre)
+    f = g_to_f(g, apar, params, pre)
+    z = np.asarray(params.signz).reshape((-1, 1, 1, 1, 1, 1) if g.ndim == 6 else ())
+    temp = np.asarray(params.tmp).reshape(z.shape)
+    psi = pre["bessel"] * phi
+    if bpar is not None:
+        psi = psi + pre["bpar_chi_factor"] * bpar
+    return f, f + (z / temp) * pre["fmaxwl"] * psi, (phi, apar, bpar)
+
+
+def _box_losses(f, h, geom, params, pre):
+    """Independent neighbour enumeration and generalized face characteristics."""
+    sbp = pre["sbp"]
+    m = np.broadcast_to(np.asarray(sbp["mass"]), f.shape)
+    ns, nx, ny = f.shape[-3:]
+    nvel = int(np.prod(f.shape[:-3]))
+    f = np.asarray(f)
+    # Probe the ordinary stage field solve at the physical endpoints. Only
+    # nonzonal modes have open faces, so their response is local in s.
+    sample = dict(geom)
+    ends = jnp.array([0, ns - 1])
+    for key in ("bn", "little_g", "ffun"):
+        sample[key] = geom[key].at[ends].set(geom["face_" + key])
+    p_sample = replace(params, parallel_closure="native")
+    pre_sample = linear_precompute(sample, p_sample)
+    ops_sample = create_ops(pre_sample, "jax", mixed_precision=False)
+    m_sample = m * np.asarray(pre["fmaxwl"] / pre_sample["fmaxwl"])
+    m_sample *= np.asarray(abs(geom["ffun"] / sample["ffun"]))[:, None, None]
+    eye = np.eye(nvel).reshape((nvel,) + f.shape[:-3] + (1, 1, 1))
+    probes = jnp.broadcast_to(eye, (nvel,) + f.shape) / np.sqrt(m_sample)
+    H = jax.vmap(lambda g: _stage(g, sample, p_sample, pre_sample, ops_sample)[1])(probes)
+    energy = np.asarray(H * np.sqrt(m_sample)).reshape(nvel, nvel, ns, nx, ny)
+    energy = energy.transpose(2, 3, 4, 1, 0)
+    multiplicity = np.where(np.abs(geom["krho"]) < 1e-10, 1, 2)
+    minus, plus = np.asarray(geom["ixminus"]), np.asarray(geom["ixplus"])
+    speed = np.broadcast_to(np.asarray(pre["upar"]), f.shape).reshape(nvel, ns, nx, ny)
+    scale = abs(speed).max(axis=0)
+    velocity = speed[:, 0, 0, 0] / scale[0, 0, 0]
+    x = (np.sqrt(scale * m) * h).reshape(nvel, ns, nx, ny)
+    trace = (
+        np.array([3, -1]) / 2
+        if params.parallel_closure == SCHEMES[0]
+        else np.array([15, -10, 3]) / 8
+    )
+    face_power = curvature_power = 0.0
+    kappa_ds = np.asarray(m * params.disp_par * pre["abs_dum2_par"] / 12)
+    for ix, iy in np.ndindex(nx, ny):
+        for normal, neighbor in ((-1, minus[ix, iy]), (1, plus[ix, iy])):
+            if neighbor >= 0:
+                continue
+            cells = np.arange(len(trace))
+            if normal == 1:
+                cells = ns - 1 - cells
+            face_energy = energy[cells[0], ix, iy]
+            eig, basis = np.linalg.eigh(face_energy)
+            assert eig.min() > 0
+            root = (basis * np.sqrt(eig)) @ basis.T
+            speeds, modes = np.linalg.eigh(root @ np.diag(normal * velocity) @ root)
+            xb = np.asarray(x[:, cells, ix, iy]) @ trace
+            z = modes.T @ np.linalg.solve(root, xb)
+            face_power += multiplicity[iy] * np.dot(abs(speeds), abs(z) ** 2) / 2
+        for s in range(ns):
+            im = ix if s else minus[ix, iy]
+            ip = ix if s < ns - 1 else plus[ix, iy]
+            if im < 0 or ip < 0:
+                continue
+            delta = (
+                f[..., (s - 1) % ns, im, iy] - 2 * f[..., s, ix, iy] + f[..., (s + 1) % ns, ip, iy]
+            )
+            curvature_power += multiplicity[iy] * np.sum(kappa_ds[..., s, ix, iy] * abs(delta) ** 2)
+    return face_power, curvature_power
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+@pytest.mark.parametrize(
+    "model", ["kinetic", "em", "bpar_only", "compressive", "adiabatic", "adiabatic_em"]
+)
+def test_full_box_work(scheme, model):
+    geom, params, pre, ops = _case(scheme, model)
+    g = _state(pre)
+    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
+    # In particular this tests K^-1 on each active adiabatic zonal line.
+    recovered, _ = _inverse(h, pre)
+    np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
+    if params.adiabatic_electrons:
+        np.testing.assert_array_equal(pre["geom_tensors"]["ints"].ravel(), geom["ints"])
+        a = pre["sbp"]["norm"].ravel() / (geom["bn"] * abs(geom["ffun"]))
+        np.testing.assert_allclose(pre["phi_ints"].ravel(), a / a.sum(), rtol=3e-15)
+    nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
+    nv = np.prod(f.shape[:-3])
+    assert pre["sbp"]["incoming"].shape == (nopen, nv, nv)
+    assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    nl = ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+
+    # Differentiate W = Re(g* P H g)/2, checking both factors of the quadratic.
+    Hrhs = _stage(rhs, geom, params, pre, ops)[1]
+    work = np.vdot(h, metric * rhs)
+    np.testing.assert_allclose(np.vdot(g, metric * Hrhs), work, rtol=1e-13)
+    face, square = _box_losses(f, h, geom, params, pre)
+    assert face > 0 and square > 0
+    np.testing.assert_allclose(work.real, -face - square, rtol=5e-14)
+
+    # The unchanged bracket can transfer energy between modes on every plane.
+    transfers = np.real(np.conj(h) * metric * nl)
+    assert np.linalg.norm(transfers) > 0
+    assert np.linalg.norm(transfers[..., 0]) > 0
+    assert np.max(abs(transfers.sum(axis=(-2, -1)))) < 3e-14 * np.max(abs(transfers))
+    np.testing.assert_allclose(np.vdot(h, metric * (rhs + nl)).real, -face - square, rtol=5e-14)
+
+
+@pytest.mark.parametrize("scheme,ns,order", [("sbp_4_1", 5, 1), ("sbp_4_2", 8, 2)])
+def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
+    """Verify exact SBP identity, boundary polynomial accuracy, and linked-cycle skewness."""
+    _, _, pre, _ = _case(scheme, "adiabatic", ns=ns, signB=-1.0)
+    sbp = pre["sbp"]
+    norm = np.asarray(sbp["norm"]).ravel()
+    ds = float(pre["sgr_dist"])
+    np.testing.assert_allclose(norm, block_weights(scheme, ns) * ds, rtol=1e-14)
+    # Build dense derivative on a closed zonal line (iy=0, ix=1) and verify skew-symmetry in N
+    shape = pre["phi_weight"].shape
+    D = np.zeros((ns, ns))
+    for j in range(ns):
+        e = np.zeros(shape, dtype=np.complex128)
+        e[0, 0, j, 1, 0] = 1.0
+        D[:, j] = np.asarray(_derivative(jnp.asarray(e), sbp))[0, 0, :, 1, 0].real
+    Q = norm[:, None] * D
+    np.testing.assert_allclose(Q + Q.T, 0.0, atol=1e-13)
+    # Constant vector lies in the null space of both _derivative and _curvature
+    ones = np.zeros(shape, dtype=np.complex128)
+    ones[0, 0, :, 1, 0] = 1.0
+    np.testing.assert_allclose(np.asarray(_derivative(jnp.asarray(ones), sbp))[0, 0, :, 1, 0], 0.0, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(_curvature(jnp.asarray(ones), sbp))[0, 0, :, 1, 0], 0.0, atol=1e-13)
+    # Open-chain polynomial exactness up to boundary order on a single open block
+    _, _, pre_open, _ = _case(scheme, "compressive", box=False, ns=max(ns, 10))
+    sbp_o = pre_open["sbp"]
+    nso = len(sbp_o["norm"].ravel())
+    s_grid = (np.arange(nso) + 0.5) * float(pre_open["sgr_dist"])
+    for deg in range(order + 1):
+        arr = np.zeros(pre_open["phi_weight"].shape, dtype=np.complex128)
+        arr[0, 0, 0, :, 0, 0] = s_grid**deg
+        deriv = np.asarray(_derivative(jnp.asarray(arr), sbp_o))[0, 0, 0, :, 0, 0].real
+        expected = np.zeros_like(s_grid) if deg == 0 else deg * s_grid ** (deg - 1)
+        np.testing.assert_allclose(deriv, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_adiabatic_electron_temperature_work(scheme):
+    """Exact K^-1 and free-energy balance hold when adiabatic electrons have tmp_e != tmp."""
+    geom, params, _, _ = _case(scheme, "adiabatic")
+    params = replace(params, tmp_e=2.5, de_e=1.0)
+    pre = linear_precompute(geom, params)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    g = _state(pre)
+    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
+    recovered, _ = _inverse(h, pre)
+    np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+    work = np.vdot(h, metric * rhs).real
+    face, square = _box_losses(f, h, geom, params, pre)
+    np.testing.assert_allclose(work, -face - square, rtol=5e-14)
+
+
+def test_guards():
+    with pytest.raises(ValueError, match="parallel_closure"):
+        GKParams(parallel_closure="unknown")
+    with pytest.raises(NotImplementedError, match="JAX"):
+        GKParams(parallel_closure=SCHEMES[0], backend="cuda")
+    for scheme, ns in zip(SCHEMES, (4, 7)):
+        with pytest.raises(ValueError, match="ns >="):
+            _case(scheme, "adiabatic", ns=ns, signB=-1.0)
+    geom, params, pre, _ = _case(SCHEMES[0], "adiabatic")
+    with pytest.raises(NotImplementedError, match="multi-GPU"):
+        linear_precompute(geom, replace(params, n_gpus_vp=2))
+    with pytest.raises(NotImplementedError, match="multi-GPU"):
+        JAXOps(pre, mesh=object())
+    with pytest.raises(NotImplementedError, match="JAX"):
+        create_ops(pre, "cuda")
+    assert isinstance(create_ops(pre, "auto"), JAXOps)
+
+
+@pytest.mark.parametrize("defect", ["reciprocity", "cell"])
+def test_metric_validation(defect):
+    geom, params, pre, _ = _case(SCHEMES[0], "kinetic", box=False)
+    weights = pre["phi_weight"]
+    if defect == "reciprocity":
+        weights = weights.at[0, 0].multiply(2)
+        message = "Nonreciprocal cell"
+    else:
+        weights = -1e4 * weights
+        message = "Cell field energy"
+    with pytest.raises(ValueError, match=message):
+        precompute_sbp_parallel(geom, params, {**dict(pre.items()), "phi_weight": weights})
+
+
+@pytest.mark.parametrize(
+    "scheme,shat,ix,em", [("sbp_4_2", 3.0, 7, False), ("sbp_4_1", 4.0, 0, True)]
+)
+@pytest.mark.parametrize("cell_only", [False, True])
+def test_high_shear_open_block_rollout(scheme, shat, ix, em, cell_only):
+    """Isolate a failing (kx, ky) from the 65 x 16 high-shear box at its original resolution."""
+    dky = 1.4 / 15
+    geom = compute_geometry(
+        q=1.5, shat=shat, eps=0.18, ns=16, nkx=1, nky=1, nvpar=8, nmu=4, krhomax=14 * dky
+    )
+    kx = (ix - 32) * 1.5 * shat * dky / (0.18 * 5 * geom["kthnorm"])
+    geom.update(kxrh=jnp.array([kx]), kxmax=abs(kx))
+    p = GKParams(
+        parallel_closure=scheme,
+        adiabatic_electrons=False,
+        nlapar=em,
+        beta=0.005 if em else 0.0,
+        mas=jnp.array([1.0, 2.72e-4]),
+        signz=jnp.array([1.0, -1.0]),
+        vthrat=jnp.array([1.0, 60.6]),
+        de=jnp.ones(2),
+        tmp=jnp.ones(2),
+        rlt=jnp.ones(2),
+        rln=jnp.ones(2),
+        mixed_precision=False,
+        dt=1e-4,
+    )
+    if cell_only:
+        geom = {k: v for k, v in geom.items() if not k.startswith("face_")}
+    g, geom, state = gk_init(geom, p)
+    pre = linear_precompute(geom, p)
+    result, (phi, _), state = gksolve(g, geom, p, state, n_steps=4, pre=pre)
+    assert int(state.step) == 4 and np.isfinite(result).all() and np.isfinite(phi).all()
+    assert np.linalg.norm(result - g) > 0
+
+
+@pytest.mark.parametrize("scheme,degree", [("sbp_4_1", 1), ("sbp_4_2", 2)])
+def test_sampled_geometry_face_work(scheme, degree):
+    """Manufacture exact face primitives, then probe the stage field solve there."""
+    geom, params, _, _ = _case(scheme, "compressive")
+    geom = {k: v for k, v in geom.items() if not k.startswith("face_")}
+
+    def profile(s):
+        x = s + 0.3 * s**degree
+        radial = np.exp(-0.2 * x)
+        shear = 2 * x - 0.4
+        binormal = np.exp(0.4 * x) + radial * shear**2
+        return {
+            "bn": jnp.exp(0.3 * x),
+            "ffun": -jnp.exp(-0.1 * x),
+            "little_g": jnp.stack((binormal, radial * shear, radial), -1),
+        }
+
+    geom.update(profile(np.asarray(geom["sgrid"])))
+    pre = linear_precompute(geom, params)
+    exact = profile(np.array([-0.5, 0.5]))
+    reconstructed = _sampled_face_geometry(geom, np.asarray(pre["sbp"]["trace"]))
+    for key in exact:
+        np.testing.assert_allclose(reconstructed[key], exact[key], rtol=3e-15, atol=1e-15)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    g = _state(pre)
+    f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * geom["parseval"]
+    reference = {**geom, **{"face_" + k: v for k, v in exact.items()}}
+    face, square = _box_losses(f, h, reference, params, pre)
+    assert face > 0 and square > 0
+    np.testing.assert_allclose(np.vdot(h, metric * rhs).real, -face - square, rtol=5e-14)
+
+
+def test_geom_dat_slab_open_faces():
+    path = Path(__file__).resolve().parents[1] / "data/gkw_cases/slab_itg/input.dat"
+    geom = geometry_from_geom_dat_and_input(str(path))
+    params = GKParams(parallel_closure="sbp_4_2", dt=1e-4, mixed_precision=False)
+    g, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    sbp = pre["sbp"]
+    assert len(sbp["faces"]) > 0
+    face = _sampled_face_geometry(geom, np.asarray(sbp["trace"]))
+    # GKW's slab has gxx=1, shear=s and residual=1, rounded in geom.dat.
+    np.testing.assert_allclose(face["little_g"], [[1.25, -0.5, 1], [1.25, 0.5, 1]], atol=2e-5)
+    invalid = {**geom, "little_g": geom["little_g"].at[0, 0].set(0)}
+    with pytest.raises(ValueError, match="positive perpendicular Schur complement"):
+        _sampled_face_geometry(invalid, np.asarray(sbp["trace"]))
+    out, (phi, _), state = gksolve(g, geom, params, state, n_steps=4, pre=pre)
+    assert int(state.step) == 4 and np.isfinite(out).all() and np.isfinite(phi).all()
+
+
+def test_zonal_inverse_with_guarded_surface_diagonal():
+    geom, params, _, _ = _case(SCHEMES[0], "adiabatic")
+    # Keep F_M fixed while changing units so the stage's absolute surface
+    # floor engages on an otherwise well-conditioned active radial harmonic.
+    params = replace(params, de=1e16, dgrid=1e16)
+    pre = linear_precompute(geom, params)
+    ops = create_ops(pre, "jax")
+    g = _state(pre)
+    f, h, (phi, _, _) = _stage(g, geom, params, pre, ops)
+    np.testing.assert_allclose(calculate_phi(geom, f, params, pre), phi, atol=1e-14)
+    recovered, _ = _inverse(h, pre)
+    np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
+
+
+def test_gksolve_rollout():
+    geom, params, pre, ops = _case("sbp_4_2", "compressive")
+    _, geom, state = gk_init(geom, params)
+    g = _state(pre)
+    out, (phi, _), final = gksolve(g, geom, params, state, n_steps=3, pre=pre)
+    assert int(final.step) == 3
+    assert np.isfinite(out).all() and np.isfinite(phi).all()
+    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+
+    def energy(x):
+        return np.vdot(x, metric * _stage(x, geom, params, pre, ops)[1]).real / 2
+
+    assert 0 < energy(out) < energy(g)
+
+
+def test_cfl_sbp_4_2_streaming_stability():
+    """sbp_4_2 periodic/linked cycles need a tighter streaming CFL than native/sbp_4_1."""
+    geom = compute_geometry(
+        q=0.05, shat=0.0, eps=1e-3, ns=16, nkx=3, nky=1, nvpar=16, nmu=4, kxmax=0.1, krhomax=0.0
+    )
+    base = GKParams(
+        adiabatic_electrons=True,
+        non_linear=False,
+        disp_par=1.0,
+        disp_vp=0.0,
+        disp_x=0.0,
+        disp_y=0.0,
+        drive_scale=0,
+        mixed_precision=False,
+        q=0.05,
+        eps=1e-3,
+        shat=0.0,
+        dvp=float(geom["dvp"]),
+        sgr_dist=float(geom["sgr_dist"]),
+        kxmax=float(geom["kxmax"]),
+        kymax=0.0,
+    )
+    dts = {}
+    for closure in ("native", "sbp_4_1", "sbp_4_2"):
+        p = replace(base, parallel_closure=closure)
+        pre = linear_precompute(geom, p)
+        dts[closure] = float(estimate_linear_timestep(pre, params=p))
+    assert 0 < dts["sbp_4_2"] < min(dts["native"], dts["sbp_4_1"])
+
+    # Periodic streaming-limited rollout must stay bounded at sbp_4_2's CFL step
+    p42 = replace(base, parallel_closure="sbp_4_2", dt=dts["sbp_4_2"], naverage=10**8)
+    pre42 = linear_precompute(geom, p42)
+    _, geom_init, state = gk_init(geom, p42)
+    g = _state(pre42)
+    out, _, _ = gksolve(g, geom_init, p42, state, n_steps=80, pre=pre42)
+    assert np.isfinite(out).all()
+    assert float(np.linalg.norm(out)) <= float(np.linalg.norm(g)) * 1.05
