@@ -113,11 +113,14 @@ def _corner_coefficients(v, mu, bn, dv, mass, params):
                     neighbours.append(np.exp(np.where(face != 0, (1 - ratio) * delta, 0)))
                 ratios.append(tuple(neighbours))
             pair["ratios"] = tuple(ratios)
-        if all(float(a) == float(b) for a, b in zip(target, background)):
+        self_pair = all(float(a) == float(b) for a, b in zip(target, background))
+        # pitch-angle scattering alone conserves energy in every pair
+        keep_energy = not params.coll_en_scatter or (self_pair and params.coll_ene_conservation)
+        if keep_energy or (self_pair and params.coll_mom_conservation):
             moments = []
-            if params.coll_mom_conservation:
+            if self_pair and params.coll_mom_conservation:
                 moments.append(np.broadcast_to(vp, mass.shape))
-            if params.coll_ene_conservation:
+            if keep_energy:
                 offset = energy - energy[len(v) // 2, 0]
                 mean = np.sum(mass * offset, axis=(0, 1)) / mass.sum(axis=(0, 1))
                 moments.append(offset - mean)

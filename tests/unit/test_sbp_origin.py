@@ -517,12 +517,13 @@ def test_corner_identities(full, mom, ene, te):
             m = mass[:, :, i].ravel()
             active = mass[:, :, i] > 0
             d = _dense_corner(active, geom["dvp"], r[1, i] - r[0, i], tensor[:, :, i])
-            if b == 0 and (mom or ene):
+            keep_energy = not full or (b == 0 and ene)
+            if keep_energy or (b == 0 and mom):
                 v = np.broadcast_to(np.asarray(geom["vpgr"])[:, None], (nv, nm)).ravel()
                 columns = []
-                if mom:
+                if b == 0 and mom:
                     columns.append(v)
-                if ene:
+                if keep_energy:
                     e = energy[:, :, i].ravel()
                     columns.append(e - np.average(e, weights=m))
                 moments = np.stack(columns, axis=1)
@@ -623,7 +624,7 @@ def test_s2_moments(full, conserve):
         c = rhs(x + p.dt * b / 2)
         d = rhs(x + p.dt * c)
         increment = (a + 2 * b + 2 * c + d) / 6
-        for moment in ([1.0, v, energy] if conserve else [1.0]):
+        for moment in [1.0, v, energy] if conserve else [1.0] if full else [1.0, energy]:
             flux = m * moment * increment
             _check("s2_moment", flux.sum((0, 1)), abs(flux).sum((0, 1)))
         x += p.dt * increment
