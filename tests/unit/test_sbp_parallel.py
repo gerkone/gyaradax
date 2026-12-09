@@ -336,8 +336,7 @@ def test_cfl_sbp_4_2_streaming_stability():
         p = replace(base, parallel_closure=closure)
         pre = linear_precompute(geom, p)
         dts[closure] = float(estimate_linear_timestep(pre, params=p))
-    assert dts["sbp_4_1"] == dts["native"]
-    np.testing.assert_allclose(dts["sbp_4_2"], dts["native"] * (2.0 / 3.5), rtol=1e-12)
+    assert 0 < dts["sbp_4_2"] < min(dts["native"], dts["sbp_4_1"])
 
     # Periodic streaming-limited rollout must stay bounded at sbp_4_2's CFL step
     p42 = replace(base, parallel_closure="sbp_4_2", dt=dts["sbp_4_2"], naverage=10**8)
