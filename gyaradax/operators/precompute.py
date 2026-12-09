@@ -26,6 +26,7 @@ from gyaradax.operators.poisson import (
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
 )
+from gyaradax.operators.sbp_origin import precompute_sbp_origin
 from gyaradax.operators.sbp_parallel import precompute_sbp_parallel
 
 enable_x64()
@@ -702,6 +703,8 @@ def stage_coefficients(geometry, params) -> GKPre:
         pre = _linear_coefficients(geometry, params)
         if params.parallel_closure != "native":
             sbp = precompute_sbp_parallel(geometry, params, pre)
+            if params.sbp_origin == "constrained":
+                sbp["origin"] = precompute_sbp_origin(geometry, params, pre)
             return GKPre({**dict(pre.items()), "sbp": sbp})
         return pre
     return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
