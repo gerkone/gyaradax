@@ -469,6 +469,9 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
         k4, phi4, apar4 = _rhs(stage, sums)
         next_df_raw = acc + dt6 * k4
 
+    if params.sbp_origin == "constrained" and not params.adiabatic_electrons:
+        next_df_raw = project_origin(next_df_raw, params, pre["sbp"]["origin"])
+
     # inline NL CFL: max grad across all RK4 substages (GKW non_linear_terms.F90:1538)
     if params.non_linear:
         _ycorr = pre["nl_mrad"] * pre["nl_mrad"] * pre["nl_mphi"] * pre["nl_lxinv"]
