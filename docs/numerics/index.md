@@ -196,3 +196,9 @@ Choices that differ:
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
+
+```{toctree}
+:hidden:
+
+sbp-origin
+```
