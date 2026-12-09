@@ -28,7 +28,8 @@ from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import _linear_coefficients, linear_precompute
+from gyaradax.operators.sbp_origin import precompute_sbp_origin, project_origin
 from gyaradax.solver.rk4 import (
     gksolve,
     init_f,
@@ -111,6 +112,9 @@ def gk_init(
         n_species=n_species,
         params=params,
     )
+    if params.sbp_origin == "constrained":
+        origin = precompute_sbp_origin(geometry, params, _linear_coefficients(geometry, params))
+        df = project_origin(df, params, origin)
     phi0 = calculate_phi(geometry, df, params=params)
     amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
     state = dataclasses.replace(default_state(nky=len(geometry["krho"])), window_start_amp=amp0)
@@ -145,6 +149,8 @@ def gk_run(
     """
     if pre is None:
         pre = linear_precompute(geometry, params)
+    if params.sbp_origin == "constrained":
+        df = project_origin(df, params, pre["sbp"]["origin"])
     if return_dt_info:
         final_df, (phi, fluxes), final_state, dt_info = gksolve(
             df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=True
@@ -183,13 +189,7 @@ def gk_run_batched(
     """
 
     def _single(df, geom, par, st, pre):
-        if return_dt_info:
-            final_df, (phi, fluxes), final_state, dt_info = gksolve(
-                df, geom, par, st, n_steps=n_steps, pre=pre, return_dt_info=True
-            )
-            return final_df, phi, fluxes, final_state, dt_info
-        final_df, (phi, fluxes), final_state = gksolve(df, geom, par, st, n_steps=n_steps, pre=pre)
-        return final_df, phi, fluxes, final_state
+        return gk_run(df, geom, par, st, n_steps, pre=pre, return_dt_info=return_dt_info)
 
     return jax.vmap(_single)(df_batch, geometry_batch, params_batch, state_batch, pre_batch)
 

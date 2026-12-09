@@ -16,6 +16,7 @@ solver:
   adaptive_dt: false       # CFL-adaptive dt (nonlinear runs)
   finit: cosine2           # initial condition
   amp_init: 1.0e-4
+  sbp_origin: frozen       # Fourier origin evolution
   disp_par: 1.0            # dissipation
   disp_vp: 0.2
   disp_x: 0.1
@@ -56,6 +57,8 @@ grid:
 # debug:
 #   telemetry: true
 ```
+
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`, adiabatic electrons, electrostatic fields (`nlapar: false`, `nlbpar: false`) and disabled collisions. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid.
 
 ## `run`
 

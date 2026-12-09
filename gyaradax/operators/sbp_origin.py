@@ -1,0 +1,207 @@
+"""Charge-conserving periodic SBP orbit for the adiabatic Fourier origin."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from gyaradax.operators.sbp_parallel import _boundary_rows, _derivative, block_weights
+
+
+def _energy_box(v, mu, bn, dv, intvp):
+    """Match the lower-face Maxwellian current primitive across a magnetic surface."""
+    # beyond this speed the gaussian rounds to zero even at zero magnetic moment
+    last_speed = np.sqrt(np.log(2.0) - np.log(np.nextafter(0.0, 1.0)))
+    count = max(0, int(np.ceil((last_speed + v[0]) / dv)))
+    exterior = v[0] - dv * np.arange(1, count + 1)
+    alpha = intvp * v * np.exp(-(v**2) - 2 * mu * bn[:, None])
+    tail = (dv * exterior * np.exp(-(exterior**2) - 2 * mu * bn[:, None])).sum(axis=1)
+    reference = tail[np.argmin(bn)]
+    theta = np.zeros_like(alpha)
+    for i, row in enumerate(alpha):
+        for k in range(len(v) // 2):
+            fraction = 1 - (reference - (tail[i] + row[:k].sum())) / row[k]
+            if 0 <= fraction <= 1:
+                end = len(v) - 1 - k
+                theta[i, k + 1 : end] = 1
+                # merging needs a distinct inner pair with nonzero current
+                if fraction < 0.5 and end - k > 2:
+                    theta[i, k + 1] = theta[i, end - 1] = 1 + fraction * row[k] / row[k + 1]
+                else:
+                    theta[i, k] = theta[i, end] = fraction
+                break
+        else:
+            raise ValueError(f"No SBP energy-box cut at parallel cell {i}, mu={mu}")
+    return theta
+
+
+def _velocity_primitive(a):
+    """Build the skew fourth-order velocity flux on one closed active interval."""
+    h = np.cumsum(a)
+    h[-1] = 0
+    b = np.zeros_like(h)
+    b[:-2] = -(h[:-2] + h[1:-1]) / 12
+    upper = np.diag(h[:-1] - b[:-1] - np.roll(b, 1)[:-1], 1)
+    if len(h) > 2:
+        upper += np.diag(b[:-2], 2)
+    return upper - upper.T
+
+
+def _plane(coeff, key, shape):
+    """Origin-independent stage coefficient broadcast to (vpar, mu, s)."""
+    return np.broadcast_to(np.asarray(coeff[key]), shape + (1, 1))[..., 0, 0]
+
+
+def precompute_sbp_origin(geometry, params, coeff):
+    """Build the cut velocity box and periodic orbit on the concrete run grid.
+
+    Args:
+        geometry: Geometry and quadrature for one flux tube.
+        params: Adiabatic, electrostatic SBP run parameters.
+        coeff: Linear stage coefficients (``fmaxwl``, ``upar``, ``abs_dum2_par``,
+            ``abs_dum2_vp``), so the origin shares the stage's Maxwellian, streaming
+            speed and dissipation speeds.
+
+    Returns:
+        Origin coefficients in (vpar, mu, s) order, with velocity matrices
+        stored per (mu, s) and the periodic SBP matrix shared across velocities.
+    """
+    v, mu, bn, ffun, intvp, intmu = (
+        np.ravel(geometry[k]) for k in ("vpgr", "mugr", "bn", "ffun", "intvp", "intmu")
+    )
+    ns, nv = len(bn), len(v)
+    dv = float(geometry["dvp"])
+    centres = (np.arange(nv) - (nv - 1) / 2) * dv
+    if (
+        nv < 2
+        or dv <= 0
+        or not np.allclose(v, centres, rtol=2e-13, atol=8 * np.finfo(float).eps * dv)
+    ):
+        raise ValueError("The SBP origin requires a symmetric, cell-centred vpar grid")
+    if not np.allclose(intvp, intvp[::-1], rtol=2e-13, atol=0):
+        raise ValueError("The SBP origin requires symmetric vpar quadrature")
+    if not np.isfinite(params.disp_vp) or params.disp_vp < 0:
+        raise ValueError("The SBP origin requires finite nonnegative disp_vp")
+    norm = float(geometry["sgr_dist"]) * block_weights(params.parallel_closure, ns)
+    rows, trace = _boundary_rows(params.parallel_closure)
+    link = np.zeros((1, 1), dtype=np.int32)
+    periodic = dict(
+        boundary_rows=rows, trace=trace, minus=link, plus=link, norm=norm[:, None, None]
+    )
+    derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
+    theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
+    shape = (nv, len(mu), ns)
+    fm = _plane(coeff, "fmaxwl", shape)
+    quadrature = np.asarray(params.de) * intvp[:, None, None] * intmu[:, None]
+    kinetic_mass = np.asarray(params.tmp) * quadrature / (np.abs(ffun) * fm)
+    mass = kinetic_mass * norm * fm**2 * theta
+    # the stage stores the streaming coefficient with right-hand-side sign
+    speed = -_plane(coeff, "upar", shape)
+    current = mass * speed / norm
+    active = theta > 0
+    if not active.any(axis=0).all():
+        raise ValueError("The SBP energy box contains an empty velocity interval")
+    lo = active.argmax(axis=0)
+    hi = nv - 1 - active[::-1].argmax(axis=0)
+    edge = np.clip(np.arange(nv)[:, None, None], lo, hi)
+    primitive = np.zeros((len(mu), ns, nv, nv))
+    for j, i in np.ndindex(len(mu), ns):
+        span = slice(lo[j, i], hi[j, i] + 1)
+        primitive[j, i, span, span] = _velocity_primitive(current[span, j, i])
+
+    abs_par = _plane(coeff, "abs_dum2_par", shape)
+    abs_vp = _plane(coeff, "abs_dum2_vp", shape)
+    measure = norm / (bn * np.abs(ffun))
+    kx, ky = np.asarray(geometry["kxrh"]), np.asarray(geometry["krho"])
+    ix, iy = np.argmin(np.abs(kx)), np.argmin(np.abs(ky))
+    velocity_weight = mass * params.disp_vp * abs_vp / (12 * dv)
+    return jax.tree.map(
+        jnp.asarray,
+        {
+            "fm": fm,
+            "theta": theta,
+            "mass": mass,
+            "current": current,
+            "primitive": primitive,
+            "edge": edge,
+            "s": norm[:, None] * np.asarray(derivative),
+            "surface": measure / measure.sum(),
+            "charge": params.signz * quadrature * bn * theta,
+            "parallel_weight": params.disp_par / 12 * kinetic_mass * abs_par * active,
+            "velocity_weight": velocity_weight[1:-1] * active[:-2] * active[2:],
+            "ix": ix,
+            "iy": iy,
+            "present": kx.ravel()[ix] == 0 and abs(ky.ravel()[iy]) < 1e-10,
+        },
+    )
+
+
+def _orbit(z, origin):
+    """Extend to each cell's velocity edges, apply the mixed flux, then fold back."""
+    edge, current, primitive = origin["edge"], origin["current"], origin["primitive"]
+    ext = jnp.take_along_axis(z, edge, axis=0)
+
+    def ds(x):
+        return jnp.einsum("ib,vmb->vmi", origin["s"], x)
+
+    def cv(x):
+        return jnp.einsum("mivk,kmi->vmi", primitive, x)
+
+    dz = ds(ext)
+    flux = -0.5 * (current * dz + ds(current * ext - cv(ext)) + cv(dz))
+    mu, cell = jnp.indices(edge.shape[1:])
+    return jnp.zeros_like(z).at[edge, mu, cell].add(flux)
+
+
+def _potential(f, params, origin):
+    rho = jnp.sum(origin["charge"] * f, axis=(0, 1))
+    te = params.tmp if params.tmp_e is None else params.tmp_e
+    ne = params.signz * params.de if params.de_e is None else params.de_e
+    return (te / ne) * (rho - jnp.sum(origin["surface"] * rho))
+
+
+def _dissipation(z, origin):
+    """Apply the projected parallel curvature form and interior velocity curvature form."""
+    mass, fm = origin["mass"], origin["fm"]
+    active = mass > 0
+    fraction = mass / mass.sum(axis=(0, 1))
+    projected = jnp.where(active, z - (fraction * z).sum(axis=(0, 1)), 0)
+
+    def curvature(f):
+        return jnp.roll(f, 1, axis=2) - 2 * f + jnp.roll(f, -1, axis=2)
+
+    weighted_curvature = origin["parallel_weight"] * curvature(fm * projected)
+    raw = jnp.where(active, fm * curvature(weighted_curvature), 0)
+    parallel = raw - fraction * raw.sum(axis=(0, 1))
+    weighted = origin["velocity_weight"] * (z[:-2] - 2 * z[1:-1] + z[2:])
+    pads = ((0, 0), (0, 0))
+    return (
+        parallel
+        + jnp.pad(weighted, ((2, 0), *pads))
+        - 2 * jnp.pad(weighted, ((1, 1), *pads))
+        + jnp.pad(weighted, ((0, 2), *pads))
+    )
+
+
+def origin_rate(df, params, origin):
+    """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
+    ix, iy = origin["ix"], jnp.minimum(origin["iy"], df.shape[-1] - 1)
+    f = df[..., ix, iy]
+    fm, mass = origin["fm"], origin["mass"]
+    h = f / fm + (params.signz / params.tmp) * _potential(f, params, origin)
+    rhs = _orbit(h, origin) - _dissipation(h, origin)
+    rate = fm * rhs / jnp.where(mass > 0, mass, 1)
+    return (
+        jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
+    )
+
+
+def project_origin(df, params, origin):
+    """Enforce total charge neutrality by a Maxwellian shift on active velocity nodes."""
+    ix, iy = origin["ix"], origin["iy"]
+    mass, fm = origin["mass"], origin["fm"]
+    f = df[..., ix, iy]
+    x = jnp.where(mass > 0, f / fm, 0)
+    # the single species charge-to-temperature ratio cancels from the density shift
+    shift = jnp.sum(mass * x) / jnp.sum(mass)
+    projected = jnp.where(mass > 0, fm * (x - shift), 0)
+    return df.at[..., ix, iy].set(jnp.where(origin["present"], projected, f))

@@ -26,6 +26,7 @@ from gyaradax.operators.collisions import (
 )
 from gyaradax.operators.fields import g_to_f, sbp_stage_fields
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
+from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 
 
@@ -647,7 +648,10 @@ class JAXOps(SolverOps):
             if moments is None:
                 moments = sbp_moments(df, pre)
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
-            total = jnp.where(pre["sbp"]["active"], total, 0)
+            origin = 0
+            if params.sbp_origin == "constrained":
+                origin = origin_rate(df, params, pre["sbp"]["origin"])
+            total = jnp.where(pre["sbp"]["active"], total, origin)
         return total
 
 
