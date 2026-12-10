@@ -8,9 +8,6 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.optimize import minimize_scalar
 
-from gyaradax.solver.krylov import arnoldi_factory
-
-PILOT_APPLICATIONS = 32
 PROBE_POWERS = 256
 _RK4 = np.array([1.0, 1.0, 0.5, 1 / 6, 1 / 24])
 _INWARD = 2e-6
@@ -20,23 +17,14 @@ def _rk4(z):
     return 1 + z * (1 + z * (0.5 + z * (1 / 6 + z / 24)))
 
 
-def _ray_radius(direction, xp, loop):
+def _ray_radius(direction):
     """Return the lower endpoint of the first RK4 exit on left-half-plane rays."""
-
-    def bisect(_, bracket):
-        lo, hi = bracket
+    lo, hi = np.full(direction.shape, 2.5), np.full(direction.shape, 3.1)
+    for _ in range(40):
         mid = (lo + hi) / 2
-        inside = xp.abs(_rk4(mid * direction)) <= 1
-        return xp.where(inside, mid, lo), xp.where(inside, hi, mid)
-
-    shape = direction.shape
-    return loop(0, 40, bisect, (xp.full(shape, 2.5), xp.full(shape, 3.1)))[0]
-
-
-def _numpy_loop(start, stop, body, carry):
-    for i in range(start, stop):
-        carry = body(i, carry)
-    return carry
+        inside = np.abs(_rk4(mid * direction)) <= 1
+        lo, hi = np.where(inside, mid, lo), np.where(inside, hi, mid)
+    return lo
 
 
 class _RayGrid:
@@ -44,7 +32,7 @@ class _RayGrid:
 
     def __init__(self, x):
         self.direction = x + 1j * np.sqrt(np.maximum(0, 1 - x * x))
-        self.radius = _ray_radius(self.direction, np, _numpy_loop)
+        self.radius = _ray_radius(self.direction)
         chebyshev = [np.ones_like(x), x]
         for _ in range(3):
             chebyshev.append(2 * x * chebyshev[-1] - chebyshev[-2])
@@ -98,7 +86,7 @@ def safe_scale(level):
         roots = np.polynomial.polynomial.polyroots(_RK4)
         roots = roots[roots.real < 0]
         magnitude = abs(roots)
-        raw = np.min(_ray_radius(roots / magnitude, np, _numpy_loop) / magnitude)
+        raw = np.min(_ray_radius(roots / magnitude) / magnitude)
     else:
         level = np.nextafter(level, np.inf)
         x, grid = _angular_grid()
@@ -116,34 +104,12 @@ def safe_scale(level):
     return np.nextafter(max(0.0, raw - _INWARD), 0.0)
 
 
-def _pilot_scale(apply, start, size):
-    """Choose a trial scale using Ritz residuals only to classify positive signs."""
-    m = min(PILOT_APPLICATIONS, size)
-    basis = jnp.zeros((m + 1, size), start.dtype).at[0].set(start / jnp.linalg.norm(start))
-    hessenberg = jnp.zeros((m + 1, m), start.dtype)
-    _, hessenberg = arnoldi_factory(apply, m, start.dtype)(basis, hessenberg)
-    values, vectors = jnp.linalg.eig(hessenberg[:-1])
-    residuals = jnp.abs(hessenberg[-1, -1] * vectors[-1])
-    neutral = (values.real > 0) & (values.real <= residuals)
-    ranked = jnp.where(neutral, 1j * values.imag, values)
-    magnitude = jnp.abs(ranked)
-    ray = jnp.where(magnitude > 0, ranked / magnitude, -1.0)
-    ray = jnp.where(ranked.real <= 0, ray, -1.0)
-    crossings = _ray_radius(ray, jnp, jax.lax.fori_loop) / magnitude
-    usable = (ranked.real <= 0) & jnp.isfinite(crossings) & (crossings > 0)
-    min_crossing = jnp.min(jnp.where(usable, crossings, jnp.inf))
-    return jnp.where(jnp.isfinite(min_crossing), min_crossing, 1.0)
-
-
-def _filter_level(apply, vector, tau, epsilon):
-    """Bound the filter radius from rescaled powers of its Horner action."""
-    coeff = jnp.array([1 / 6, 0.5, 1.0, 1.0, 0.0])
+def _radius_bound(apply, vector, epsilon):
+    """Gaussian power bound on the spectral radius of the supplied operator."""
 
     def power(_, carry):
         vec, log_norm = carry
-        out = jax.lax.fori_loop(
-            0, 5, lambda i, v: tau * apply(v) + coeff[i] * vec, vec / 24
-        )
+        out = apply(vec)
         scale = jnp.max(jnp.abs(out))
         return out / jnp.where(scale == 0, 1.0, scale), log_norm + jnp.log(scale)
 
@@ -152,12 +118,20 @@ def _filter_level(apply, vector, tau, epsilon):
     return jnp.exp((log_y - math.log(epsilon)) / PROBE_POWERS)
 
 
+def _filtered_action(apply, vector, tau):
+    coeff = jnp.array([1 / 6, 0.5, 1.0, 1.0, 0.0])
+
+    return jax.lax.fori_loop(
+        0, 5, lambda i, v: tau * apply(v) + coeff[i] * vector, vector / 24
+    )
+
+
 def block_stability_limit(matvec, shape, key, *, delta=1e-16):
-    """Return the larger of two independent filtered-probe lower estimates."""
+    """Return the larger of the radius-based and filtered lower estimates."""
     size = math.prod(shape)
     # Allocate delta/2 per probe so taking the max preserves block failure <= delta.
     epsilon = math.sqrt(-math.log1p(-0.5 * delta))
-    pilot, first, second = jax.random.split(key, 3)
+    first, second = jax.random.split(key)
 
     def apply(v):
         return matvec(v.reshape(shape)).reshape(size)
@@ -165,13 +139,14 @@ def block_stability_limit(matvec, shape, key, *, delta=1e-16):
     def draw(draw_key):
         return jax.random.normal(draw_key, (size,), dtype=jnp.complex128)
 
-    def estimate(tau, draw_key):
-        level = _filter_level(apply, draw(draw_key), tau, epsilon)
-        scale = jax.pure_callback(
-            safe_scale, jax.ShapeDtypeStruct((), jnp.float64), level, vmap_method="sequential"
-        )
-        return tau * scale
-
-    tau = _pilot_scale(apply, draw(pilot), size)
-    first_limit = estimate(tau, first)
-    return jnp.maximum(first_limit, estimate(first_limit, second))
+    radius = _radius_bound(apply, draw(first), epsilon)
+    # The RK4 stability region contains the left half-disk of radius 2.6155.
+    # A zero power also occurs for nilpotent operators. Use a finite trial there.
+    rate = jnp.where(radius == 0, 1.0, radius)
+    first_limit = 2.6155 / rate
+    tau = math.sqrt(8) / rate
+    level = _radius_bound(lambda v: _filtered_action(apply, v, tau), draw(second), epsilon)
+    scale = jax.pure_callback(
+        safe_scale, jax.ShapeDtypeStruct((), jnp.float64), level, vmap_method="sequential"
+    )
+    return jnp.maximum(first_limit, tau * scale)
