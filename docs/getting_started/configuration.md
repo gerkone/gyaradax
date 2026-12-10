@@ -58,7 +58,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2` and electrostatic fields (`nlapar: false`, `nlbpar: false`). Kinetic electrons require odd `grid.ns`. Adiabatic electrons allow either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. When collisions are enabled, the origin requires a uniform cell-centred perpendicular speed grid and supports pitch scattering alone or pitch scattering with energy diffusion and friction. The origin closes the velocity flux for either setting of `mass_conserve`. Each enabled momentum or energy conservation flag projects out its self-collision moment. Pitch scattering alone always conserves energy in every pair. Fixed-background pairs conserve density, with nonpositive free-energy rate guaranteed for unit equilibrium ratio.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2` and electrostatic fields (`nlapar: false`, `nlbpar: false`). Kinetic electrons require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic potential has zero flux-surface average. Adiabatic electrons allow either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. When collisions are enabled, the origin requires a uniform cell-centred perpendicular speed grid and supports pitch scattering alone or pitch scattering with energy diffusion and friction. The origin closes the velocity flux for either setting of `mass_conserve`. Each enabled momentum or energy conservation flag projects out its self-collision moment. Pitch scattering alone always conserves energy in every pair. Fixed-background pairs conserve density, with nonpositive free-energy rate guaranteed for unit equilibrium ratio.
 
 ## `run`
 
@@ -212,5 +212,3 @@ The section switches collisions on (`enabled: true` by default once present). Th
 | `profile` | trace one block with the JAX profiler |
 
 The reported constrained adiabatic origin potential uses the cut-cell charge with its flux-surface average removed.
-
-Only grids containing the Fourier origin require odd `ns` for the constrained kinetic electrostatic solve. The current multiplier subtracts the inverse-conductivity-weighted mean current rate and divides by the cell conductivity. The reported potential integrates this field along the periodic chain with zero flux-surface average.

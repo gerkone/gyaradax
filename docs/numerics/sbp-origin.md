@@ -10,7 +10,7 @@ The periodic origin evolves $x=f/F_M$ with the orbit, numerical dissipation and 
 
 ## Kinetic electrons
 
-The periodic electrostatic origin requires odd `ns`. Each stage computes the current rate from the species orbits, damping and collisions on $x=f/F_M$. The precomputed pseudoinverse of $S^T\operatorname{diag}(\sigma)S$ gives the potential multiplier. Its gradient enters the orbit force. Parallel damping projects out the cell charge direction across species. Initialization, restart and each completed RK4 step project the distribution onto zero charge in each cell and uniform parallel current in the cut-cell energy metric.
+The periodic electrostatic origin requires odd `ns`. Each stage computes the current rate from the species orbits, damping and collisions on $x=f/F_M$. For current rate $r$, the orbit force uses $e_i=(r_i-c)/\sigma_i$, where $c=\sum_i(r_i/\sigma_i)/\sum_i(1/\sigma_i)$. Output fields integrate $S\phi=e$ on the periodic chain and subtract the flux-surface average of $\phi$. Parallel damping projects out the cell charge direction across species. Initialization, restart and each completed RK4 step project the distribution onto zero charge in each cell and uniform parallel current in the cut-cell energy metric.
 
 ## Why the default origin is frozen
 
@@ -182,5 +182,3 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 1. Validate collisional relaxation on production grids, including the first magnetic-moment row.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
 3. Implementation of the electromagnetic origin, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
-
-Only grids containing the Fourier origin require odd `ns` for the constrained kinetic electrostatic solve. The current multiplier subtracts the inverse-conductivity-weighted mean current rate and divides by the cell conductivity. The reported potential integrates this field along the periodic chain with zero flux-surface average.
