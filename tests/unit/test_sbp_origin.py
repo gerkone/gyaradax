@@ -819,7 +819,8 @@ def test_kinetic_steps(nonlinear, em):
         return kinetic
 
     if p.nlapar:
-        _, apar, bpar = create_ops(pre, "jax").compute_fields(df, geom, p, pre)
+        phi, apar, bpar = create_ops(pre, "jax").compute_fields(df, geom, p, pre)
+        np.testing.assert_array_equal(phi[:, ix, 0], 0)
         np.testing.assert_array_equal(apar[:, ix, 0], 0)
         if p.nlbpar:
             field = bpar[:, ix, 0]

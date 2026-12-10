@@ -14,7 +14,7 @@ The periodic electrostatic origin requires odd `ns`. Each stage computes the cur
 
 ## Electromagnetic
 
-With kinetic electrons and `nlapar: true`, the origin field solve returns $A_\parallel=0$, so $g=f$ on this plane. Each stage evaluates the orbit and collisions on $h=Hx$, computes the total unconstrained current rate $R_i$ including damping, and subtracts the force proportional to $R_i/\sigma_i$ in each cell. Initialization, restart and each completed RK4 step project onto zero cell charge and zero cell current in the $\mathsf M H$ metric. Either parity of `ns` is supported.
+With kinetic electrons and `nlapar: true`, the origin field solve returns $A_\parallel=0$, so $g=f$ on this plane. The local inductive multiplier supplies the parallel force, and the reported electrostatic potential on this plane is zero. Each stage evaluates the orbit and collisions on $h=Hx$, computes the total unconstrained current rate $R_i$ including damping, and subtracts the force proportional to $R_i/\sigma_i$ in each cell. Initialization, restart and each completed RK4 step project onto zero cell charge and zero cell current in the $\mathsf M H$ metric. Either parity of `ns` is supported.
 
 With `nlbpar: true`, the field solve reports the pressure-balance value below. Without magnetic compression $H=I$. With compression its inverse is a local rank-one update, $H^{-1}y=y+\lambda_i\zeta\sum\mathsf M\zeta y$. Velocity parity leaves the current direction unchanged under this update.
 
