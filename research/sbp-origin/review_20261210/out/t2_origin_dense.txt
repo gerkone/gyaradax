@@ -1,0 +1,65 @@
+scheme   case                                                   inv      cont      dens      Emax      Eabs      ptot     ketot   dT rate     maxRe       rho        Pc
+sbp_4_1  adiabatic collisionless                            1.3e-16   1.5e-15   1.3e-16   0.0e+00   9.8e-16   6.1e-02   9.6e-04   6.4e-03   1.2e-14   5.4e+00   6.5e-16
+sbp_4_1  adiabatic collisionless uniform B                  1.4e-16   9.9e-16   1.4e-16   0.0e+00   1.1e-15   3.2e-10   8.6e-13   1.2e-11   2.6e-15   5.6e+00   9.5e-16
+sbp_4_1  kinetic ES collisionless                           4.2e-16   5.3e-16   5.1e-17   0.0e+00   1.2e-15   2.4e-02   1.0e-03   2.7e-02   3.5e-14   2.5e+01   1.8e-15
+                                                          per species p: ['5.7e-02', '3.4e-02']  ke: ['2.2e-03', '1.1e-03']
+sbp_4_1  kinetic ES collisionless uniform B                 1.0e-15   4.0e-16   5.9e-17   0.0e+00   1.5e-15   1.3e-10   6.5e-13   3.8e-11   2.1e-14   2.5e+01   1.5e-15
+                                                          per species p: ['3.2e-10', '1.7e-10']  ke: ['1.4e-12', '7.3e-13']
+sbp_4_1  kinetic ES collisionless Te/Ti 1.72                2.4e-16   7.1e-16   7.3e-17   0.0e+00   1.4e-15   2.2e-02   1.0e-03   3.9e-02   9.1e-14   3.3e+01   1.4e-15
+                                                          per species p: ['5.4e-02', '3.5e-02']  ke: ['1.3e-03', '1.1e-03']
+sbp_4_1  kinetic EM apar collisionless                      1.2e-16   7.0e-16   7.3e-17   0.0e+00   6.2e-16   2.3e-02   7.2e-04   2.1e-02   3.0e-14   2.7e+01   5.5e-16
+                                                          per species p: ['5.7e-02', '1.4e-03']  ke: ['1.6e-03', '8.1e-04']
+sbp_4_1  kinetic EM apar+bpar collisionless                 1.4e-16   8.2e-16   9.7e-17   0.0e+00   9.9e-16   2.3e-02   7.2e-04   2.0e-02   2.9e-14   2.7e+01   5.5e-16
+                                                          per species p: ['5.6e-02', '1.3e-03']  ke: ['1.6e-03', '8.1e-04']
+sbp_4_1  kinetic EM apar+bpar beta 0.5                      1.3e-16   7.1e-16   9.5e-17   0.0e+00   7.2e-16   1.9e-02   7.2e-04   2.0e-02   3.0e-14   2.7e+01   5.5e-16
+                                                          per species p: ['4.4e-02', '1.1e-03']  ke: ['1.6e-03', '8.0e-04']
+sbp_4_1  kinetic ES dissipation                             4.0e-16   6.7e-01   1.1e-03   3.2e-17   2.9e+00   1.5e-02   3.2e-03   1.0e-01  -5.1e-06   2.6e+01   1.8e-15
+                                                          per species p: ['2.5e-02', '2.2e-02']  ke: ['7.2e-03', '2.9e-03']
+sbp_4_1  adiabatic dissipation                              1.5e-16   1.8e-15   1.5e-16   2.4e-17   2.4e+00   3.6e-02   2.7e-03   2.2e-02   4.8e-16   5.5e+00   6.5e-16
+sbp_4_1  kinetic ES full collisions equal T uniform B       6.7e-16   7.6e-16   1.2e-16   2.1e-17   2.3e+00   1.5e-02   8.8e-03   6.5e-02  -7.3e-16   2.5e+01   1.5e-15
+                                                          per species p: ['2.1e-03', '2.2e-02']  ke: ['4.0e-03', '9.6e-03']
+sbp_4_1  kinetic ES full collisions equal T                 4.9e-16   4.5e-16   8.0e-17   2.0e-17   2.2e+00   2.1e-02   9.9e-03   7.1e-02  -2.2e-15   2.5e+01   1.8e-15
+                                                          per species p: ['4.5e-02', '3.9e-02']  ke: ['3.6e-03', '1.1e-02']
+sbp_4_1  kinetic ES test-particle collisions equal T        5.6e-16   5.2e-16   9.9e-17   1.7e-17   2.2e+00   2.6e-02   1.9e-02   1.5e-01  -2.0e-14   2.5e+01   1.8e-15
+                                                          per species p: ['4.7e-02', '4.6e-02']  ke: ['2.1e-02', '2.0e-02']
+sbp_4_1  kinetic ES pitch only                              4.4e-16   5.6e-16   7.6e-17   2.9e-17   2.5e+00   2.6e-02   8.6e-04   2.7e-02  -1.4e-15   2.5e+01   1.8e-15
+                                                          per species p: ['4.8e-02', '4.7e-02']  ke: ['1.9e-03', '9.5e-04']
+sbp_4_1  kinetic ES full collisions Te/Ti 1.72              2.9e-16   6.6e-16   9.8e-17   2.1e-04   1.1e+00   2.1e-02   3.6e-03   7.0e-02   6.2e-15   3.3e+01   1.4e-15
+                                                          per species p: ['5.4e-02', '3.3e-02']  ke: ['2.1e-03', '3.8e-03']
+sbp_4_1  kinetic ES full collisions Te/Ti 1.72 freq 1       2.4e-16   4.2e-15   2.1e-16   2.1e-04   2.3e+00   7.3e-02   2.5e-02   1.2e+00   1.7e-13   7.3e+01   1.4e-15
+                                                          per species p: ['1.8e-02', '1.0e-01']  ke: ['9.6e-03', '2.5e-02']
+sbp_4_1  kinetic EM apar+bpar full collisions equal T       1.4e-16   8.2e-16   9.4e-17   1.2e-17   2.2e+00   2.2e-02   9.1e-03   6.8e-02   6.6e-16   2.7e+01   5.5e-16
+                                                          per species p: ['4.9e-02', '1.2e-03']  ke: ['3.4e-03', '1.0e-02']
+sbp_4_1  adiabatic full collisions                          1.3e-16   1.5e-15   1.3e-16   1.1e-16   9.5e-01   5.3e-02   8.3e-04   6.4e-03   2.0e-15   5.4e+00   6.5e-16
+sbp_4_2  adiabatic collisionless                            9.6e-17   9.6e-16   9.6e-17   0.0e+00   1.2e-15   3.3e-02   3.1e-04   6.7e-03   2.5e-14   1.1e+01   1.1e-15
+sbp_4_2  adiabatic collisionless uniform B                  2.5e-16   8.5e-16   2.5e-16   0.0e+00   1.3e-15   1.8e-10   4.8e-13   1.2e-11   6.2e-15   1.1e+01   1.4e-15
+sbp_4_2  kinetic ES collisionless                           6.1e-16   5.2e-16   5.7e-17   0.0e+00   1.5e-15   1.3e-02   2.6e-04   2.6e-02   5.9e-14   5.3e+01   1.5e-15
+                                                          per species p: ['2.9e-02', '1.8e-02']  ke: ['5.2e-04', '2.9e-04']
+sbp_4_2  kinetic ES collisionless uniform B                 9.4e-16   5.7e-16   1.3e-16   0.0e+00   1.8e-15   7.0e-11   3.6e-13   3.8e-11   2.7e-14   5.0e+01   1.6e-15
+                                                          per species p: ['1.7e-10', '9.4e-11']  ke: ['8.0e-13', '4.0e-13']
+sbp_4_2  kinetic ES collisionless Te/Ti 1.72                9.7e-16   5.7e-16   4.2e-17   0.0e+00   1.8e-15   1.1e-02   2.7e-04   3.8e-02   9.7e-14   7.0e+01   3.6e-15
+                                                          per species p: ['2.9e-02', '1.8e-02']  ke: ['3.0e-04', '2.9e-04']
+sbp_4_2  kinetic EM apar collisionless                      9.9e-17   7.4e-16   4.6e-17   0.0e+00   5.4e-16   1.3e-02   2.7e-04   2.3e-02   7.8e-14   5.6e+01   6.9e-16
+                                                          per species p: ['3.0e-02', '7.3e-04']  ke: ['5.3e-04', '3.1e-04']
+sbp_4_2  kinetic EM apar+bpar collisionless                 1.3e-16   7.2e-16   6.3e-17   0.0e+00   7.5e-16   1.3e-02   2.7e-04   2.3e-02   8.3e-14   5.6e+01   6.9e-16
+                                                          per species p: ['3.0e-02', '7.3e-04']  ke: ['5.3e-04', '3.1e-04']
+sbp_4_2  kinetic EM apar+bpar beta 0.5                      1.2e-16   1.1e-15   7.1e-17   0.0e+00   1.0e-15   1.0e-02   2.7e-04   2.7e-02   7.0e-14   5.6e+01   6.9e-16
+                                                          per species p: ['2.3e-02', '5.8e-04']  ke: ['5.3e-04', '3.0e-04']
+sbp_4_2  kinetic ES dissipation                             6.7e-16   4.3e-01   6.6e-04   2.9e-17   2.8e+00   1.0e-02   2.0e-03   1.0e-01  -5.2e-06   5.4e+01   1.5e-15
+                                                          per species p: ['2.1e-02', '1.5e-02']  ke: ['6.9e-03', '1.9e-03']
+sbp_4_2  adiabatic dissipation                              1.5e-16   8.4e-16   1.5e-16   3.7e-17   2.3e+00   2.6e-02   1.8e-03   2.2e-02  -1.8e-17   1.1e+01   1.1e-15
+sbp_4_2  kinetic ES full collisions equal T uniform B       8.1e-16   5.7e-16   1.3e-16   2.0e-17   2.1e+00   8.5e-03   5.1e-03   6.5e-02  -4.1e-15   5.0e+01   1.6e-15
+                                                          per species p: ['1.3e-03', '1.3e-02']  ke: ['2.2e-03', '5.7e-03']
+sbp_4_2  kinetic ES full collisions equal T                 6.5e-16   6.0e-16   5.3e-17   1.8e-17   2.2e+00   1.2e-02   5.5e-03   7.0e-02   1.1e-14   5.3e+01   1.5e-15
+                                                          per species p: ['2.5e-02', '2.2e-02']  ke: ['2.3e-03', '6.0e-03']
+sbp_4_2  kinetic ES test-particle collisions equal T        8.2e-16   5.6e-16   6.7e-17   2.8e-17   2.2e+00   1.4e-02   1.0e-02   1.5e-01  -3.9e-15   5.3e+01   1.5e-15
+                                                          per species p: ['2.7e-02', '2.6e-02']  ke: ['1.2e-02', '1.1e-02']
+sbp_4_2  kinetic ES pitch only                              6.5e-16   5.2e-16   8.6e-17   3.3e-17   1.9e+00   1.4e-02   2.4e-04   2.6e-02   9.4e-17   5.3e+01   1.5e-15
+                                                          per species p: ['2.7e-02', '2.6e-02']  ke: ['5.0e-04', '2.6e-04']
+sbp_4_2  kinetic ES full collisions Te/Ti 1.72              1.0e-15   4.6e-16   5.2e-17   2.1e-04   8.1e-01   1.1e-02   1.9e-03   7.0e-02   8.5e-16   7.0e+01   3.6e-15
+                                                          per species p: ['2.9e-02', '1.8e-02']  ke: ['1.2e-03', '2.0e-03']
+sbp_4_2  kinetic ES full collisions Te/Ti 1.72 freq 1       5.0e-16   2.8e-15   2.1e-16   2.1e-04   2.3e+00   5.2e-02   2.1e-02   1.2e+00   2.7e-14   8.8e+01   3.6e-15
+                                                          per species p: ['1.7e-02', '7.7e-02']  ke: ['9.0e-03', '2.1e-02']
+sbp_4_2  kinetic EM apar+bpar full collisions equal T       1.3e-16   7.2e-16   6.1e-17   1.4e-17   2.2e+00   1.3e-02   5.0e-03   6.9e-02   5.6e-16   5.6e+01   6.9e-16
+                                                          per species p: ['2.9e-02', '7.2e-04']  ke: ['2.2e-03', '5.5e-03']
+sbp_4_2  adiabatic full collisions                          9.5e-17   9.6e-16   9.5e-17   1.5e-16   7.0e-01   3.0e-02   2.9e-04   6.7e-03   1.2e-16   1.1e+01   1.1e-15

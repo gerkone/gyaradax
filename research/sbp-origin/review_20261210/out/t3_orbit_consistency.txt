@@ -1,0 +1,80 @@
+ns 16 nvpar 32 nmu 12 vmax 3.0  active {'sbp_4_1': 0.978515625, 'sbp_4_2': 0.978515625}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               1.05e-03            1.04e-02            4.91e-05            4.34e-03            4.91e-05
+   maxwellian  inner             5.93e-04            9.34e-03            4.27e-05            3.79e-03            4.27e-05
+   energy      all               1.10e-02            3.93e-02            5.19e-03            2.48e-02            7.64e-03
+   energy      inner             1.87e-03            2.18e-02            2.20e-03            9.82e-03            3.64e-03
+   v_only      all               4.97e-03            1.85e-02            1.88e-02            1.13e-02            6.31e-03
+   v_only      inner             8.80e-04            1.34e-02            1.70e-02            5.43e-03            5.45e-03
+   smooth      all               6.56e-03            6.41e-02            6.85e-02            2.31e-02            1.80e-02
+   smooth      inner             4.78e-03            6.03e-02            6.43e-02            1.96e-02            1.64e-02
+ns 32 nvpar 32 nmu 12 vmax 3.0  active {'sbp_4_1': 0.978515625, 'sbp_4_2': 0.978515625}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               8.24e-04            4.31e-03            1.32e-09            1.77e-03            1.32e-09
+   maxwellian  inner             1.71e-04            3.65e-03            1.15e-09            5.86e-04            1.15e-09
+   energy      all               1.06e-02            2.47e-02            6.12e-03            2.11e-02            7.05e-03
+   energy      inner             4.29e-04            8.69e-03            2.06e-04            1.59e-03            7.62e-04
+   v_only      all               4.84e-03            1.13e-02            7.68e-03            9.54e-03            3.78e-03
+   v_only      inner             3.60e-04            5.22e-03            6.45e-03            8.49e-04            7.56e-04
+   smooth      all               1.96e-03            2.25e-02            2.44e-02            5.59e-03            4.85e-03
+   smooth      inner             3.65e-04            2.09e-02            2.29e-02            3.85e-03            4.16e-03
+ns 64 nvpar 32 nmu 12 vmax 3.0  active {'sbp_4_1': 0.9786783854166666, 'sbp_4_2': 0.9786783854166666}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               8.23e-04            2.20e-03            3.21e-10            1.67e-03            3.21e-10
+   maxwellian  inner             1.64e-04            1.32e-03            2.82e-10            1.03e-04            2.82e-10
+   energy      all               1.06e-02            2.15e-02            8.59e-03            2.10e-02            8.67e-03
+   energy      inner             3.97e-04            3.16e-03            7.95e-05            2.63e-04            1.21e-04
+   v_only      all               4.84e-03            9.75e-03            5.19e-03            9.49e-03            4.59e-03
+   v_only      inner             3.55e-04            1.90e-03            2.32e-03            1.98e-04            9.07e-05
+   smooth      all               1.90e-03            8.68e-03            8.87e-03            3.83e-03            2.24e-03
+   smooth      inner             1.17e-04            7.36e-03            8.09e-03            6.24e-04            8.21e-04
+ns 128 nvpar 32 nmu 12 vmax 3.0  active {'sbp_4_1': 0.9786783854166666, 'sbp_4_2': 0.9786783854166666}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               8.23e-04            1.74e-03            3.21e-10            1.66e-03            3.21e-10
+   maxwellian  inner             1.64e-04            4.77e-04            2.82e-10            8.23e-05            2.82e-10
+   energy      all               1.06e-02            2.11e-02            1.23e-02            2.10e-02            1.24e-02
+   energy      inner             3.96e-04            1.14e-03            7.79e-05            1.98e-04            7.84e-05
+   v_only      all               4.84e-03            9.53e-03            6.60e-03            9.49e-03            6.54e-03
+   v_only      inner             3.55e-04            6.95e-04            8.24e-04            1.78e-04            4.67e-05
+   smooth      all               1.90e-03            4.68e-03            4.18e-03            3.77e-03            2.86e-03
+   smooth      inner             1.12e-04            2.60e-03            2.86e-03            1.18e-04            1.50e-04
+ns 128 nvpar 64 nmu 24 vmax 3.0  active {'sbp_4_1': 0.97442626953125, 'sbp_4_2': 0.97442626953125}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               1.84e-03            2.52e-03            3.22e-10            2.46e-03            3.22e-10
+   maxwellian  inner             1.05e-05            4.66e-04            2.80e-10            7.80e-06            2.80e-10
+   energy      all               2.27e-02            3.03e-02            8.20e-03            3.03e-02            8.23e-03
+   energy      inner             2.38e-05            1.09e-03            5.10e-06            1.97e-05            1.02e-05
+   v_only      all               1.02e-02            1.36e-02            4.43e-03            1.36e-02            4.35e-03
+   v_only      inner             2.21e-05            6.51e-04            8.21e-04            1.36e-05            7.75e-06
+   smooth      all               4.08e-03            6.10e-03            3.41e-03            5.44e-03            1.55e-03
+   smooth      inner             7.17e-06            2.55e-03            2.80e-03            1.04e-04            1.48e-04
+ns 128 nvpar 128 nmu 48 vmax 3.0  active {'sbp_4_1': 0.9727681477864584, 'sbp_4_2': 0.9727681477864584}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               3.15e-03            3.64e-03            3.22e-10            3.60e-03            3.22e-10
+   maxwellian  inner             6.91e-07            4.68e-04            2.82e-10            5.78e-06            2.82e-10
+   energy      all               3.84e-02            4.39e-02            4.43e-03            4.39e-02            4.43e-03
+   energy      inner             1.69e-06            1.11e-03            1.30e-06            1.60e-05            8.91e-06
+   v_only      all               1.72e-02            1.97e-02            2.51e-03            1.97e-02            2.34e-03
+   v_only      inner             1.44e-06            6.62e-04            8.23e-04            8.19e-06            7.21e-06
+   smooth      all               6.91e-03            8.36e-03            3.15e-03            7.89e-03            8.08e-04
+   smooth      inner             1.46e-06            2.57e-03            2.83e-03            1.04e-04            1.49e-04
+ns 128 nvpar 64 nmu 24 vmax 4.0  active {'sbp_4_1': 0.9753011067708334, 'sbp_4_2': 0.9753011067708334}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               6.75e-05            5.15e-04            3.22e-10            6.88e-05            3.22e-10
+   maxwellian  inner             3.30e-05            4.67e-04            2.81e-10            1.75e-05            2.81e-10
+   energy      all               7.20e-04            2.07e-03            4.23e-04            1.22e-03            4.24e-04
+   energy      inner             7.63e-05            1.10e-03            1.56e-05            4.13e-05            1.79e-05
+   v_only      all               3.38e-04            9.82e-04            9.12e-04            5.74e-04            2.19e-04
+   v_only      inner             7.00e-05            6.58e-04            8.21e-04            3.59e-05            1.16e-05
+   smooth      all               1.27e-04            2.76e-03            3.05e-03            2.38e-04            1.87e-04
+   smooth      inner             2.21e-05            2.56e-03            2.82e-03            1.04e-04            1.48e-04
+ns 128 nvpar 128 nmu 48 vmax 4.0  active {'sbp_4_1': 0.9730885823567709, 'sbp_4_2': 0.9730885823567709}
+   state       region              native  sbp_4_1_production      sbp_4_1_origin  sbp_4_2_production      sbp_4_2_origin
+   maxwellian  all               7.14e-05            5.19e-04            3.23e-10            9.21e-05            3.23e-10
+   maxwellian  inner             2.10e-06            4.67e-04            2.81e-10            5.85e-06            2.81e-10
+   energy      all               1.38e-03            2.44e-03            2.64e-04            1.77e-03            2.65e-04
+   energy      inner             4.91e-06            1.10e-03            1.59e-06            1.61e-05            8.93e-06
+   v_only      all               6.45e-04            1.15e-03            8.97e-04            8.31e-04            1.37e-04
+   v_only      inner             4.46e-06            6.57e-04            8.21e-04            8.40e-06            7.22e-06
+   smooth      all               2.40e-04            2.77e-03            3.05e-03            3.27e-04            1.69e-04
+   smooth      inner             2.04e-06            2.56e-03            2.82e-03            1.04e-04            1.48e-04

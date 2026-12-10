@@ -1,0 +1,31 @@
+sbp_4_1 code rows vs rational 2.220446049250313e-16 norm 0.0
+  Q+Q^T - (tR tR^T - tL tL^T) exact max: 0  min norm weight: 23/24
+  deg 0: max D err boundary 0.000e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 0.000e+00 R 0.000e+00
+  deg 1: max D err boundary 0.000e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 0.000e+00 R 0.000e+00
+  deg 2: max D err boundary 8.400e-01 interior 0.000e+00  quadrature err -1.667e-01  trace err L -7.500e-01 R -7.500e-01
+  deg 3: max D err boundary 2.846e+01 interior 0.000e+00  quadrature err -3.000e+00  trace err L -1.500e+00 R -2.550e+01
+  deg 4: max D err boundary 6.425e+02 interior 0.000e+00  quadrature err -6.557e+01  trace err L -2.438e+00 R -5.784e+02
+  deg 5: max D err boundary 1.208e+04 interior 4.000e+00  quadrature err -1.247e+03  trace err L -3.750e+00 R -1.094e+04
+  periodic: skew err 0.0 row sums 1.1102230246251565e-16 spectral radius of H^-1 Q 1.7558658319079412
+    ns 5: periodic kernel dim 1, rho 1.6286
+    ns 8: periodic kernel dim 2, rho 1.7444
+    ns 9: periodic kernel dim 1, rho 1.7551
+    ns 16: periodic kernel dim 2, rho 1.7566
+    ns 17: periodic kernel dim 1, rho 1.7567
+    ns 32: periodic kernel dim 2, rho 1.7566
+    ns 33: periodic kernel dim 1, rho 1.7566
+sbp_4_2 code rows vs rational 4.440892098500626e-16 norm 0.0
+  Q+Q^T - (tR tR^T - tL tL^T) exact max: 0  min norm weight: 95/128
+  deg 0: max D err boundary 0.000e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 0.000e+00 R 0.000e+00
+  deg 1: max D err boundary 0.000e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 0.000e+00 R 0.000e+00
+  deg 2: max D err boundary 0.000e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 0.000e+00 R 0.000e+00
+  deg 3: max D err boundary 1.647e+00 interior 0.000e+00  quadrature err 0.000e+00  trace err L 1.875e+00 R -1.875e+00
+  deg 4: max D err boundary 9.821e+01 interior 0.000e+00  quadrature err -1.167e-01  trace err L 8.438e+00 R -1.116e+02
+  deg 5: max D err boundary 3.661e+03 interior 4.000e+00  quadrature err -4.667e+00  trace err L 2.719e+01 R -4.152e+03
+  periodic: skew err 2.220446049250313e-16 row sums 1.1102230246251565e-16 spectral radius of H^-1 Q 3.4809041495389663
+    ns 8: periodic kernel dim 2, rho 3.4867
+    ns 9: periodic kernel dim 1, rho 3.4827
+    ns 16: periodic kernel dim 2, rho 3.4809
+    ns 17: periodic kernel dim 1, rho 3.4809
+    ns 32: periodic kernel dim 2, rho 3.4809
+    ns 33: periodic kernel dim 1, rho 3.4809

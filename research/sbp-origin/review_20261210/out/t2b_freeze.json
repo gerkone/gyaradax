@@ -1,0 +1,58 @@
+{
+ "sbp_4_1": {
+  "kx": [
+   -1.8105559050360984,
+   0.0,
+   1.8105559050360984
+  ],
+  "ky": [
+   0.0,
+   0.3071478767471953
+  ],
+  "frozen_cap": 0.0648200539693844,
+  "constrained_cap": 0.0648200539693844,
+  "frozen_origin_max_abs": 0.0,
+  "native_origin_max_abs": 2.355500084614841,
+  "constrained_origin_max_abs": 2.1461117386694557,
+  "other_modes_bitwise_equal": true,
+  "other_modes_max_abs_diff": 0.0
+ },
+ "sbp_4_2": {
+  "kx": [
+   -1.8105559050360984,
+   0.0,
+   1.8105559050360984
+  ],
+  "ky": [
+   0.0,
+   0.3071478767471953
+  ],
+  "frozen_cap": 0.05004313165538745,
+  "constrained_cap": 0.05004313165538745,
+  "frozen_origin_max_abs": 0.0,
+  "native_origin_max_abs": 1.9687033450863485,
+  "constrained_origin_max_abs": 1.8940829379961603,
+  "other_modes_bitwise_equal": true,
+  "other_modes_max_abs_diff": 0.0
+ },
+ "native_kinetic_origin": {
+  "n": 864,
+  "max_real": 1.5759130186756753,
+  "at": [
+   1.5759130186756753,
+   -4.8319471075753134e-15
+  ],
+  "spectral_radius": 20.75795982985336,
+  "n_growing": 12
+ },
+ "native_kinetic_origin_coll": {
+  "n": 864,
+  "max_real": 1.3810433387873455,
+  "at": [
+   1.3810433387873455,
+   5.5632285907795694e-15
+  ],
+  "spectral_radius": 20.739483371844642,
+  "n_growing": 11
+ }
+}

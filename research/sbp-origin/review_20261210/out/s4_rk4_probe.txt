@@ -1,0 +1,20 @@
+1) |R(iy)|^2 identity err 4.973799150320701e-14  limit 2.8284271247461903
+2) first exit over LHP rays: min 2.61600 at angle 2.1308 rad, max 2.96050
+   code _ray_radius vs brute force: max abs diff 5.00e-04 (grid step 5e-4)
+   rays that re-enter after first exit (not star-shaped): 0 of 401
+3) level  0.50 safe_scale 1.125372 brute 1.125405
+3) level  1.00 safe_scale 1.089612 brute 1.089718
+3) level  2.00 safe_scale 1.036752 brute 1.036835
+3) level  2.70 safe_scale 0.992479 brute 0.992601
+3) level  2.83 safe_scale 0.981596 brute 0.981614
+3) level  3.00 safe_scale 0.968500 brute 0.968530
+3) level  4.00 safe_scale 0.909588 brute 0.909628
+3) level 10.00 safe_scale 0.760865 brute 0.761018
+4) skew (streaming-like)                  cap 7.1571e-02 true crossing 7.3527e-02 ratio 0.973  halfdisk-only ratio 0.925  seeds spread 0.052%  ||R(hL)|| 1  max_k||R^k|| 1
+4) skew + damping                         cap 7.1876e-02 true crossing 7.5230e-02 ratio 0.955  halfdisk-only ratio 0.884  seeds spread 0.398%  ||R(hL)|| 0.944  max_k||R^k|| 0.944
+4) skew + damping + growing drive         cap 7.1958e-02 true crossing 7.5380e-02 ratio 0.955  halfdisk-only ratio 0.884  seeds spread 0.385%  ||R(hL)|| 1.01  max_k||R^k|| 1.01
+4) Jordan-like (lambda=-1, coupling 1e3)  cap 7.2071e-03 true crossing 2.7853e+00 ratio 0.003  halfdisk-only ratio 0.939  seeds spread 0.355%  ||R(hL)|| 208  max_k||R^k|| 1.21e+255
+4) upwind advection (nonnormal)           cap 7.0864e-03 true crossing 1.3926e-02 ratio 0.509  halfdisk-only ratio 0.939  seeds spread 0.281%  ||R(hL)|| 1.08  max_k||R^k|| 149
+5) delta 1e-16 powers 256: built-in radius inflation 1.0761
+5) delta 1e-06 powers 256: built-in radius inflation 1.0287
+5) delta 1e-16 powers 1024: built-in radius inflation 1.0185

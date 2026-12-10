@@ -1,0 +1,16 @@
+{"scheme": "native", "ns": 16, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.0945, "t80": 0.0875, "t120": 0.0927}, "gam_amplitude_late": 0.2992}
+{"scheme": "sbp_4_1", "ns": 16, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.0821, "t80": 0.0382, "t120": 0.0061}, "gam_amplitude_late": 0.3004}
+{"scheme": "sbp_4_2", "ns": 16, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1003, "t80": 0.0909, "t120": 0.0886}, "gam_amplitude_late": 0.353}
+{"scheme": "native", "ns": 18, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.0991, "t80": 0.0937, "t120": 0.0917}, "gam_amplitude_late": 0.3305}
+{"scheme": "sbp_4_1", "ns": 18, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.0898, "t80": 0.0582, "t120": 0.0201}, "gam_amplitude_late": 0.3343}
+{"scheme": "sbp_4_2", "ns": 18, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1018, "t80": 0.097, "t120": 0.0887}, "gam_amplitude_late": 0.3384}
+{"scheme": "native", "ns": 24, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1059, "t80": 0.1058, "t120": 0.1088}, "gam_amplitude_late": 0.3248}
+{"scheme": "sbp_4_1", "ns": 24, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1024, "t80": 0.0867, "t120": 0.0696}, "gam_amplitude_late": 0.3196}
+{"scheme": "sbp_4_2", "ns": 24, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1062, "t80": 0.1013, "t120": 0.1028}, "gam_amplitude_late": 0.3209}
+{"scheme": "native", "ns": 32, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1108, "t80": 0.1144, "t120": 0.118}, "gam_amplitude_late": 0.3381}
+{"scheme": "sbp_4_1", "ns": 32, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1081, "t80": 0.1022, "t120": 0.0949}, "gam_amplitude_late": 0.3408}
+{"scheme": "sbp_4_2", "ns": 32, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1095, "t80": 0.1112, "t120": 0.1128}, "gam_amplitude_late": 0.3468}
+{"scheme": "native", "ns": 64, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1116, "t80": 0.1165, "t120": 0.121}, "gam_amplitude_late": 0.3422}
+{"scheme": "sbp_4_1", "ns": 64, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1114, "t80": 0.1145, "t120": 0.1169}, "gam_amplitude_late": 0.3371}
+{"scheme": "sbp_4_2", "ns": 64, "nvpar": 32, "nmu": 12, "dt": 0.1, "gam_period": 3.229, "mean_8_periods_to": {"t40": 0.1117, "t80": 0.1164, "t120": 0.121}, "gam_amplitude_late": 0.3364}
+{"rosenbluth_hinton": 0.12203340731276732}

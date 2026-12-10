@@ -1,0 +1,59 @@
+{
+ "a_assembly_vs_direct_sum_rel": 6.07197423711865e-16,
+ "b_ratio 0.01": {
+  "n": 256,
+  "symmetry": 1.1676571337657392e-17,
+  "min_eig_over_max": -3.6277735604135007e-16,
+  "fifth_eig_over_max": 0.0017788137742536392,
+  "spectral_radius": 9.428422516903034,
+  "K_density_e": 8.535588749242404e-17,
+  "K_density_i": 1.0788630429183254e-16,
+  "K_momentum": 1.5159323160896903e-16,
+  "K_energy": 1.1594942768392336e-16,
+  "K_momentum_e_only": 0.15851796242636043,
+  "K_energy_e_only": 0.004220664654846103,
+  "exact_energy_monotone": true,
+  "rk4_energy_monotone": true,
+  "rk4_invariant_drift": 2.4280287699551544e-15,
+  "rk4_energy_ratio": 0.09886338148709278
+ },
+ "b_ratio 0.000272": {
+  "n": 576,
+  "symmetry": 1.670976143011245e-17,
+  "min_eig_over_max": -6.545609894455374e-18,
+  "fifth_eig_over_max": 1.7402525018771222e-05,
+  "spectral_radius": 30.264023300663165,
+  "K_density_e": 9.186596497970951e-17,
+  "K_density_i": 1.7900973262348907e-16,
+  "K_momentum": 3.7401740234483203e-16,
+  "K_energy": 2.570280847671873e-16,
+  "K_momentum_e_only": 0.10137486890497864,
+  "K_energy_e_only": 0.00012988951446129152,
+  "exact_energy_monotone": true,
+  "rk4_energy_monotone": true,
+  "rk4_invariant_drift": 8.881832598043966e-16,
+  "rk4_energy_ratio": 0.11915525944128884
+ },
+ "d_drag_mc_over_formula": 1.0003368249844504,
+ "d_energy_mc_over_formula": 0.999185716511698,
+ "d_isotropization_mc_over_formula": 0.9997552200514593,
+ "d_mc_standard_error_rel": 0.001,
+ "e_32x12_6sigma": {
+  "electron_drag_over_theory": 0.947947044896876,
+  "energy_exchange_over_theory": 0.9220623176722519,
+  "self_isotropization_over_theory": 0.962710358032903,
+  "conductivity": 1.9336035662620947,
+  "thermal_force": 0.6301397512308757,
+  "spectral_radius": 49.675404307061264,
+  "first_damped_eigenvalue": 1.0597687218190903e-05
+ },
+ "e_32x12_3vth": {
+  "electron_drag_over_theory": 0.9737291159527204,
+  "energy_exchange_over_theory": 0.9557799759858039,
+  "self_isotropization_over_theory": 0.9809758741081837,
+  "conductivity": 1.9483388444789045,
+  "thermal_force": 0.6513810810361997,
+  "spectral_radius": 134.74418700736055,
+  "first_damped_eigenvalue": 4.100283967739932e-06
+ }
+}
