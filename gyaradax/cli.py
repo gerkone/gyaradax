@@ -259,6 +259,7 @@ def _in_dir(path: str, directory: str) -> bool:
 _RUN_OUTPUTS = (
     "fluxes.npz",
     "fluxes_em.npz",
+    "fluxspec.npz",
     "kxspec.npz",
     "kyspec.npz",
     "growth.npz",

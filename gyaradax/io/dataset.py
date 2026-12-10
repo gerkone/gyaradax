@@ -356,7 +356,7 @@ def _static_metadata(geometry: dict, params: Any, config_path: str) -> dict:
 
 # per-frame metadata; the quant_* entries track the bf16 loss (quantization_loss)
 SERIES_KEYS = ("timesteps", "solver_steps", "flux", "kyspec", "kxspec", "growth",
-               "quant_phi_df_err", "quant_flux_err")
+               "quant_phi_df_err", "quant_flux_err", "fluxspec")
 # per-frame keys outside the series that an extension carries on
 CARRIED_PER_FRAME = ("phi_source_frames", "thinned_from")
 ACC_FILE = "dataset_stats_{:06d}.npz"
@@ -448,6 +448,11 @@ class DatasetWriter:
                 stored = "no frame files" if self.frames else "frame files"
                 raise ValueError(f"{self.path} has {stored}; continue it with --dataset-frames {'all' if not self.frames else 'none'}")
             for k in self.series:
+                if k == "fluxspec" and k not in old:
+                    # trajectories written before the heat-flux spectrum: nan for their frames
+                    shape = (self.static["n_species"], np.shape(old["kyspec"])[-1])
+                    self.series[k] = [np.full(shape, np.nan)] * keep
+                    continue
                 self.series[k] = list(np.asarray(old[k])[:keep])
             n_old = len(old["timesteps"])
             for k, v in old.items():
@@ -522,8 +527,13 @@ class DatasetWriter:
     def n_frames(self) -> int:
         return len(self.series["timesteps"])
 
-    def add(self, df, phi, fluxes, state, ky_spec, kx_spec, integrals: Optional[Callable] = None) -> None:
-        """Write one frame; ``integrals`` (spectral df -> (phi, fluxes)) enables the df quantization loss."""
+    def add(self, df, phi, fluxes, state, ky_spec, kx_spec, integrals: Optional[Callable] = None,
+            flux_spec=None) -> None:
+        """Write one frame.
+
+        ``integrals`` (spectral df -> (phi, fluxes)) enables the df quantization loss. ``flux_spec`` is
+        the heat flux per species and ky (nan without it).
+        """
         idx = self.n_frames
         if self.frames:
             for sub in ("f", "phi"):
@@ -550,6 +560,9 @@ class DatasetWriter:
         self.series["flux"].append(flux)
         self.series["kyspec"].append(np.asarray(ky_spec, np.float64))
         self.series["kxspec"].append(np.asarray(kx_spec, np.float64))
+        nky = np.shape(ky_spec)[-1]
+        spec = np.full((flux.shape[0], nky), np.nan) if flux_spec is None else np.asarray(flux_spec, np.float64)
+        self.series["fluxspec"].append(spec.reshape(flux.shape[0], nky))
         self.series["growth"].append(np.asarray(state.last_growth_rate, np.float64))
         if not self.frames:
             self._accumulate(np.asarray(frame, np.float32), phi_frame)

@@ -40,7 +40,7 @@ gyaradax info                                                  # devices, backen
 
 ## Inspect
 
-A run directory holds `config.yaml`, `geometry.pkl` (`krho`, `kxrh`), `fluxes.npz` (`time`, `fluxes`: (n, 3) adiabatic or (n, species, 3) kinetic; particle, heat, momentum in gyroBohm units), `kyspec.npz`, `kxspec.npz`, `growth.npz`, `step_*.npz` (`gyaradax.io.rundir.load_checkpoint`) and `DIVERGED` if df went non-finite.
+A run directory holds `config.yaml`, `geometry.pkl` (`krho`, `kxrh`), `fluxes.npz` (`time`, `fluxes`: (n, 3) adiabatic or (n, species, 3) kinetic; particle, heat, momentum in gyroBohm units), `fluxspec.npz` (`fluxspec`: (n, species, ky) heat flux, summed over kx), `kyspec.npz`, `kxspec.npz`, `growth.npz`, `step_*.npz` (`gyaradax.io.rundir.load_checkpoint`) and `DIVERGED` if df went non-finite.
 
 - Plots and run-against-reference comparisons: the `gyaradax-plot` skill.
 - Saturated flux: mean over the last 30 % of the run, with its error, and check it no longer drifts. Linear growth rate: the converged late value of `growth` per ky.

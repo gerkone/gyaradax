@@ -25,7 +25,7 @@ import gyaradax.diagnostics.telemetry as telemetry_mod
 from gyaradax.core.params import gkparams_from_config, load_config, GKParams
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.diag import phi_spectra
-from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.diagnostics.fluxes import get_integrals, heat_flux_spectrum
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
@@ -661,9 +661,10 @@ def _simulate(
             stop_reason = None
             if monitor is not None:
                 stop_reason = monitor.observe(st, view(current_fluxes, i), view(current_phi, i))
+            flux_spec = np.asarray(heat_flux_spectrum(d, view(current_phi, i), run["geometry"], run["params"], run["pre"]))
             # the frame goes before its snapshot: a resumed snapshot always has its frame
             if run["dataset"] is not None:
-                _dataset_frame(run, d, view(current_phi, i), view(current_fluxes, i), st)
+                _dataset_frame(run, d, view(current_phi, i), view(current_fluxes, i), st, flux_spec)
             if out is not None:
                 is_final = done(st) or stop_reason is not None
                 due = blocks_done % snapshot_every == 0 or is_final or stop_now
@@ -686,6 +687,7 @@ def _simulate(
                     block_start_step=block_start_step,
                     block_start_time=block_start_time[i],
                     snapshot_f32=snapshot_f32,
+                    flux_spec=flux_spec,
                     **grid,
                 )
 
@@ -753,7 +755,7 @@ def _simulate(
     return current_df, current_phi, current_fluxes, current_state
 
 
-def _dataset_frame(run: Dict[str, Any], df, phi, fluxes, state) -> None:
+def _dataset_frame(run: Dict[str, Any], df, phi, fluxes, state, flux_spec) -> None:
     ky_spec, kx_spec = phi_spectra(phi, run["geometry"])
     run["dataset"].add(
         df,
@@ -765,6 +767,7 @@ def _dataset_frame(run: Dict[str, Any], df, phi, fluxes, state) -> None:
         integrals=functools.partial(
             _diagnostics, geometry=run["geometry"], params=run["params"], pre=run["pre"]
         ),
+        flux_spec=flux_spec,
     )
 
 

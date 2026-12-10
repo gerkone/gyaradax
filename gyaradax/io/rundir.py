@@ -25,11 +25,12 @@ def save_dumps(
     block_start_time: float = 0.0,
     snapshot_f32: bool = False,
     dump_origin: Any = None,
+    flux_spec: Any = None,
 ):
     """Append one block's diagnostics to the run directory and optionally write a snapshot.
 
-    Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz`` and
-    ``fluxes_em.npz`` (zeros without ``nlapar``). With ``dt_info`` it also appends the
+    Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz``,
+    ``fluxes_em.npz`` (zeros without ``nlapar``) and, with ``flux_spec``, ``fluxspec.npz``. With ``dt_info`` it also appends the
     per-step ``dt_history.npz`` (step, time, dt_used, dt_nl, dt_lin, dt_input).
 
     Args:
@@ -48,6 +49,7 @@ def save_dumps(
         snapshot_f32: Store df and phi as complex64 in the snapshot.
         dump_origin: Time the frame grid starts from (time mode), stored in the snapshot so a
             resumed run keeps the grid.
+        flux_spec: Heat flux per species and ky (``heat_flux_spectrum``), or None.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -102,6 +104,8 @@ def save_dumps(
     # EM flux kept in a separate file so existing consumers of fluxes.npz are
     # unaffected; with nlapar off the array is zeros.
     _append_to_npz("fluxes_em.npz", {"fluxes_em": diags["fluxes_em"], **common})
+    if flux_spec is not None:
+        _append_to_npz("fluxspec.npz", {"fluxspec": np.asarray(flux_spec, np.float64), **common})
 
     # dt_history: per-step record of the adaptive CFL controller, mirroring
     # GKW's debug4 dt_history.dat for diagnosing dt ramp-up on resume.

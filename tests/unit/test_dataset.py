@@ -84,6 +84,11 @@ def test_run_writes_a_run_folder(tmp_path, kind):
     assert np.all((meta["quant_phi_df_err"] > 1e-5) & (meta["quant_phi_df_err"] < 1e-1))
     eflux = list(meta["flux_labels"]).index("eflux")
     assert np.all(np.abs(meta["quant_flux_err"][..., eflux]) < 5e-2)
+    # heat-flux ky spectrum per frame and species, summing to the heat flux
+    assert meta["fluxspec"].shape == (2, n_species, meta["kyspec"].shape[-1])
+    np.testing.assert_allclose(meta["fluxspec"].sum(-1), meta["flux"][..., eflux], rtol=1e-10, atol=1e-14)
+    with np.load(os.path.join(run, "fluxspec.npz")) as z:
+        np.testing.assert_allclose(z["fluxspec"], meta["fluxspec"], rtol=1e-12)
     with open(os.path.join(traj, "conditions.json")) as fh:
         cond = json.load(fh)
     assert cond["geometry"]["geometry_model"] == cfg.geometry.geometry_model
@@ -220,6 +225,7 @@ def test_trajectory_extends_from_its_restart_state(tmp_path):
     assert "df_mean" in meta
     # the first leg ended at its t_end: the second one is an extension, in a segment of its own
     assert meta["extension_start"] == 2 and "extension_start" not in want
+    np.testing.assert_array_equal(meta["fluxspec"], want["fluxspec"])
     man = _manifest(traj)
     assert man["command"]["configs"]["config.yaml"]["solver"]["t_end"] == 0.026
     assert man["command"]["configs"]["resume/config.yaml"]["solver"]["t_end"] == 0.065
@@ -479,3 +485,37 @@ def test_final_mark_drops_the_frames_of_a_stable_run_and_keeps_its_statistics(tm
     for key in ("phi_mean", "phi_var", "df_mean", "df_var"):
         np.testing.assert_array_equal(meta[key], want[key], err_msg=key)
     assert all(not f["stored"] for f in _manifest(traj)["frames"])
+
+
+def test_a_trajectory_without_flux_spectra_extends_with_nan_for_its_old_frames(tmp_path):
+    root = str(tmp_path / "data")
+    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
+    case = _tiny_kinetic(tmp_path, "kv9_00000")
+    assert main(["run", case, *common, "--t-end", "0.026", "--output-dir", str(tmp_path / "first")]) == 0
+    traj = ds.trajectory_path(root, "kv9_00000")
+    meta = ds.load_metadata(traj)
+    meta.pop("fluxspec")
+    ds.write_metadata(traj, meta)
+    assert "fluxspec" not in ds.load_metadata(traj)
+    assert main(["run", traj, "--t-end", "0.052", "--output-dir", str(tmp_path / "second")]) == 0
+    spec = ds.load_metadata(traj)["fluxspec"]
+    assert spec.shape[:2] == (4, 2) and np.isnan(spec[:2]).all() and np.isfinite(spec[2:]).all()
+
+
+def test_heat_flux_spectrum_sums_to_the_em_heat_flux():
+    from gyaradax.diagnostics.fluxes import heat_flux_spectrum
+    from gyaradax.solver.driver import _diagnostics, gk_init
+    from gyaradax.core.params import gkparams_from_config
+    from gyaradax.geometry.geom import compute_geometry_from_config
+    from gyaradax.operators.precompute import linear_precompute as precompute
+
+    cfg = OmegaConf.load(os.path.join(REPO_ROOT, "configs", "em", "nl_em_apar.yaml"))
+    cfg.grid.update({"nvpar": 8, "nmu": 2, "ns": 8, "nkx": 7, "nky": 4})
+    params = gkparams_from_config(cfg)
+    assert params.nlapar
+    df, geom, _ = gk_init(compute_geometry_from_config(cfg), params)
+    pre = precompute(geom, params)
+    phi, fluxes = _diagnostics(df, geom, params, pre)
+    spec = np.asarray(heat_flux_spectrum(df, phi, geom, params, pre))
+    eflux = np.asarray(fluxes).reshape(spec.shape[0], 3)[:, 1]
+    np.testing.assert_allclose(spec.sum(-1), eflux, rtol=1e-10, atol=1e-14)
