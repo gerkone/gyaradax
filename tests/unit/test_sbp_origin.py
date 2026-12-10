@@ -281,9 +281,8 @@ def test_steps(nonlinear):
     initial = energy
     drift = increase = 0.0
     f0, _, _, frozen_state = gk_run(df, geom, frozen, state, 1, pre=other)
-    initial_state = state
-    df, _, _, state = gk_run(df, geom, p, state, 1, pre=pre)
-    direct, (reported, _), _ = gksolve(original, geom, p, initial_state, 1, pre=pre)
+    direct, (reported, _), _ = gksolve(df, geom, p, state, 1, pre=pre)
+    df, _, _, state = gk_run(original, geom, p, state, 1, pre=pre)
     np.testing.assert_allclose(df, direct, atol=1e-14)
     np.testing.assert_allclose(reported[:, ix, 0], _potential(direct[..., ix, 0], p, o), atol=1e-14)
     mask = np.asarray(pre["sbp"]["active"])
