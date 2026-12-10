@@ -20,11 +20,13 @@ from gyaradax.operators.sbp_parallel import (
     _derivative,
     _endpoint_response,
     _face_factors,
+    _face_lift,
     _incoming,
     _inverse,
     _sampled_face_geometry,
     block_weights,
     precompute_sbp_parallel,
+    slice_sbp_ky,
 )
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.driver import gk_init
@@ -234,6 +236,20 @@ def test_face_reduction(scheme, model, geom_type):
         lift = lift.reshape(len(velocity), -1)
         actual = np.diag(np.maximum(signed, 0)) + lift @ sbp["face_correction"][i] @ lift.T
         assert np.linalg.norm(actual - expected) <= 1e-12 * np.linalg.norm(expected)
+
+
+@pytest.mark.parametrize("model", ["kinetic", "compressive"])
+def test_ky_slice_face_lift(model):
+    """Each per-ky slice applies the same face penalties as the full operator."""
+    geom, params, pre, _ = _case("sbp_4_2", model, nmu=4, compute=stage_coefficients)
+    sbp = pre["sbp"]
+    counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
+    assert counts.min() < counts.max()
+    x = _state(pre)
+    full = _face_lift(x, sbp)
+    for iky in range(sbp["plus"].shape[1]):
+        part = _face_lift(x[..., iky : iky + 1], slice_sbp_ky(sbp, iky))
+        np.testing.assert_array_equal(part, full[..., iky : iky + 1])
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
