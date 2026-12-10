@@ -14,10 +14,13 @@ from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.operators.sbp_parallel import (
     _curvature,
     _derivative,
+    _endpoint_response,
+    _face_factors,
+    _incoming,
     _inverse,
     _sampled_face_geometry,
     block_weights,
@@ -30,7 +33,9 @@ from gyaradax.solver.rk4 import gksolve
 SCHEMES = ("sbp_4_1", "sbp_4_2")
 
 
-def _case(scheme, model, *, box=True, ns=8, signB=1.0):
+def _case(
+    scheme, model, *, box=True, ns=8, signB=1.0, nmu=2, compute=linear_precompute, **geometry
+):
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
         parallel_closure=scheme,
@@ -68,14 +73,15 @@ def _case(scheme, model, *, box=True, ns=8, signB=1.0):
         nky=3 if box else 1,
         signB=signB,
         nvpar=4,
-        nmu=2,
+        nmu=nmu,
+        **geometry,
         ikxspace=1,
         krhomax=1.0,
     )
     if adiabatic:
         # Exercise N/c on a surface with nonconstant c = B |b_s|.
         geom["ffun"] *= 1 + 0.2 * jnp.cos(2 * jnp.pi * jnp.arange(ns) / ns)
-    pre = linear_precompute(geom, params)
+    pre = compute(geom, params)
     return geom, params, pre, create_ops(pre, "jax", mixed_precision=False)
 
 
@@ -163,6 +169,73 @@ def _box_losses(f, h, geom, params, pre):
     return face_power, curvature_power
 
 
+def test_nonseparable_face_factors():
+    """Recover the full mu span with differently scaled metric factors."""
+    columns = np.array([[1.0, 0], [0, 0], [0, 1.0], [0, 0], [1.0, 0], [0, 0]])
+    scales = np.array([1e20, 1.0])
+    faces = np.array([[0, 0, 0], [1, 1, 0]])
+
+    def endpoints(ix, iy):
+        active = columns * [1, ix]
+        return None, None, [active * scales] * 2, [active / scales] * 2
+
+    velocity = np.array([[-0.5, 1.0]])
+    bases, corrections = _face_factors(faces, endpoints, velocity, 3)
+    assert bases.shape[-1] == 3
+    for i, (side, ix, iy) in enumerate(faces):
+        basis = np.kron(np.eye(2), bases[i, 0])
+        np.testing.assert_allclose(basis.T @ basis, np.eye(6), atol=1e-14)
+        _, _, col, row = endpoints(ix, iy)
+        energy = np.eye(6) + col[side] @ row[side].T
+        signed = (2 * side - 1) * np.repeat(velocity, 3)
+        expected = _incoming(energy[None], signed[None])[0]
+        np.testing.assert_allclose(
+            np.diag(np.maximum(signed, 0)) + basis @ corrections[i] @ basis.T,
+            expected, atol=1e-14,
+        )
+
+
+def test_face_metric_positivity():
+    """Accept roundoff in a positive metric and reject a resolved negative mode."""
+    signed = np.array([[-1.0, 1.0]])
+    tiny = np.diag([-3.8e-17, 1.0])[None]
+    assert np.isfinite(_incoming(tiny, signed)).all()
+    with pytest.raises(ValueError, match="positive definite"):
+        _incoming(np.diag([-1e-8, 1.0])[None], signed)
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+@pytest.mark.parametrize("model", ["adiabatic", "kinetic", "bpar_only", "compressive"])
+@pytest.mark.parametrize("geom_type", ["circ", "miller"])
+def test_face_reduction(scheme, model, geom_type):
+    """Compare every factored face with the full characteristic eigensolve."""
+    shape = {"kappa": 1.45, "delta": 0.22} if geom_type == "miller" else {}
+    geom, params, pre, _ = _case(
+        scheme, model, nmu=4, geom_type=geom_type, compute=stage_coefficients, **shape
+    )
+    sbp = pre["sbp"]
+    response = _endpoint_response(geom, params, pre, sbp["trace"])
+    velocity = np.repeat(np.asarray(sbp["velocity"]).ravel(), 4)
+    for i, (side, ix, iy) in enumerate(np.asarray(sbp["faces"])):
+        _, _, col, row = response(ix, iy)
+        energy = np.eye(len(velocity)) + col[side] @ row[side].T
+        eig, axes = np.linalg.eigh(energy)
+        root = (axes * np.sqrt(eig)) @ axes.T
+        signed = (2 * side - 1) * velocity
+        speed, modes = np.linalg.eigh((root * signed) @ root)
+        transform = ((modes.T @ axes) / np.sqrt(eig)) @ axes.T
+        expected = transform.T @ (np.maximum(speed, 0)[:, None] * transform)
+        basis = np.asarray(sbp["mu_basis"][i])
+        nsp, nmu, rank = basis.shape
+        nvp = len(velocity) // (nsp * nmu)
+        lift = np.zeros((nsp, nvp, nmu, nsp, nvp, rank))
+        for sp, vp in np.ndindex(nsp, nvp):
+            lift[sp, vp, :, sp, vp] = basis[sp]
+        lift = lift.reshape(len(velocity), -1)
+        actual = np.diag(np.maximum(signed, 0)) + lift @ sbp["face_correction"][i] @ lift.T
+        assert np.linalg.norm(actual - expected) <= 1e-12 * np.linalg.norm(expected)
+
+
 @pytest.mark.parametrize("scheme", SCHEMES)
 @pytest.mark.parametrize(
     "model", ["kinetic", "em", "bpar_only", "compressive", "adiabatic", "adiabatic_em"]
@@ -179,8 +252,7 @@ def test_full_box_work(scheme, model):
         a = pre["sbp"]["norm"].ravel() / (geom["bn"] * abs(geom["ffun"]))
         np.testing.assert_allclose(pre["phi_ints"].ravel(), a / a.sum(), rtol=3e-15)
     nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
-    nv = np.prod(f.shape[:-3])
-    assert pre["sbp"]["incoming"].shape == (nopen, nv, nv)
+    assert pre["sbp"]["mu_basis"].shape[0] == nopen
     assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
     nl = ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)

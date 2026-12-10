@@ -1,7 +1,7 @@
 """Common-norm SBP-SAT parallel transport and field-coupled curvature damping.
 
 The last three axes are always (s, kx, ky). Every Fourier plane shares the
-same block norm. Only physical ends carry dense velocity-space penalties.
+same block norm. Only physical ends carry field-coupled characteristic penalties.
 """
 
 import jax
@@ -130,17 +130,80 @@ def _validate_cells(columns, rows):
         raise ValueError("Cell field energy must be positive definite")
 
 
-def _incoming(energy, normal, velocity):
-    """Positive characteristic form in the scaled trace coordinates."""
-    if not np.allclose(energy, energy.T, rtol=1e-10, atol=2e-13):
+def _incoming(energy, velocity):
+    """Split a batch of reduced face characteristics in scaled trace coordinates."""
+    if not np.allclose(energy, energy.mT, rtol=1e-10, atol=2e-13):
         raise ValueError("Nonreciprocal face energy")
     eig, basis = np.linalg.eigh(energy)
-    if eig[0] <= 0:
+    rounding = np.finfo(np.float64).eps * np.max(abs(eig), axis=-1, keepdims=True)
+    if np.any(eig[:, :1] < -rounding) or np.any(rounding == 0):
         raise ValueError("Face energy must be positive definite")
-    root = (basis * np.sqrt(eig)) @ basis.T
-    speed, modes = np.linalg.eigh((root * (normal * velocity)) @ root)
-    characteristic = ((modes.T @ basis) / np.sqrt(eig)) @ basis.T
-    return characteristic.T @ (np.maximum(speed, 0)[:, None] * characteristic)
+    root_eig = np.sqrt(np.where(eig > 0, eig, rounding))
+    root = (basis * root_eig[:, None, :]) @ basis.mT
+    speed, modes = np.linalg.eigh((root * velocity[:, None, :]) @ root)
+    characteristic = ((modes.mT @ basis) / root_eig[:, None, :]) @ basis.mT
+    return characteristic.mT @ (np.maximum(speed, 0)[:, :, None] * characteristic)
+
+
+def _face_factors(faces, endpoints, velocity, nmu):
+    """Compute the coupled mu span and incoming correction at each face.
+
+    Both factors of the metric update lie in the lifted mu span. On its
+    orthogonal complement the metric is identity, and velocity preserves
+    both spaces since it is constant over mu. The incoming split therefore
+    reduces exactly to a core split plus diagonal upwinding on the complement.
+    For each species, scale each nonzero coupling vector to unit maximum
+    amplitude before finding this span. The SVD rank tolerance is the largest
+    singular value times the larger matrix dimension times FP64 epsilon.
+
+    Args:
+        faces: Active open (side, kx, ky) indices.
+        endpoints: Local field response for a Fourier mode.
+        velocity: Signed streaming velocity by species and parallel velocity.
+        nmu: Number of magnetic moment nodes.
+
+    Returns:
+        Orthonormal mu bases and reduced corrections to diagonal upwinding.
+    """
+    nsp, nvp = velocity.shape
+    bases = []
+    factors = []
+    rank = 0
+    for side, ix, iy in faces:
+        _, _, columns, rows = endpoints(ix, iy)
+        joint = np.concatenate((columns[side], rows[side]), axis=-1)
+        joint = joint.reshape(nsp, nvp, nmu, -1)
+        scale = np.max(abs(joint), axis=(1, 2), keepdims=True)
+        profiles = joint / np.where(scale > 0, scale, 1)
+        samples = profiles.swapaxes(-1, -2).reshape(nsp, -1, nmu)
+        _, singular, vectors = np.linalg.svd(samples, full_matrices=False)
+        cutoff = np.finfo(np.float64).eps * max(samples.shape[-2:]) * singular[:, :1]
+        width = int(np.max(np.sum(singular > cutoff, axis=-1)))
+        rank = max(rank, width)
+        bases.append(vectors.mT)
+        factors.append(np.einsum("smr,svmk->svrk", vectors[:, :width].mT, joint))
+
+    basis = np.zeros((len(faces), nsp, nmu, rank))
+    size = nsp * nvp * rank
+    correction = np.empty((len(faces), size, size))
+    if size:
+        diagonal = np.repeat(velocity.ravel(), rank)
+        for start in range(0, len(faces), 64):
+            batch = slice(start, min(start + 64, len(faces)))
+            count = batch.stop - start
+            projected = np.zeros((count, nsp, nvp, rank, factors[start].shape[-1]))
+            for i, face in enumerate(range(start, batch.stop)):
+                width = factors[face].shape[-2]
+                basis[face] = bases[face][..., :rank]
+                projected[i, :, :, :width] = factors[face]
+            col, row = np.split(projected.reshape(count, size, -1), 2, axis=-1)
+            energy = np.eye(size) + col @ row.mT
+            signed = (2 * faces[batch, :1] - 1) * diagonal
+            core = _incoming(energy, signed)
+            idx = np.arange(size)
+            core[:, idx, idx] -= np.maximum(signed, 0)
+            correction[batch] = core
+    return basis, correction
 
 
 def _kinetic_metric(geometry, params, fmax):
@@ -283,7 +346,8 @@ def _field_data(geometry, pre, params, sbp):
     shape = np.broadcast_shapes(mass.shape, pre["bessel"].shape)
     ns, nx, ny = shape[-3:]
     nv = int(np.prod(shape[:-3]))
-    velocity = np.broadcast_to(np.asarray(sbp["velocity"]), shape)[..., 0, 0, 0].reshape(nv)
+    nvp, nmu = shape[-5:-3]
+    velocity = np.asarray(sbp["velocity"]).reshape(-1, nvp)
     cells = _mode_response(pre, params, mass, fz)
     if params.adiabatic_electrons:
         inv_ell = np.asarray(1 / _field_diagonal(pre, params)).reshape(ns, nx, ny)
@@ -316,20 +380,19 @@ def _field_data(geometry, pre, params, sbp):
             local = inv_ell[:, ix, iy]
             b = local / matrix[:, 0, 0]
             sbp["zonal_lift"][:, ix, iy] = b / (surface + average @ (local - b))
-    faces = np.argwhere(np.stack((sbp["minus"], sbp["plus"])) < 0).astype(np.int32)
-    incoming = np.zeros((len(faces), nv, nv))
-    if len(faces):
-        endpoints = _endpoint_response(geometry, params, pre, sbp["trace"])
-        identity = np.eye(nv)
-        for index, (side, ix, iy) in enumerate(faces):
-            if not sbp["active"][ix, iy]:
-                continue
-            _, _, fc, fr = endpoints(ix, iy)
-            energy = identity + fc[side] @ fr[side].T
-            incoming[index] = _incoming(energy, 2 * side - 1, velocity)
+    open_faces = (np.stack((sbp["minus"], sbp["plus"])) < 0) & sbp["active"]
+    faces = np.argwhere(open_faces).astype(np.int32)
+    endpoints = _endpoint_response(geometry, params, pre, sbp["trace"]) if len(faces) else None
+    basis, correction = _face_factors(faces, endpoints, velocity, nmu)
     face_slot = np.full((2, nx, ny), -1, dtype=np.int32)
     face_slot[tuple(faces.T)] = np.arange(len(faces))
-    sbp.update(field_rows=field_rows, faces=faces, face_slot=face_slot, incoming=incoming)
+    sbp.update(
+        field_rows=field_rows,
+        faces=faces,
+        face_slot=face_slot,
+        mu_basis=basis,
+        face_correction=correction,
+    )
 
 
 def precompute_sbp_parallel(geometry, params, pre):
@@ -372,8 +435,7 @@ def precompute_sbp_parallel(geometry, params, pre):
     }
     _field_data(geometry, pre, params, sbp)
     if plus.shape[1] > 1:
-        # A fixed row width lets the CFL search map over ky under jit. Only
-        # indices are padded, never the dense velocity-space penalty matrices.
+        # pad only the indices for the fixed-width cfl map.
         face_ky = sbp["faces"][:, 2]
         by_ky = [np.flatnonzero(face_ky == iy) for iy in range(plus.shape[1])]
         slots = np.full((len(by_ky), max(map(len, by_ky))), -1, dtype=np.int32)
@@ -394,9 +456,13 @@ def slice_sbp_ky(sbp, iky):
     slots = block.pop("ky_face_indices")[iky]
     indices = jnp.maximum(slots, 0)
     block["faces"] = sbp["faces"][indices].at[:, 2].set(0)
-    block["incoming"] = sbp["incoming"][indices]
-    # Padded entries are never picked by the local slot map.
+    for key in ("mu_basis", "face_correction"):
+        block[key] = sbp[key][indices]
     face_slot = jax.lax.dynamic_slice_in_dim(sbp["face_slot"], iky, 1, axis=-1)
+    if slots.shape[0] == 0:
+        block["face_slot"] = face_slot
+        return block
+    # padded entries are never picked by the local slot map.
     match = (face_slot[..., None] == slots) & (slots >= 0)
     block["face_slot"] = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
     return block
@@ -435,8 +501,16 @@ def _face_lift(x, sbp):
     traces = jnp.stack(_traces(x, sbp["trace"]))
     planes = jnp.moveaxis(traces, (-2, -1), (1, 2))
     side, ix, iy = sbp["faces"].T
-    values = planes[side, ix, iy].reshape(len(side), sbp["incoming"].shape[1])
-    penalties = jnp.einsum("bij,bj->bi", sbp["incoming"], values)
+    basis = sbp["mu_basis"]
+    nface, nsp, nmu, rank = basis.shape
+    values = planes[side, ix, iy].reshape(nface, nsp, -1, nmu)
+    normal = (2 * side - 1)[:, None, None, None]
+    velocity = sbp["velocity"].reshape(nsp, -1, 1)
+    penalties = jnp.maximum(normal * velocity, 0) * values
+    if rank:
+        reduced = jnp.einsum("fsmr,fsvm->fsvr", basis, values)
+        correction = jnp.einsum("fij,fj->fi", sbp["face_correction"], reduced.reshape(nface, -1))
+        penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, correction.reshape(reduced.shape))
     penalties = penalties.reshape((len(side),) + x.shape[:-3])
     slot = sbp["face_slot"]
     picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))
