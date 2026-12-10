@@ -1083,7 +1083,7 @@ def test_cuda_sbp_collisions_and_mask():
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
-@pytest.mark.parametrize("model", ["adiabatic"])
+@pytest.mark.parametrize("model", ["adiabatic", "kinetic"])
 def test_cuda_constrained_origin(model):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
     geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)

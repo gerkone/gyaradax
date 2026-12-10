@@ -735,6 +735,14 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
             sum(_corner_pair(x[i], m[i], c["gradients"], pair) for pair in c["pairs"])
             for i, c in enumerate(o["corners"])
         ])
+    from gyaradax.operators.sbp_origin import reported_origin_phi
+
+    field_phi = reported_origin_phi(jnp.zeros((ns, 1, 1), dtype=x.dtype),
+                                    (fm * x)[..., None, None], p, o)[:, 0, 0]
+    _check("reported_gauge", jnp.sum(o["surface"] * field_phi), field_phi)
+    unconstrained = (o["current_dual"] * (_orbit(x, o) - damping)).sum(axes)
+    remaining = unconstrained - o["sigma"] * (s @ field_phi)
+    _check("reported_multiplier", remaining - remaining.mean(), unconstrained)
     loss = jnp.vdot(x, damping).real
     if te == 1 or collision != "full":
         assert loss >= 0
@@ -788,12 +796,32 @@ def test_kinetic_config_grid(tmp_path):
     cfg.solver.sbp_origin = "constrained"
     path = tmp_path / "kinetic.yaml"
     OmegaConf.save(cfg, path)
-    with pytest.raises(ValueError, match="odd ns"):
-        gkparams_from_config(load_config(path))
-    cfg.grid.ns = 19
-    OmegaConf.save(cfg, path)
     p = gkparams_from_config(load_config(path))
     assert p.sbp_origin == "constrained" and not p.adiabatic_electrons
     geom, _ = _case("sbp_4_1", 10, 8, 2, "circ", 1, 1.0, 0.6)
     with pytest.raises(ValueError, match="odd ns"):
         precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
+    finite = slice_ky_geometry(geom, 1)
+    assert linear_precompute(finite, p)["sbp"]["origin"] is None
+
+
+def test_kinetic_origin_fields():
+    """The reported potential must recover the constrained field after moment reduction."""
+    from gyaradax.operators.poisson import calculate_phi
+    from gyaradax.operators.sbp_origin import reported_origin_phi
+
+    geom, params = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
+    params = _kinetic(params, 0.01, 1.0)
+    pre = stage_coefficients(geom, params)
+    origin = pre["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    fm = origin["fm"]
+    noise = np.random.default_rng(42).standard_normal(fm.shape + geom["ixplus"].shape)
+    df = project_origin(fm[..., None, None] * noise, params, origin)
+    phi = create_ops(pre, "jax").compute_fields(df, geom, params, pre)[0]
+    expected = reported_origin_phi(jnp.zeros_like(phi), df, params, origin)[:, ix, iy]
+    assert np.any(expected)
+    _check("stage_phi", phi[:, ix, iy] - expected, expected)
+    for tables in (pre, None):
+        direct = calculate_phi(geom, df, params, tables)
+        _check("direct_phi", direct[:, ix, iy] - expected, expected)
