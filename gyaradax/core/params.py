@@ -726,7 +726,4 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
 
     if overrides:
         params_dict.update(overrides)
-    params = GKParams(**params_dict)
-    if grid_cfg is not None:
-        params.validate_origin_grid(int(getattr(grid_cfg, "ns", 16)))
-    return params
+    return GKParams(**params_dict)

@@ -280,13 +280,8 @@ def precompute_sbp_origin(geometry, params, coeff):
         current_dual = u * current / np.where(active, mass, 1)
         origin["current_dual"] = current_dual
 
-        def response(phi):
-            return jnp.sum(current_dual * _orbit(active * u * phi, origin), axis=cell_axes)
-
-        response_matrix = np.asarray(jax.lax.map(response, jnp.eye(ns))).T
-        sigma = -(response_matrix * s).sum(axis=1) / (s**2).sum(axis=1)
-        origin["sigma"] = sigma
-        origin["field_inverse"] = np.linalg.pinv(s.T @ (sigma[:, None] * s), hermitian=True)
+        origin["sigma"] = (u * current * current_dual).sum(axis=cell_axes)
+        origin["integration"] = _integration_factors(s)
     return jax.tree.map(jnp.asarray, origin)
 
 
@@ -319,9 +314,58 @@ def _potential(f, params, origin):
     return (te / ne) * (rho - jnp.sum(origin["surface"] * rho))
 
 
+def _integration_factors(s):
+    """Factor the periodic derivative with the first potential pinned to zero."""
+    from scipy.sparse import csc_matrix, tril, triu
+    from scipy.sparse.linalg import splu
+
+    lu = splu(csc_matrix(s[1:, 1:]))
+
+    def rows(matrix):
+        row_counts = np.diff(matrix.indptr)
+        width = max(row_counts)
+        cols = np.zeros((len(row_counts), width), dtype=np.int32)
+        values = np.zeros(cols.shape)
+        for i, count in enumerate(row_counts):
+            span = slice(matrix.indptr[i], matrix.indptr[i + 1])
+            cols[i, :count] = matrix.indices[span]
+            values[i, :count] = matrix.data[span]
+        return cols, values
+
+    return (np.argsort(lu.perm_r), rows(tril(lu.L, -1, format="csr")),
+            rows(triu(lu.U, 1, format="csr")), lu.U.diagonal(), lu.perm_c)
+
+
+def _integrate_field(field, origin):
+    """Integrate S phi = field and fix the flux-surface average to zero."""
+    order, lower, upper, diag, perm = origin["integration"]
+    n = len(order)
+
+    def forward(i, x):
+        return x.at[i].add(-jnp.sum(lower[1][i] * x[lower[0][i]]))
+
+    def backward(step, x):
+        i = n - step - 1
+        return x.at[i].set((x[i] - jnp.sum(upper[1][i] * x[upper[0][i]])) / diag[i])
+
+    y = jax.lax.fori_loop(0, n, forward, field[1:][order])
+    phi = jnp.pad(jax.lax.fori_loop(0, n, backward, y)[perm], (1, 0))
+    return phi - jnp.sum(origin["surface"] * phi)
+
+
+def _current_field(current, origin):
+    sigma = origin["sigma"]
+    return (current - jnp.sum(current / sigma) / jnp.sum(1 / sigma)) / sigma
+
+
 def reported_origin_phi(phi, df, params, origin):
     ix, iy = origin["ix"], origin["iy"]
-    value = _potential(df[..., ix, iy], params, origin)
+    f = df[..., ix, iy]
+    if params.adiabatic_electrons:
+        value = _potential(f, params, origin)
+    else:
+        _, field = _origin_rhs(f, params, origin)
+        value = _integrate_field(field, origin)
     return phi.at[:, ix, iy].set(jnp.where(origin["present"], value, phi[:, ix, iy]))
 
 
@@ -351,10 +395,8 @@ def _dissipation(z, origin):
     )
 
 
-def origin_rate(df, params, origin):
-    """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
-    ix, iy = origin["ix"], origin["iy"]
-    f = df[..., ix, iy]
+def _origin_rhs(f, params, origin):
+    """Evaluate the weak rate and its parallel electric field on one plane."""
     fm, mass = origin["fm"], origin["mass"]
     h = f / fm
     if params.adiabatic_electrons:
@@ -366,11 +408,20 @@ def origin_rate(df, params, origin):
             x, m = (h, mass) if params.adiabatic_electrons else (h[i], mass[i])
             blocks.append(sum(_corner_pair(x, m, corner["gradients"], p) for p in corner["pairs"]))
         rhs -= blocks[0] if params.adiabatic_electrons else jnp.stack(blocks)
+    field = None
     if not params.adiabatic_electrons:
-        s = origin["s"]
         current_rate = jnp.sum(origin["current_dual"] * rhs, axis=(0, 1, 2))
-        phi = origin["field_inverse"] @ (s.T @ current_rate)
-        rhs -= origin["u"] * origin["current"] * (s @ phi)
+        field = _current_field(current_rate, origin)
+        rhs -= origin["u"] * origin["current"] * field
+    return rhs, field
+
+
+def origin_rate(df, params, origin):
+    """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
+    ix, iy = origin["ix"], origin["iy"]
+    f = df[..., ix, iy]
+    fm, mass = origin["fm"], origin["mass"]
+    rhs, _ = _origin_rhs(f, params, origin)
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
     return (
         jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
@@ -389,8 +440,7 @@ def project_origin(df, params, origin):
     shift = u * (origin["charge_inverse"] * residual)
     if not params.adiabatic_electrons:
         # velocity parity decouples charge and current, whose gram equals the field matrix
-        s = origin["s"]
         current = jnp.sum(origin["current"] * u * x, axis=axes)
-        shift += origin["current_dual"] * (s.T @ (origin["field_inverse"] @ (s @ current)))
+        shift += origin["current_dual"] * _current_field(current, origin)
     projected = jnp.where(mass > 0, fm * (x - shift), 0)
     return df.at[..., ix, iy].set(jnp.where(origin["present"], projected, f))

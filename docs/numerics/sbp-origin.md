@@ -182,3 +182,5 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 1. Validate collisional relaxation on production grids, including the first magnetic-moment row.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
 3. Implementation of the electromagnetic origin, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
+
+Only grids containing the Fourier origin require odd `ns` for the constrained kinetic electrostatic solve. The current multiplier subtracts the inverse-conductivity-weighted mean current rate and divides by the cell conductivity. The reported potential integrates this field along the periodic chain with zero flux-surface average.

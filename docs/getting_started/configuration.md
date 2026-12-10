@@ -212,3 +212,5 @@ The section switches collisions on (`enabled: true` by default once present). Th
 | `profile` | trace one block with the JAX profiler |
 
 The reported constrained adiabatic origin potential uses the cut-cell charge with its flux-surface average removed.
+
+Only grids containing the Fourier origin require odd `ns` for the constrained kinetic electrostatic solve. The current multiplier subtracts the inverse-conductivity-weighted mean current rate and divides by the cell conductivity. The reported potential integrates this field along the periodic chain with zero flux-surface average.
