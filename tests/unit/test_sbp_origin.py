@@ -794,3 +794,56 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     assert np.all(-np.einsum("is,sij->s", energy, k) > 0)
     _check("background_density", k.sum(axis=1), k)
     _check("adiabatic_density", o["collision_stiffness"].sum(axis=1), o["collision_stiffness"])
+
+
+def test_landau_close_ring_quadrature():
+    from types import SimpleNamespace
+    from scipy.integrate import quad_vec
+    from gyaradax.operators.sbp_landau import _angular_tensors
+
+    cutoff = 0.001
+    a = SimpleNamespace(v=np.array([0.0002]), r=np.array([1.0001]))
+    b = SimpleNamespace(v=np.zeros(1), r=np.ones(1))
+    dz, ra, rb = a.v[0], a.r[0], b.r[0]
+    split = 2 * np.arcsin(np.sqrt((cutoff**2 - dz**2 - (ra - rb)**2) / (4 * ra * rb)))
+
+    def projected(theta):
+        c, s = np.cos(theta), np.sin(theta)
+        velocity = np.array([ra - rb * c, -rb * s, dz])
+        dist2 = velocity @ velocity
+        kernel = (dist2 * np.eye(3) - np.outer(velocity, velocity)) / max(dist2, cutoff**2)**1.5
+        axial = [0, 0, 1]
+        left, right = np.array([axial, [1, 0, 0]]), np.array([axial, [c, s, 0]])
+        return np.stack([left @ kernel @ left.T, right @ kernel @ right.T, left @ kernel @ right.T])
+
+    ref, _ = quad_vec(projected, 0, np.pi, points=[split], epsrel=1e-12)
+    result = np.asarray(_angular_tensors(a, b, slice(None), cutoff))[..., 0, 0]
+    np.testing.assert_allclose(result, ref / np.pi, rtol=2e-11, atol=2e-13)
+
+
+def test_landau_fixed_positive_background():
+    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
+    p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
+    coeff = _linear_coefficients(geom, p)
+    base = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    p = replace(p, coll_bg_mas=[1., .01, 4.], coll_bg_signz=[1., -1., 2.],
+                coll_bg_tmp=[1., 1., 1.], coll_bg_de=[1., 1., .1],
+                coll_bg_vthrat=[1., 10., .5])
+    fixed = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    assert np.linalg.norm(fixed - base) > 0
+    with pytest.raises(ValueError, match="background"):
+        precompute_sbp_origin(geom, replace(p, coll_bg_tmp=[1., 1., -1.]), coeff)
+    fixed_only = replace(p, coll_bg_mas=[4.], coll_bg_signz=[2.], coll_bg_tmp=[1.],
+                         coll_bg_de=[.1], coll_bg_vthrat=[.5])
+    bath = precompute_sbp_origin(geom, fixed_only, coeff)["collision_stiffness"]
+    half = bath.shape[-1] // 2
+    for target in (slice(half), slice(half, None)):
+        block = bath[:, target, target]
+        delta = (fixed - base)[:, target, target]
+        np.testing.assert_allclose(delta / np.linalg.norm(delta), block / np.linalg.norm(block),
+                                   rtol=2e-10, atol=1e-14)
+    np.testing.assert_array_equal(bath[:, :half, half:], 0)
+    np.testing.assert_array_equal(bath[:, half:, :half], 0)
+    with pytest.raises(ValueError, match="nonreciprocal"):
+        precompute_sbp_origin(geom, replace(fixed_only, coll_bg_mas=[1.], coll_bg_signz=[1.],
+                                             coll_bg_de=[1.], coll_bg_vthrat=[1.]), coeff)

@@ -7,7 +7,7 @@ from scipy.sparse import coo_matrix, csr_matrix
 
 from gyaradax.operators.collisions import _collision_pairs
 
-GYROANGLES = 32
+ANGLE_NODES, ANGLE_WEIGHTS = np.polynomial.legendre.leggauss(16)
 COARSE_CELL_CUTOFF_FRACTION = 0.5
 
 
@@ -92,12 +92,19 @@ def _angular_tensors(a, b, tile, cutoff):
     ra, rb = a.r[tile, None], b.r
     shape = dz.shape
     aa, bb, ab = np.zeros((3, 2, 2, *shape))
-    for theta in (np.arange(GYROANGLES) + 0.5) * np.pi / GYROANGLES:
+    product = ra * rb
+    base = dz**2 + (ra - rb)**2
+    crossing = np.divide(cutoff**2 - base, 4 * product, out=np.zeros_like(base), where=product > 0)
+    split = 2 * np.arcsin(np.sqrt(np.clip(crossing, 0, 1)))
+    scale = np.sqrt(np.divide(np.maximum(base, cutoff**2), product,
+                              out=np.full_like(base, np.pi**2), where=product > 0))
+
+    def accumulate(theta, weight):
         c, s = np.cos(theta), np.sin(theta)
-        ar, br = ra - rb * c, ra * c - rb
-        perp2 = (ra - rb) ** 2 + 2 * ra * rb * (1 - c)
-        dist2 = dz**2 + perp2
-        factor = 1 / (GYROANGLES * np.maximum(dist2, cutoff**2) ** 1.5)
+        versine = 2 * np.sin(theta / 2)**2
+        ar, br = (ra - rb) + rb * versine, (ra - rb) - ra * versine
+        perp2 = (ra - rb)**2 + 2 * product * versine
+        factor = weight / (np.pi * np.maximum(dz**2 + perp2, cutoff**2)**1.5)
         # project onto the parallel and radial basis at each gyroangle
         aa[0, 0] += perp2 * factor
         aa[0, 1] -= dz * ar * factor
@@ -105,6 +112,17 @@ def _angular_tensors(a, b, tile, cutoff):
         bb[0, 1] -= dz * br * factor
         bb[1, 1] += (dz**2 + (ra * s) ** 2) * factor
         ab[1, 1] += (dz**2 * c + ra * rb * s * s) * factor
+    if np.any(split):
+        for node, weight in zip(ANGLE_NODES, ANGLE_WEIGHTS):
+            accumulate(split * ((1 + node) / 2), weight * split / 2)
+    # the hyperbolic coordinate resolves the near-ring peak at every cutoff
+    start, stop = np.arcsinh(split / scale), np.arcsinh(np.pi / scale)
+    panels = np.maximum(1, np.ceil((stop - start) / 4).astype(int))
+    half = (stop - start) / (2 * panels)
+    for panel in range(panels.max()):
+        for node, weight in zip(ANGLE_NODES, ANGLE_WEIGHTS):
+            t = start + (2 * np.minimum(panel, panels - 1) + 1 + node) * half
+            accumulate(scale * np.sinh(t), (panel < panels) * weight * half * scale * np.cosh(t))
     bb[0, 0] = ab[0, 0] = aa[0, 0]
     aa[1, 0] = ab[1, 0] = aa[0, 1]
     bb[1, 0] = ab[0, 1] = bb[0, 1]
@@ -177,17 +195,35 @@ def landau_stiffness(v, mu, bn, particle_weight, cut, measure, params):
     dr = 2 * perp[0]
     if dr <= 0 or not np.allclose(perp, (np.arange(len(mu)) + 0.5) * dr, rtol=2e-13, atol=0):
         raise ValueError("sbp_origin collisions require uniform cell-centred vperp")
+    background = (params.coll_bg_mas, params.coll_bg_signz, params.coll_bg_tmp,
+                  params.coll_bg_de, params.coll_bg_vthrat)
+    if any(column is not None for column in background):
+        columns = [np.atleast_1d(column) for column in background]
+        if any(col.shape != columns[0].shape or col.ndim != 1 or col.dtype == object
+               for col in columns) or not columns[0].size:
+            raise ValueError("Landau collision background arrays must have matching lengths")
+        m, z, t, d, speed = columns
+        if not (np.all(np.isfinite(columns)) and np.all(m > 0) and np.all(z != 0)
+                and np.all(t > 0) and np.all(d > 0) and np.all(speed > 0)):
+            raise ValueError("Invalid Landau collision background species")
     targets, backgrounds, coefficients = _collision_pairs(params)
-    species = list(zip(*map(np.asarray, targets)))
-    backgrounds = list(zip(*map(np.asarray, backgrounds)))
+    species = list(zip(*map(np.asarray, targets), strict=True))
+    fixed = list(zip(*map(np.asarray, backgrounds), strict=True))
     n = len(species)
+    evolved_backgrounds = 0
+    for target in species:
+        match = next((i for i, bg in enumerate(fixed) if bg[:4] == target[:4]), None)
+        if match is not None:
+            fixed.pop(match)
+            evolved_backgrounds += 1
+    if 0 < evolved_backgrounds < n:
+        raise ValueError("Landau collision background list gives nonreciprocal evolved pairs")
+    species.extend(fixed)
     count = len(v) * len(mu)
     result = np.zeros((len(bn), n * count, n * count))
-    if params.adiabatic_electrons:
-        species.extend(bg for bg in backgrounds if bg[1] < 0)
     pairs = []
     for a in range(n):
-        for b in range(a, len(species)):
+        for b in range(a if evolved_backgrounds else n, len(species)):
             gamma = float(coefficients(species[a], species[b])[0])
             strength = np.sqrt(2) * gamma * species[a][2] ** 2 / species[b][3]
             pairs.append((a, b, strength))
