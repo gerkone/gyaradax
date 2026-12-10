@@ -649,7 +649,7 @@ class JAXOps(SolverOps):
                 moments = sbp_moments(df, pre)
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
             origin = 0
-            if params.sbp_origin == "constrained":
+            if pre["sbp"].get("origin") is not None:
                 origin = origin_rate(df, params, pre["sbp"]["origin"])
             total = jnp.where(pre["sbp"]["active"], total, origin)
         return total

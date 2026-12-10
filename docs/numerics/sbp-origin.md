@@ -176,3 +176,5 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 1. Choose the unequal-temperature collision model for the constrained origin. The corner form provides a dissipative self and equal-temperature operator. Retaining fixed-background unequal-temperature GKW pairs requires a qualified energy statement. Production support also needs the collision switch semantics and relaxation benchmarks. The corner form is less accurate than GKW in the first $\mu$ row on the production grid.
 2. Mapping the $f$ formulation onto the stage, which evolves $g$.
 3. Implementation of the kinetic and electromagnetic origins, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
+
+The reported constrained adiabatic origin potential uses the cut-cell charge with its flux-surface average removed.

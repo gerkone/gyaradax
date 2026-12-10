@@ -65,6 +65,10 @@ def precompute_sbp_origin(geometry, params, coeff):
         Origin coefficients in (vpar, mu, s) order, with velocity matrices
         stored per (mu, s) and the periodic SBP matrix shared across velocities.
     """
+    kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
+    xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)
+    if not len(xs) or not len(ys):
+        return None
     v, mu, bn, ffun, intvp, intmu = (
         np.ravel(geometry[k]) for k in ("vpgr", "mugr", "bn", "ffun", "intvp", "intmu")
     )
@@ -111,8 +115,7 @@ def precompute_sbp_origin(geometry, params, coeff):
     abs_par = _plane(coeff, "abs_dum2_par", shape)
     abs_vp = _plane(coeff, "abs_dum2_vp", shape)
     measure = norm / (bn * np.abs(ffun))
-    kx, ky = np.asarray(geometry["kxrh"]), np.asarray(geometry["krho"])
-    ix, iy = np.argmin(np.abs(kx)), np.argmin(np.abs(ky))
+    ix, iy = xs[0], ys[0]
     velocity_weight = mass * params.disp_vp * abs_vp / (12 * dv)
     return jax.tree.map(
         jnp.asarray,
@@ -130,7 +133,7 @@ def precompute_sbp_origin(geometry, params, coeff):
             "velocity_weight": velocity_weight[1:-1] * active[:-2] * active[2:],
             "ix": ix,
             "iy": iy,
-            "present": kx.ravel()[ix] == 0 and abs(ky.ravel()[iy]) < 1e-10,
+            "present": True,
         },
     )
 
@@ -159,6 +162,12 @@ def _potential(f, params, origin):
     return (te / ne) * (rho - jnp.sum(origin["surface"] * rho))
 
 
+def reported_origin_phi(phi, df, params, origin):
+    ix, iy = origin["ix"], origin["iy"]
+    value = _potential(df[..., ix, iy], params, origin)
+    return phi.at[:, ix, iy].set(jnp.where(origin["present"], value, phi[:, ix, iy]))
+
+
 def _dissipation(z, origin):
     """Apply the projected parallel curvature form and interior velocity curvature form."""
     mass, fm = origin["mass"], origin["fm"]
@@ -184,7 +193,7 @@ def _dissipation(z, origin):
 
 def origin_rate(df, params, origin):
     """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
-    ix, iy = origin["ix"], jnp.minimum(origin["iy"], df.shape[-1] - 1)
+    ix, iy = origin["ix"], origin["iy"]
     f = df[..., ix, iy]
     fm, mass = origin["fm"], origin["mass"]
     h = f / fm + (params.signz / params.tmp) * _potential(f, params, origin)

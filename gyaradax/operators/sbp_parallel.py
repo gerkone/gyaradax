@@ -565,6 +565,9 @@ def precompute_sbp_parallel(geometry, params, pre):
 def slice_sbp_ky(sbp, iky):
     """Restrict the precomputed operator and its physical face penalties to one ky."""
     block = dict(sbp)
+    if sbp.get("origin") is not None:
+        origin = sbp["origin"]
+        block["origin"] = {**origin, "iy": 0, "present": origin["iy"] == iky}
     for key in (
         "minus",
         "plus",

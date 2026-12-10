@@ -308,10 +308,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     from gyaradax import load_config, sharding as _sharding
     from gyaradax.geometry import compute_geometry_from_config
     from gyaradax.core.params import gkparams_from_config
-    from gyaradax.operators.poisson import calculate_phi
     from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.solver.driver import _ensure_species_arrays, gk_init
-    from gyaradax.solver.rk4 import mode_amplitude
+    from gyaradax.solver.driver import _ensure_species_arrays, _initial_state, gk_init
     from gyaradax.core.state import GKState
     from gyaradax.io.gkw import (
         load_geometry,
@@ -376,6 +374,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     if not args.from_scratch and snapshot is None:
         k_path = _find_k_file(data_dir, args.resume_from)
 
+    geometry = _ensure_species_arrays(geometry, params)
+    pre = None
     if snapshot is not None:
         if not os.path.isfile(snapshot):
             raise SystemExit(f"error: snapshot {snapshot} not found")
@@ -394,7 +394,6 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
                 window_start_amp=jnp.asarray(ck["window_start_amp"], dtype=jnp.float64),
                 last_growth_rate=jnp.asarray(ck["last_growth_rate"], dtype=jnp.float64),
             )
-        geometry = _ensure_species_arrays(geometry, params)
         print(f"  resumed from {snapshot} (step {int(state.step)}, t={float(state.time):.4f})")
     elif k_path is not None:
         res = tuple(len(geometry[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
@@ -406,22 +405,15 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         if 0 < actual_dt < params.dt:
             params = replace(params, dt=actual_dt)
 
-        geometry = _ensure_species_arrays(geometry, params)
-        phi0 = calculate_phi(geometry, df, params=params)
-        amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
-        state = GKState(
-            time=jnp.array(t_start, dtype=jnp.float64),
-            step=jnp.array(0, dtype=jnp.int32),
-            accumulated_norm_factor=jnp.ones(len(geometry["krho"]), dtype=jnp.float64),
-            window_start_amp=amp0,
-            last_growth_rate=jnp.zeros(len(geometry["krho"]), dtype=jnp.float64),
-        )
+        pre = linear_precompute(geometry, params)
+        df, state = _initial_state(df, geometry, params, pre, t_start)
         print(
             f"  resumed from {os.path.basename(k_path)} "
             f"(t={t_start:.4f}, dt={float(params.dt):.4e})"
         )
     else:
-        df, geometry, state = gk_init(geometry, params, n_species=n_species)
+        pre = linear_precompute(geometry, params)
+        df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
 
     stale = _foreign_outputs(output_dir, snapshot, int(state.step)) if args.command == "run" else []
     if stale and not args.overwrite:
@@ -439,7 +431,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     if mesh is not None:
         grid = _sharding.grid_shape_from(params, geometry)
         df = _sharding.shard_df(df, mesh, grid)
-    pre = linear_precompute(geometry, params)
+    if pre is None:
+        pre = linear_precompute(geometry, params)
 
     if not (params.adaptive_dt and params.non_linear):
         from gyaradax.solver.cfl import estimate_linear_timestep

@@ -281,7 +281,11 @@ def test_steps(nonlinear):
     initial = energy
     drift = increase = 0.0
     f0, _, _, frozen_state = gk_run(df, geom, frozen, state, 1, pre=other)
+    initial_state = state
     df, _, _, state = gk_run(df, geom, p, state, 1, pre=pre)
+    direct, (reported, _), _ = gksolve(original, geom, p, initial_state, 1, pre=pre)
+    np.testing.assert_allclose(df, direct, atol=1e-14)
+    np.testing.assert_allclose(reported[:, ix, 0], _potential(direct[..., ix, 0], p, o), atol=1e-14)
     mask = np.asarray(pre["sbp"]["active"])
     for step in range(50):
         if step:
@@ -308,14 +312,13 @@ def test_single_ky_blocks():
         geom_ky = slice_ky_geometry(geom, iy)
         coeff = stage_coefficients(geom_ky, p)
         sbp = slice_sbp_ky(pre["sbp"], iy)
-        assert sbp["origin"] is o
+        assert bool(sbp["origin"]["present"]) == (iy == 0)
         block = type(pre)({**dict(coeff.items()), "sbp": sbp})
         f = df[..., iy : iy + 1]
         rate = create_ops(block, "jax").linear_stage(f, geom_ky, p, block)[0]
         _check("sliced_stage", rate - full[..., iy : iy + 1], full[..., iy : iy + 1])
         if iy:
-            assert not np.any(origin_rate(f, p, coeff["sbp"]["origin"]))
-            assert project_origin(f, p, coeff["sbp"]["origin"]).tobytes() == f.tobytes()
+            assert coeff["sbp"]["origin"] is None
 
 
 def test_defaults_and_guards(tmp_path):
@@ -367,3 +370,25 @@ def test_parallel_damping_matches_production(scheme):
     reference = jnp.sum(metric * f.conj() * stage).real
     assert reference < 0
     _check("damping_rate", rate - reference, reference, 1e-5)
+
+
+def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
+    from gyaradax.core import params as config
+    from gyaradax.io import gkw
+    from gyaradax.solver import driver
+    from gyaradax.solver.rk4 import mode_amplitude
+
+    geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.72, 0)
+    pre = stage_coefficients(geom, p)
+    o = pre["sbp"]["origin"]
+    values = np.random.default_rng(42).normal(size=(*o["fm"].shape, 1, 2))
+    raw = jnp.asarray(values, dtype=jnp.complex128)
+    monkeypatch.setattr(driver, "load_geometry", lambda path: geom)
+    monkeypatch.setattr(config, "gkparams_from_input_and_geometry", lambda *args: p)
+    monkeypatch.setattr(gkw, "K_files", lambda path: ["K"])
+    monkeypatch.setattr(gkw, "load_gkw_k_dump", lambda *args, **kwargs: raw)
+    df, _, _, state, _ = driver.gk_from_gkw_dir(str(tmp_path))
+    expected = project_origin(raw, p, o)
+    np.testing.assert_array_equal(df, expected)
+    phi = _potential(expected[..., 0, 0], p, o)
+    np.testing.assert_allclose(state.window_start_amp[0], mode_amplitude(phi[:, None, None], geom, p.norm_eps)[0])
