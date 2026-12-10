@@ -637,7 +637,7 @@ class JAXOps(SolverOps):
         if params.parallel_closure != "native":
             total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
             origin = 0
-            if params.sbp_origin == "constrained":
+            if pre["sbp"].get("origin") is not None:
                 origin = origin_rate(df, params, pre["sbp"]["origin"])
             total = jnp.where(pre["sbp"]["active"], total, origin)
         return total

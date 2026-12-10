@@ -56,6 +56,7 @@ import numpy as np
 import scipy.sparse.linalg as spla
 
 from gyaradax.backends import create_ops
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.krylov import arnoldi_factory, restart_basis, slice_ky_geometry
@@ -282,6 +283,11 @@ def eigensolve_linear(
         v0 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex128)
     else:
         v0 = np.asarray(v0, dtype=np.complex128).reshape(-1)
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        v0 = np.asarray(project_origin(jnp.asarray(v0).reshape(df_shape), params, origin)).reshape(-1)
+        if not np.any(v0):
+            raise ValueError("Krylov start vector vanishes after origin projection")
     v0 = v0 / np.linalg.norm(v0)
 
     eigvals, eigvecs = spla.eigs(
@@ -505,6 +511,11 @@ def eigensolve_linear_jax(
              + 1j * jax.random.normal(k2, (n,), dtype=jnp.float64))
     else:
         v = jnp.asarray(v0, dtype=jnp.complex128).reshape(-1)
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        v = jnp.asarray(project_origin(jnp.asarray(v).reshape(df_shape), params, origin)).reshape(-1)
+        if not jnp.any(v):
+            raise ValueError("Krylov start vector vanishes after origin projection")
     v = v / jnp.linalg.norm(v)
 
     first = arnoldi_factory(matvec_flat, ncv, jnp.complex128, start=0)

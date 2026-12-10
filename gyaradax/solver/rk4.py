@@ -26,6 +26,7 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
@@ -564,6 +565,9 @@ def gksolve(
     """
     if pre is None:
         pre = linear_precompute(geometry, params)
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        df = project_origin(df, params, origin)
     return _gksolve(
         df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=return_dt_info
     )

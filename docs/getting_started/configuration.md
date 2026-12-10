@@ -210,3 +210,5 @@ The section switches collisions on (`enabled: true` by default once present). Th
 |---|---|
 | `telemetry` | write `telemetry.jsonl` |
 | `profile` | trace one block with the JAX profiler |
+
+The reported constrained adiabatic origin potential uses the cut-cell charge with its flux-surface average removed.
