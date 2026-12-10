@@ -194,5 +194,8 @@ Choices that differ:
 | linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |
+| species density normalisation | `dgrid` per species, equal to `de` in local runs, so the Maxwellian carries no density | one scalar `dgrid`; the Maxwellian scales with `de/dgrid`, so only unit kinetic-species densities match GKW |
+
+Limitation: kinetic species with `de` other than `dgrid` (for example impurities) get a Maxwellian scaled by their density at every $k$, in the drive, the field solves and the collision operators. Use unit densities. The interop layer refuses other densities; YAML and GKW input do not check this.
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
