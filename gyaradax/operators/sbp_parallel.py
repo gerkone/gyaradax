@@ -326,7 +326,9 @@ def _field_data(geometry, pre, params, sbp):
             _, _, fc, fr = endpoints(ix, iy)
             energy = identity + fc[side] @ fr[side].T
             incoming[index] = _incoming(energy, 2 * side - 1, velocity)
-    sbp.update(field_rows=field_rows, faces=faces, incoming=incoming)
+    face_slot = np.full((2, nx, ny), -1, dtype=np.int32)
+    face_slot[tuple(faces.T)] = np.arange(len(faces))
+    sbp.update(field_rows=field_rows, faces=faces, face_slot=face_slot, incoming=incoming)
 
 
 def precompute_sbp_parallel(geometry, params, pre):
@@ -390,10 +392,12 @@ def slice_sbp_ky(sbp, iky):
             block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=-1)
     slots = block.pop("ky_face_indices")[iky]
     indices = jnp.maximum(slots, 0)
-    faces = sbp["faces"][indices].at[:, 2].set(0)
-    # Padded entries scatter beyond the kx grid and contribute no lift.
-    block["faces"] = faces.at[:, 1].set(jnp.where(slots >= 0, faces[:, 1], sbp["plus"].shape[0]))
+    block["faces"] = sbp["faces"][indices].at[:, 2].set(0)
     block["incoming"] = sbp["incoming"][indices]
+    # Padded entries are never picked by the local slot map.
+    face_slot = jax.lax.dynamic_slice_in_dim(sbp["face_slot"], iky, 1, axis=-1)
+    match = (face_slot[..., None] == slots) & (slots >= 0)
+    block["face_slot"] = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
     return block
 
 
@@ -424,16 +428,19 @@ def _velocity_derivative(f, dv):
 
 
 def _face_lift(x, sbp):
-    # Gather only true open faces into (face, velocity), then scatter their lifts.
+    # Gather only true open faces into (face, velocity), then gather their lifts back per plane.
+    if sbp["faces"].shape[0] == 0:
+        return jnp.zeros_like(x)
     traces = jnp.stack(_traces(x, sbp["trace"]))
     planes = jnp.moveaxis(traces, (-2, -1), (1, 2))
     side, ix, iy = sbp["faces"].T
     values = planes[side, ix, iy].reshape(len(side), sbp["incoming"].shape[1])
     penalties = jnp.einsum("bij,bj->bi", sbp["incoming"], values)
-    lifts = (
-        jnp.zeros_like(planes).at[side, ix, iy].set(penalties.reshape((len(side),) + x.shape[:-3]))
-    )
-    left, right = jnp.moveaxis(lifts, (1, 2), (-2, -1))
+    penalties = penalties.reshape((len(side),) + x.shape[:-3])
+    slot = sbp["face_slot"]
+    picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))
+    open_face = (slot >= 0).reshape((2,) + (1,) * (x.ndim - 3) + slot.shape[1:])
+    left, right = jnp.where(open_face, picked, 0)
     return _lift(left, right, sbp["trace"], x) / sbp["norm"]
 
 
