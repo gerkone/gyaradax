@@ -10,10 +10,11 @@ import numpy as np
 from scipy.linalg import eigvalsh, solve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "prototypes"))
+import landau
 from landau import assemble, species_grid
 
 
-def run(nv, nr, ratio, extent, angles, cut):
+def run(nv, nr, ratio, extent, angles, cut, sub=1):
     start = perf_counter()
     species = []
     for mass in (1, 1 / ratio):
@@ -27,8 +28,8 @@ def run(nv, nr, ratio, extent, angles, cut):
         species.append(species_grid(mass, 1, v, r, np.clip(width/dv, 0, 1)))
     e, i = species
     # Retain K_ee separately to measure the self-isotropization rate.
-    K = assemble(species, [[0, 1], [1, 1]], angles)
-    Kee = assemble([e], [[1]], angles)
+    K = assemble(species, [[0, 1], [1, 1]], angles, sub)
+    Kee = assemble([e], [[1]], angles, sub)
     K[:len(e.v), :len(e.v)] += Kee
     assembly = perf_counter() - start
     weight = np.r_[e.weight, i.weight]
@@ -66,7 +67,7 @@ def run(nv, nr, ratio, extent, angles, cut):
         for _ in range(4):
             K @ parts
         samples.append(perf_counter() - start)
-    result = dict(grid=[nv,nr], angles=angles, extent=extent, mass_ratio=ratio, cut=cut,
+    result = dict(grid=[nv,nr], angles=angles, sub=sub, axis=landau.AXIS, extent=extent, mass_ratio=ratio, cut=cut,
                   dofs=len(weight), matrix_bytes=K.nbytes, assembly_seconds=assembly,
                   four_apply_seconds=float(np.median(samples)), spectral_radius=scale,
                   symmetry=np.linalg.norm(A-A.T)/np.linalg.norm(A),
@@ -101,5 +102,8 @@ if __name__ == "__main__":
     parser.add_argument("--mass-ratio", type=float, default=0.000272)
     parser.add_argument("--extent", type=float, default=6)
     parser.add_argument("--cut", type=float, default=0)
+    parser.add_argument("--sub", type=int, default=1)
+    parser.add_argument("--axis", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(run(*args.grid, args.mass_ratio, args.extent, args.angles, args.cut)))
+    landau.AXIS = args.axis
+    print(json.dumps(run(*args.grid, args.mass_ratio, args.extent, args.angles, args.cut, args.sub)))

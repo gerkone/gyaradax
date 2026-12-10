@@ -62,3 +62,22 @@ At $m_e/m_i=0.000272$ with 32 angular points, the initial moment columns below g
 | Theory | 1 | 1 | 1 | ≈1.96 | ≈0.71 |
 
 Doubling the angle count on the middle grid changes either transport coefficient by less than $2\times10^{-6}$ in absolute value. The thermal force is the least well resolved of these five observables.
+
+## Axis rings and refined background quadrature
+
+Refining only the kernel quadrature (sub-cell points in both dual cells, the averaged tensor projected off the nominal ring separation at each angle) leaves the $32\times12$ drag at 0.940. The kernel quadrature is not the dominant error. Projection keeps symmetry, the four null modes and the sign to roundoff.
+
+The dominant error is the axis. Dropping incomplete stencils removes the dual region $0<r<\Delta r/2$. With `AXIS` the prototype adds one ring per parallel face at $r=0$ with zero radial gradient, which is exact by symmetry, and dual area $\pi(\Delta r/2)^2\Delta v$. Its bracket still reproduces $G(v^2/2)$ exactly, so the structure is unchanged. One of these rings sits at the velocity origin, where the Landau kernel against a slower species is nearly singular, so axis rings require the sub-cell background quadrature. With one point per cell the drag overshoots to 1.25.
+
+Axis rings with refined quadrature, $m_e/m_i=0.000272$ ([results](../validation/results/landau-axis-sub.jsonl)):
+
+| Grid, sub-points per axis | Drag | Energy exchange | Isotropization | Conductivity | Thermal force |
+|---|---:|---:|---:|---:|---:|
+| 32 × 12, old (no axis, 1) | 0.948 | 0.922 | 0.963 | 1.934 | 0.630 |
+| 16 × 6, 3 | 1.011 | 0.915 | 1.080 | 1.636 | 0.489 |
+| 32 × 12, 2 | 0.993 | 0.978 | 1.021 | 1.852 | 0.630 |
+| 32 × 12, 3 | 0.996 | 0.978 | 1.022 | 1.850 | 0.629 |
+| 48 × 24, 2 | 0.994 | 0.992 | 1.006 | 1.934 | 0.679 |
+| Theory | 1 | 1 | 1 | ≈1.96 | ≈0.71 |
+
+The initial exchange rates, whose perturbations are low-order polynomials, become accurate at $32\times12$. The steady transport coefficients do not: the Spitzer response is set by fast electrons and is limited by the grid's resolution of $h$, not by quadrature. The old $32\times12$ conductivity was closer to theory through cancellation of the axis deficit. Prototype assembly at three sub-points per axis costs 52 s per spatial cell; refining only pairs near the singular separation is the obvious reduction.
