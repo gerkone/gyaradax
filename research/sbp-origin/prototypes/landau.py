@@ -11,6 +11,7 @@ from scipy.sparse import coo_matrix, diags
 
 
 AXIS = False
+COARSE_CUTOFF = False
 
 
 @dataclass
@@ -169,7 +170,7 @@ def pair_stiffness(a, b, angles, self_pair, sub=1):
     cross = np.zeros((len(a.v), len(b.v)))
     # Midpoint angles avoid sampling zero separation. A bounded kernel also
     # controls the coincident-ring integral as angular resolution increases.
-    cutoff = min(a.width, b.width) / 2
+    cutoff = (max if COARSE_CUTOFF else min)(a.width, b.width) / 2
     for start in range(0, len(wa), 48):
         tile = slice(start, start + 48)
         if sub > 1:

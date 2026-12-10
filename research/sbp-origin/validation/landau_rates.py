@@ -67,7 +67,7 @@ def run(nv, nr, ratio, extent, angles, cut, sub=1):
         for _ in range(4):
             K @ parts
         samples.append(perf_counter() - start)
-    result = dict(grid=[nv,nr], angles=angles, sub=sub, axis=landau.AXIS, extent=extent, mass_ratio=ratio, cut=cut,
+    result = dict(grid=[nv,nr], angles=angles, sub=sub, axis=landau.AXIS, coarse_cutoff=landau.COARSE_CUTOFF, extent=extent, mass_ratio=ratio, cut=cut,
                   dofs=len(weight), matrix_bytes=K.nbytes, assembly_seconds=assembly,
                   four_apply_seconds=float(np.median(samples)), spectral_radius=scale,
                   symmetry=np.linalg.norm(A-A.T)/np.linalg.norm(A),
@@ -104,6 +104,8 @@ if __name__ == "__main__":
     parser.add_argument("--cut", type=float, default=0)
     parser.add_argument("--sub", type=int, default=1)
     parser.add_argument("--axis", action="store_true")
+    parser.add_argument("--coarse-cutoff", action="store_true")
     args = parser.parse_args()
     landau.AXIS = args.axis
+    landau.COARSE_CUTOFF = args.coarse_cutoff
     print(json.dumps(run(*args.grid, args.mass_ratio, args.extent, args.angles, args.cut, args.sub)))
