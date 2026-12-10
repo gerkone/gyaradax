@@ -2,6 +2,12 @@
 
 Research material behind the constrained SBP Fourier origin (kx = ky = 0), for review. The derivation is in `docs/numerics/sbp-origin.md`. The implementation is the stack `feat/sbp-origin-adiabatic`, `feat/sbp-origin-collisions`, `feat/sbp-origin-kinetic` and `feat/sbp-origin-em`. This directory is tracked only on the branch `research/sbp-origin` and is ignored on the implementation branches.
 
+## Mathematical derivations
+
+The [constrained-origin derivation](../../docs/numerics/sbp-origin.md) covers the adiabatic, kinetic electrostatic, electromagnetic and collisional operators implemented on the SBP branches. The [original origin analysis](derivations/origin-analysis.md) and [charge-continuity audit](derivations/origin-audit.md) document the frozen-origin formulation that motivated the change.
+
+The [probe-free RK4 bound](derivations/sbp-timestep.md) derives a sufficient modal step for the undriven electrostatic case and checks it on the high-shear benchmark. The [coupled spectral-radius derivation](derivations/linear-timestep.md) and [filtered Gaussian probe derivation](derivations/filtered-probe.md) record successive approaches to bounding the general linear stage. These archived notes retain the implementation descriptions and parameter choices from their respective experiments. The integration branch removed the Arnoldi pilot in `e28c736`.
+
 ## Prototypes
 
 Dense numpy models that check the exact discrete identities (skewness, continuity, Maxwellian stationarity, constraint invariance, energy rates) to roundoff. Most take their geometry and grids from gyaradax. Run from this directory with `PYTHONPATH=<repo>:. JAX_PLATFORMS=cpu python <script>`. Each script writes its results (`.json`/`.jsonl`) next to itself; the committed results are from the runs quoted in the doc.
