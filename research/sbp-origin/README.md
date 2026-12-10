@@ -37,11 +37,11 @@ Runs of the implementation in cases where the origin carries the physics, judged
 | `iaw_kinetic.py` | Ion acoustic wave, kinetic electrons (mass ratio 0.1, 0.04), electrostatic and with A_par / B_par (environment `IAW_BETA`, `IAW_BPAR`) | omega within 0.51%, gamma within 1.6% (2.0% with B_par at beta 0.01); native closure unstable at the kinetic origin |
 | `mirror_origin.py` | Collisionless relaxation at eps 0.19, adiabatic electrons | SBP converges onto native (rms m = 1 difference 0.0045 to 0.0012) |
 | `mirror_kinetic.py` | Same with kinetic electrons, electrostatic and electromagnetic (`MIRROR_BETA`, `MIRROR_BPAR`) | Grid convergence 0.038 to 0.0058; closures agree to 3e-4 |
-| `current_relax.py` | Electron drift relaxation by electron-ion collisions (`RELAX_OPS` full, tp, pitch) | Test-particle and pitch within 1% of native at kx = 0.02; full self-conserving decays up to 29% faster late, grid independent |
+| `current_relax.py` | Electron drift relaxation by electron-ion collisions (`RELAX_OPS` full, tp, pitch) | Electron drag at t = 0 within 0.02% of Landau theory; no ion recoil (no interspecies field-particle term, same in native) |
 | `run_validation.py` | Collision drivers S1 and S2 from `scripts/validation/collisions.py` | S1 slowing within 0.13% of native; S2 moments conserved to 1e-9 |
 
 Notes:
 
 1. Light electrons need a fine v_par grid. The recurrence time 2 pi / (k_par v_te dv) must exceed the fit window, which limits the realistic mass ratio to about 1.5 wave periods at 1024 points.
 2. The native closure is not a reference at the kinetic origin (its regularized field is unstable there), so the kinetic current relaxation uses native at kx = 0.02.
-3. The 29% gap with self-conserving collisions comes from the conservation model: the origin projects the conserved moments out of the self operator, GKW adds the Xu correction. Both conserve momentum and energy. This is an open decision.
+3. The collision operator lacks the interspecies field-particle response, so momentum and energy leave each species instead of passing to the other. The replacement is the linearized Landau operator in conservative weak form (in progress).
