@@ -1,0 +1,7 @@
+{"eps": 1e-06, "nv": 32, "nmu": 12, "cutoff": 3.0, "damping_rayleigh": 0.0811026467033786, "interior_rel_difference": 0.04584620158318102}
+{"eps": 1e-06, "nv": 64, "nmu": 24, "cutoff": 3.0, "damping_rayleigh": 0.08211914793702876, "interior_rel_difference": 0.008118606754905692}
+{"eps": 1e-06, "nv": 128, "nmu": 48, "cutoff": 3.0, "damping_rayleigh": 0.08239349558450473, "interior_rel_difference": 0.0020948403059585464}
+{"eps": 0.19, "nv": 32, "nmu": 12, "cutoff": 3.0, "damping_rayleigh": 0.08090736022521149}
+{"eps": 0.19, "nv": 64, "nmu": 24, "cutoff": 3.0, "damping_rayleigh": 0.08205806311241548}
+{"eps": 0.19, "nv": 48, "nmu": 18, "cutoff": 4.5, "damping_rayleigh": 0.08090619174822755}
+{"eps": 0.19, "nv": 96, "nmu": 36, "cutoff": 4.5, "damping_rayleigh": 0.08205679576263201}

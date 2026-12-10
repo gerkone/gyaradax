@@ -1,0 +1,70 @@
+[
+ {
+  "scheme": "sbp_4_1",
+  "ns": 17,
+  "terms": {
+   "parallel": {
+    "charge": 8.197073396027081e-16,
+    "symmetric": 2.1768161715590587e-16,
+    "min_eig": -3.667359872538835e-16
+   },
+   "velocity": {
+    "charge": 1.6885167052666592e-16,
+    "symmetric": 0.0,
+    "min_eig": -1.4549125415332582e-16
+   },
+   "collisions": {
+    "charge": 1.155311715072665e-16,
+    "symmetric": 0.0,
+    "min_eig": -2.4513822661152282e-17
+   },
+   "parallel_equals_D0_on_constraint": 7.4066908528397e-16
+  },
+  "system": {
+   "invariance": 1.6210716000428656e-14,
+   "energy_rate_equals_minus_xDx": 1.0884168671815324e-14,
+   "max_sym_eig": 7.655854972164722e-17
+  },
+  "stepping": {
+   "dt": 0.006404858644148372,
+   "steps": 400,
+   "constraint_drift": 3.0639674428166847e-15,
+   "energy_increase": 0.0,
+   "energy_ratio": 0.007694587845806303
+  }
+ },
+ {
+  "scheme": "sbp_4_2",
+  "ns": 17,
+  "terms": {
+   "parallel": {
+    "charge": 9.227022063136812e-16,
+    "symmetric": 2.1768161715590587e-16,
+    "min_eig": -2.5846884725441044e-16
+   },
+   "velocity": {
+    "charge": 1.6862449859643656e-16,
+    "symmetric": 0.0,
+    "min_eig": -1.2713357227733053e-16
+   },
+   "collisions": {
+    "charge": 1.0095376954840814e-16,
+    "symmetric": 0.0,
+    "min_eig": -1.9717911006922367e-17
+   },
+   "parallel_equals_D0_on_constraint": 6.638965676623183e-16
+  },
+  "system": {
+   "invariance": 2.6939694791740514e-14,
+   "energy_rate_equals_minus_xDx": 1.1615388872088765e-14,
+   "max_sym_eig": 3.811387709931366e-16
+  },
+  "stepping": {
+   "dt": 0.0031502966586310454,
+   "steps": 400,
+   "constraint_drift": 2.5212746283295586e-15,
+   "energy_increase": 0.0,
+   "energy_ratio": 0.010900050297156863
+  }
+ }
+]

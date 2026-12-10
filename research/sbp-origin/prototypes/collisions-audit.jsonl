@@ -1,0 +1,10 @@
+{"case": "ion_self", "density": 1.5025497502428614e-16, "target_equilibrium": 0.0005218673244175491, "growth": 6.936854075654629e-05, "growth_rel": 1.30155520033214e-05}
+{"case": "electron_self", "density": 1.425349095908055e-16, "target_equilibrium": 0.0005218673244175412, "growth": 0.0018275422868244463, "growth_rel": 1.301555200331821e-05}
+{"case": "ion_self_xu", "density": 1.4161006460565288e-16, "target_equilibrium": 0.0003469629032941393, "growth": 0.003119754093386515, "growth_rel": 0.0005833460533957146}
+{"case": "ion_self_default_edge", "density": 0.00015141854537285325, "target_equilibrium": 0.0005257492172621669, "growth": 6.907749115187484e-05, "growth_rel": 1.2960942648362613e-05}
+{"case": "ion_pitch_only", "density": 1.072679420523906e-16, "target_equilibrium": 0.0007227512988137822, "growth": 0.016479761998591448, "growth_rel": 0.004622087760688302}
+{"case": "ion_radial_only", "density": 1.8125019776754523e-16, "target_equilibrium": 0.000676773553488976, "growth": 0.001738791509333493, "growth_rel": 0.0005057015488437922}
+{"case": "equal_i_e", "density": 4.0261988210896763e-13, "target_equilibrium": 0.0018715588645658126, "growth": 2.3731708555774413e-06, "growth_rel": 2.5350706839095802e-05}
+{"case": "equal_e_i", "density": 6.510281012690603e-17, "target_equilibrium": 0.00018982278813373463, "growth": 0.9773114708627146, "growth_rel": 0.0007317812515517379}
+{"case": "unequal_i_e", "density": 8.479818536486139e-13, "target_equilibrium": 0.011709072487724164, "growth": 0.00019937868960862487, "growth_rel": 0.002642979934223432, "background_equilibrium": 0.0029316241000284554}
+{"case": "unequal_e_i", "density": 5.153970871045803e-17, "target_equilibrium": 0.0001872339703828885, "growth": 0.4470570976958353, "growth_rel": 0.0007304287079217193, "background_equilibrium": 0.0006358747896168001}
