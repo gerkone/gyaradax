@@ -8,6 +8,8 @@ The [constrained-origin derivation](../../docs/numerics/sbp-origin.md) covers th
 
 The [probe-free RK4 bound](derivations/sbp-timestep.md) derives a sufficient modal step for the undriven electrostatic case and checks it on the high-shear benchmark. The [coupled spectral-radius derivation](derivations/linear-timestep.md) and [filtered Gaussian probe derivation](derivations/filtered-probe.md) record successive approaches to bounding the general linear stage. These archived notes retain the implementation descriptions and parameter choices from their respective experiments. The integration branch removed the Arnoldi pilot in `e28c736`.
 
+The [multispecies Landau prototype](derivations/landau.md) derives the coupled operator, its RK stage cost, and the theory benchmarks. Run `validation/landau_rates.py` for the discrete spectrum, initial exchange and isotropization, and steady parallel transport.
+
 ## Prototypes
 
 Dense numpy models that check the exact discrete identities (skewness, continuity, Maxwellian stationarity, constraint invariance, energy rates) to roundoff. Most take their geometry and grids from gyaradax. Run from this directory with `PYTHONPATH=<repo>:. JAX_PLATFORMS=cpu python <script>`. Each script writes its results (`.json`/`.jsonl`) next to itself; the committed results are from the runs quoted in the doc.
