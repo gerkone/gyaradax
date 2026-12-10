@@ -101,3 +101,6 @@ data/
 !docs/_static/figs/paper/
 !docs/_static/figs/**/*.png
 !docs/_static/logo.png
+
+# derivations and numpy prototypes, tracked only on the research/sbp-origin branch
+/research/
