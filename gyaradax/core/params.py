@@ -216,12 +216,6 @@ class GKParams:
                 raise ValueError("sbp_origin with nlbpar requires nlapar")
             if self.nlapar and self.adiabatic_electrons:
                 raise ValueError("sbp_origin with nlapar requires kinetic electrons")
-        if self.sbp_origin == "constrained" and self.collisions and (
-            not self.coll_pitch_angle or self.coll_en_scatter != self.coll_friction
-        ):
-            raise ValueError(
-                "sbp_origin requires pitch scattering alone or with energy diffusion and friction"
-            )
         if self.parallel_closure not in ("native", "sbp_4_1", "sbp_4_2"):
             raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
         if self.parallel_closure != "native" and self.backend == "cuda":

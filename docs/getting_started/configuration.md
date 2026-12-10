@@ -58,7 +58,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. When collisions are enabled, the origin requires a uniform cell-centred perpendicular speed grid and supports pitch scattering alone or pitch scattering with energy diffusion and friction. The origin closes the velocity flux for either setting of `mass_conserve`. Each enabled momentum or energy conservation flag projects out its self-collision moment. Pitch scattering alone always conserves energy in every pair. Fixed-background pairs conserve density, with nonpositive free-energy rate guaranteed for unit equilibrium ratio.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
 ## `run`
 
@@ -186,7 +186,7 @@ Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp
 
 ## `collisions`
 
-The section switches collisions on (`enabled: true` by default once present). The defaults are GKW's.
+The section switches collisions on (`enabled: true` by default once present). The defaults are GKW's. With a constrained SBP origin, the term switches `pitch_angle`, `en_scatter` and `friction`, and the corrections `mom_conservation` and `ene_conservation`, select the GKW operator at nonzero wave number only. The origin exchanges momentum and energy between kinetic species through the Landau operator linearized at their configured Maxwellian temperatures. Its physical velocity scale is fixed by species temperature and mass. A configured adiabatic electron collision background supplies test-particle diffusion and drag. Background temperatures are held fixed.
 
 | Key | Default | Meaning |
 |---|---|---|
