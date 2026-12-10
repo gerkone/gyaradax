@@ -313,8 +313,7 @@ def origin_bpar(x, origin):
 
 def _origin_rhs(f, params, origin):
     """Evaluate the weak rate and its parallel electric field on one plane."""
-    fm, mass = origin["fm"], origin["mass"]
-    x = f / fm
+    x = f / origin["fm"]
     h = x
     if params.adiabatic_electrons:
         h = h + origin["u"] * _potential(f, params, origin)

@@ -60,6 +60,8 @@ grid:
 
 `solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
+The Landau operator matches evolved species to collision backgrounds by mass, charge, temperature and density. Additional backgrounds have fixed Maxwellians with zero perturbation. Fixed-only backgrounds act on each target independently. A list that includes evolved backgrounds must include all evolved species for reciprocal pair collisions.
+
 ## `run`
 
 | Key | Default | Meaning |
