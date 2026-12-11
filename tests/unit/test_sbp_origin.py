@@ -711,6 +711,13 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
         _check("current_divergence", s @ (a * z).sum(axes), abs(a * z).sum(axes))
 
     z, w = rng.normal(size=(2, *m.shape)) + 1j * rng.normal(size=(2, *m.shape))
+    banded = _velocity_flux(z, o["velocity_first"], o["velocity_second"])
+    dense = np.zeros_like(z)
+    for sp, mu, cell in np.ndindex(z.shape[0], nmu, ns):
+        indices = np.flatnonzero(active[sp, :, mu, cell])
+        values = np.asarray(o["current"])[sp, indices, mu, cell]
+        dense[sp, indices, mu, cell] = _primitive(np.cumsum(values)) @ z[sp, indices, mu, cell]
+    _check("kinetic velocity bands", banded - dense, dense, 1e-14)
     x, y = project(z), project(w)
     check_constraints(x)
     _check("idempotence", project(x) - x, x)
