@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.operators.sbp_parallel import _boundary_rows, _derivative, block_weights
+from gyaradax.operators.sbp_parallel import _block_stencil, _boundary_rows, _derivative, block_weights
 
 
 def _energy_box(v, mu, bn, dv, intvp):
@@ -45,11 +45,13 @@ def _velocity_bands(current, lo, hi):
     h = np.cumsum(current, axis=-3)
     second = np.where((lo <= k) & (k + 2 <= hi), -(h + np.roll(h, -1, axis=-3)) / 12, 0)
     first = np.where((lo <= k) & (k < hi), h - second - np.roll(second, 1, axis=-3), 0)
-    return first, second
+    return np.moveaxis(first, -3, -1), np.moveaxis(second, -3, -1)
 
 
 def _velocity_flux(x, first, second):
     """Apply the two upper bands and their negative transposes along velocity."""
+    first = jnp.moveaxis(first, -1, -3)
+    second = jnp.moveaxis(second, -1, -3)
     return (
         first * jnp.roll(x, -1, axis=-3)
         + second * jnp.roll(x, -2, axis=-3)
@@ -74,7 +76,8 @@ def precompute_sbp_origin(geometry, params, coeff):
             speed and dissipation speeds.
 
     Returns:
-        Origin coefficients in (vpar, mu, s) order, with two velocity bands and the periodic SBP matrix shared across velocities.
+        Origin coefficients in (vpar, mu, s) order, two upper bands in
+        (mu, s, vpar) order, and a shared periodic SBP matrix.
     """
     kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
     xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)
@@ -98,9 +101,10 @@ def precompute_sbp_origin(geometry, params, coeff):
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
     norm = float(geometry["sgr_dist"]) * block_weights(params.parallel_closure, ns)
     rows, trace = _boundary_rows(params.parallel_closure)
+    columns, weights = _block_stencil(rows, ns)
     link = np.zeros((1, 1), dtype=np.int32)
     periodic = dict(
-        boundary_rows=rows, trace=trace, minus=link, plus=link, norm=norm[:, None, None]
+        columns=columns, weights=weights, trace=trace, minus=link, plus=link, norm=norm[:, None, None]
     )
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
     theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
@@ -201,16 +205,14 @@ def _dissipation(z, origin):
 
 
 def origin_rate(df, params, origin):
-    """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
+    """Return the field-coupled rate on the origin plane only."""
     ix, iy = origin["ix"], origin["iy"]
     f = df[..., ix, iy]
     fm, mass = origin["fm"], origin["mass"]
     h = f / fm + (params.signz / params.tmp) * _potential(f, params, origin)
     rhs = _orbit(h, origin) - _dissipation(h, origin)
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
-    return (
-        jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
-    )
+    return jnp.where(origin["present"] & (mass > 0), rate, 0)
 
 
 def project_origin(df, params, origin):

@@ -7,6 +7,7 @@ from jax import ffi
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.collisions import collision_term, collisions_on
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
 
 
@@ -159,6 +160,9 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     phi, apar, bpar = fields
     data = pre["sbp"]
     nv, nmu, ns, nx, ny = g.shape[-5:]
+    origin = data.get("origin")
+    # A_parallel vanishes at the origin, so the mixed and physical inputs coincide.
+    rate = origin_rate(g, params, origin) if origin is not None else None
     nsp = g.shape[0] if g.ndim == 6 else 1
     shape = (nsp, nv, nmu, ns, nx, ny)
     q, t, speed_q = moments
@@ -257,6 +261,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         wide,
         peer,
         data["mu_basis"],
+        _complex(rate),
         data["face_slot"],
         plane_scale=plane_scale,
     )

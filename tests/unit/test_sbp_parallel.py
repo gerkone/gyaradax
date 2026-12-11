@@ -800,7 +800,7 @@ def _direct_stage(g, geom, params, pre, ops):
         apar = calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
     f = g_to_f(g, apar, params, pre)
     q = parallel_moment(f, pre["field_vp"])
-    phi = phi_from_moment(q, pre)
+    phi = phi_from_moment(q, f, params, pre)
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
@@ -1080,3 +1080,29 @@ def test_cuda_sbp_collisions_and_mask():
     rhs = ops.linear_stage(g, geom, params, pre)[0]
     _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
     np.testing.assert_array_equal(rhs[..., pre["ixzero"], pre["iyzero"]], 0)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("model", ["adiabatic"])
+def test_cuda_constrained_origin(model):
+    """Compare the origin slope and a two-step fused scan with the JAX evolution."""
+    geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
+    params = replace(
+        params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0
+    )
+    _, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    origin = pre["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
+    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
+    cuda = create_ops(pre, "cuda", mixed_precision=False)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    expected = ref.linear_stage(g, geom, params, pre)[0]
+    assert np.any(expected[..., ix, iy])
+    actual = cuda.linear_stage(g, geom, params, pre)[0]
+    _assert_close(actual[..., ix, iy], expected[..., ix, iy], 5e-14)
+    out, (phi, _), _ = gksolve(g, geom, params, state, 2, pre)
+    reference, (potential, _), _ = gksolve(g, geom, replace(params, backend="jax"), state, 2, pre)
+    _assert_close(out[..., ix, iy], reference[..., ix, iy], 2e-12)
+    _assert_close(phi, potential, 2e-12)

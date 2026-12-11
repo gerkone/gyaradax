@@ -30,7 +30,7 @@ from gyaradax.operators.sbp_origin import (
     precompute_sbp_origin,
     project_origin,
 )
-from gyaradax.operators.sbp_parallel import sbp_parallel_rhs, slice_sbp_ky
+from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs, slice_sbp_ky
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.driver import gk_init, gk_run
 from gyaradax.solver.rk4 import gksolve
@@ -101,7 +101,9 @@ def _reference(geom, params, o, x):
             indices = np.flatnonzero(row)
             assert indices.size and np.all(np.diff(indices) == 1)
             c[i][np.ix_(indices, indices)] = _primitive(np.cumsum(a[i, indices]))
-        flux = _velocity_flux(x[:, m:m+1], o["velocity_first"][:, m:m+1], o["velocity_second"][:, m:m+1])
+        flux = _velocity_flux(
+            x[:, m : m + 1], o["velocity_first"][m : m + 1], o["velocity_second"][m : m + 1]
+        )
         dense = np.einsum("ivk,ki->vi", c, x[:, m])
         _check("velocity bands", flux[:, 0] - dense, dense, 1e-14)
         factor = (
@@ -212,7 +214,7 @@ def test_identities(case):
     _check("dissipation_power", power - expected_power, expected_power)
     assert power >= 0
     f = jnp.stack((fm * x, fm * y), axis=-1)[..., None, :]
-    rate = origin_rate(f, params, o)[..., 0, 0] / fm
+    rate = origin_rate(f, params, o) / fm
     _check(
         "energy", np.sum(m * x * h(rate)) + power, np.sum(abs(hx * orbit)) if power == 0 else power
     )
@@ -240,14 +242,14 @@ def test_nearly_uniform_production(sign):
     rng = np.random.default_rng(12)
     z = rng.normal(size=o["fm"].shape)
     f = o["fm"] * (z - z[::-1])
-    df = jnp.zeros(pre["phi_weight"].shape, dtype=complex).at[..., 0, 0].set(f)
+    df = jnp.zeros(f.shape + geom["ixplus"].shape, dtype=complex).at[..., 0, 0].set(f)
     phi = calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geom, p))
     _check(
         "neutral_field",
         phi[:, 0, 0] - _potential(f, p, o),
         np.sum(abs(o["charge"] * f), axis=(0, 1)),
     )
-    stage = sbp_parallel_rhs(df, phi * 0, None, None, p, pre)
+    stage = sbp_parallel_rhs(df, phi * 0, None, p, pre, sbp_moments(df, pre))[..., 0, 0]
     _check("production", origin_rate(df, p, o) - stage, stage, 1e-6)
 
 
@@ -360,14 +362,14 @@ def test_parallel_damping_matches_production(scheme):
     z = rng.normal(size=o["fm"].shape)
     x = z - jnp.sum(o["mass"] * z, axis=(0, 1)) / jnp.sum(o["mass"], axis=(0, 1))
     f = o["fm"] * x
-    df = jnp.zeros(pre["phi_weight"].shape, dtype=complex).at[..., 0, 0].set(f)
+    df = jnp.zeros(f.shape + geom["ixplus"].shape, dtype=complex).at[..., 0, 0].set(f)
     zero = jnp.zeros(df.shape[2:])
     p0 = replace(p, disp_par=0.0)
     pre0 = stage_coefficients(geom, p0)
-    damped = (origin_rate(df, p, o) - origin_rate(df, p0, pre0["sbp"]["origin"]))[..., 0, 0]
+    damped = origin_rate(df, p, o) - origin_rate(df, p0, pre0["sbp"]["origin"])
     stage = (
-        sbp_parallel_rhs(df, zero, None, None, p, pre)
-        - sbp_parallel_rhs(df, zero, None, None, p0, pre0)
+        sbp_parallel_rhs(df, zero, None, p, pre, sbp_moments(df, pre))
+        - sbp_parallel_rhs(df, zero, None, p0, pre0, sbp_moments(df, pre0))
     )[..., 0, 0]
     metric = np.asarray(pre["sbp"]["mass"] * pre["sbp"]["norm"])
     metric = np.broadcast_to(metric, df.shape)[..., 0, 0]

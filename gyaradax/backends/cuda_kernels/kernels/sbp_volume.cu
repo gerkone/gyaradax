@@ -17,6 +17,7 @@ __host__ __device__ constexpr int ring_size(int tile) {
 // scalars contains parallel damping / 12 and the two rk weights
 struct Volume {
     const Z *g, *psi, *field, *adjoint, *projected, *apar, *face, *coll, *prev, *acc, *extra;
+    const Z *origin;
     const float2 *spectrum;
     double plane_scale;
     const double *skin, *chi, *ampere, *coeff, *taps, *stream, *envelope;
@@ -169,7 +170,10 @@ void sbp_volume(Volume p) {
             if (p.apar) y = iaxpy(y, drive * p.chi[i], p.apar[j]);
             y = axpy(y, p.hyper[k], f);
             if (p.coll) y = axpy(y, 1, p.coll[i]);
-            y = p.active[k] ? axpy(y, 1, parallel) : Z{};
+            if (p.active[k])
+                y = axpy(y, 1, parallel);
+            else
+                y = p.origin ? p.origin[c] : Z{};
             if (!p.acc && !p.prev) {
                 p.out[i] = y;
             } else {
@@ -303,6 +307,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
     read(p.wide, args.get<Index>(index++), ns);
     real(p.peer, count * width);
     real(p.basis, size_t(p.nf) * na * nm * p.rank);
+    z(p.origin, count, true);
     read(p.slots, args.get<Index>(index++), 2 * nk);
     auto output = [&](ffi::Result<Complex> result, size_t size) -> Z * {
         if (result->element_count() != size) valid = false;

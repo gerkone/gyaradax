@@ -73,8 +73,6 @@ def _compute_phi(df, geometry, params, pre):
     correction is odd in v_parallel while the phi weights are even.  B_parallel
     uses a separate coupled solve and is not covered by that A-only cancellation.
     """
-    if pre.get("sbp", {}).get("origin") is not None:
-        return calculate_phi(geometry, df, params=params, pre=pre)
     if params.adiabatic_electrons and "phi_weight" in pre and "phi_corr_weight" in pre:
         return calculate_phi_adiabatic(
             df,
@@ -126,7 +124,8 @@ def sbp_stage_fields(dg, params, pre, carry=None):
         apar = current / pre["apar_diag"]
         moments = skin_moments(moments, apar, pre["sbp"])
     q = moments[0]
-    phi = phi_from_moment(q, pre)
+    # The constrained origin has zero A_parallel, so g equals f there.
+    phi = phi_from_moment(q, dg, params, pre)
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]

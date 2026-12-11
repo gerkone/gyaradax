@@ -5,7 +5,7 @@ import pytest
 
 from conftest import noisy_case  # type: ignore[import-not-found]
 
-from gyaradax.operators.poisson import _phi_kinetic, charge_density, precompute_phi_kinetic
+from gyaradax.operators.poisson import calculate_phi_kinetic, charge_density, precompute_phi_kinetic
 
 GRID = dict(nvpar=16, nmu=4, ns=16, nkx=21, nky=5)
 
@@ -38,9 +38,10 @@ def test_charge_density_shape(case):
 
 def test_species_sum_is_phi_numerator(case):
     df, geom, weight, diag = case
-    phi = jax.jit(lambda d: _phi_kinetic(geom, d, weight, diag))(df)
+    phi = jax.jit(lambda d: calculate_phi_kinetic(geom, d, weight, diag))(df)
     rho_sum = jax.jit(lambda d: charge_density(geom, d, weight).sum(0) / diag)(df)
-    np.testing.assert_array_equal(np.asarray(rho_sum), -np.asarray(phi))
+    # the fused solve sums species and velocity in a different order
+    _close(rho_sum, -phi)
     _close(charge_density(geom, df, weight).sum(0) / diag, -phi)
 
 

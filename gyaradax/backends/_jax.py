@@ -650,7 +650,7 @@ class JAXOps(SolverOps):
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
             origin = 0
             if pre["sbp"].get("origin") is not None:
-                origin = origin_rate(df, params, pre["sbp"]["origin"])
+                origin = origin_rate(df, params, pre["sbp"]["origin"])[..., None, None]
             total = jnp.where(pre["sbp"]["active"], total, origin)
         return total
 

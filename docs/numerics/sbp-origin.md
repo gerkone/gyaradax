@@ -4,6 +4,8 @@
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
+The JAX and CUDA backends evaluate the same constrained rate on the origin plane. The fused CUDA volume kernel uses this rate in each Runge–Kutta stage and accumulates moments of the updated distribution. Rebuild the CUDA library when switching to this interface.
+
 ## Adiabatic electrons
 
 The periodic origin evolves $x=f/F_M$ with the orbit and dissipation acting on $h=x+(Z/T)\phi$. The physical current uses $-\mathtt{upar}$ because the stage stores the coefficient on the right-hand side of the streaming equation. The Boltzmann field uses the cut weights $\theta$ in the ion charge and subtracts its flux-surface average. Initialization and restart project out the total charge. The orbit preserves this constraint because $1^T S=0$, and the dissipation annihilates the cell charge directions. The field requires no multiplier solve and admits even and odd parallel grid sizes. Linear eigenmode normalization skips this plane to preserve its physical energy.
