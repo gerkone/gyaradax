@@ -34,16 +34,28 @@ def _energy_box(v, mu, bn, dv, intvp):
     return theta
 
 
-def _velocity_primitive(a):
-    """Build the skew fourth-order velocity flux on one closed active interval."""
-    h = np.cumsum(a)
-    h[-1] = 0
-    b = np.zeros_like(h)
-    b[:-2] = -(h[:-2] + h[1:-1]) / 12
-    upper = np.diag(h[:-1] - b[:-1] - np.roll(b, 1)[:-1], 1)
-    if len(h) > 2:
-        upper += np.diag(b[:-2], 2)
-    return upper - upper.T
+def _velocity_bands(current, lo, hi):
+    """Build the first two upper diagonals of the skew velocity primitive.
+
+    Current vanishes outside each closed interval, so its prefix sum agrees
+    with a sum starting at the lower edge. Keep only links whose endpoints
+    lie in the interval. Skew symmetry supplies the two lower diagonals.
+    """
+    k = np.arange(current.shape[-3])[:, None, None]
+    h = np.cumsum(current, axis=-3)
+    second = np.where((lo <= k) & (k + 2 <= hi), -(h + np.roll(h, -1, axis=-3)) / 12, 0)
+    first = np.where((lo <= k) & (k < hi), h - second - np.roll(second, 1, axis=-3), 0)
+    return first, second
+
+
+def _velocity_flux(x, first, second):
+    """Apply the two upper bands and their negative transposes along velocity."""
+    return (
+        first * jnp.roll(x, -1, axis=-3)
+        + second * jnp.roll(x, -2, axis=-3)
+        - jnp.roll(first * x, 1, axis=-3)
+        - jnp.roll(second * x, 2, axis=-3)
+    )
 
 
 def _plane(coeff, key, shape):
@@ -62,8 +74,7 @@ def precompute_sbp_origin(geometry, params, coeff):
             speed and dissipation speeds.
 
     Returns:
-        Origin coefficients in (vpar, mu, s) order, with velocity matrices
-        stored per (mu, s) and the periodic SBP matrix shared across velocities.
+        Origin coefficients in (vpar, mu, s) order, with two velocity bands and the periodic SBP matrix shared across velocities.
     """
     kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
     xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)
@@ -107,10 +118,7 @@ def precompute_sbp_origin(geometry, params, coeff):
     lo = active.argmax(axis=0)
     hi = nv - 1 - active[::-1].argmax(axis=0)
     edge = np.clip(np.arange(nv)[:, None, None], lo, hi)
-    primitive = np.zeros((len(mu), ns, nv, nv))
-    for j, i in np.ndindex(len(mu), ns):
-        span = slice(lo[j, i], hi[j, i] + 1)
-        primitive[j, i, span, span] = _velocity_primitive(current[span, j, i])
+    first, second = _velocity_bands(current, lo, hi)
 
     abs_par = _plane(coeff, "abs_dum2_par", shape)
     abs_vp = _plane(coeff, "abs_dum2_vp", shape)
@@ -124,7 +132,8 @@ def precompute_sbp_origin(geometry, params, coeff):
             "theta": theta,
             "mass": mass,
             "current": current,
-            "primitive": primitive,
+            "velocity_first": first,
+            "velocity_second": second,
             "edge": edge,
             "s": norm[:, None] * np.asarray(derivative),
             "surface": measure / measure.sum(),
@@ -140,14 +149,14 @@ def precompute_sbp_origin(geometry, params, coeff):
 
 def _orbit(z, origin):
     """Extend to each cell's velocity edges, apply the mixed flux, then fold back."""
-    edge, current, primitive = origin["edge"], origin["current"], origin["primitive"]
+    edge, current = origin["edge"], origin["current"]
     ext = jnp.take_along_axis(z, edge, axis=0)
 
     def ds(x):
         return jnp.einsum("ib,vmb->vmi", origin["s"], x)
 
     def cv(x):
-        return jnp.einsum("mivk,kmi->vmi", primitive, x)
+        return _velocity_flux(x, origin["velocity_first"], origin["velocity_second"])
 
     dz = ds(ext)
     flux = -0.5 * (current * dz + ds(current * ext - cv(ext)) + cv(dz))

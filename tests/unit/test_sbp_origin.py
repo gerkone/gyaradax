@@ -25,6 +25,7 @@ from gyaradax.operators.sbp_origin import (
     _dissipation,
     _orbit,
     _potential,
+    _velocity_flux,
     origin_rate,
     precompute_sbp_origin,
     project_origin,
@@ -90,14 +91,19 @@ def _reference(geom, params, o, x):
     error = scale = 0.0
     result = np.zeros_like(x)
     for m in range(nm):
-        c, a, theta = o["primitive"][m], o["current"][:, m].T, o["theta"][:, m].T
+        a, theta = o["current"][:, m].T, o["theta"][:, m].T
+        c = np.zeros((ns, nv, nv))
         active = theta > 0
         assert np.all(theta[np.argmin(bn)] == 1)
         assert np.all(theta <= 1.5) and np.all(theta >= 0)
         np.testing.assert_array_equal(theta, theta[:, ::-1])
-        for row in active:
+        for i, row in enumerate(active):
             indices = np.flatnonzero(row)
             assert indices.size and np.all(np.diff(indices) == 1)
+            c[i][np.ix_(indices, indices)] = _primitive(np.cumsum(a[i, indices]))
+        flux = _velocity_flux(x[:, m:m+1], o["velocity_first"][:, m:m+1], o["velocity_second"][:, m:m+1])
+        dense = np.einsum("ivk,ki->vi", c, x[:, m])
+        _check("velocity bands", flux[:, 0] - dense, dense, 1e-14)
         factor = (
             params.tmp
             * params.de**2

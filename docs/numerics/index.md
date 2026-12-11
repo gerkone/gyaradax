@@ -81,6 +81,8 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
+The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
+
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
