@@ -870,9 +870,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     _configure_env(args, facts)
 
     if len(args.configs) > 1:
-        if args.stop_on_banding or args.stop_on_settle:
+        if args.stop_on_banding or args.stop_on_settle or args.stop_on_stable:
             raise SystemExit(
-                "error: --stop-on-banding and --stop-on-settle take one config; run the configs one at a time"
+                "error: --stop-on-banding, --stop-on-settle and --stop-on-stable take one config; "
+                "run the configs one at a time"
             )
         return _run_batched(args, run_dirs)
     return _run_single(args, args.configs[0], run_dirs[0])
@@ -1000,18 +1001,53 @@ def _write_linear(setup: RunSetup, df: Any, phi: Any, state: Any) -> None:
     print(f"  dataset: linear eigenmode in {traj}/linear")
 
 
+class Monitors:
+    """Stop monitors seen together each frame; the first that reports a reason ends the run with its exit code."""
+
+    def __init__(self, monitors: list[Any]):
+        self.monitors = monitors
+        self.message = ""
+        self.exit_code = 0
+        self.stopped = None
+
+    def observe(self, state: Any, fluxes: Any, phi: Any) -> str | None:
+        reasons = [(m, m.observe(state, fluxes, phi)) for m in self.monitors]
+        for m, reason in reasons:
+            if reason is not None:
+                self.message, self.exit_code = m.message, m.exit_code
+                self.stopped = getattr(m, "stopped", None)
+                return reason
+        return None
+
+
+def _mark_stable(setup: RunSetup, monitor: Any) -> None:
+    """A run stopped as stable becomes a final trajectory without frame files, as ``dataset-final --drop-frames``."""
+    ds = setup["dataset"]
+    if ds is None:
+        return
+    from gyaradax.io.dataset import mark_final, trajectory_path
+
+    traj = trajectory_path(ds["dir"], ds["name"])
+    meta = mark_final(traj, monitor.stopped, monitor.message, drop_frames=True)
+    print(f"  dataset: {traj} final ({monitor.stopped}) at t = {meta['outcome']['t']:.3f}, frames dropped")
+
+
 def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None) -> int:
     import jax
+    import numpy as np
 
     from gyaradax.diagnostics.banding import BandingStop
     from gyaradax.diagnostics.settle import SettleStop
+    from gyaradax.diagnostics.stable import StableStop
     from gyaradax.solver.driver import EXIT_INTERRUPTED, gksimulate
 
     setup = _setup_run(config_path, args, run_dir=run_dir)
     if args.stop_on_settle and setup["params"].non_linear:
         raise SystemExit("error: --stop-on-settle is for linear runs (solver.non_linear: false)")
-    if args.stop_on_settle and args.stop_on_banding:
-        raise SystemExit("error: use one of --stop-on-banding and --stop-on-settle")
+    if args.stop_on_stable and not setup["params"].non_linear:
+        raise SystemExit("error: --stop-on-stable is for nonlinear runs")
+    if args.settle_mean_after is not None and not args.stop_on_settle:
+        raise SystemExit("error: --settle-mean-after needs --stop-on-settle")
     _describe(setup, config_path)
     if args.dry_run:
         print("\ndry run: setup complete, not stepping.")
@@ -1021,9 +1057,16 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
         return 0
 
     telemetry = _start_run(setup)
-    monitor = BandingStop() if args.stop_on_banding else None
+    monitors = []
+    if args.stop_on_banding:
+        monitors.append(BandingStop())
+    if args.stop_on_stable:
+        ds = float(np.ravel(np.asarray(setup["geometry"]["ints"]))[0])
+        monitors.append(StableStop(run_dir=setup["output_dir"], ds=ds))
     if args.stop_on_settle:
-        monitor = SettleStop(history=os.path.join(setup["output_dir"], "growth.npz"))
+        monitors.append(SettleStop(history=os.path.join(setup["output_dir"], "growth.npz"),
+                                   mean_after=args.settle_mean_after))
+    monitor = Monitors(monitors) if monitors else None
     t0 = time.time()
     with _stop_on_sigterm():
         final_df, final_phi, _, final_state = gksimulate(
@@ -1051,6 +1094,11 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
         )
     jax.effects_barrier()
     runtime = time.time() - t0
+    if monitor is not None and monitor.message and monitor.stopped is not None:
+        print(f"\nstopped: {monitor.message}")
+        code = _finish_run(setup)
+        _mark_stable(setup, monitor)
+        return code
     if monitor is not None and monitor.message and monitor.exit_code == 0:
         print(f"\nstopped: {monitor.message}")
         _write_linear(setup, final_df, final_phi, final_state)
@@ -1527,6 +1575,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="linear runs: stop with exit 0 and write the eigenmode once the unstable ky's growth "
              "rates vary by less than 1e-5 relative over 6 time units, or every ky's mean growth "
              "rate over 200 time units is below 0.02 (default: run to t_end)",
+    )
+    run_p.add_argument(
+        "--settle-mean-after", type=float, default=None, metavar="T",
+        help="with --stop-on-settle: from time T on, also stop once the mean growth rate of every ky above "
+             "0.02 changes by at most 1e-4 between two successive 60-time-unit windows, for modes that "
+             "oscillate and never meet the 1e-5 rule (default: off)",
+    )
+    run_p.add_argument(
+        "--stop-on-stable", action="store_true",
+        help="nonlinear runs: stop with exit 0 once every flux stays below 1e-3 and every ky mode of phi "
+             "decays (rate below -0.005, also when its rate change is extrapolated over 100 time units) "
+             "over the last 40 time units after t 50; with --dataset the trajectory is marked final "
+             "(decayed) and its frame files are dropped (default: run to t_end)",
     )
     run_p.add_argument("--dry-run", action="store_true", help="set up and report, do not step")
     run_p.add_argument(

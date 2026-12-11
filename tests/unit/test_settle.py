@@ -46,3 +46,16 @@ def test_resume_drops_the_rates_of_a_killed_leg(tmp_path):
     reason, t_stop = _feed(stop, lambda t: [0.0, -0.05, -0.1], t0=100.0)
     assert reason == "settled" and 200.0 <= t_stop < 201.0
     assert np.all(np.diff(stop.times) > 0)
+
+
+def test_beating_modes_settle_on_their_window_mean_after_mean_after():
+    rate = lambda t: [0.0, 0.1 + 0.02 * np.sin(2 * np.pi * t / 2.5), -0.1]
+    stop = SettleStop(mean_after=100.0)
+    reason, t = _feed(stop, rate)
+    assert reason == "settled" and 120.0 <= t < 121.0 and stop.message.startswith("settled (window mean)")
+
+
+def test_drifting_window_mean_does_not_settle():
+    # the mean keeps moving by 3e-4 per 60 time units
+    rate = lambda t: [0.0, 0.1 + 5e-6 * t + 0.02 * np.sin(2 * np.pi * t / 2.5), -0.1]
+    assert _feed(SettleStop(mean_after=0.0), rate)[0] is None

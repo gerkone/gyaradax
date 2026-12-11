@@ -315,3 +315,34 @@ def test_settle_stop_ends_a_linear_run_and_writes_its_eigenmode(tmp_path, tiny_c
     assert len(seen) == 2 and os.path.exists(os.path.join(tmp_path, "lin", "step_000008.npz"))
     traj = ds.trajectory_path(root, "kv9_00000")
     assert os.path.isfile(os.path.join(traj, "linear", "linear.bin"))
+
+
+def test_stable_stop_marks_the_trajectory_final_and_drops_its_frames(tmp_path, tiny_config, monkeypatch):
+    from gyaradax.diagnostics import stable
+    from gyaradax.io import dataset as ds
+
+    seen = []
+
+    def check(self):
+        seen.append(self.times[-1])
+        self.message = "stable: test"
+        return "stable" if len(seen) == 2 else None
+
+    monkeypatch.setattr(stable.StableStop, "_check", check)
+    root = str(tmp_path / "data")
+    _run(tiny_config, "--from-scratch", "--backend", "jax", "--n-steps", "40", "--block-size", "2",
+         "--output-dir", str(tmp_path / "nl"), "--dataset", root, "--dataset-name", "kv9_00000",
+         "--stop-on-banding", "--stop-on-stable")
+    assert len(seen) == 2
+    traj = ds.trajectory_path(root, "kv9_00000")
+    meta = ds.load_metadata(traj)
+    assert meta["outcome"]["final"] and meta["outcome"]["stopped"] == "decayed"
+    assert meta["outcome"]["message"] == "stable: test" and meta["frames_dropped_count"] == 2
+    assert not os.path.exists(os.path.join(traj, "fields"))
+    cfg = OmegaConf.load(tiny_config)
+    cfg.solver.non_linear = False
+    path = tmp_path / "linear.yaml"
+    OmegaConf.save(cfg, path)
+    with pytest.raises(SystemExit, match="for nonlinear runs"):
+        _run(str(path), "--from-scratch", "--backend", "jax", "--n-steps", "4", "--stop-on-stable",
+             "--output-dir", str(tmp_path / "lin"))
