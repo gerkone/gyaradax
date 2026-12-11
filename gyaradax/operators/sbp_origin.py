@@ -45,11 +45,13 @@ def _velocity_bands(current, lo, hi):
     h = np.cumsum(current, axis=-3)
     second = np.where((lo <= k) & (k + 2 <= hi), -(h + np.roll(h, -1, axis=-3)) / 12, 0)
     first = np.where((lo <= k) & (k < hi), h - second - np.roll(second, 1, axis=-3), 0)
-    return first, second
+    return np.moveaxis(first, -3, -1), np.moveaxis(second, -3, -1)
 
 
 def _velocity_flux(x, first, second):
     """Apply the two upper bands and their negative transposes along velocity."""
+    first = jnp.moveaxis(first, -1, -3)
+    second = jnp.moveaxis(second, -1, -3)
     return (
         first * jnp.roll(x, -1, axis=-3)
         + second * jnp.roll(x, -2, axis=-3)
@@ -74,7 +76,8 @@ def precompute_sbp_origin(geometry, params, coeff):
             speed and dissipation speeds.
 
     Returns:
-        Origin coefficients in (vpar, mu, s) order, with two velocity bands and the periodic SBP matrix shared across velocities.
+        Origin coefficients in (vpar, mu, s) order, two upper bands in
+        (mu, s, vpar) order, and a shared periodic SBP matrix.
     """
     kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
     xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)

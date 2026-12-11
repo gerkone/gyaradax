@@ -101,7 +101,9 @@ def _reference(geom, params, o, x):
             indices = np.flatnonzero(row)
             assert indices.size and np.all(np.diff(indices) == 1)
             c[i][np.ix_(indices, indices)] = _primitive(np.cumsum(a[i, indices]))
-        flux = _velocity_flux(x[:, m:m+1], o["velocity_first"][:, m:m+1], o["velocity_second"][:, m:m+1])
+        flux = _velocity_flux(
+            x[:, m : m + 1], o["velocity_first"][m : m + 1], o["velocity_second"][m : m + 1]
+        )
         dense = np.einsum("ivk,ki->vi", c, x[:, m])
         _check("velocity bands", flux[:, 0] - dense, dense, 1e-14)
         factor = (
