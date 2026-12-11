@@ -1,0 +1,124 @@
+"""Writes a campaign's configs from a base config and parameter ranges: scrambled Sobol points, then reserves.
+
+Each run's ikxspace comes from ikxspace() (default: the one that keeps the base config's radial box at the run's
+shat and eps; replace it with any rule of the design point and grid). With TREF set,
+each run gets a collisions section with physical references (rref m, nref 1e19 m^-3, tref keV log-uniform).
+Writes CAMPAIGN/configs/NAME.yaml (main runs), CAMPAIGN/reserves/NAME.yaml and CAMPAIGN/design.csv. Edit the
+block of constants for each campaign.
+
+usage: PYTHONPATH=<gyaradax checkout> make_configs.py CAMPAIGN
+"""
+
+import copy
+import csv
+import os
+import sys
+
+import numpy as np
+import yaml
+from scipy.stats import qmc
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NAME = "kv3"  # the next free generation of the dataset: kv3_00000, kv3_00001, ... (av for adiabatic runs)
+BASE = f"{HERE}/configs/kinetic.yaml"  # or configs/adiabatic.yaml
+N_MAIN, N_RESERVE, SEED = 24, 8, 20261123
+RANGES = {
+    "rlt_i": (2.0, 10.0),
+    "rlt_e": (2.0, 10.0),
+    "rln": (0.5, 5.0),
+    "te_ti": (0.7, 1.5),
+    "q": (1.2, 4.0),
+    "shat": (0.5, 3.0),
+    "eps": (0.1, 0.19),
+}
+TREF = None  # e.g. (3.0, 30.0) keV for collisional runs
+RREF, NREF = 6.2, 10.0
+
+
+def box_length(cfg):
+    from omegaconf import OmegaConf
+
+    from gyaradax.geometry.geom import compute_geometry_from_config
+
+    kx = np.unique(
+        np.round(
+            np.asarray(compute_geometry_from_config(OmegaConf.create(cfg))["kxrh"]).ravel(), 10
+        )
+    )
+    return 2 * np.pi / np.min(np.diff(kx))
+
+
+def ikxspace(base, cfg, p):
+    cfg = copy.deepcopy(cfg)
+    cfg["grid"]["ikxspace"] = 1
+    return int(max(1, round(box_length(base) / box_length(cfg))))
+
+
+def config_for(base, name, p, tref):
+    cfg = copy.deepcopy(base)
+    cfg["run"] = {"name": name}
+    kinetic = not cfg["grid"].get("adiabatic_electrons", True)
+    ph, ge = cfg["physics"], cfg["geometry"]
+    if kinetic:
+        ph.update(rlt=[p["rlt_i"], p["rlt_e"]], rln=[p["rln"], p["rln"]], tmp=[1.0, p["te_ti"]])
+    else:
+        ph.update(rlt=p["rlt_i"], rln=p["rln"])
+    for key in ("kthnorm", "kxmax", "kymax"):
+        ge.pop(key, None)
+    ge.update(q=p["q"], shat=p["shat"])
+    ge["eps"] = p["eps"]
+    cfg["grid"]["ikxspace"] = ikxspace(base, cfg, p)
+    if tref is not None:
+        cfg["collisions"] = {
+            "enabled": True,
+            "pitch_angle": True,
+            "en_scatter": True,
+            "friction": True,
+            "freq_override": False,
+            "rref": RREF,
+            "nref": NREF,
+            "tref": float(tref),
+        }
+    return cfg
+
+
+def main():
+    camp = os.path.abspath(sys.argv[1])
+    os.makedirs(f"{camp}/configs", exist_ok=True)
+    os.makedirs(f"{camp}/reserves", exist_ok=True)
+    base = yaml.safe_load(open(BASE))
+    keys = list(RANGES)
+    u = qmc.Sobol(d=len(keys) + 1, scramble=True, seed=SEED).random(N_MAIN + N_RESERVE)
+    names = []
+    with open(f"{camp}/design.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["name", "kind", *keys, "tref", "ikxspace"])
+        for i, ui in enumerate(u):
+            p = {
+                k: round(float(RANGES[k][0] + ui[j] * (RANGES[k][1] - RANGES[k][0])), 5)
+                for j, k in enumerate(keys)
+            }
+            tref = (
+                None
+                if TREF is None
+                else float(np.exp(np.log(TREF[0]) + ui[-1] * np.log(TREF[1] / TREF[0])))
+            )
+            name = f"{NAME}_{i:05d}"
+            cfg = config_for(base, name, p, tref)
+            folder = "configs" if i < N_MAIN else "reserves"
+            yaml.safe_dump(cfg, open(f"{camp}/{folder}/{name}.yaml", "w"), sort_keys=False)
+            w.writerow(
+                [
+                    name,
+                    "main" if i < N_MAIN else "reserve",
+                    *(p[k] for k in keys),
+                    tref or "",
+                    cfg["grid"]["ikxspace"],
+                ]
+            )
+            names.append(name)
+    print(f"{len(names)} configs: {N_MAIN} in {camp}/configs, {N_RESERVE} in {camp}/reserves")
+
+
+if __name__ == "__main__":
+    main()

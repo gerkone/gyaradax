@@ -20,7 +20,7 @@ Start from the closest config in `configs/{adiabatic,kinetic}/{nonlinear,linear}
 | shaped geometry | `geometry.geometry_model: miller` and the Miller keys |
 | several GPUs | `sharding.n_gpus: N` |
 
-Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192, and `ikxspace` = floor(6.53 |shat|) for them. Label any other grid as a test grid. Never set `drive_scale: 0`.
+Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192. `ikxspace` sets the radial box, Lx = ikxspace / (|shat| ky_min); keep it comparable to the binormal box 2 pi / ky_min. Label any other grid as a test grid. Never set `drive_scale: 0`.
 
 ## Run
 
@@ -40,7 +40,7 @@ gyaradax info                                                  # devices, backen
 
 ## Inspect
 
-A run directory holds `config.yaml`, `geometry.pkl` (`krho`, `kxrh`), `fluxes.npz` (`time`, `fluxes`: (n, 3) adiabatic or (n, species, 3) kinetic; particle, heat, momentum in gyroBohm units), `kyspec.npz`, `kxspec.npz`, `growth.npz`, `step_*.npz` (`gyaradax.io.rundir.load_checkpoint`) and `DIVERGED` if df went non-finite.
+A run directory holds `config.yaml`, `geometry.pkl` (`krho`, `kxrh`), `fluxes.npz` (`time`, `fluxes`: (n, 3) adiabatic or (n, species, 3) kinetic; particle, heat, momentum in gyroBohm units), `fluxspec.npz` (`fluxspec`: (n, species, ky) heat flux, summed over kx), `kyspec.npz`, `kxspec.npz`, `growth.npz`, `step_*.npz` (`gyaradax.io.rundir.load_checkpoint`) and `DIVERGED` if df went non-finite.
 
 - Plots and run-against-reference comparisons: the `gyaradax-plot` skill.
 - Saturated flux: mean over the last 30 % of the run, with its error, and check it no longer drifts. Linear growth rate: the converged late value of `growth` per ky.
