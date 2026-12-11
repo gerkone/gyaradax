@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from gyaradax import sharding
 from gyaradax.operators.sbp_landau import landau_stiffness
 from gyaradax.operators.sbp_parallel import _boundary_rows, _derivative, block_weights
 
@@ -263,16 +264,19 @@ def _current_field(current, origin, params):
     return (current - jnp.sum(current / sigma) / jnp.sum(1 / sigma)) / sigma
 
 
+def _reported_plane(f, params, origin):
+    if params.adiabatic_electrons:
+        return _potential(f, params, origin)
+    _, field = _origin_rhs(f, params, origin)
+    return _integrate_field(field, origin)
+
+
 def reported_origin_phi(phi, df, params, origin):
     ix, iy = origin["ix"], origin["iy"]
-    f = df[..., ix, iy]
-    if params.adiabatic_electrons:
-        value = _potential(f, params, origin)
-    elif params.nlapar:
+    if params.nlapar and not params.adiabatic_electrons:
         value = jnp.zeros_like(phi[:, ix, iy])
     else:
-        _, field = _origin_rhs(f, params, origin)
-        value = _integrate_field(field, origin)
+        value = sharding.replicated(_reported_plane, df[..., ix, iy], params, origin)
     return phi.at[:, ix, iy].set(jnp.where(origin["present"], value, phi[:, ix, iy]))
 
 
@@ -327,23 +331,24 @@ def _origin_rhs(f, params, origin):
     return rhs, field
 
 
+def _plane_rate(f, params, origin):
+    mass = origin["mass"]
+    rhs, _ = _origin_rhs(f, params, origin)
+    return origin["fm"] * rhs / jnp.where(mass > 0, mass, 1)
+
+
 def origin_rate(df, params, origin):
     """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
     ix, iy = origin["ix"], origin["iy"]
-    f = df[..., ix, iy]
-    fm, mass = origin["fm"], origin["mass"]
-    rhs, _ = _origin_rhs(f, params, origin)
-    rate = fm * rhs / jnp.where(mass > 0, mass, 1)
+    mass = origin["mass"]
+    rate = sharding.replicated(_plane_rate, df[..., ix, iy], params, origin)
     return (
         jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
     )
 
 
-def project_origin(df, params, origin):
-    """Project the origin onto its charge and current constraints in the energy metric."""
-    ix, iy = origin["ix"], origin["iy"]
+def _projected_plane(f, params, origin):
     mass, fm = origin["mass"], origin["fm"]
-    f = df[..., ix, iy]
     x = jnp.where(mass > 0, f / fm, 0)
     axes = tuple(range(x.ndim - 1))
     u = origin["u"]
@@ -353,5 +358,12 @@ def project_origin(df, params, origin):
         # velocity parity decouples charge and current, whose gram equals the field matrix
         current = jnp.sum(origin["current"] * u * x, axis=axes)
         shift += origin["current_dual"] * _current_field(current, origin, params)
-    projected = jnp.where(mass > 0, fm * (x - shift), 0)
+    return jnp.where(mass > 0, fm * (x - shift), 0)
+
+
+def project_origin(df, params, origin):
+    """Project the origin onto its charge and current constraints in the energy metric."""
+    ix, iy = origin["ix"], origin["iy"]
+    f = df[..., ix, iy]
+    projected = sharding.replicated(_projected_plane, f, params, origin)
     return df.at[..., ix, iy].set(jnp.where(origin["present"], projected, f))

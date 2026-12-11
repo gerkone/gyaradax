@@ -6,7 +6,9 @@ automatically by XLA's GSPMD under `jit`. The exceptions are the opaque CUDA
 FFI kernels, the per-plane Poisson bracket and the stencils that couple velocity
 points (vpar derivatives, collisions): the backends get the mesh from
 ``create_ops(mesh=...)`` and run those on the local blocks with ``velocity_map``,
-exchanging neighbour planes with ``halo_planes`` / ``halo``.
+exchanging neighbour planes with ``halo_planes`` / ``halo``. The SBP closure's
+vpar derivative uses ``vpar_stencil``; its Fourier origin plane is gathered and
+solved whole on every device with ``replicated``.
 
 Public API
 ----------
@@ -124,6 +126,62 @@ def velocity_map(fn, mesh: Mesh, args, axes, out_specs):
     )(*args)
 
 
+def vpar_stencil(fn, x, mesh: Mesh | None, width: int = 2):
+    """Apply a vpar stencil ``fn`` to a 5D or 6D array, vpar moved to the front.
+
+    ``fn`` gets the array extended by ``width`` planes per side and returns the
+    unextended result. Planes past the grid are zero; across a vpar split they
+    are the neighbours' planes.
+
+    Args:
+        fn: Stencil on the extended array, vpar first.
+        x: Array with vpar on axis -5.
+        mesh: Device mesh, or None.
+        width: Planes per side.
+
+    Returns:
+        The stencil result, shaped like ``x``.
+    """
+    split = mesh is not None and mesh.shape[_AXIS_VP] > 1
+
+    def local(block):
+        v = jax.numpy.moveaxis(block, -5, 0)
+        if split:
+            ext = halo(v, 0, _AXIS_VP, mesh.shape[_AXIS_VP], width)
+        else:
+            ext = jax.numpy.pad(v, [(width, width)] + [(0, 0)] * (v.ndim - 1))
+        return jax.numpy.moveaxis(fn(ext), 0, -5)
+
+    if not split:
+        return local(x)
+    vel = _velocity_axes(x.ndim)
+    return velocity_map(local, mesh, (x,), (vel,), PartitionSpec(*vel))
+
+
+def replicated(fn, x, params, *args):
+    """Run ``fn(x, params, *args)`` whole on every device of the run's mesh.
+
+    For small arrays coupled over all velocities, such as the Fourier origin
+    plane: the inputs are gathered once, ``fn`` runs unchanged on each device.
+
+    Args:
+        fn: Function of the full arrays.
+        x: First argument, e.g. one Fourier plane of the distribution.
+        params: Run parameters; their mesh, if any, is used.
+        *args: Further array arguments (pytrees).
+
+    Returns:
+        The output of ``fn``, replicated.
+    """
+    mesh = build_mesh(params)
+    if mesh is None:
+        return fn(x, params, *args)
+    whole = PartitionSpec()
+    return jax.shard_map(
+        lambda y, *a: fn(y, params, *a), mesh=mesh, in_specs=whole, out_specs=whole, check_vma=False
+    )(x, *args)
+
+
 def splits_velocity(mesh: Mesh | None) -> bool:
     return mesh is not None and max(mesh.shape[_AXIS_VP], mesh.shape[_AXIS_MU]) > 1
 
@@ -215,6 +273,23 @@ def _spec_for_shape(shape, grid: GridShape) -> PartitionSpec:
     return PartitionSpec()
 
 
+def _velocity_axes(ndim: int) -> tuple:
+    return (_AXIS_SP, _AXIS_VP, _AXIS_MU)[6 - ndim :]
+
+
+def _sbp_spec(key: str, shape) -> PartitionSpec:
+    """Partition spec of an SBP coefficient; size-1 dimensions stay whole."""
+    if key in ("mass", "maxwell", "amplitude", "velocity", "field_gradient"):
+        axes = _velocity_axes(len(shape))
+    elif key == "field_rows":
+        axes = (None,) + _velocity_axes(len(shape) - 1)
+    elif key == "mu_basis":
+        axes = (None, _AXIS_SP, _AXIS_MU)
+    else:
+        axes = ()
+    return PartitionSpec(*(a if n > 1 else None for a, n in zip(axes, shape)))
+
+
 def _place(array, spec: PartitionSpec, mesh: Mesh):
     """Put an array onto devices with the given spec. Source buffer is
     released by Python GC once the caller stops referencing it; explicit
@@ -264,7 +339,14 @@ def shard_pre(pre: _P, mesh: Optional[Mesh], grid: Optional[GridShape]) -> _P:
         spec = _spec_for_shape(leaf.shape, grid)
         return _place(leaf, spec, mesh)
 
-    return jax.tree_util.tree_map(_maybe_shard, pre)
+    if "sbp" not in pre:
+        return jax.tree_util.tree_map(_maybe_shard, pre)
+    sbp = {
+        k: jax.tree_util.tree_map(lambda x, k=k: _place(x, _sbp_spec(k, x.shape), mesh), v)
+        for k, v in pre["sbp"].items()
+    }
+    items = {k: v for k, v in pre.items() if k != "sbp"}
+    return cast(_P, type(pre)({**jax.tree_util.tree_map(_maybe_shard, items), "sbp": sbp}))
 
 
 def sharded_coefficients(geometry, params, mesh: Mesh, grid: GridShape):
