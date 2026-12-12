@@ -99,6 +99,8 @@ x_f^*(D/2-\Sigma)x_f =
 -\tfrac12\big\||A|^{1/2}E^{-1/2}x_f\big\|_2^2\le0 .
 $$
 
+For each species and face, stack the $\mu$ profiles of both factors of $E-I$ at every parallel velocity into a matrix $M$. First scale each nonzero coupling vector to unit maximum amplitude within its species so that the rank is independent of the factor units. The right singular vectors of the scaled matrix give the coupled $\mu$ basis. The numerical rank counts singular values above $\epsilon_{64}\max(\operatorname{shape}(M))\sigma_{\max}$. The basis expands automatically for nonseparable profiles. Let $B$ lift these bases independently at each parallel velocity. The metric equals the identity on the orthogonal complement, and $D$ preserves both spaces because it is constant over $\mu$. The split on the complement is therefore $D_+$. With $\Sigma_r$ the characteristic split in the coupled coordinates, the full penalty is exactly $D_+ + B(\Sigma_r-B^T D_+ B)B^T$ up to roundoff. Only the bases and reduced corrections are stored. In the reduced metric eigensolve, a negative eigenvalue below $-\epsilon_{64}\|E_r\|_2$ is an error. A nonpositive eigenvalue within rounding error uses $\epsilon_{64}\|E_r\|_2$ for the square root and its inverse.
+
 ### SBP open faces with sampled geometry
 
 The open-face characteristic split needs the same field response as a stage solve,
