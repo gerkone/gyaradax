@@ -188,10 +188,16 @@ In mixed precision v6 packs the distribution and the potential into FP32 before 
 
 Bitwise agreement depends on the FFT plan. On H200 with CUDA 13.4, both benchmark grids gave bitwise identical mixed-precision brackets with and without fusion at the automatic column lengths (128 and 288). Forcing `GYARADAX_BRACKET_MRAD=native` on the kinetic grid (294) changed the cuFFT factorization from three passes to two with fusion. The relative L2 difference between the two brackets was $1.2\times 10^{-6}$ on a seeded perturbation. Keep the FFT length and fusion setting fixed when comparing trajectories bitwise.
 
+### Electrostatic row FFTs
+
+With 32 retained ky modes and a 96-point row FFT, the mixed-precision v6 distribution kernel specializes the mode count and omits the electromagnetic terms. After the forward FFT, a block barrier lets the Hermitian split reuse the FFT scratch space. This applies with either setting of `fused_bracket`.
+
+On an RTX 3090, Nsight Compute measured about 24.5% achieved occupancy on both benchmark grids, up from 16.5%. Shared memory fell from 48 to 24 KiB per block and register use from 175 to 163 per thread, with no spills. With callback packing enabled, median bracket time over 12 alternating measurements fell from 1.900 to 1.831 ms adiabatic and from 14.140 to 13.777 ms kinetic. These timings exclude profiler replay.
+
 ### Tried and dropped
 
 - A $v_\parallel$-fastest block order: more register spills, slower.
-- Staged v6 row kernels and hand-written FFTs: slower than cuFFT and cuFFTDx.
+- Earlier hand-written FFTs in the staged v6 pipeline ran slower than the library transforms.
 - FP64 emulation with Ozaki schemes: slower than double-single.
 
 Lessons that carried over between kernels are collected in `docs/cuda_experiments/README.md`: check register counts and spills with `cuobjdump --dump-resource-usage`, probe cuFFT callbacks once on a NaN buffer, and time with CUPTI, taking minima of interleaved runs.
