@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.operators.collisions import _D_thth, _D_vv, _collision_pairs
+from gyaradax.operators.sbp_landau import landau_stiffness
 from gyaradax.operators.sbp_parallel import _boundary_rows, _derivative, block_weights
 
 
@@ -64,117 +64,6 @@ def _velocity_flux(x, first, second):
 def _plane(coeff, key, shape):
     """Broadcast a stage coefficient to the origin phase-space grid."""
     return np.broadcast_to(np.asarray(coeff[key]), shape + (1, 1))[..., 0, 0]
-
-
-def _corner_coefficients(v, mu, bn, dv, mass, params, target_index):
-    """Build masked corner gradients and equilibrium-weighted pair tensors.
-
-    Args:
-        v: Parallel speed centres.
-        mu: Magnetic moment centres.
-        bn: Magnetic field strength per parallel cell.
-        dv: Parallel velocity spacing.
-        mass: Cut-box Maxwellian mass in (vpar, mu, s) order.
-        params: Species data and collision switches.
-        target_index: Index of the scattered species.
-
-    Returns:
-        Signed inverse spacings masked at each face, and for each background
-        its weighted tensor, equilibrium ratios across faces and optional moment basis.
-    """
-    vperp = np.sqrt(2 * mu)
-    dvperp = 2 * vperp[0]
-    centres = (np.arange(len(mu)) + 0.5) * dvperp
-    if dvperp <= 0 or not np.allclose(vperp, centres, rtol=2e-13, atol=0):
-        raise ValueError("sbp_origin collisions require uniform cell-centred vperp")
-    dr = np.sqrt(bn) * dvperp
-    r = vperp[:, None] * np.sqrt(bn)
-    vp = v[:, None, None]
-    energy = vp**2 + r**2
-    speed = np.sqrt(energy)
-    active = mass > 0
-    gradients = []
-    for axis, spacing in enumerate((dv, dr)):
-        faces = []
-        for sign in (-1, 1):
-            valid = active & np.roll(active, -sign, axis)
-            boundary = [slice(None)] * 3
-            boundary[axis] = -1 if sign == 1 else 0
-            valid[tuple(boundary)] = False
-            faces.append(valid * (sign / spacing))
-        gradients.append(tuple(faces))
-
-    targets, backgrounds, coefficients = _collision_pairs(params)
-    target = tuple(a[target_index] for a in targets)
-    pairs = []
-    for background in zip(*backgrounds):
-        gamma, scale, _ = coefficients(target, background)
-        pitch = np.asarray(_D_thth(speed, gamma, scale))
-        radial = np.asarray(_D_vv(speed, gamma, scale)) if params.coll_en_scatter else 0
-        ratio = float(target[2]) / float(background[2]) if params.coll_en_scatter else 1
-        weight = mass * float(target[4]) / (4 * energy)
-        pair = dict(
-            vv=weight * (pitch * r**2 + radial * vp**2),
-            vr=weight * (radial - pitch) * vp * r,
-            rr=weight * (pitch * vp**2 + radial * r**2),
-        )
-        if ratio != 1:
-            # combine the equilibrium weight with the gradient before exponentiating
-            ratios = []
-            for axis, faces in enumerate(gradients):
-                neighbours = []
-                for sign, face in zip((-1, 1), faces):
-                    delta = energy - np.roll(energy, -sign, axis)
-                    neighbours.append(np.exp(np.where(face != 0, (1 - ratio) * delta, 0)))
-                ratios.append(tuple(neighbours))
-            pair["ratios"] = tuple(ratios)
-        self_pair = all(float(a) == float(b) for a, b in zip(target, background))
-        # pitch-angle scattering alone conserves energy in every pair
-        keep_energy = not params.coll_en_scatter or (self_pair and params.coll_ene_conservation)
-        if keep_energy or (self_pair and params.coll_mom_conservation):
-            moments = []
-            if self_pair and params.coll_mom_conservation:
-                moments.append(np.broadcast_to(vp, mass.shape))
-            if keep_energy:
-                offset = energy - energy[len(v) // 2, 0]
-                mean = np.sum(mass * offset, axis=(0, 1)) / mass.sum(axis=(0, 1))
-                moments.append(offset - mean)
-            # orthonormalize in the cut-cell mass before applying the rank-two projector
-            basis = []
-            for moment in moments:
-                for column in basis:
-                    moment = moment - column * np.sum(mass * column * moment, axis=(0, 1))
-                norm = np.sqrt((mass * moment**2).sum((0, 1)))
-                basis.append(moment / np.where(norm > 0, norm, 1))
-            pair["basis"] = tuple(basis)
-        pairs.append(pair)
-    return dict(gradients=tuple(gradients), pairs=tuple(pairs))
-
-
-def _moment_project(x, mass, basis, transpose=False):
-    """Apply the mass-orthogonal moment projector or its Euclidean transpose."""
-    out = x
-    for moment in basis:
-        dual = mass * moment
-        left, right = (dual, moment) if transpose else (moment, dual)
-        out = out - left * jnp.sum(right * x, axis=(0, 1))
-    return out
-
-
-def _corner_pair(x, mass, gradients, pair):
-    """Apply a pair stiffness as four corner gradients followed by their adjoints."""
-    basis = pair.get("basis", ())
-    y = _moment_project(x, mass, basis)
-    v_ratio, r_ratio = pair.get("ratios", ((1, 1), (1, 1)))
-    result = jnp.zeros_like(y)
-    for sv, av, rv in zip((-1, 1), gradients[0], v_ratio):
-        gv = av * (rv * jnp.roll(y, -sv, axis=0) - y)
-        for sr, ar, rr in zip((-1, 1), gradients[1], r_ratio):
-            gr = ar * (rr * jnp.roll(y, -sr, axis=1) - y)
-            fv = av * (pair["vv"] * gv + pair["vr"] * gr)
-            fr = ar * (pair["vr"] * gv + pair["rr"] * gr)
-            result += jnp.roll(fv, sv, axis=0) - fv + jnp.roll(fr, sr, axis=1) - fr
-    return _moment_project(result, mass, basis, transpose=True)
 
 
 def precompute_sbp_origin(geometry, params, coeff):
@@ -285,10 +174,10 @@ def precompute_sbp_origin(geometry, params, coeff):
         "present": True,
     }
     if params.collisions:
-        origin["corners"] = tuple(
-            _corner_coefficients(v, mu, bn, dv, m, params, index)
-            for index, m in enumerate(mass.reshape(-1, nv, len(mu), ns))
-        )
+        unit_fm = fm.reshape(-1, nv, len(mu), ns)[0] * params.dgrid / density.ravel()[0]
+        weight = unit_fm * intvp[:, None, None] * intmu[:, None] * bn
+        origin["collision_stiffness"] = landau_stiffness(v, mu, bn, weight, theta, measure, params)
+        origin["collision_mass_ratio"] = temperature * density / params.dgrid
     if not params.adiabatic_electrons:
         current_dual = u * current / np.where(active, mass, 1)
         origin["current_dual"] = current_dual
@@ -418,8 +307,7 @@ def _dissipation(z, origin):
 
 def _origin_rhs(f, params, origin):
     """Evaluate the weak rate and its parallel electric field on one plane."""
-    fm, mass = origin["fm"], origin["mass"]
-    x = f / fm
+    x = f / origin["fm"]
     h = x
     if params.adiabatic_electrons:
         h = h + origin["u"] * _potential(f, params, origin)
@@ -428,11 +316,9 @@ def _origin_rhs(f, params, origin):
         h = x + origin["zeta"] * bpar
     rhs = _orbit(h, origin) - _dissipation(h if params.adiabatic_electrons else x, origin)
     if params.collisions:
-        blocks = []
-        for i, corner in enumerate(origin["corners"]):
-            x, m = (h, mass) if params.adiabatic_electrons else (h[i], mass[i])
-            blocks.append(sum(_corner_pair(x, m, corner["gradients"], p) for p in corner["pairs"]))
-        rhs -= blocks[0] if params.adiabatic_electrons else jnp.stack(blocks)
+        flat = h.reshape(-1, h.shape[-1])
+        collision = jnp.einsum("sij,js->is", origin["collision_stiffness"], flat)
+        rhs -= origin["collision_mass_ratio"] * collision.reshape(h.shape)
     field = None
     if not params.adiabatic_electrons:
         current_rate = jnp.sum(origin["current_dual"] * rhs, axis=(0, 1, 2))

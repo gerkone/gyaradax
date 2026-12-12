@@ -1,10 +1,8 @@
 """Conservation, velocity boundary and production-stage checks for the Fourier origin."""
 
 from dataclasses import replace
-from itertools import product
 from pathlib import Path
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -17,12 +15,6 @@ from gyaradax.core.params import (
     load_config,
 )
 from gyaradax.geometry import compute_geometry
-from gyaradax.operators.collisions import (
-    _D_thth,
-    _D_vv,
-    collision_frequencies,
-    collision_rhs,
-)
 from gyaradax.operators.poisson import calculate_phi_adiabatic, precompute_phi_adiabatic
 from gyaradax.operators.precompute import (
     _linear_coefficients,
@@ -30,10 +22,7 @@ from gyaradax.operators.precompute import (
     stage_coefficients,
 )
 from gyaradax.operators.sbp_origin import (
-    _corner_coefficients,
-    _corner_pair,
     _dissipation,
-    _moment_project,
     _orbit,
     _potential,
     _velocity_flux,
@@ -42,8 +31,8 @@ from gyaradax.operators.sbp_origin import (
     project_origin,
 )
 from gyaradax.operators.sbp_parallel import sbp_parallel_rhs, slice_sbp_ky
-from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.driver import gk_init, gk_run
+from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve
 
 
@@ -271,7 +260,17 @@ def test_steps(nonlinear):
     geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
     p = replace(p, non_linear=nonlinear)
     if not nonlinear:
-        p = _with_background(replace(p, tmp_e=1.0), True, True, True)
+        p = _electron_background(
+            replace(
+                p,
+                tmp_e=1.0,
+                collisions=True,
+                coll_freq_override=True,
+                coll_freq=0.1,
+                coll_mom_conservation=True,
+                coll_ene_conservation=True,
+            )
+        )
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
     pre = linear_precompute(geom, p)
@@ -353,16 +352,6 @@ def test_defaults_and_guards(tmp_path):
     ):
         with pytest.raises(ValueError, match="sbp_origin"):
             replace(p, sbp_origin="constrained", **kw)
-    for pitch, radial, friction, mom, ene in product((False, True), repeat=5):
-        flags = dict(
-            collisions=True, coll_pitch_angle=pitch, coll_en_scatter=radial, coll_friction=friction,
-            coll_mom_conservation=mom, coll_ene_conservation=ene,
-        )
-        if pitch and radial == friction:
-            replace(p, sbp_origin="constrained", **flags)
-        else:
-            with pytest.raises(ValueError, match="sbp_origin"):
-                replace(p, sbp_origin="constrained", **flags)
     with pytest.raises(ValueError, match="sbp_origin"):
         replace(p, sbp_origin="unknown")
     config = Path(__file__).resolve().parents[2] / "configs/adiabatic/linear/itg_flat_density.yaml"
@@ -430,241 +419,6 @@ def test_nonuniform_collision_grid():
     geom = {**geom, "mugr": geom["mugr"].at[2].multiply(1.01)}
     with pytest.raises(ValueError, match="sbp_origin.*vperp"):
         precompute_sbp_origin(geom, replace(p, collisions=True), coeff)
-
-
-def _with_background(p, full, mom, ene):
-    electron_mass = p.mas / 1836
-    return replace(
-        p,
-        collisions=True,
-        coll_freq_override=True,
-        coll_freq=0.1,
-        coll_en_scatter=full,
-        coll_friction=full,
-        coll_mom_conservation=mom,
-        coll_ene_conservation=ene,
-        coll_bg_mas=(p.mas, electron_mass),
-        coll_bg_signz=(p.signz, -1.0),
-        coll_bg_tmp=(p.tmp, p.tmp_e),
-        coll_bg_de=(p.de, p.signz * p.de),
-        coll_bg_vthrat=(p.vthrat, np.sqrt(p.tmp_e / electron_mass)),
-    )
-
-
-def test_single_energy_shell():
-    """Energy conservation on a single shell must retain the density mode."""
-    p = GKParams(parallel_closure="sbp_4_2", sbp_origin="constrained", collisions=True,
-                 coll_mom_conservation=True, coll_ene_conservation=True)
-    mass = np.full((2, 1, 1), 0.3)
-    coeff = _corner_coefficients(np.array([-0.7, 0.7]), np.array([0.31]),
-                                 np.array([0.94]), 1.4, mass, p, 0)
-    basis = coeff["pairs"][0]["basis"]
-    np.testing.assert_array_equal(_moment_project(np.ones_like(mass), mass, basis), 1)
-
-
-def test_cold_background():
-    """A pair with underflowing outer equilibrium still has finite face fluxes."""
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", 1, 0.01, 0.0)
-    coeff = _linear_coefficients(geom, p)
-    p = _with_background(p, True, False, False)
-    o = precompute_sbp_origin(geom, p, coeff)
-    x = np.random.default_rng(42).normal(size=o["mass"].shape)
-    c = o["corners"][0]
-    rate = np.asarray(_corner_pair(x, o["mass"], c["gradients"], c["pairs"][1]))
-    assert np.isfinite(rate).all() and np.any(rate)
-    _check("cold_pair_density", rate.sum((0, 1)), abs(rate).sum((0, 1)))
-
-
-def _dense_corner(active, dv, dr, tensor):
-    """Assemble local outer products of the two differences on each active quadrant."""
-    nv, nm = active.shape
-    d = np.zeros((active.size, active.size))
-    for k, j in zip(*np.nonzero(active)):
-        node = k * nm + j
-        for sv, sr in product((-1, 1), repeat=2):
-            cols, vectors = [node], [np.zeros(2)]
-            for axis, (a, b, step) in enumerate(((k + sv, j, sv / dv), (k, j + sr, sr / dr))):
-                if 0 <= a < nv and 0 <= b < nm and active[a, b]:
-                    col = np.eye(2)[axis] * step
-                    cols.append(a * nm + b)
-                    vectors.append(col)
-                    vectors[0] -= col
-            g = np.array(vectors)
-            d[np.ix_(cols, cols)] += g @ tensor[k, j] @ g.T
-    return d
-
-
-@pytest.mark.parametrize("te", [1.0, 1.72])
-@pytest.mark.parametrize(
-    "full,mom,ene",
-    [
-        (False, False, False),
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
-        (True, False, True),
-    ],
-)
-def test_corner_identities(full, mom, ene, te):
-    geom, p = _case(
-        "sbp_4_2" if mom else "sbp_4_1", 9 + int(ene), 16 if full else 8,
-        4 if full else 2, "circ", 1, te, 0.6, eps=0.19 if mom == ene else 1e-6,
-    )
-    p = replace(p, tmp=1.5, mas=2.0, vthrat=np.sqrt(1.5 / 2), tmp_e=1.5 * te)
-    p = _with_background(p, full, mom, ene)
-    coeff = _linear_coefficients(geom, replace(p, collisions=False))
-    o = precompute_sbp_origin(geom, p, coeff)
-    mass = np.asarray(o["mass"])
-    nv, nm, ns = mass.shape
-    x = np.random.default_rng(42).normal(size=mass.shape) * (mass > 0)
-    f = o["fm"] * x
-    h = x + p.signz / p.tmp * _potential(f, p, o)
-    power = np.sum(h * _dissipation(h, o))
-    frequencies = collision_frequencies(p)[1][0]
-    corner = o["corners"][0]
-    for b, pair in enumerate(corner["pairs"]):
-        def apply(y):
-            return _corner_pair(y, mass, corner["gradients"], pair)
-
-        power += np.sum(h * apply(h))
-        rates = np.asarray(apply(x))
-        basis = pair.get("basis", ())
-        _check("project_constant", _moment_project(np.ones_like(x), mass, basis) - 1, 1)
-        vp = np.asarray(geom["vpgr"])[:, None, None]
-        r = np.sqrt(2 * np.asarray(geom["mugr"]))[:, None] * np.sqrt(np.asarray(geom["bn"]))
-        energy = vp**2 + r**2
-        rho = np.exp((1 - p.tmp / p.coll_bg_tmp[b]) * energy) if full else np.ones_like(energy)
-        _check("pair_equilibrium", apply(rho), rates)
-        _check("pair_density", rates.sum((0, 1)), abs(rates).sum((0, 1)))
-        speed = np.sqrt(energy)
-        n = np.stack(np.broadcast_arrays(vp / speed, r / speed), axis=-1)
-        tangent = np.stack((n[..., 1], -n[..., 0]), axis=-1)
-        scale = p.vthrat / p.coll_bg_vthrat[b]
-        pitch = np.asarray(_D_thth(speed, frequencies[b], scale))
-        radial = np.asarray(_D_vv(speed, frequencies[b], scale)) if full else np.zeros_like(pitch)
-        tensor = (mass * rho * p.vthrat / 4)[..., None, None] * (
-            np.einsum("...,...i,...j->...ij", pitch, tangent, tangent)
-            + np.einsum("...,...i,...j->...ij", radial, n, n)
-        )
-        size = nv * nm
-        probes = np.broadcast_to(np.eye(size).reshape(size, nv, nm, 1), (size, nv, nm, ns))
-        matrices = np.asarray(jax.vmap(apply)(probes)).reshape(size, size, ns).transpose(2, 1, 0)
-        for i in range(ns):
-            m = mass[:, :, i].ravel()
-            active = mass[:, :, i] > 0
-            d = _dense_corner(active, geom["dvp"], r[1, i] - r[0, i], tensor[:, :, i])
-            keep_energy = not full or (b == 0 and ene)
-            if keep_energy or (b == 0 and mom):
-                v = np.broadcast_to(np.asarray(geom["vpgr"])[:, None], (nv, nm)).ravel()
-                columns = []
-                if b == 0 and mom:
-                    columns.append(v)
-                if keep_energy:
-                    e = energy[:, :, i].ravel()
-                    columns.append(e - np.average(e, weights=m))
-                moments = np.stack(columns, axis=1)
-                dual = moments.T * m
-                proj = np.eye(len(m)) - moments @ np.linalg.solve(dual @ moments, dual)
-                d = proj.T @ d @ proj
-                cell_rate = rates[:, :, i].ravel()
-                for column in columns:
-                    _check("self_moment", column @ cell_rate, abs(column) @ abs(cell_rate))
-            stiffness = matrices[i] * rho[:, :, i].ravel()
-            _check("pair_matrix", stiffness - d, d)
-            _check("pair_symmetry", stiffness - stiffness.T, d)
-            eig = np.linalg.eigvalsh((stiffness + stiffness.T) / 2)
-            _check("negative_eigenvalue", min(eig[0], 0), eig[-1])
-            expected = d @ (x[:, :, i] / rho[:, :, i]).ravel()
-            _check("dense_pair", rates[:, :, i].ravel() - expected, expected)
-    rate = origin_rate(f[..., None, None], p, o)[..., 0, 0] / o["fm"]
-    hrate = rate + p.signz / p.tmp * _potential(rate * o["fm"], p, o)
-    _check("collision_energy", np.sum(mass * x * hrate) + power, power)
-    _check("collision_charge", np.sum(mass * rate), np.sum(abs(mass * rate)))
-
-
-def _diffusion(speed, gamma):
-    from scipy.special import erf
-
-    drag = erf(speed) - 2 * speed * np.exp(-speed**2) / np.sqrt(np.pi)
-    radial = gamma * drag / (2 * speed**3)
-    return gamma * erf(speed) / (2 * speed) - radial / 2, radial
-
-
-@pytest.mark.parametrize("full", [True, False])
-def test_corner_accuracy(full):
-    errors = []
-    for nv, nm in ((64, 24), (128, 48)):
-        geom, p = _case("sbp_4_2", 9, nv, nm, "circ", 1, 1.0, 0.0, eps=1e-6)
-        p = replace(
-            p, collisions=True, coll_mass_conserve=True, coll_freq_override=True,
-            coll_freq=0.1, coll_en_scatter=full, coll_friction=full,
-        )
-        coeff = _linear_coefficients(geom, p)
-        o = precompute_sbp_origin(geom, p, coeff)
-        stencil = coeff["coll_stencil"]
-        vp = np.asarray(geom["vpgr"])[:, None, None]
-        r = np.sqrt(2 * np.asarray(geom["mugr"])[:, None] * np.asarray(geom["bn"]))
-        s = np.sqrt(vp**2 + r**2)
-        interior = (r >= 0.3) & (r < 1.8) & (abs(vp) < 1.8)
-        weight = np.sqrt(np.asarray(o["mass"])[interior])
-        pitch, _ = _diffusion(s, p.coll_freq)
-        grid_errors = []
-        for l in (0, 1, 2):
-            poly = np.polynomial.legendre.Legendre.basis(l)(vp / s)
-            x = poly * s**l * np.exp(-s**2 / 4)
-            exact = -l * (l + 1) * pitch * x / s**2
-            if full:
-                z = s.astype(complex) + 1e-20j
-                _, radial = _diffusion(z, p.coll_freq)
-                derivative = (l * z ** (l - 1) - z ** (l + 1) / 2) * np.exp(-z**2 / 4)
-                flux = z**2 * np.exp(-z**2) * radial * derivative
-                exact += poly * flux.imag / (1e-20 * s**2 * np.exp(-s**2))
-            c = o["corners"][0]
-            corner = -_corner_pair(x, o["mass"], c["gradients"], c["pairs"][0]) / o["mass"]
-            gkw = collision_rhs((o["fm"] * x)[..., None, None], stencil)[..., 0, 0] / o["fm"]
-            scale = exact if full or l else p.coll_freq * x
-            norm = np.linalg.norm(weight * scale[interior])
-            err = [
-                np.linalg.norm(weight * np.asarray(rate - exact)[interior]) / norm
-                for rate in (corner, gkw)
-            ]
-            print(f"accuracy {full=} {nv=} {l=} corner={err[0]:.6g} gkw={err[1]:.6g}")
-            grid_errors.append(err)
-        errors.append(np.array(grid_errors))
-    assert np.max(errors[0]) < 0.03
-    assert np.all(3 * errors[1] < errors[0])
-
-
-@pytest.mark.parametrize("full,conserve", [(False, False), (True, False), (True, True)])
-def test_s2_moments(full, conserve):
-    geom, p = _case("sbp_4_2", 9, 16, 6, "circ", 1, 1.0, 0.0, eps=1e-6)
-    p = replace(
-        p, collisions=True, coll_freq_override=True, coll_freq=0.1,
-        coll_en_scatter=full, coll_friction=full, coll_mom_conservation=conserve,
-        coll_ene_conservation=conserve,
-    )
-    # a homogeneous field and distribution isolate collisions in the coupled origin rate
-    geom = {**geom, "bn": jnp.ones_like(geom["bn"]), "ffun": jnp.ones_like(geom["ffun"])}
-    o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
-    m = np.asarray(o["mass"])
-    v = np.asarray(geom["vpgr"])[:, None, None]
-    energy = v**2 + 2 * np.asarray(geom["mugr"])[:, None] * geom["bn"]
-    x = 0.3 + v + energy / 2 + v**3 / 4
-
-    def rhs(y):
-        f = (o["fm"] * y)[..., None, None]
-        return origin_rate(f, p, o)[..., 0, 0] / o["fm"]
-
-    for _ in range(3):
-        a = rhs(x)
-        b = rhs(x + p.dt * a / 2)
-        c = rhs(x + p.dt * b / 2)
-        d = rhs(x + p.dt * c)
-        increment = (a + 2 * b + 2 * c + d) / 6
-        for moment in [1.0, v, energy] if conserve else [1.0] if full else [1.0, energy]:
-            flux = m * moment * increment
-            _check("s2_moment", flux.sum((0, 1)), abs(flux).sum((0, 1)))
-        x += p.dt * increment
 
 
 def _kinetic(p, ratio, te):
@@ -766,11 +520,9 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     raw_power += (o["velocity_weight"] * abs(jnp.diff(x, n=2, axis=-3))**2).sum()
     _check("charge_projected_damping", jnp.vdot(h(x), damping) - raw_power, raw_power)
     if p.collisions:
-        assert all(len(c["pairs"]) == 2 for c in o["corners"])
-        damping += jnp.stack([
-            sum(_corner_pair(h(x)[i], m[i], c["gradients"], pair) for pair in c["pairs"])
-            for i, c in enumerate(o["corners"])
-        ])
+        hx = h(x).reshape(-1, ns)
+        weak = jnp.einsum("sij,js->is", o["collision_stiffness"], hx)
+        damping += o["collision_mass_ratio"] * weak.reshape(m.shape)
     if not p.nlapar:
         from gyaradax.operators.sbp_origin import reported_origin_phi
 
@@ -781,12 +533,12 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
         remaining = unconstrained - o["sigma"] * (s @ field_phi)
         _check("reported_multiplier", remaining - remaining.mean(), unconstrained)
     loss = jnp.vdot(h(x), damping).real
-    if te == 1 or collision != "full":
+    if te == 1 or not p.collisions:
         assert loss >= 0
     _check("power_balance", jnp.vdot(h(x), m * dx).real + loss, jnp.sum(abs(x * m * dx)))
     if not disp and collision == "off":
         _check("skew", jnp.vdot(h(x), m * rate(y)) + jnp.vdot(dx, m * h(y)), jnp.sum(abs(dx * m * y)))
-    if not p.nlbpar and (te == 1 or collision != "full"):
+    if not p.nlbpar and (not p.collisions or te == 1):
         equilibrium = active * jnp.ones_like(x)
         check_constraints(equilibrium)
         undamped = {**o, "parallel_weight": jnp.zeros_like(o["parallel_weight"])}
@@ -870,3 +622,239 @@ def test_kinetic_config_grid(tmp_path):
     OmegaConf.save(cfg, path)
     em = gkparams_from_config(load_config(path))
     assert em.sbp_origin == "constrained" and em.nlapar and em.nlbpar
+
+
+def test_landau_ring_measure():
+    from gyaradax.operators.sbp_landau import _rings
+
+    v = np.arange(6) - 2.5
+    r = np.arange(3) + 0.5
+    mass = np.arange(1., 19.).reshape(6, 3)
+    mass[0, -1] = 0
+    rings = _rings(v, r, 1., mass, 1.)
+    dropped = 0.
+    for i, j in zip(*np.nonzero(mass)):
+        for iv in (i - 1, i + 1):
+            for jr in (j - 1, j + 1):
+                if (iv < 0 or iv >= len(v) or mass[iv, j] == 0
+                        or jr >= len(r) or (jr >= 0 and mass[i, jr] == 0)):
+                    dropped += mass[i, j] / 4
+    np.testing.assert_allclose(rings.weight.sum(), mass.sum() - dropped, rtol=2e-15)
+    energy = ((v[:, None] ** 2 + r**2) / 2).ravel()
+    for gradient, coordinate in zip(rings.gradient, (rings.v, rings.r)):
+        np.testing.assert_allclose(gradient @ energy, coordinate[rings.ring_index], atol=1e-15)
+
+
+@pytest.mark.parametrize("te,impurity", [(1.0, False), (2.0, False), (2.0, True)])
+def test_landau_invariants(te, impurity):
+    geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, te, 0)
+    p = replace(_kinetic(p, 0.000272, te), collisions=True, coll_freq_override=True,
+                coll_freq=0.002)
+    if impurity:
+        p = replace(p, mas=jnp.array([1., 0.000272, 6.]), tmp=jnp.array([1., te, 0.8]),
+                    signz=jnp.array([1., -1., 3.]), de=jnp.array([0.85, 1., 0.05]),
+                    vthrat=jnp.sqrt(jnp.array([1., te / 0.000272, 0.8 / 6.])),
+                    rln=jnp.ones(3), rlt=jnp.ones(3))
+    o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
+    mass = np.asarray(o["mass"])
+    stiffness = np.asarray(o["collision_stiffness"])
+    n = len(p.mas)
+    v = np.asarray(geom["vpgr"])[:, None, None]
+    energy = (v**2 + 2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
+    energy = np.asarray(p.tmp)[:, None, None, None] * energy
+    drift = np.sqrt(2 * np.asarray(p.mas * p.tmp))[:, None, None, None] * v
+    for mode in [*np.eye(n)[:, :, None, None, None], drift, energy]:
+        phi = np.broadcast_to(mode, mass.shape).reshape(-1, 9).T
+        left = np.einsum("si,sij->sj", phi, stiffness)
+        _check("landau_left", left, np.abs(phi)[:, None, :] @ abs(stiffness), tol=1e-13)
+        if te == 1:
+            right = np.einsum("sij,sj->si", stiffness, phi)
+            _check("landau_right", right, abs(stiffness) @ abs(phi)[:, :, None], tol=1e-13)
+    for k, weights in zip(stiffness, mass.reshape(-1, 9).T):
+        np.testing.assert_array_equal(k[weights == 0], 0)
+        if te == 1:
+            _check("landau_symmetry", k - k.T, k, tol=1e-14)
+            root = np.sqrt(weights[weights > 0])
+            scaled = k[weights > 0][:, weights > 0] / root / root[:, None]
+            eig = np.linalg.eigvalsh(scaled)
+            assert np.max(abs(eig[: n + 2])) < 1e-13 * eig[-1]
+            assert eig[n + 2] > 1e-13 * eig[-1]
+        else:
+            assert not np.allclose(k, k.T, atol=1e-15, rtol=1e-13)
+    if te != 1:
+        common_flow = np.broadcast_to(drift / np.asarray(p.tmp)[:, None, None, None], mass.shape)
+        rate = np.einsum("sij,js->si", stiffness, common_flow.reshape(-1, 9))
+        assert np.linalg.norm(rate) > 1e-12 * np.linalg.norm(stiffness)
+    isolated = {**o, "s": jnp.zeros_like(o["s"])}
+    for mode in (drift, energy):
+        h = np.broadcast_to(mode, mass.shape).copy()
+        h[1:] = 0
+        dx = origin_rate((o["fm"] * h)[..., None, None], p, isolated)[..., 0, 0] / o["fm"]
+        exchange = (mass / o["collision_mass_ratio"] * mode * dx).sum(axis=(1, 2))
+        _check("exchange", exchange.sum(axis=0), exchange, tol=2e-13)
+
+
+@pytest.mark.parametrize("te,me,ni", [(1., 0.000272, 1.), (2., 0.000272, 1.), (2., 0.5, 0.4)])
+def test_landau_drag_refinement(te, me, ni):
+    from gyaradax.operators.collisions import _collision_pairs
+    from gyaradax.operators.sbp_landau import landau_stiffness
+
+    measured = []
+    for nv, nr in ((12, 6), (24, 12), (40, 20)):
+        geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, te, 0)
+        p = replace(_kinetic(p, me, te), de=jnp.array([ni, 1.]), coll_freq_override=True, coll_freq=0.002)
+        v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
+        w = np.exp(-(v[:, None] ** 2) - 2 * mu) / np.pi**1.5
+        w *= np.asarray(geom["intvp"])[:, None] * np.asarray(geom["intmu"])
+        (k,) = landau_stiffness(v, mu, np.ones(1), w[..., None], np.ones_like(w[..., None]),
+                                np.ones(1), p)
+        momentum = np.sqrt(2 * np.asarray(p.mas * p.tmp))[:, None, None] * np.broadcast_to(
+            v[:, None], w.shape
+        )
+        h = momentum.copy()
+        h[0] = 0
+        change = -momentum * (k @ h.ravel()).reshape(h.shape)
+        gains = change.sum(axis=(1, 2)) / (w * h[1] ** 2).sum()
+        print(f"{nv}x{nr} recoil and drag {gains}")
+        np.testing.assert_allclose(gains[0], -gains[1], rtol=2e-13)
+        measured.append(-gains[1])
+    targets, _, coefficients = _collision_pairs(p)
+    ion, electron = zip(*targets)
+    gamma = np.sqrt(2) * float(coefficients(electron, ion)[0]) * te**2
+    me = float(p.mas[1])
+    exact = 2 * gamma * (1 / me + 1) / me * np.sqrt(2 / np.pi) / (3 * (te / me + 1)**1.5)
+    print(f"continuum drag {exact:.9f}")
+    if te == 1:
+        np.testing.assert_allclose(exact, 0.0803627, rtol=1e-6)
+    errors = abs(np.array(measured) / exact - 1)
+    assert np.all(np.diff(errors) < 0)
+    assert errors[-1] < 0.15
+
+
+def _electron_background(p):
+    mass = 0.000272
+    return replace(
+        p,
+        coll_bg_mas=(p.mas, mass),
+        coll_bg_signz=(p.signz, -1.0),
+        coll_bg_tmp=(p.tmp, p.tmp_e),
+        coll_bg_de=(p.de, p.signz * p.de),
+        coll_bg_vthrat=(p.vthrat, np.sqrt(p.tmp_e / mass)),
+    )
+
+
+@pytest.mark.parametrize("nv,nr,tolerance", [(12, 4, 0.5), (24, 12, 0.25)])
+def test_landau_adiabatic_background(nv, nr, tolerance):
+    from gyaradax.operators.collisions import _collision_pairs, _D_thth, _D_vv
+
+    geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, 1.72, 0)
+    p = replace(p, collisions=True, coll_freq_override=True, coll_freq=0.002)
+    coeff = _linear_coefficients(geom, p)
+    ion = precompute_sbp_origin(geom, p, coeff)
+    p = replace(
+        _electron_background(p), coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False
+    )
+    o = precompute_sbp_origin(geom, p, coeff)
+    k = np.asarray(o["collision_stiffness"] - ion["collision_stiffness"])
+    targets, backgrounds, coefficients = _collision_pairs(p)
+    gamma, scale, _ = coefficients(next(zip(*targets)), list(zip(*backgrounds))[1])
+    v = np.asarray(geom["vpgr"])[:, None, None]
+    r = np.sqrt(2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
+    mass = np.asarray(o["mass"])
+    expected = np.zeros(mass.shape[-1])
+    for iv in (-1, 1):
+        for ir in (-1, 1):
+            valid = (np.roll(mass, -iv, axis=0) > 0) & (np.roll(mass, -ir, axis=1) > 0)
+            if ir < 0:
+                valid[:, 0] = np.roll(mass[:, 0], -iv, axis=0) > 0
+            else:
+                valid[:, -1] = False
+            valid[-1 if iv > 0 else 0] = False
+            neighbour = np.roll(v, -iv, axis=0)
+            z = (v + neighbour) / 2
+            radius = (r + np.roll(r, -ir, axis=0)) / 2
+            if ir < 0:
+                radius[0] = 0
+            speed = np.hypot(z, radius)
+            pitch = np.asarray(_D_thth(speed, gamma, scale))
+            radial = np.asarray(_D_vv(speed, gamma, scale))
+            # isotropic Maxwellian diffusion at zero speed
+            diffusion = np.divide(
+                pitch * radius**2 + radial * z**2, speed**2, where=speed > 0,
+                out=np.full_like(speed, 2 * gamma * scale / (3 * np.sqrt(np.pi))),
+            )
+            drag = 2 * (p.tmp / p.tmp_e - 1) * radial * z * (2 * v + neighbour) / 3
+            expected += (mass * valid * (diffusion + drag) / 4).sum((0, 1))
+    drift = np.broadcast_to(v, mass.shape).reshape(-1, mass.shape[-1])
+    actual = np.einsum("is,sij,js->s", drift, k, drift)
+    print("adiabatic drift relative to continuum background convolution", actual / expected)
+    np.testing.assert_allclose(actual, expected, rtol=tolerance)
+    # a density perturbation of colder ions gains energy from the electron bath
+    energy = np.broadcast_to(v**2 + r**2, mass.shape).reshape(-1, mass.shape[-1])
+    assert np.all(-np.einsum("is,sij->s", energy, k) > 0)
+    _check("background_density", k.sum(axis=1), k)
+    _check("adiabatic_density", o["collision_stiffness"].sum(axis=1), o["collision_stiffness"])
+
+
+def test_landau_close_ring_quadrature():
+    from types import SimpleNamespace
+    from scipy.integrate import quad_vec
+    from gyaradax.operators.sbp_landau import _angular_tensors
+
+    cutoff = 0.001
+    a = SimpleNamespace(v=np.array([0.0002]), r=np.array([1.0001]))
+    b = SimpleNamespace(v=np.zeros(1), r=np.ones(1))
+    dz, ra, rb = a.v[0], a.r[0], b.r[0]
+    split = 2 * np.arcsin(np.sqrt((cutoff**2 - dz**2 - (ra - rb)**2) / (4 * ra * rb)))
+
+    def projected(theta):
+        c, s = np.cos(theta), np.sin(theta)
+        velocity = np.array([ra - rb * c, -rb * s, dz])
+        dist2 = velocity @ velocity
+        kernel = (dist2 * np.eye(3) - np.outer(velocity, velocity)) / max(dist2, cutoff**2)**1.5
+        axial = [0, 0, 1]
+        left, right = np.array([axial, [1, 0, 0]]), np.array([axial, [c, s, 0]])
+        return np.stack([left @ kernel @ left.T, right @ kernel @ right.T, left @ kernel @ right.T])
+
+    ref, _ = quad_vec(projected, 0, np.pi, points=[split], epsrel=1e-12)
+    result = np.asarray(_angular_tensors(a, b, slice(None), cutoff))[..., 0, 0]
+    np.testing.assert_allclose(result, ref / np.pi, rtol=2e-11, atol=2e-13)
+
+
+def test_landau_fixed_positive_background():
+    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
+    p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
+    coeff = _linear_coefficients(geom, p)
+    base = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    # The finite-wave-number stencil switches must leave the Landau matrix intact.
+    disabled = replace(
+        p, coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False,
+        coll_mom_conservation=True, coll_ene_conservation=True,
+    )
+    off = _linear_coefficients(geom, disabled)
+    np.testing.assert_array_equal(off["coll_stencil"], 0)
+    assert np.any(coeff["coll_stencil"])
+    np.testing.assert_array_equal(
+        precompute_sbp_origin(geom, disabled, off)["collision_stiffness"], base
+    )
+    p = replace(p, coll_bg_mas=[1., .01, 4.], coll_bg_signz=[1., -1., 2.],
+                coll_bg_tmp=[1., 1., 1.], coll_bg_de=[1., 1., .1],
+                coll_bg_vthrat=[1., 10., .5])
+    fixed = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    assert np.linalg.norm(fixed - base) > 0
+    with pytest.raises(ValueError, match="background"):
+        precompute_sbp_origin(geom, replace(p, coll_bg_tmp=[1., 1., -1.]), coeff)
+    fixed_only = replace(p, coll_bg_mas=[4.], coll_bg_signz=[2.], coll_bg_tmp=[1.],
+                         coll_bg_de=[.1], coll_bg_vthrat=[.5])
+    bath = precompute_sbp_origin(geom, fixed_only, coeff)["collision_stiffness"]
+    half = bath.shape[-1] // 2
+    for target in (slice(half), slice(half, None)):
+        block = bath[:, target, target]
+        delta = (fixed - base)[:, target, target]
+        np.testing.assert_allclose(delta / np.linalg.norm(delta), block / np.linalg.norm(block),
+                                   rtol=2e-10, atol=1e-14)
+    np.testing.assert_array_equal(bath[:, :half, half:], 0)
+    np.testing.assert_array_equal(bath[:, half:, :half], 0)
+    with pytest.raises(ValueError, match="nonreciprocal"):
+        precompute_sbp_origin(geom, replace(fixed_only, coll_bg_mas=[1.], coll_bg_signz=[1.],
+                                             coll_bg_de=[1.], coll_bg_vthrat=[1.]), coeff)
