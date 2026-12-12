@@ -7,7 +7,6 @@
 //     pot(b) = (b / b_sp) * b_inner + b % b_inner (species-batched df planes)
 //
 // Variants compiled into one fatbin:
-//   d_v5_d2z_mp_load      -- reads float2 from C2C output (mixed precision)
 //   d_v5_d2z_fp32_load    -- reads float2, bracket in FP32
 //   d_v5_d2z_fp32_em_load -- as fp32, potential chi = A + vfac[sp, v] * B
 //   d_v5_d2z_fp64_load    -- reads double2 from Z2Z output (full FP64)
@@ -16,13 +15,6 @@
 #include <cufft.h>
 #include <cufftXt.h>
 #include <cuda_runtime.h>
-
-struct V5D2zMpInfo {
-    const float2* ws;     // [(b_df+b_phi), mrad, mphi] -- C2C output workspace
-    const double* dum_s;  // [nspec]
-    int nspec, mrad, mphi, b_df, b_phi;
-    double scale;         // 1/N^2 where N = mrad*mphi
-};
 
 struct V5D2zFp32Info {
     const float2* ws;     // [(b_df+b_phi[*2]), mrad, mphi] -- C2C output workspace
@@ -95,24 +87,6 @@ __device__ float d_v5_d2z_fp32_em_load(
     return ci->scale * dum * bracket;
 }
 
-// Mixed precision: reads float2, promotes to double for bracket
-__device__ double d_v5_d2z_mp_load(
-    void *dataIn, unsigned long long offset,
-    void *callerInfo, void *sharedPointer)
-{
-    const V5D2zMpInfo* ci = (const V5D2zMpInfo*)callerInfo;
-    int plane = ci->mrad * ci->mphi;
-    int b   = (int)(offset / (unsigned long long)plane);
-    int loc = (int)(offset % (unsigned long long)plane);
-
-    float2 d = ci->ws[(size_t)b * plane + loc];
-    float2 p = ci->ws[(size_t)(ci->b_df + b % ci->b_phi) * plane + loc];
-
-    // bracket = phi_fy * df_fx - phi_fx * df_fy
-    double bracket = (double)p.x * (double)d.y - (double)p.y * (double)d.x;
-    return ci->scale * ci->dum_s[b % ci->nspec] * bracket;
-}
-
 // Full FP64: reads double2 directly
 __device__ double d_v5_d2z_fp64_load(
     void *dataIn, unsigned long long offset,
@@ -154,6 +128,5 @@ __device__ double d_v5_d2z_fp64_em_load(
 
 __device__ cufftJITCallbackLoadR d_v5_d2z_fp32_load_addr    = d_v5_d2z_fp32_load;
 __device__ cufftJITCallbackLoadR d_v5_d2z_fp32_em_load_addr = d_v5_d2z_fp32_em_load;
-__device__ cufftJITCallbackLoadD d_v5_d2z_mp_load_addr      = d_v5_d2z_mp_load;
 __device__ cufftJITCallbackLoadD d_v5_d2z_fp64_load_addr    = d_v5_d2z_fp64_load;
 __device__ cufftJITCallbackLoadD d_v5_d2z_fp64_em_load_addr = d_v5_d2z_fp64_em_load;

@@ -130,7 +130,7 @@ See {doc}`../performance/index` for when to use them.
 | `use_z2z` | false | Z2Z FFTs in the JAX bracket |
 | `fused_linear` | false | CUDA: one fused kernel per RK4 stage (electrostatic) |
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
-| `fused_bracket` | false | CUDA: bracket packing inside the cuFFT callbacks |
+| `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 
 ## `physics`
 

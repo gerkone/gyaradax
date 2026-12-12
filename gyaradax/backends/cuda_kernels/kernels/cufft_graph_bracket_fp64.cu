@@ -15,6 +15,7 @@
 #include <string>
 #include <mutex>
 #include <map>
+#include <memory>
 #include <utility>
 #include "xla/ffi/api/ffi.h"
 #include <cuda_runtime.h>
@@ -82,7 +83,7 @@ struct V5Fp64State {
     }
 };
 
-static std::map<V5Fp64Key, V5Fp64State*> g_fp64_cache;
+static std::map<V5Fp64Key, std::unique_ptr<V5Fp64State>> g_fp64_cache;
 static std::mutex g_fp64_mutex;
 
 } // namespace
@@ -131,7 +132,8 @@ xla_ffi::Error CufftGraphBracketFp64Impl(
 
     V5Fp64Key key = {device, b_df, b_pot, mrad, mphi, nkx, nky, em};
     std::lock_guard<std::mutex> lock(g_fp64_mutex);
-    V5Fp64State* s = g_fp64_cache[key];
+    auto& cached = g_fp64_cache[key];
+    V5Fp64State* s = cached.get();
 
     size_t z_dist = (size_t)mrad * mphi;
     size_t c_dist = (size_t)mrad * mphi_half;
@@ -146,8 +148,8 @@ xla_ffi::Error CufftGraphBracketFp64Impl(
     };
 
     if (!s) {
-        s = new V5Fp64State();
-        g_fp64_cache[key] = s;
+        auto pending = std::make_unique<V5Fp64State>();
+        s = pending.get();
 
         // Workspaces
         CHECK_CUDA(cudaMalloc(&s->ws_z2z,     (size_t)(b_df + b_pot) * z_dist * sizeof(double2)));
@@ -211,6 +213,7 @@ xla_ffi::Error CufftGraphBracketFp64Impl(
             NULL, 1, (long long)z_dist, CUDA_R_64F,
             NULL, 1, (long long)c_dist, CUDA_C_64F,
             b_df, &ws, CUDA_R_64F));
+        cached = std::move(pending);
     }
 
     CHECK_CUFFT(cufftSetStream(s->plan_z2z, stream));

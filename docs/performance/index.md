@@ -184,7 +184,9 @@ The linear RHS is limited by FP64 throughput: about 60 ps per grid point on H100
 
 ### Fused bracket packing
 
-In mixed precision v6 packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, in two kernels over the whole distribution. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. Results are bitwise identical on B300, where it is faster. On H100 and A100 it is slower.
+In mixed precision v6 packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, in two kernels over the whole distribution. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. This option leaves FP64 and v5 unchanged. On the benchmark grids above, fusion helped the kinetic case on B300 and slowed both cases on H100. The A100 tests also showed a slowdown.
+
+Bitwise agreement depends on the FFT plan. On H200 with CUDA 13.4, both benchmark grids gave bitwise identical mixed-precision brackets with and without fusion at the automatic column lengths (128 and 288). Forcing `GYARADAX_BRACKET_MRAD=native` on the kinetic grid (294) changed the cuFFT factorization from three passes to two with fusion. The relative L2 difference between the two brackets was $1.2\times 10^{-6}$ on a seeded perturbation. Keep the FFT length and fusion setting fixed when comparing trajectories bitwise.
 
 ### Tried and dropped
 
