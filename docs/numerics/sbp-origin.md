@@ -103,7 +103,7 @@ These are least-squares normal equations, so a solution always exists. Only $S\p
 
 At $k_\perp = 0$ Ampère's law forces zero parallel current in every cell, $A x = 0$. The inductive field is unrestricted, so the multiplier is the local field $e = R x / \sigma$ and needs no gradient structure. Charge stays zero because $Q\,\partial_t x = -S A x = 0$. Even $n_s$ is allowed.
 
-$B_\parallel$ follows from local perpendicular pressure balance. The stage coefficient in $h$ is $\zeta_b=2\mu_b\hat J_1(0)=\mu_b$ on active nodes, using the perpendicular Ampère operator's zero-mode value of one half. The pressure source in the field solve carries $\beta/2$ and a local velocity integral. Since $\mathsf M$ includes the spatial measure $w_i=\mathrm{norm}_i/(B_i |F_i|)$, set $\lambda_i=\beta/(2w_i)$ and $s_i=\sum \zeta^2 \mathsf M$ over cell $i$. Then
+$B_\parallel$ follows from local perpendicular pressure balance. The stage coefficient in $h$ is $\zeta_b=2\mu_b\hat J_1(0)=2\mu_b$ on active nodes, since $2J_1(x)/x$ tends to one. The pressure source in the field solve carries $\beta/2$ and a local velocity integral. Since $\mathsf M$ includes the spatial measure $w_i=\mathrm{norm}_i/(B_i |F_i|)$, set $\lambda_i=\beta/(2w_i)$ and $s_i=\sum \zeta^2 \mathsf M$ over cell $i$. Then
 
 $$
 B_{\parallel i} = -\kappa_i \sum \zeta\,\mathsf M\,x, \qquad \kappa_i = \frac{\lambda_i}{1 + \lambda_i s_i}, \qquad \hat h \to \hat h + \zeta B_\parallel .

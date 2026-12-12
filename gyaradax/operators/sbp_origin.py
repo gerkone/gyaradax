@@ -252,7 +252,8 @@ def precompute_sbp_origin(geometry, params, coeff):
     field = {}
     charge_direction = u
     if params.nlbpar:
-        zeta = active * mu[:, None]
+        # The normalized gyroaverage 2 J1(x) / x tends to one.
+        zeta = active * (2 * mu[:, None])
         pressure = mass * zeta
         # convert the cell mass to the local velocity quadrature in pressure balance
         coupling = float(params.beta) / (2 * measure)
