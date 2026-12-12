@@ -26,6 +26,7 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
@@ -108,6 +109,11 @@ def normalize_per_ky(
     chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.norm_eps))
     active_xy = chain_amp > jnp.sqrt(params.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
+    if params.sbp_origin == "constrained":
+        zonal = jnp.abs(geometry["krho"]) < 1e-10
+        origin = (geometry["kxrh"][:, None] == 0) & zonal
+        inv_xy = jnp.where(origin, 1, inv_xy)
+        inv = jnp.where(jnp.any(origin, axis=0), 1, inv)
     inv_shape = (1,) * (df.ndim - 2) + inv_xy.shape
     return df * jnp.reshape(inv_xy, inv_shape), inv, amp_per_ky
 
@@ -559,6 +565,9 @@ def gksolve(
     """
     if pre is None:
         pre = linear_precompute(geometry, params)
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        df = project_origin(df, params, origin)
     return _gksolve(
         df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=return_dt_info
     )

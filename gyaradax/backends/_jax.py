@@ -25,6 +25,7 @@ from gyaradax.operators.collisions import (
     collisions_on,
 )
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
+from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.sbp_parallel import sbp_parallel_rhs
 
 
@@ -635,7 +636,10 @@ class JAXOps(SolverOps):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         if params.parallel_closure != "native":
             total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
-            total = jnp.where(pre["sbp"]["active"], total, 0)
+            origin = 0
+            if pre["sbp"].get("origin") is not None:
+                origin = origin_rate(df, params, pre["sbp"]["origin"])
+            total = jnp.where(pre["sbp"]["active"], total, origin)
         return total
 
 

@@ -68,6 +68,8 @@ def _compute_phi(df, geometry, params, pre):
     correction is odd in v_parallel while the phi weights are even.  B_parallel
     uses a separate coupled solve and is not covered by that A-only cancellation.
     """
+    if pre.get("sbp", {}).get("origin") is not None:
+        return calculate_phi(geometry, df, params=params, pre=pre)
     if params.adiabatic_electrons and "phi_weight" in pre and "phi_corr_weight" in pre:
         return calculate_phi_adiabatic(
             df,

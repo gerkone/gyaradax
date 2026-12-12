@@ -453,10 +453,22 @@ def calculate_phi(
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
         gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
-        return _phi_adiabatic(gt, df)
-    pw = pre.get("phi_weight") if pre is not None else None
-    pd = pre.get("phi_diag") if pre is not None else None
-    return _phi_kinetic(geometry, df, pw, pd)
+        phi = _phi_adiabatic(gt, df)
+    else:
+        pw = pre.get("phi_weight") if pre is not None else None
+        pd = pre.get("phi_diag") if pre is not None else None
+        phi = _phi_kinetic(geometry, df, pw, pd)
+    if getattr(params, "sbp_origin", None) == "constrained":
+        from gyaradax.operators.sbp_origin import reported_origin_phi
+
+        if pre is None:
+            from gyaradax.operators.precompute import stage_coefficients
+
+            pre = stage_coefficients(geometry, params)
+        origin = pre.get("sbp", {}).get("origin")
+        if origin is not None:
+            phi = reported_origin_phi(phi, df, params, origin)
+    return phi
 
 
 calculate_phi_kinetic = _phi_kinetic

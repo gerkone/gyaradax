@@ -81,6 +81,8 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
+The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
+
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
@@ -226,3 +228,9 @@ Choices that differ:
 Limitation: kinetic species with `de` other than `dgrid` (for example impurities) get a Maxwellian scaled by their density at every $k$, in the drive, the field solves and the collision operators. Use unit densities. The interop layer refuses other densities; YAML and GKW input do not check this.
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
+
+```{toctree}
+:hidden:
+
+sbp-origin
+```
