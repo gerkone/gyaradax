@@ -857,3 +857,42 @@ def test_landau_fixed_positive_background():
     with pytest.raises(ValueError, match="nonreciprocal"):
         precompute_sbp_origin(geom, replace(fixed_only, coll_bg_mas=[1.], coll_bg_signz=[1.],
                                              coll_bg_de=[1.], coll_bg_vthrat=[1.]), coeff)
+
+
+@pytest.mark.parametrize("ky", [4e-6, 1.1e-5, 0.02])
+def test_long_wavelength_pressure_response(ky):
+    """Check the physical stage across the former small-k cutoff."""
+    from scipy.special import j0, j1, roots_legendre
+
+    geom, p = _case(8, 2, 2, "circ", 1, 1., 0.)
+    geom = {**geom, "krho": jnp.array([0., ky])}
+    p = replace(_kinetic(p, 0.04, 1.), nlapar=True, nlbpar=True, beta=0.01)
+    pre = stage_coefficients(geom, p)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+
+    # Integral representation of exp(-b) I_n(b), keeping the deviations
+    # from the k=0 limits inside the quadrature for both neutral species.
+    bn = np.asarray(geom["bn"])
+    k2 = ky**2 * np.asarray(geom["little_g"])[:, 0]
+    b = np.asarray(p.mas)[:, None] * k2 / (2 * bn**2)
+    u, w = roots_legendre(32)
+    d = 1 - np.cos(np.pi * (1 + u) / 2)
+    delta = np.expm1(-b[..., None] * d)
+    polarization = (delta @ (w / 2)).sum(axis=0)
+    field = delta @ (w * d / 2)
+    coupling = (field[0] - field[1]) / bn
+    stiffness = 1 + p.beta * (2 + field.sum(axis=0)) / bn**2
+
+    # Each even-in-v_parallel ion source has zero current. Check the two
+    # field equations directly to avoid inverting an ill-conditioned map.
+    for j in (0, 1):
+        g = jnp.zeros_like(pre["phi_weight"]).at[0, :, j, :, 0, 1].set(1.)
+        phi, _, bp = ops.compute_fields(g, geom, p, pre)
+        phi, bp = np.asarray(phi[:, 0, 1]), np.asarray(bp[:, 0, 1])
+        mu = float(geom["mugr"][j])
+        arg = np.sqrt(k2 * 2 * mu / bn)
+        weight = bn * float(geom["intmu"][j]) * float(geom["intvp"].sum())
+        charge = weight * j0(arg)
+        pressure = p.beta * weight * mu * 2 * j1(arg) / arg
+        np.testing.assert_allclose(polarization * phi + coupling * bp, -charge, rtol=2e-12)
+        np.testing.assert_allclose(stiffness * bp + p.beta / 2 * coupling * phi, -pressure, rtol=2e-12)

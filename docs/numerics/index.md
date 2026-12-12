@@ -186,7 +186,7 @@ Setup folds the Maxwellian ratio into each input coefficient using $\exp(E_{ij}-
 
 With closed boundaries and positive interior weights, $Qh=0$ implies $h_{ij}=a_i+b_j$. Then $Gh=0$ requires the first differences of $a$ and $b$ to be proportional to those of $z^2$ and $r^2$ with the same coefficient. On a nondegenerate grid this leaves exactly $F_M$ and $E F_M$ as independent stationary states. The left null vectors in the velocity quadrature are $1$ and $E$, so particle number and energy are conserved. With zero exterior data the outer stencil samples the truncation and these identities need not hold.
 
-Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails.
+Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails. The [angular relaxation tests](../validation/closed-form.md) check both these polynomials and perturbations with a Maxwellian envelope.
 
 For radial diffusion and drag together, define $L(u)=u\coth u$ with $L(0)=1$. The Cartesian flux uses the fitted face difference
 $[(L(u)+u)f_+-(L(u)-u)f_-]/\Delta x$, where $u=(T_a/T_b)x\Delta x$ for the face coordinate $x$ in target thermal units. This vanishes for the background-temperature Maxwellian ratio $f_+/f_-=\exp(-2u)$. The transverse component averages adjacent face differences before radial projection.

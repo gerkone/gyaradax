@@ -1,5 +1,6 @@
 """Unit tests for the Fokker-Planck collision operator."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -560,33 +561,70 @@ def test_gkw_import_collision_defaults(tmp_path, extra, refused):
     assert (rt["coll_freq"], rt["coll_rref"], rt["coll_nref"], rt["coll_tref"]) == (0, 1, 10, 1)
 
 
-def test_pitch_legendre_rates():
-    """Interior angular eigenvalues of the native test-particle operator."""
+def _pitch_modes(geom, p):
+    """Continuum rates at fixed speed for an isotropic polynomial, flow and stress."""
     from scipy.special import erf
-    import numpy as np
 
+    z = np.asarray(geom["vpgr"])[:, None, None]
+    r2 = 2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"])
+    energy = z**2 + r2
+    v = np.sqrt(energy)
+    diffusion = (
+        p.coll_freq
+        * ((2 - 1 / energy) * erf(v) + 2 * np.exp(-energy) / (np.sqrt(np.pi) * v))
+        / (4 * v)
+    )
+    modes = np.stack(
+        [energy**2 - 5 * energy + 3.75, np.broadcast_to(z, v.shape), z**2 - r2 / 2], axis=-1
+    )
+    rates = (diffusion / energy)[..., None] * np.array([0, -2, -6])
+    return v, modes, rates
+
+
+def test_pitch_legendre_rates():
+    """Bare angular polynomials probe the accuracy away from a Maxwellian envelope."""
     errors = []
-    for n in (32, 64):
+    # Dividing a bare polynomial by F_M amplifies its radial variation.
+    # Check convergence from the original grids through the 0.1% accuracy goal.
+    for n in (32, 64, 128, 256):
         geom = _geom(nvpar=2 * n, nmu=n)
         p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
         stencil = precompute_collisions(geom, p)["coll_stencil"]
-        z = np.asarray(geom["vpgr"])[:, None, None]
-        r2 = 2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"])
-        v = np.sqrt(z**2 + r2)
-        diffusion = (
-            p.coll_freq
-            * ((2 - 1 / v**2) * erf(v) + 2 * np.exp(-(v**2)) / (np.sqrt(np.pi) * v))
-            / (4 * v)
-        )
+        v, modes, rates = _pitch_modes(geom, p)
         interior = (v > 1.0) & (v < 2.5)
         interior[:2] = interior[-2:] = False
         interior[:, -1] = False
-        row = []
-        for degree, polynomial in ((1, np.broadcast_to(z, v.shape)), (2, z**2 - r2 / 2)):
-            rhs = collision_rhs(jnp.asarray(polynomial[..., None, None]), stencil)
-            target = -degree * (degree + 1) * diffusion * polynomial / v**2
-            diff = (np.asarray(rhs)[..., 0, 0] - target)[interior]
-            row.append(np.linalg.norm(diff) / np.linalg.norm(target[interior]))
-        errors.append(row)
-    assert max(errors[1]) < 1e-3
-    assert np.all(np.array(errors[1]) < np.array(errors[0]) / 2)
+        rhs = collision_rhs(jnp.asarray(modes[..., None, 1:]), stencil)
+        target = (rates * modes)[interior, 1:]
+        diff = np.asarray(rhs)[interior, 0, :] - target
+        errors.append(np.linalg.norm(diff, axis=0) / np.linalg.norm(target, axis=0))
+    assert max(errors[-1]) < 1e-3
+    assert np.all(np.asarray(errors[1:]) < np.asarray(errors[:-1]) / 3.5)
+
+
+def test_pitch_finite_time_relaxation():
+    """Compare with exact angular decay at each speed, including isotropic leakage."""
+    errors = []
+    for nv, nr in ((32, 12), (64, 24)):
+        geom = _geom(nvpar=nv, nmu=nr, ns=4)
+        p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+        pre = precompute_collisions(geom, p)
+        _, modes, rates = _pitch_modes(geom, p)
+        initial = modes * np.asarray(_fmax(geom))[..., None]
+        time = 1 / p.coll_freq
+        exact = initial * np.exp(time * rates)
+        # Explicit midpoint with dt * spectral radius <= 1 by the row-sum bound.
+        bound = np.max(np.sum(abs(pre["coll_stencil"]), axis=0))
+        steps = int(np.ceil(time * bound))
+
+        def step(_, f):
+            mid = f + (time / (2 * steps)) * collision_term(f, p, pre)
+            return f + (time / steps) * collision_term(mid, p, pre)
+
+        final = jax.lax.fori_loop(0, steps, step, jnp.asarray(initial[..., None, :]))
+        weight = geom["intmu"][None, :, None, None] * geom["bn"][None, None, :, None]
+        diff = np.asarray(final)[..., 0, :] - exact
+        norm2 = np.sum(weight * initial**2, axis=(0, 1, 2))
+        errors.append(np.sqrt(np.sum(weight * diff**2, axis=(0, 1, 2)) / norm2))
+    assert np.all(errors[1] < np.array([0.002, 0.002, 0.004]))
+    assert np.all(errors[1] < errors[0] / 3.5)
