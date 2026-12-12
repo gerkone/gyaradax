@@ -168,6 +168,24 @@ The row kernels are compiled for fixed lengths (`BRACKET_V6_NKY_MAX`, see
 The v5 and v6 brackets.
 ```
 
+### Experimental plane bracket
+
+Set `GYARADAX_BRACKET=plane` to try the mixed-precision, single-potential
+bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes
+it independently of cuFFTDx. Each block keeps one padded plane on chip
+through both FFT axes and the pointwise product. Potential gradients are
+prepared once and reused across velocity planes. Both fields share the FFTs’
+internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB
+and 163 KiB of shared memory per block, respectively.
+
+The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX
+update widens it to `complex128` and applies the FFT scale in the RHS
+expression. With `fused_linear`, the FP64 and double-single CUDA kernels
+do this in registers. Both routes keep the RK4 accumulation in FP64.
+On the kinetic benchmark, the intermediate occupies 676 MB per stage
+and saves 5.41 GB of logical reads and writes per four-stage step.
+Peak device memory also depends on how XLA reuses the other buffers.
+
 ### Fused linear stage
 
 `fused_linear` runs a whole electrostatic RK4 stage in one kernel: the linear RHS reads $v_\parallel$ planes from a ring in shared memory, adds the collision stencil and writes the RK update from registers, so the stage's RHS is never stored.

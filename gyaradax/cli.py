@@ -598,7 +598,11 @@ def _bracket_name(params: Any, shape: Sequence[int]) -> str | None:
     from gyaradax.operators.precompute import extended_firstdim_fft_size
 
     _cuda._register_ffi()
-    if os.environ.get("GYARADAX_BRACKET", "auto") == "v5":
+    mode = os.environ.get("GYARADAX_BRACKET", "auto")
+    if mode == "plane":
+        nx = _cuda.plane_mrad(shape[-2])
+        return f"plane ({nx} x 96)" if nx and shape[-1] == 32 else "plane unavailable"
+    if mode == "v5":
         return "v5"
     kinetic = len(shape) == 6
     n_dev = max(1, params.n_gpus_vp * params.n_gpus_mu * (params.n_gpus_sp if kinetic else 1))
@@ -1001,6 +1005,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
             archs, sizes = _cuda.v6_build(False)
             sms = ", ".join(str(a // 10) for a in archs)
             bracket = f"v6 (cuFFTDx, SM {sms}; v5 with a warning elsewhere)"
+        if forced == "plane":
+            sizes_xy = [f"{nx} x 96" for k in (85, 191) if (nx := _cuda.plane_mrad(k))]
+            bracket = f"plane ({', '.join(sizes_xy)})" if sizes_xy else "plane unavailable"
         print(f"bracket     : {bracket}{f'; GYARADAX_BRACKET={forced}' if forced else ''}")
         if _cuda._has_bracket_v6:
             cover = f"nky <= {(max(sizes) + 2) // 3}" if sizes else "none on this GPU"

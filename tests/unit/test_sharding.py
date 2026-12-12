@@ -324,7 +324,7 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     phi = df[0, 0, 0] * 0.1
 
     def stage(ops, d):
-        return ops.rk_stage(d, phi, params, ops.pre, 0.5 * d, d, None, 0.1, 0.05, True)
+        return ops.rk_stage(d, phi, params, ops.pre, 0.5 * d, d, 0.1, 0.05, True)
 
     ref = jax.jit(lambda d: stage(create_ops(pre, backend="cuda"), d))(df)
     ops = create_ops(sharding.shard_pre(pre, mesh, grid), backend="cuda", mesh=mesh)
