@@ -58,7 +58,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`, adiabatic electrons, electrostatic fields (`nlapar: false`, `nlbpar: false`) and disabled collisions. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`, adiabatic electrons, and electrostatic fields (`nlapar: false`, `nlbpar: false`). It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. When collisions are enabled, the origin requires a uniform cell-centred perpendicular speed grid and supports pitch scattering alone or pitch scattering with energy diffusion and friction. The origin closes the velocity flux for either setting of `mass_conserve`. Each enabled momentum or energy conservation flag projects out its self-collision moment. Pitch scattering alone always conserves energy in every pair. Fixed-background pairs conserve density, with nonpositive free-energy rate guaranteed for unit equilibrium ratio.
 
 ## `run`
 
