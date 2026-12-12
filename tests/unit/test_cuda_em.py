@@ -29,7 +29,13 @@ POW2_GRID = dict(nvpar=16, nmu=4, ns=16, nkx=9, nky=5)
 TILED_GRID = dict(nvpar=8, nmu=2, ns=32, nkx=11, nky=40)
 # nky = 23 -> 70-point dealiased ky planes, a length cuFFTDx runs only with a workspace
 NKY23_GRID = dict(SMALL_GRID, nky=23)
-GRIDS = {"small": SMALL_GRID, "pow2": POW2_GRID, "tiled": TILED_GRID, "nky23": NKY23_GRID}
+GRIDS = {
+    "small": SMALL_GRID,
+    "pow2": POW2_GRID,
+    "tiled": TILED_GRID,
+    "nky23": NKY23_GRID,
+    "nky32": dict(SMALL_GRID, nky=32),
+}
 
 # freq_override collisions with zero-flux velocity boundaries
 _OLD_COLL = dict(coll_freq=0.05, coll_freq_override=True, coll_mass_conserve=True)
@@ -268,6 +274,29 @@ def test_bracket_v6_warns_when_running_v5(monkeypatch, caplog):
         _cuda._v6_row_size.cache_clear()
     assert np.array_equal(np.asarray(auto), np.asarray(v5))
     assert "runs v5 instead of v6" in caplog.text and "BRACKET_V6_NKY_MAX" in caplog.text
+
+
+@pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
+@pytest.mark.parametrize("name", ["kinetic_es", "kinetic_apar"])
+@pytest.mark.parametrize("fused", [False, True])
+def test_v6_96_point_rows(monkeypatch, name, fused):
+    """Exercise the electrostatic specialization and the general kernel at the same FFT length."""
+    from gyaradax.backends import _cuda
+
+    if 96 not in _cuda.v6_build(False)[1]:
+        pytest.skip("96-point rows not built")
+    monkeypatch.setenv("GYARADAX_BRACKET", "auto")
+    df, geometry, params, _, pre = _setup(name, mixed_precision=True, grid="nky32")
+    assert pre["nl_mphi"] == 96
+    phi, apar, _ = _fields(df, geometry, params, pre)
+    if name == "kinetic_es":
+        apar = None
+
+    def bracket(backend):
+        ops = create_ops(pre, backend=backend, mixed_precision=backend == "cuda", fused_bracket=fused)
+        return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(df, phi, apar)
+
+    assert rel_l2(bracket("cuda"), bracket("jax")) < 1e-5
 
 
 @pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")

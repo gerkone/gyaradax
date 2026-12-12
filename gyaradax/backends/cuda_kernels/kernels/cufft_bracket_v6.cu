@@ -86,7 +86,9 @@ struct V6Fft {
     static constexpr size_t fft_smem =
         Inv::shared_memory_size > Fwd::shared_memory_size ? Inv::shared_memory_size : Fwd::shared_memory_size;
     static constexpr size_t smem_pot = fft_smem;
-    static constexpr size_t smem_df  = ((fft_smem + 15) / 16) * 16 + (size_t)fpb * N * sizeof(C);
+    static constexpr size_t exchange = (size_t)fpb * N * sizeof(C);
+    static constexpr size_t smem_df = ((fft_smem + 15) / 16) * 16 + exchange;
+    static constexpr size_t smem_es32 = fft_smem > exchange ? fft_smem : exchange;
 };
 
 // expand a retained-column row into the cuFFTDx thread layout (zeros in the dealiased ky band)
@@ -134,12 +136,14 @@ void v6_pot_rows_kernel(const V6RowArgs<T> args)
 #endif
 }
 
-template <unsigned Arch, unsigned N, class T>
+template <unsigned Arch, unsigned N, class T, bool Es32 = false>
 __global__ __launch_bounds__(V6Fft<Arch, N, T>::Inv::max_threads_per_block)
 void v6_df_rows_kernel(const V6RowArgs<T> args)
 {
 #if defined(__CUDA_ARCH__)
     if constexpr (Arch == __CUDA_ARCH__) {
+        const int nky = Es32 ? 32 : args.nky;
+        const bool em = !Es32 && args.em;
         using F = V6Fft<Arch, N, T>;
         using Inv = typename F::Inv;
         using Fwd = typename F::Fwd;
@@ -147,7 +151,6 @@ void v6_df_rows_kernel(const V6RowArgs<T> args)
         using Cplx = typename V6Prec<T>::cplx;
         extern __shared__ __align__(16) unsigned char smem[];
         C* fft_smem = reinterpret_cast<C*>(smem);
-        C* xch = reinterpret_cast<C*>(smem + ((F::fft_smem + 15) / 16) * 16) + threadIdx.y * N;
 
         const int n_pairs = args.mrad * args.b_df / 2;
         int pair = (int)(blockIdx.x * Inv::ffts_per_block + threadIdx.y);
@@ -155,26 +158,26 @@ void v6_df_rows_kernel(const V6RowArgs<T> args)
         if (!live) pair = 0;
         const int i = (2 * pair) / args.b_df;
         const int gb0 = 2 * pair - i * args.b_df;
-        const int n_cols = 2 * args.nky - 1;
+        const int n_cols = 2 * nky - 1;
 
         // bracket rows of the two planes gb0, gb0 + 1, packed as the real/imag part of one row
         C z[Inv::storage_size];
         for (int q = 0; q < 2; ++q) {
             const int gb = gb0 + q;
             C x[Inv::storage_size];
-            v6_load_row<Inv, N>(x, args.a + ((size_t)i * args.n_planes + gb) * n_cols, args.nky);
+            v6_load_row<Inv, N>(x, args.a + ((size_t)i * args.n_planes + gb) * n_cols, nky);
             Inv().execute(x, fft_smem);
             const int pidx = (gb / args.b_sp) * args.b_inner + gb % args.b_inner;
             const Cplx* pa = args.preal + ((size_t)i * args.b_pot + pidx) * N;
             const Cplx* pv = pa + (size_t)args.b_phi * N;
-            const T w = args.em ? (T)args.vfac[(gb / args.b_sp) * args.nv + (gb % args.b_sp) / args.b_inner] : T(0);
+            const T w = em ? (T)args.vfac[(gb / args.b_sp) * args.nv + (gb % args.b_sp) / args.b_inner] : T(0);
             const T dum = (T)args.dum_s[gb % args.nspec];
             for (unsigned e = 0; e < Inv::elements_per_thread; ++e) {
                 const unsigned j = threadIdx.x + e * Inv::stride;
                 T br = T(0);
                 if (j < N) {
                     Cplx p = pa[j];
-                    if (args.em) {
+                    if (em) {
                         const Cplx pq = pv[j];
                         p = Cplx{p.x + w * pq.x, p.y + w * pq.y};
                     }
@@ -184,6 +187,11 @@ void v6_df_rows_kernel(const V6RowArgs<T> args)
             }
         }
         Fwd().execute(z, fft_smem);
+        // The 96-point electrostatic kernel can fit three blocks per SM if the
+        // split reuses FFT scratch. Every warp must finish its FFT reads first.
+        if constexpr (Es32) __syncthreads();
+        constexpr size_t offset = Es32 ? 0 : ((F::fft_smem + 15) / 16) * 16;
+        C* xch = reinterpret_cast<C*>(smem + offset) + threadIdx.y * N;
 
         // Hermitian split X[k] = (Z[k] + conj Z[N-k]) / 2, Y[k] = (Z[k] - conj Z[N-k]) / 2i
         for (unsigned e = 0; e < Inv::elements_per_thread; ++e) {
@@ -192,11 +200,11 @@ void v6_df_rows_kernel(const V6RowArgs<T> args)
         }
         __syncthreads();
         if (live) {
-            Cplx* out0 = args.b + ((size_t)i * args.b_df + gb0) * args.nky;
-            Cplx* out1 = out0 + args.nky;
+            Cplx* out0 = args.b + ((size_t)i * args.b_df + gb0) * nky;
+            Cplx* out1 = out0 + nky;
             for (unsigned e = 0; e < Inv::elements_per_thread; ++e) {
                 const int k = (int)(threadIdx.x + e * Inv::stride);
-                if (k < args.nky) {
+                if (k < nky) {
                     const C zk = xch[k];
                     const C zm = xch[(N - k) % N];
                     out0[k] = Cplx{T(0.5) * (zk.x + zm.x), T(0.5) * (zk.y - zm.y)};
@@ -217,13 +225,21 @@ cudaError_t v6_launch_rows(const V6RowArgs<T>& args, cudaStream_t stream)
     if ((err = cudaFuncSetAttribute(v6_pot_rows_kernel<Arch, N, T>,
                                     cudaFuncAttributeMaxDynamicSharedMemorySize, (int)F::smem_pot)) != cudaSuccess)
         return err;
-    if ((err = cudaFuncSetAttribute(v6_df_rows_kernel<Arch, N, T>,
-                                    cudaFuncAttributeMaxDynamicSharedMemorySize, (int)F::smem_df)) != cudaSuccess)
+    auto df_kernel = v6_df_rows_kernel<Arch, N, T>;
+    size_t df_smem = F::smem_df;
+    if constexpr (N == 96 && std::is_same_v<T, float>) {
+        if (args.nky == 32 && !args.em) {
+            df_kernel = v6_df_rows_kernel<Arch, N, T, true>;
+            df_smem = F::smem_es32;
+        }
+    }
+    if ((err = cudaFuncSetAttribute(df_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                    (int)df_smem)) != cudaSuccess)
         return err;
     const unsigned pot_rows = (unsigned)args.mrad * args.b_pot;
     const unsigned pairs = (unsigned)args.mrad * args.b_df / 2;
     v6_pot_rows_kernel<Arch, N, T><<<(pot_rows + fpb - 1) / fpb, F::Inv::block_dim, F::smem_pot, stream>>>(args);
-    v6_df_rows_kernel<Arch, N, T><<<(pairs + fpb - 1) / fpb, F::Inv::block_dim, F::smem_df, stream>>>(args);
+    df_kernel<<<(pairs + fpb - 1) / fpb, F::Inv::block_dim, df_smem, stream>>>(args);
     return cudaGetLastError();
 }
 
