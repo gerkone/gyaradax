@@ -26,8 +26,8 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
-from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.fields import _compute_fields, g_to_f
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
 from gyaradax.sharding import build_mesh
@@ -438,6 +438,9 @@ def gkstep_single(
         acc, stage = jax.lax.optimization_barrier((acc + dt3 * k3, prev_df + dt * k3))
         k4, phi4, apar4 = _rhs(stage)
         next_df_raw = acc + dt6 * k4
+
+    if not params.adiabatic_electrons and pre.get("sbp", {}).get("origin") is not None:
+        next_df_raw = project_origin(next_df_raw, params, pre["sbp"]["origin"])
 
     # inline NL CFL: max grad across all RK4 substages (GKW non_linear_terms.F90:1538)
     if params.non_linear:

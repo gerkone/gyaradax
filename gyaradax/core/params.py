@@ -211,12 +211,11 @@ class GKParams:
             raise ValueError(f"Unknown sbp_origin {self.sbp_origin!r}")
         if self.sbp_origin == "constrained" and (
             self.parallel_closure == "native"
-            or not self.adiabatic_electrons
             or self.nlapar
             or self.nlbpar
         ):
             raise ValueError(
-                "sbp_origin='constrained' requires an SBP closure, adiabatic electrons, "
+                "sbp_origin='constrained' requires an SBP closure, "
                 "nlapar=False and nlbpar=False"
             )
         if self.sbp_origin == "constrained" and self.collisions and (
@@ -231,6 +230,10 @@ class GKParams:
             raise NotImplementedError("SBP parallel closure requires the JAX backend")
         if self.parallel_closure != "native" and self.n_gpus_sp * self.n_gpus_vp * self.n_gpus_mu > 1:
             raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
+
+    def validate_origin_grid(self, ns):
+        if self.sbp_origin == "constrained" and not self.adiabatic_electrons and ns % 2 == 0:
+            raise ValueError("kinetic sbp_origin='constrained' requires odd ns")
 
     # stored as pytree auxiliary data, not leaves
     _STATIC_FIELDS = (
