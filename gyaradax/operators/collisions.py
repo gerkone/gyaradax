@@ -1,7 +1,7 @@
 """Linearized Fokker-Planck collision operator.
 
-Full multi-species port of GKW's collision_differential_numu
-(collisionop.f90:1547-2228). Uniform-in-v_perp mu grid.
+Multi-species test-particle coefficients on a uniform-in-v_perp mu grid.
+The angular and radial fluxes share a nine-point velocity stencil.
 
 Operator pieces (each independently toggleable):
 - pitch-angle scattering (D_theta_theta)
@@ -54,11 +54,10 @@ def _D_vv(v, gamma_pref, vtb_scale=1.0):
     return gamma_pref * (erf(vtb) / vtb**2 - _erfp(vtb) / vtb) / (2.0 * v_safe)
 
 
-def _F_v(v, gamma_pref, vtb_scale=1.0, mrat=1.0):
-    """Friction coefficient. mrat = m_a / m_b (target over background)."""
-    v_safe = jnp.maximum(v, EPS)
-    vtb = jnp.maximum(v_safe * vtb_scale, EPS)
-    return gamma_pref * mrat * (erf(vtb) - _erfp(vtb) * vtb) / v_safe**2
+def _x_coth_x(x):
+    """Continuous at zero, including faces on a coordinate axis."""
+    nonzero = jnp.where(x == 0, 1.0, x)
+    return jnp.where(x == 0, 1.0, nonzero / jnp.tanh(nonzero))
 
 
 def _coulomb_log_pair(signz_a, signz_b, tmp_a, tmp_b, mas_a, mas_b, de_a, de_b, ne19, nref, tref):
@@ -139,48 +138,6 @@ def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b
     return c * de_b * z2 * L_ab / tmp_a_safe**2
 
 
-def _gamma_pref_self(params, de, tmp, signz):
-    """Scalar self-collision prefactor for single-species tests/back-compat."""
-    if params.coll_freq_override:
-        return params.coll_freq * de / jnp.maximum(tmp, EPS) ** 2
-    L = _coulomb_log_pair(
-        signz,
-        signz,
-        tmp,
-        tmp,
-        jnp.asarray(1.0),
-        jnp.asarray(1.0),
-        de,
-        de,
-        jnp.asarray(params.coll_nref, dtype=jnp.float64),
-        params.coll_nref,
-        params.coll_tref,
-    )
-    c = 6.5141e-5 * params.coll_rref * params.coll_nref / params.coll_tref**2
-    return c * de * signz**4 * L / jnp.maximum(tmp, EPS) ** 2
-
-
-def _coulomb_log_ii(signz, tmp, de, nref, tref):
-    """Back-compat wrapper for the old ion-ion self Coulomb log.
-
-    Unchanged interface used by tests; delegates to `_coulomb_log_pair` for
-    the (a=b) ion-ion case.
-    """
-    return _coulomb_log_pair(
-        signz,
-        signz,
-        tmp,
-        tmp,
-        jnp.asarray(1.0),
-        jnp.asarray(1.0),
-        de,
-        de,
-        jnp.asarray(nref, dtype=jnp.float64),
-        nref,
-        tref,
-    )
-
-
 def _build_stencil(
     vpgr,
     mugr,
@@ -214,35 +171,21 @@ def _build_stencil(
     def Dth(v):
         return _D_thth(v, gamma_pref, vtb_scale)
 
-    def Dvv(v):
-        return _D_vv(v, gamma_pref, vtb_scale)
-
-    def Fv(v):
-        return _F_v(v, gamma_pref, vtb_scale, mrat)
-
     # block A: vpar + 1/2
     vpar_A = vp + 0.5 * dvp
     v_A = jnp.sqrt(jnp.maximum(vpar_A**2 + vperp_phys**2, EPS))
     denom_A = jnp.maximum(vpar_A**2 + vperp_phys**2, EPS)
     fac_A = jnp.where(pitch_angle, vperp_phys**2 * Dth(v_A) / (denom_A * dvp**2), 0.0)
-    fad_A = jnp.where(en_scatter, vpar_A**2 * Dvv(v_A) / (denom_A * dvp**2), 0.0)
-    faf_A = jnp.where(friction, vpar_A * Fv(v_A) / (jnp.sqrt(denom_A) * dvp), 0.0)
     mask_top = (jnp.arange(nv).reshape(nv, 1, 1) < nv - 1) | (not mass_conserve)
     fac_A = jnp.where(mask_top, fac_A, 0.0)
-    fad_A = jnp.where(mask_top, fad_A, 0.0)
-    faf_A = jnp.where(mask_top, faf_A, 0.0)
 
     # block B: vpar - 1/2
     vpar_B = vp - 0.5 * dvp
     v_B = jnp.sqrt(jnp.maximum(vpar_B**2 + vperp_phys**2, EPS))
     denom_B = jnp.maximum(vpar_B**2 + vperp_phys**2, EPS)
     fac_B = jnp.where(pitch_angle, vperp_phys**2 * Dth(v_B) / (denom_B * dvp**2), 0.0)
-    fad_B = jnp.where(en_scatter, vpar_B**2 * Dvv(v_B) / (denom_B * dvp**2), 0.0)
-    faf_B = jnp.where(friction, vpar_B * Fv(v_B) / (jnp.sqrt(denom_B) * dvp), 0.0)
     mask_bot = (jnp.arange(nv).reshape(nv, 1, 1) > 0) | (not mass_conserve)
     fac_B = jnp.where(mask_bot, fac_B, 0.0)
-    fad_B = jnp.where(mask_bot, fad_B, 0.0)
-    faf_B = jnp.where(mask_bot, faf_B, 0.0)
 
     # block C: v_perp + 1/2
     vperp_C = vperp_phys + 0.5 * dvrp
@@ -250,62 +193,41 @@ def _build_stencil(
     denom_C = jnp.maximum(vp**2 + vperp_C**2, EPS)
     vzero = jnp.maximum(vperp_phys, EPS)
     fac_C = jnp.where(pitch_angle, vperp_C * vp**2 * Dth(v_C) / (denom_C * vzero * dvrp**2), 0.0)
-    fad_C = jnp.where(en_scatter, vperp_C**3 * Dvv(v_C) / (denom_C * vzero * dvrp**2), 0.0)
-    faf_C = jnp.where(friction, vperp_C**2 * Fv(v_C) / (jnp.sqrt(denom_C) * vzero * dvrp), 0.0)
     mask_muhi = (jnp.arange(nmu).reshape(1, nmu, 1) < nmu - 1) | (not mass_conserve)
     fac_C = jnp.where(mask_muhi, fac_C, 0.0)
-    fad_C = jnp.where(mask_muhi, fad_C, 0.0)
-    faf_C = jnp.where(mask_muhi, faf_C, 0.0)
 
     # block D: v_perp - 1/2 (natural zero flux at mu=0)
     vperp_D = vperp_phys - 0.5 * dvrp
     v_D = jnp.sqrt(jnp.maximum(vp**2 + vperp_D**2, EPS))
     denom_D = jnp.maximum(vp**2 + vperp_D**2, EPS)
     fac_D = jnp.where(pitch_angle, vperp_D * vp**2 * Dth(v_D) / (denom_D * vzero * dvrp**2), 0.0)
-    fad_D = jnp.where(en_scatter, vperp_D**3 * Dvv(v_D) / (denom_D * vzero * dvrp**2), 0.0)
-    faf_D = jnp.where(friction, vperp_D**2 * Fv(v_D) / (jnp.sqrt(denom_D) * vzero * dvrp), 0.0)
 
     # cross blocks E, F (vperp half-points; no friction)
     fac_cross_E = jnp.where(pitch_angle, -(vperp_C**2) * vp * Dth(v_C) / (vzero * denom_C), 0.0)
-    fad_cross_E = jnp.where(en_scatter, vperp_C**2 * vp * Dvv(v_C) / (vzero * denom_C), 0.0)
     fac_cross_E = jnp.where(mask_muhi, fac_cross_E, 0.0)
-    fad_cross_E = jnp.where(mask_muhi, fad_cross_E, 0.0)
 
     mask_mulo = (jnp.arange(nmu).reshape(1, nmu, 1) > 0) | (not mass_conserve)
     fac_cross_F = jnp.where(pitch_angle, -(vperp_D**2) * vp * Dth(v_D) / (vzero * denom_D), 0.0)
-    fad_cross_F = jnp.where(en_scatter, vperp_D**2 * vp * Dvv(v_D) / (vzero * denom_D), 0.0)
     fac_cross_F = jnp.where(mask_mulo, fac_cross_F, 0.0)
-    fad_cross_F = jnp.where(mask_mulo, fad_cross_F, 0.0)
 
     # cross blocks G, H (vpar half-points; no friction)
     fac_cross_G = jnp.where(pitch_angle, -vperp_phys * vpar_A * Dth(v_A) / denom_A, 0.0)
-    fad_cross_G = jnp.where(en_scatter, vperp_phys * vpar_A * Dvv(v_A) / denom_A, 0.0)
     fac_cross_G = jnp.where(mask_top, fac_cross_G, 0.0)
-    fad_cross_G = jnp.where(mask_top, fad_cross_G, 0.0)
 
     fac_cross_H = jnp.where(pitch_angle, -vperp_phys * vpar_B * Dth(v_B) / denom_B, 0.0)
-    fad_cross_H = jnp.where(en_scatter, vperp_phys * vpar_B * Dvv(v_B) / denom_B, 0.0)
     fac_cross_H = jnp.where(mask_bot, fac_cross_H, 0.0)
-    fad_cross_H = jnp.where(mask_bot, fad_cross_H, 0.0)
 
-    # assemble 9-point stencil; ccdelta = 0.5 (collisionop.f90:3552)
-    d = 0.5
-    one_minus_d = 1.0 - d
-    sum_AB = fac_A + fad_A
-    sum_BB = fac_B + fad_B
-    sum_CC = fac_C + fad_C
-    sum_DD = fac_D + fad_D
     cross_factor = 1.0 / (4.0 * dvp * dvrp)
-    sum_E = (fac_cross_E + fad_cross_E) * cross_factor
-    sum_F = (fac_cross_F + fad_cross_F) * cross_factor
-    sum_G = (fac_cross_G + fad_cross_G) * cross_factor
-    sum_H = (fac_cross_H + fad_cross_H) * cross_factor
+    sum_E = fac_cross_E * cross_factor
+    sum_F = fac_cross_F * cross_factor
+    sum_G = fac_cross_G * cross_factor
+    sum_H = fac_cross_H * cross_factor
 
-    c_self = -(sum_AB + sum_BB + sum_CC + sum_DD) + d * (faf_A - faf_B + faf_C - faf_D)
-    c_vpar_p = sum_AB + one_minus_d * faf_A + sum_E - sum_F
-    c_vpar_m = sum_BB - one_minus_d * faf_B - sum_E + sum_F
-    c_mu_p = sum_CC + one_minus_d * faf_C + sum_G - sum_H
-    c_mu_m = sum_DD - one_minus_d * faf_D - sum_G + sum_H
+    c_self = -(fac_A + fac_B + fac_C + fac_D)
+    c_vpar_p = fac_A + sum_E - sum_F
+    c_vpar_m = fac_B - sum_E + sum_F
+    c_mu_p = fac_C + sum_G - sum_H
+    c_mu_m = fac_D - sum_G + sum_H
     c_pp = sum_E + sum_G
     c_mp = -sum_E - sum_H
     c_pm = -sum_F - sum_G
@@ -318,11 +240,66 @@ def _build_stencil(
     c_vpar_m = c_vpar_m + jnp.where(mu0, c_mm, 0.0)
     c_mu_m, c_pm, c_mm = (jnp.where(mu0, 0.0, c) for c in (c_mu_m, c_pm, c_mm))
 
-    stencil = vthrat_target * jnp.stack(
+    stencil = jnp.stack(
         [c_self, c_vpar_p, c_vpar_m, c_mu_p, c_mu_m, c_pp, c_mp, c_pm, c_mm],
         axis=0,
     )
-    return stencil
+    if en_scatter or friction:
+        alpha = mrat * vtb_scale**2 if friction else 0.0
+        stencil += _radial_stencil(
+            vp, vperp_phys, dvp, dvrp, gamma_pref, vtb_scale, alpha, en_scatter, mass_conserve
+        )
+    return vthrat_target * stencil
+
+
+def _radial_stencil(z, r, dz, dr, gamma_pref, vtb_scale, alpha, en_scatter, mass_conserve):
+    """Energy diffusion and drag in conservative face form."""
+    nv, nmu = z.shape[0], r.shape[1]
+    # F_v = 2 * alpha * speed * D_vv. Project the fitted Cartesian
+    # differences of grad f + 2 alpha v f onto the radial direction.
+    def gradient(position, step, index, size):
+        # Coefficients at the upper face of index. The adjacent values of
+        # exp(-alpha * speed²) have ratio exp(-2u).
+        u = alpha * position * step
+        diffusion = _x_coth_x(u) if en_scatter else 0.0
+        active = ((index >= 0) & (index < size - 1)) if mass_conserve else True
+        return (u - diffusion) * active / step, (u + diffusion) * active / step
+
+    def centered(position, step, index, size):
+        lo, mid_lo = gradient(position - step / 2, step, index - 1, size)
+        mid_hi, hi = gradient(position + step / 2, step, index, size)
+        return (lo, mid_lo + mid_hi, hi)
+
+    iz = jnp.arange(nv)[:, None, None]
+    ir = jnp.arange(nmu)[None, :, None]
+    gz = centered(z, dz, iz, nv)
+    gr = centered(r, dr, ir, nmu)
+    # The reflected ghost on the axis makes the lower radial difference zero,
+    # even with zero extension at the outer edges.
+    if not mass_conserve:
+        gr = (jnp.where(ir == 0, 0.0, gr[0]), gr[1] + jnp.where(ir == 0, gr[0], 0.0), gr[2])
+    entries = dict.fromkeys(_SHIFTS, 0)
+    for side in (-1, 1):
+        offset = min(side, 0)
+        x, y = z + side * dz / 2, r + side * dr / 2
+        z2, r2 = x**2 + r**2, jnp.where(y == 0, 1.0, z**2 + y**2)
+        z_flux = side * x * _D_vv(jnp.sqrt(z2), gamma_pref, vtb_scale) / (dz * z2)
+        r_flux = side * y**2 * _D_vv(jnp.sqrt(r2), gamma_pref, vtb_scale) / (dr * r * r2)
+        if mass_conserve:
+            z_flux = jnp.where((iz + side >= 0) & (iz + side < nv), z_flux, 0.0)
+            r_flux = jnp.where((ir + side >= 0) & (ir + side < nmu), r_flux, 0.0)
+        normal_z = gradient(x, dz, iz + offset, nv)
+        normal_r = gradient(y, dr, ir + offset, nmu)
+        for k in (0, 1):
+            shift = offset + k
+            entries[shift, 0] += z_flux * x * normal_z[k]
+            entries[0, shift] += r_flux * y * normal_r[k]
+            # Transverse gradient averaged over the two cells sharing the face.
+            for t in (-1, 0, 1):
+                entries[shift, t] += z_flux * r * gr[t + 1] / 4
+                entries[t, shift] += r_flux * z * gz[t + 1] / 4
+
+    return jnp.stack([entries[offset] for offset in _SHIFTS])
 
 
 def _collect_species_arrays(params):
@@ -557,7 +534,7 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
     vsq = vp**2 + 2.0 * mu * bn_b
     d3v = intvp_b * intmu_b * bn_b
 
-    def _for_species(tmp_val, de_val):
+    def _for_species(de_val):
         # velocities are in units of the species' own thermal speed
         fmax = de_val * jnp.exp(-vsq) / jnp.sqrt(jnp.pi) ** 3
         part = jnp.sum(fmax * d3v, axis=(0, 1))
@@ -574,9 +551,8 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
         return mom_on * mom_factor, ene_on * ene_factor, vpar_w, vsq_w
 
     if params.adiabatic_electrons:
-        tmp_val = jnp.asarray(params.tmp, dtype=jnp.float64)
         de_val = jnp.asarray(params.de, dtype=jnp.float64)
-        mf, ef, vpw, vsw = _for_species(tmp_val, de_val)
+        mf, ef, vpw, vsw = _for_species(de_val)
         return {
             "coll_mom_factor": mf,
             "coll_ene_factor": ef,
@@ -584,9 +560,8 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
             "coll_vsq_weight": vsw,
         }
     else:
-        tmp_arr = jnp.atleast_1d(jnp.asarray(params.tmp, dtype=jnp.float64))
         de_arr = jnp.atleast_1d(jnp.asarray(params.de, dtype=jnp.float64))
-        mf, ef, vpw, vsw = jax.vmap(_for_species)(tmp_arr, de_arr)
+        mf, ef, vpw, vsw = jax.vmap(_for_species)(de_arr)
         return {
             "coll_mom_factor": mf,
             "coll_ene_factor": ef,

@@ -75,6 +75,22 @@ def test_full_operator_preserves_maxwellian():
     assert rel < 1e-2, f"rel = {rel:.4e}"
 
 
+def test_radial_equilibrium_at_background_temperature():
+    """Drag and energy diffusion cancel for a target at the bath temperature."""
+    geom = _geom()
+    p = _base_params(
+        geom, coll_pitch_angle=False, coll_bg_mas=jnp.array([2.]),
+        coll_bg_signz=jnp.array([1.]), coll_bg_tmp=jnp.array([0.75]),
+        coll_bg_de=jnp.array([1.]), coll_bg_vthrat=jnp.array([np.sqrt(0.75 / 2)]),
+    )
+    stencil = precompute_collisions(geom, p)["coll_stencil"]
+    fm = _fmax(geom)[..., None, None]
+    assert float(jnp.max(jnp.abs(collision_rhs(fm, stencil)))) > 1e-5
+    equilibrium = fm ** (1 / 0.75)
+    residual = collision_rhs(equilibrium, stencil)
+    assert float(jnp.max(jnp.abs(residual)) / jnp.max(equilibrium)) < 1e-13
+
+
 def test_pitch_angle_preserves_isotropic_function():
     """C_pitch vanishes for any f(v); verified with f = v^2."""
     geom = _geom(nvpar=32, nmu=8, ns=8)
@@ -169,8 +185,7 @@ def test_xu_conservation_zeroes_deltas():
 
 def test_coulomb_log_path_runs_and_scales():
     """freq_override=False yields gamma_pref = 6.5e-5 * L_ii for default refs."""
-    import jax.numpy as jnp
-    from gyaradax.operators.collisions import _coulomb_log_ii, _gamma_pref_self
+    from gyaradax.operators.collisions import collision_frequencies
 
     geom = _geom()
     p = _base_params(
@@ -178,9 +193,9 @@ def test_coulomb_log_path_runs_and_scales():
         coll_rref=1.0, coll_nref=1.0, coll_tref=1.0,
     )
     assert "coll_stencil" in precompute_collisions(geom, p)
-    L = float(_coulomb_log_ii(1.0, 1.0, 1.0, 1.0, 1.0))
-    expected = 6.5141e-5 * L
-    gp = float(_gamma_pref_self(p, jnp.asarray(1.0), jnp.asarray(1.0), jnp.asarray(1.0)))
+    logs, frequencies = collision_frequencies(p)
+    expected = 6.5141e-5 * float(logs[0, 0])
+    gp = float(frequencies[0, 0])
     assert abs(gp - expected) / expected < 1e-13, f"rel = {abs(gp - expected) / expected:.4e}"
 
 
