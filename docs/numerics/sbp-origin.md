@@ -1,6 +1,6 @@
 # Constrained origin for the SBP closures
 
-**Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`. The default is `frozen`. Origin collisions support pitch scattering alone or all three collision terms, with either self moment correction. The electromagnetic origin remains a design. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy rate is nonpositive for pairs with unit equilibrium ratio, including pitch-only pairs at any temperature.
+**Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`. The default is `frozen`. Origin collisions support pitch scattering alone or all three collision terms, with either self moment correction. The electromagnetic origin supports kinetic electrons with optional parallel magnetic compression. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)). The collision energy rate is nonpositive for pairs with unit equilibrium ratio, including pitch-only pairs at any temperature.
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
@@ -11,6 +11,12 @@ The periodic origin evolves $x=f/F_M$ with the orbit, numerical dissipation and 
 ## Kinetic electrons
 
 The periodic electrostatic origin requires odd `ns`. Each stage computes the current rate from the species orbits, damping and collisions on $x=f/F_M$. For current rate $r$, the orbit force uses $e_i=(r_i-c)/\sigma_i$, where $c=\sum_i(r_i/\sigma_i)/\sum_i(1/\sigma_i)$. Output fields integrate $S\phi=e$ on the periodic chain and subtract the flux-surface average of $\phi$. Parallel damping projects out the cell charge direction across species. Initialization, restart and each completed RK4 step project the distribution onto zero charge in each cell and uniform parallel current in the cut-cell energy metric.
+
+## Electromagnetic
+
+With kinetic electrons and `nlapar: true`, the origin field solve returns $A_\parallel=0$, so $g=f$ on this plane. The local inductive multiplier supplies the parallel force, and the reported electrostatic potential on this plane is zero. Each stage evaluates the orbit and collisions on $h=Hx$, computes the total unconstrained current rate $R_i$ including damping, and subtracts the force proportional to $R_i/\sigma_i$ in each cell. Initialization, restart and each completed RK4 step project onto zero cell charge and zero cell current in the $\mathsf M H$ metric. Either parity of `ns` is supported.
+
+With `nlbpar: true`, the field solve reports the pressure-balance value below. Without magnetic compression $H=I$. With compression its inverse is a local rank-one update, $H^{-1}y=y+\lambda_i\zeta\sum\mathsf M\zeta y$. Velocity parity leaves the current direction unchanged under this update.
 
 ## Why the default origin is frozen
 
@@ -97,15 +103,15 @@ These are least-squares normal equations, so a solution always exists. Only $S\p
 
 At $k_\perp = 0$ Ampère's law forces zero parallel current in every cell, $A x = 0$. The inductive field is unrestricted, so the multiplier is the local field $e = R x / \sigma$ and needs no gradient structure. Charge stays zero because $Q\,\partial_t x = -S A x = 0$. Even $n_s$ is allowed.
 
-$B_\parallel$ follows from local perpendicular pressure balance. With $\zeta_b = 2\mu_b$ and $s_i = \sum \zeta^2 \mathsf M$ over cell $i$,
+$B_\parallel$ follows from local perpendicular pressure balance. The stage coefficient in $h$ is $\zeta_b=2\mu_b\hat J_1(0)=2\mu_b$ on active nodes, since $2J_1(x)/x$ tends to one. The pressure source in the field solve carries $\beta/2$ and a local velocity integral. Since $\mathsf M$ includes the spatial measure $w_i=\mathrm{norm}_i/(B_i |F_i|)$, set $\lambda_i=\beta/(2w_i)$ and $s_i=\sum \zeta^2 \mathsf M$ over cell $i$. Then
 
 $$
-B_{\parallel i} = -\kappa_i \sum \zeta\,\mathsf M\,x, \qquad \kappa_i = \frac{\beta}{1 + \beta s_i}, \qquad \hat h \to \hat h + \zeta B_\parallel .
+B_{\parallel i} = -\kappa_i \sum \zeta\,\mathsf M\,x, \qquad \kappa_i = \frac{\lambda_i}{1 + \lambda_i s_i}, \qquad \hat h \to \hat h + \zeta B_\parallel .
 $$
 
-Write $x \mapsto \hat h = H x$. The energy $\tfrac12 x^T \mathsf M H x$ uses the symmetric metric $\mathsf M H = \mathsf M - \kappa (\mathsf M\zeta)(\mathsf M\zeta)^T$ per cell. It is positive definite because $\kappa_i s_i = \beta s_i/(1 + \beta s_i) < 1$. The multiplier does no work because $\Gamma(\hat h) = \Gamma(x) = 0$.
+Write $x \mapsto \hat h = H x$. The energy $\tfrac12 x^T \mathsf M H x$ uses the symmetric metric $\mathsf M H = \mathsf M - \kappa (\mathsf M\zeta)(\mathsf M\zeta)^T$ per cell. It is positive definite because $\kappa_i s_i = \lambda_i s_i/(1 + \lambda_i s_i) < 1$. The multiplier does no work because $\Gamma(\hat h) = \Gamma(x) = 0$.
 
-The code evolves the mixed variable $g$, whose map to $f$ has a zero eigenvalue at the origin. The design evolves $f$ with $\Gamma(f) = 0$ there.
+The code evolves the mixed variable $g$, whose map to $f$ has a zero eigenvalue at the origin. The constrained origin evolves $f$ with $\Gamma(f) = 0$ there.
 
 ## Dissipation and collisions
 
@@ -160,7 +166,7 @@ Accuracy was tested against the exact self operator applied to $P_l(\xi)\,v^l e^
 
 ## Time integration
 
-Each RK4 stage applies the constrained generator. After each step the state is projected onto the constraint set orthogonally in the energy metric, $x \leftarrow x - \mathsf M^{-1} G^T (G \mathsf M^{-1} G^T)^{-1} G x$, with $G = [Q; SA]$ (electrostatic) or $[Q; A]$ (electromagnetic). The projection cannot increase energy and only removes roundoff drift. Initial data must be projected the same way.
+Each RK4 stage applies the constrained generator. After each step the state is projected onto the constraint set orthogonally in the energy metric, $x \leftarrow x - Y^{-1} G^T (G Y^{-1} G^T)^{+} G x$, with $Y=\mathsf M H$ on active nodes and $G = [Q; SA]$ (electrostatic) or $[Q; A]$ (electromagnetic). The projection cannot increase energy and only removes roundoff drift. Initial data must be projected the same way.
 
 ## Verification
 
@@ -180,5 +186,4 @@ Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$
 ## Open items
 
 1. Validate collisional relaxation on production grids, including the first magnetic-moment row.
-2. Mapping the $f$ formulation onto the stage, which evolves $g$.
-3. Implementation of the electromagnetic origin, and long nonlinear runs against master to confirm that no $k \ne 0$ result changes.
+2. Run long nonlinear electromagnetic comparisons against master on production grids.

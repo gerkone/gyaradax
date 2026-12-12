@@ -681,18 +681,29 @@ def _kinetic(p, ratio, te):
     )
 
 
-@pytest.mark.parametrize("scheme,ns,nv,nmu,model,sign,ratio,te,disp,collision", [
-    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off"),
-    ("sbp_4_2", 11, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full"),
-    ("sbp_4_2", 9, 8, 2, "circ", 1, 0.01, 1.72, 0., "pitch"),
-    ("sbp_4_1", 11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full"),
+@pytest.mark.parametrize("scheme,ns,nv,nmu,model,sign,ratio,te,disp,collision,em", [
+    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "es"),
+    ("sbp_4_2", 11, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "es"),
+    ("sbp_4_2", 9, 8, 2, "circ", 1, 0.01, 1.72, 0., "pitch", "es"),
+    ("sbp_4_1", 11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full", "es"),
+    ("sbp_4_1", 8, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "b"),
+    ("sbp_4_2", 9, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "b"),
+    ("sbp_4_2", 8, 8, 2, "circ", 1, 0.01, 1.72, 0.6, "pitch", "a"),
+    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0.6, "full", "b"),
 ])
-def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, collision):
+def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
     geom, p = _case(scheme, ns, nv, nmu, model, sign, te, disp)
     p = replace(_kinetic(p, ratio, te), collisions=collision != "off", coll_freq_override=True,
                 coll_freq=0.1, coll_en_scatter=collision == "full", coll_friction=collision == "full",
                 coll_mom_conservation=True, coll_ene_conservation=True)
-    o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
+    p = replace(p, nlapar=em != "es", nlbpar=em == "b", beta=0.01)
+    coeff = _linear_coefficients(geom, p)
+    o = precompute_sbp_origin(geom, p, coeff)
+    if p.nlbpar and disp:
+        moment = (o["zeta"] * o["pressure"]).sum((0, 1, 2))
+        p = replace(p, beta=3 * p.beta / float((o["coupling"] * moment).max()))
+        o = precompute_sbp_origin(geom, p, coeff)
+        np.testing.assert_allclose((o["kappa"] * moment).max(), 0.75)
     m, fm, s, u = (o[key] for key in ("mass", "fm", "s", "u"))
     q, a = o["charge"] * fm, o["current"] * u
     active = m > 0
@@ -706,9 +717,25 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     def rate(z):
         return origin_rate((fm * z)[..., None, None], p, o)[..., 0, 0] / fm
 
+    def h(z):
+        if not p.nlbpar:
+            return z
+        return z - o["zeta"] * o["kappa"] * (o["pressure"] * z).sum(axes)
+
+    if p.nlbpar:
+        zeta = o["u"] * coeff["bpar_chi_factor"][..., 0, 0] * active
+        _check("stage_coupling", o["zeta"] - zeta, zeta)
+        for i in range(ns):
+            mi = np.asarray(m[..., i])[active[..., i]]
+            pressure = np.asarray(o["pressure"][..., i])[active[..., i]]
+            metric = np.diag(mi) - float(o["kappa"][i]) * np.outer(pressure, pressure)
+            np.testing.assert_array_equal(metric, metric.T)
+            np.linalg.cholesky(metric)
+
     def check_constraints(z):
         _check("cell_charge", (q * z).sum(axes), abs(q * z).sum(axes))
-        _check("current_divergence", s @ (a * z).sum(axes), abs(a * z).sum(axes))
+        current = (a * z).sum(axes)
+        _check("current_constraint", current if p.nlapar else s @ current, abs(a * z).sum(axes))
 
     z, w = rng.normal(size=(2, *m.shape)) + 1j * rng.normal(size=(2, *m.shape))
     banded = _velocity_flux(z, o["velocity_first"], o["velocity_second"])
@@ -721,42 +748,45 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     x, y = project(z), project(w)
     check_constraints(x)
     _check("idempotence", project(x) - x, x)
-    _check("orthogonal", jnp.sum(m * (z - x).conj() * y), jnp.sum(abs(m * z * y)))
+    _check("orthogonal", jnp.sum(m * (z - x).conj() * h(y)), jnp.sum(abs(m * z * y)))
     phi = rng.normal(size=ns)
     force = _orbit(active * u * phi, o)
     _check("gauge", _orbit(active * u * (1 + phi), o) - force, force)
     response = (o["current_dual"] * force).sum(axes)
-    assert np.all(o["sigma"] > 0)
-    _check("conductivity", response + o["sigma"] * (s @ phi), response)
+    sigma = (a * o["current_dual"]).sum(axes)
+    assert np.all(sigma > 0)
+    _check("conductivity", response + sigma * (s @ phi), response)
     dx = rate(x)
     check_constraints(dx)
     damping = _dissipation(x, o)
+    _check("damping_charge", (u * damping).sum(axes), abs(u * damping).sum(axes))
     f = fm * x
     curvature = jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
     raw_power = (o["parallel_weight"] * abs(curvature)**2).sum()
     raw_power += (o["velocity_weight"] * abs(jnp.diff(x, n=2, axis=-3))**2).sum()
-    _check("charge_projected_damping", jnp.vdot(x, damping) - raw_power, raw_power)
+    _check("charge_projected_damping", jnp.vdot(h(x), damping) - raw_power, raw_power)
     if p.collisions:
         assert all(len(c["pairs"]) == 2 for c in o["corners"])
         damping += jnp.stack([
-            sum(_corner_pair(x[i], m[i], c["gradients"], pair) for pair in c["pairs"])
+            sum(_corner_pair(h(x)[i], m[i], c["gradients"], pair) for pair in c["pairs"])
             for i, c in enumerate(o["corners"])
         ])
-    from gyaradax.operators.sbp_origin import reported_origin_phi
+    if not p.nlapar:
+        from gyaradax.operators.sbp_origin import reported_origin_phi
 
-    field_phi = reported_origin_phi(jnp.zeros((ns, 1, 1), dtype=x.dtype),
-                                    (fm * x)[..., None, None], p, o)[:, 0, 0]
-    _check("reported_gauge", jnp.sum(o["surface"] * field_phi), field_phi)
-    unconstrained = (o["current_dual"] * (_orbit(x, o) - damping)).sum(axes)
-    remaining = unconstrained - o["sigma"] * (s @ field_phi)
-    _check("reported_multiplier", remaining - remaining.mean(), unconstrained)
-    loss = jnp.vdot(x, damping).real
+        field_phi = reported_origin_phi(jnp.zeros((ns, 1, 1), dtype=x.dtype),
+                                        (fm * x)[..., None, None], p, o)[:, 0, 0]
+        _check("reported_gauge", jnp.sum(o["surface"] * field_phi), field_phi)
+        unconstrained = (o["current_dual"] * (_orbit(x, o) - damping)).sum(axes)
+        remaining = unconstrained - o["sigma"] * (s @ field_phi)
+        _check("reported_multiplier", remaining - remaining.mean(), unconstrained)
+    loss = jnp.vdot(h(x), damping).real
     if te == 1 or collision != "full":
         assert loss >= 0
-    _check("power_balance", jnp.vdot(x, m * dx).real + loss, jnp.sum(abs(x * m * dx)))
+    _check("power_balance", jnp.vdot(h(x), m * dx).real + loss, jnp.sum(abs(x * m * dx)))
     if not disp and collision == "off":
-        _check("skew", jnp.vdot(x, m * rate(y)) + jnp.vdot(dx, m * y), jnp.sum(abs(dx * m * y)))
-    if te == 1 or collision != "full":
+        _check("skew", jnp.vdot(h(x), m * rate(y)) + jnp.vdot(dx, m * h(y)), jnp.sum(abs(dx * m * y)))
+    if not p.nlbpar and (te == 1 or collision != "full"):
         equilibrium = active * jnp.ones_like(x)
         check_constraints(equilibrium)
         undamped = {**o, "parallel_weight": jnp.zeros_like(o["parallel_weight"])}
@@ -765,9 +795,11 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
 
 
 @pytest.mark.parametrize("nonlinear", [False, True])
-def test_kinetic_steps(nonlinear):
+@pytest.mark.parametrize("em", ["es", "a", "b"])
+def test_kinetic_steps(nonlinear, em):
     geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
-    p = replace(_kinetic(p, 0.000272, 1.), non_linear=nonlinear, naverage=2)
+    p = replace(_kinetic(p, 0.000272, 1.), non_linear=nonlinear, naverage=2,
+                nlapar=em != "es", nlbpar=em == "b", beta=0.04)
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
     pre, other = (linear_precompute(geom, params) for params in (p, frozen))
@@ -778,7 +810,26 @@ def test_kinetic_steps(nonlinear):
     df += 1e-4 * fm[..., None, None] * rng.normal(size=df.shape)
     frozen_df, frozen_state = df, state
     x = project_origin(df, p, o)[..., ix, 0] / fm
-    energy = jnp.sum(m * abs(x)**2)
+
+    def energy_of(x):
+        kinetic = jnp.sum(m * abs(x)**2)
+        if p.nlbpar:
+            pressure = (o["pressure"] * x).sum((0, 1, 2))
+            kinetic -= jnp.sum(o["kappa"] * abs(pressure)**2)
+        return kinetic
+
+    if p.nlapar:
+        phi, apar, bpar = create_ops(pre, "jax").compute_fields(df, geom, p, pre)
+        np.testing.assert_array_equal(phi[:, ix, 0], 0)
+        np.testing.assert_array_equal(apar[:, ix, 0], 0)
+        if p.nlbpar:
+            field = bpar[:, ix, 0]
+            h = df[..., ix, 0] / fm + o["zeta"] * field
+            velocity_weight = geom["bn"] * geom["intvp"][:, None, None] * geom["intmu"][:, None]
+            thermal_weight = (p.tmp * p.de)[:, None, None, None] * o["theta"] * fm
+            pressure = (geom["mugr"][:, None] * thermal_weight * velocity_weight * h).sum((0, 1, 2))
+            _check("reported_pressure", field + p.beta * pressure, field)
+    energy = energy_of(x)
     for step in range(3):
         if step == 0:
             df, _, _, state = gk_run(df, geom, p, state, 1, pre=pre)
@@ -787,10 +838,10 @@ def test_kinetic_steps(nonlinear):
             df, _, state = gksolve(df, geom, p, state, 1, pre=pre)
             frozen_df, _, frozen_state = gksolve(frozen_df, geom, frozen, frozen_state, 1, pre=other)
         x = df[..., ix, 0] / fm
-        next_energy = jnp.sum(m * abs(x)**2)
+        next_energy = energy_of(x)
         assert 0 < next_energy <= energy
         energy = next_energy
-        for weight, derivative in ((fm * o["charge"], jnp.eye(9)), (o["u"] * o["current"], o["s"])):
+        for weight, derivative in ((fm * o["charge"], jnp.eye(9)), (o["u"] * o["current"], jnp.eye(9) if p.nlapar else o["s"])):
             moment = weight * x
             _check("step_constraint", derivative @ moment.sum((0, 1, 2)), abs(moment).sum((0, 1, 2)))
         assert df[..., mask].tobytes() == frozen_df[..., mask].tobytes()
@@ -810,3 +861,12 @@ def test_kinetic_config_grid(tmp_path):
         precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
     finite = slice_ky_geometry(geom, 1)
     assert linear_precompute(finite, p)["sbp"]["origin"] is None
+    cfg.grid.ns = 8
+    cfg.solver.nlbpar = True
+    OmegaConf.save(cfg, path)
+    with pytest.raises(ValueError, match="requires nlapar"):
+        gkparams_from_config(load_config(path))
+    cfg.solver.nlapar = True
+    OmegaConf.save(cfg, path)
+    em = gkparams_from_config(load_config(path))
+    assert em.sbp_origin == "constrained" and em.nlapar and em.nlbpar
