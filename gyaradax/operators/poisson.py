@@ -432,6 +432,7 @@ def calculate_phi(
     df: jnp.ndarray,
     params: Any = None,
     pre: Optional[Precompute] = None,
+    origin: Optional[Dict[str, Any]] = None,
 ) -> jnp.ndarray:
     """Electrostatic potential from quasineutrality, adiabatic or kinetic electrons.
 
@@ -442,6 +443,8 @@ def calculate_phi(
         params: Run parameters; select the electron model. Without them the
             model follows ``df.ndim``.
         pre: Precomputed coefficients, used when given.
+        origin: SBP origin tables (``pre["sbp"]["origin"]``) of a constrained origin;
+            taken from ``pre``, or built from the geometry, when None.
 
     Returns:
         Potential, (ns, nkx, nky).
@@ -461,11 +464,12 @@ def calculate_phi(
     if getattr(params, "sbp_origin", None) == "constrained":
         from gyaradax.operators.sbp_origin import reported_origin_phi
 
-        if pre is None:
-            from gyaradax.operators.precompute import stage_coefficients
+        if origin is None:
+            if pre is None:
+                from gyaradax.operators.precompute import stage_coefficients
 
-            pre = stage_coefficients(geometry, params)
-        origin = pre.get("sbp", {}).get("origin")
+                pre = stage_coefficients(geometry, params)
+            origin = pre.get("sbp", {}).get("origin")
         if origin is not None:
             phi = reported_origin_phi(phi, df, params, origin)
     return phi

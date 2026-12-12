@@ -220,8 +220,6 @@ class GKParams:
             raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
         if self.parallel_closure != "native" and self.backend == "cuda":
             raise NotImplementedError("SBP parallel closure requires the JAX backend")
-        if self.parallel_closure != "native" and self.n_gpus_sp * self.n_gpus_vp * self.n_gpus_mu > 1:
-            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
 
     def validate_origin_grid(self, ns):
         if self.sbp_origin == "constrained" and not self.adiabatic_electrons and not self.nlapar and ns % 2 == 0:

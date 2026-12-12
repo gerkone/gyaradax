@@ -696,29 +696,34 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
 def stage_coefficients(geometry, params) -> GKPre:
     """Build field and RHS coefficients, distributed on the run's velocity mesh."""
-    from gyaradax.sharding import build_mesh, grid_shape_from, sharded_coefficients
+    from gyaradax.sharding import build_mesh, grid_shape_from, shard_pre, sharded_coefficients
 
     mesh = build_mesh(params)
+    if params.parallel_closure != "native":
+        pre = _sbp_coefficients(geometry, params)
+        return shard_pre(pre, mesh, grid_shape_from(params, geometry) if mesh else None)
     if mesh is None:
-        pre = _linear_coefficients(geometry, params)
-        if params.parallel_closure != "native":
-            sbp = precompute_sbp_parallel(geometry, params, pre)
-            tables = dict(pre.items())
-            if params.sbp_origin == "constrained":
-                origin = precompute_sbp_origin(geometry, params, pre)
-                sbp["origin"] = origin
-                if params.nlbpar and origin is not None:
-                    ix, iy = origin["ix"], origin["iy"]
-                    weight = pre["bpar_weight"]
-                    # the field solve divides the pressure numerator by the coupled diagonal
-                    pressure = origin["pressure"] / origin["fm"]
-                    value = pressure * origin["kappa"] * pre["phi_diag"][:, ix, iy]
-                    tables["bpar_weight"] = weight.at[..., ix, iy].set(
-                        value
-                    )
-            return GKPre({**tables, "sbp": sbp})
-        return pre
+        return _linear_coefficients(geometry, params)
     return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
+
+
+def _sbp_coefficients(geometry, params) -> GKPre:
+    pre = _linear_coefficients(geometry, params)
+    sbp = precompute_sbp_parallel(geometry, params, pre)
+    tables = dict(pre.items())
+    if params.sbp_origin == "constrained":
+        origin = precompute_sbp_origin(geometry, params, pre)
+        sbp["origin"] = origin
+        if params.nlbpar and origin is not None:
+            ix, iy = origin["ix"], origin["iy"]
+            weight = pre["bpar_weight"]
+            # the field solve divides the pressure numerator by the coupled diagonal
+            pressure = origin["pressure"] / origin["fm"]
+            value = pressure * origin["kappa"] * pre["phi_diag"][:, ix, iy]
+            tables["bpar_weight"] = weight.at[..., ix, iy].set(
+                value
+            )
+    return GKPre({**tables, "sbp": sbp})
 
 
 def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:

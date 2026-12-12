@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import i0e
 
+from gyaradax import sharding
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.poisson import (
     ADIABATIC_SURFACE_FLOOR,
@@ -387,7 +388,7 @@ def _field_data(geometry, pre, params, sbp):
     face_slot = np.full((2, nx, ny), -1, dtype=np.int32)
     face_slot[tuple(faces.T)] = np.arange(len(faces))
     sbp.update(
-        field_rows=field_rows,
+        field_rows=field_rows.reshape(field_rows.shape[:1] + shape[:-3] + (ns, nx, ny)),
         faces=faces,
         face_slot=face_slot,
         mu_basis=basis,
@@ -481,7 +482,8 @@ def _gyro_field(phi, bpar, pre):
 def _inverse(d, pre):
     """Return K^-1 d and its gyroaveraged even field, including the zonal surface solve."""
     sbp = pre["sbp"]
-    fields = jnp.einsum("rvsxy,vsxy->rsxy", sbp["field_rows"], d.reshape((-1,) + d.shape[-3:]))
+    v = "abc"[: d.ndim - 3]
+    fields = jnp.einsum(f"r{v}sxy,{v}sxy->rsxy", sbp["field_rows"], d)
     phi = fields[0]
     if "zonal_lift" in sbp:
         phi = phi + sbp["zonal_lift"] * jnp.sum(sbp["average"] * phi, axis=0)
@@ -489,12 +491,14 @@ def _inverse(d, pre):
     return d - sbp["maxwell"] * psi, psi
 
 
-def _velocity_derivative(f, dv):
+def _velocity_derivative(f, dv, mesh=None):
     """Fourth-order centred D_v, with zero exterior samples."""
-    v = jnp.moveaxis(f, -5, 0)
-    ext = jnp.pad(v, [(2, 2)] + [(0, 0)] * (f.ndim - 1))
-    diff = sum(c * ext[i : i + len(v)] for i, c in enumerate(VPAR_D1) if c)
-    return jnp.moveaxis(diff, 0, -5) / dv
+
+    def diff(ext):
+        n = len(ext) - 4
+        return sum(c * ext[i : i + n] for i, c in enumerate(VPAR_D1) if c)
+
+    return sharding.vpar_stencil(diff, f, mesh) / dv
 
 
 def _face_lift(x, sbp):
@@ -522,10 +526,11 @@ def _face_lift(x, sbp):
     return _lift(left, right, sbp["trace"], x) / sbp["norm"]
 
 
-def sbp_parallel_rhs(df, phi, apar, bpar, params, pre):
+def sbp_parallel_rhs(df, phi, apar, bpar, params, pre, mesh=None):
     """Orbit and damping contributions to dg/dt, evaluated on physical stage f.
 
     Ampère has already acted in g_to_f. Only the even fields enter h = K f.
+    With a device mesh the velocity derivative exchanges vpar halos.
     """
     sbp = pre["sbp"]
     mass, amplitude = sbp["mass"], sbp["amplitude"]
@@ -536,7 +541,7 @@ def sbp_parallel_rhs(df, phi, apar, bpar, params, pre):
 
     def remainder(h):
         f, psi = _inverse(h, pre)
-        return sbp["field_gradient"] * psi + pre["utrap"] * _velocity_derivative(f, pre["dvp"])
+        return sbp["field_gradient"] * psi + pre["utrap"] * _velocity_derivative(f, pre["dvp"], mesh)
 
     adjoint = jax.linear_transpose(remainder, h)(jnp.conj(metric * h))[0].conj() / metric
     result = orbit + (remainder(h) - adjoint) / 2

@@ -80,14 +80,23 @@ def _ensure_species_arrays(
 
 
 def _initial_state(df, geometry, params, pre, time=0.0):
-    origin = pre.get("sbp", {}).get("origin") if pre is not None else None
-    if origin is not None:
-        df = project_origin(jnp.asarray(df), params, origin)
-    phi = calculate_phi(geometry, df, params=params, pre=pre if params.sbp_origin == "constrained" else None)
+    def start(d, p):
+        origin = p.get("sbp", {}).get("origin") if p is not None else None
+        if origin is not None:
+            d = project_origin(jnp.asarray(d), params, origin)
+        coeff = p if params.sbp_origin == "constrained" else None
+        phi = calculate_phi(geometry, d, params=params, pre=coeff)
+        return d, mode_amplitude(phi, geometry, params.norm_eps)
+
+    concrete = isinstance(df, jax.Array) and not isinstance(df, jax.core.Tracer)
+    if jax.process_count() > 1 or (concrete and len(df.sharding.device_set) > 1):
+        df, amp0 = jax.jit(start)(df, pre)
+    else:
+        df, amp0 = start(df, pre)
     state = dataclasses.replace(
         default_state(nky=len(geometry["krho"])),
         time=jnp.asarray(time, dtype=jnp.float64),
-        window_start_amp=mode_amplitude(phi, geometry, params.norm_eps),
+        window_start_amp=amp0,
     )
     return df, state
 
@@ -206,9 +215,14 @@ def gk_run_batched(
 
 def _diagnostics(df, geometry, params, pre):
     # fields and fluxes of the physical f (g -> f in EM runs), as gksolve reports them
+    origin = pre.get("sbp", {}).get("origin") if pre is not None else None
     if not params.nlapar:
         return get_integrals(
-            df, geometry, params=params, adiabatic_electrons=params.adiabatic_electrons
+            df,
+            geometry,
+            params=params,
+            adiabatic_electrons=params.adiabatic_electrons,
+            origin=origin,
         )
     _, apar, _ = _compute_fields(df, geometry, params, pre)
     return get_integrals(
@@ -216,6 +230,7 @@ def _diagnostics(df, geometry, params, pre):
         geometry,
         params=params,
         adiabatic_electrons=params.adiabatic_electrons,
+        origin=origin,
     )
 
 

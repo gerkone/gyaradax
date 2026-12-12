@@ -97,11 +97,6 @@ class JAXOps(SolverOps):
     species; large grids loop over species and vpar chunks in the bracket.
     """
 
-    def __init__(self, pre: GKPre, use_z2z: bool = False, mixed_precision: bool = True, mesh=None):
-        if mesh is not None and "sbp" in pre:
-            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
-        super().__init__(pre, use_z2z, mixed_precision, mesh)
-
     def _apply_vpar(self, field: jnp.ndarray, coeffs) -> jnp.ndarray:
         """Apply 5-point vpar stencil (shifts -2..+2) with zero boundary."""
         nv = field.shape[0]
@@ -450,8 +445,10 @@ class JAXOps(SolverOps):
             else:
                 out_d1, out_d4 = vpar_d
             term_IV_trapping = pre["utrap"] * out_d1 / pre["dvp"]
-        else:
+        elif vpar_d is None:
             out_d4 = self._apply_vpar(df, stencils.VPAR_D4)
+        else:
+            out_d4 = vpar_d[1]
         term_IV_vp_diss = params.disp_vp * pre["abs_dum2_vp"] * out_d4 / pre["dvp"]
 
         kdotvd = pre["drift_x"] * pre["kx_b"] + pre["drift_y"] * pre["ky_b"]
@@ -635,7 +632,7 @@ class JAXOps(SolverOps):
         else:
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         if params.parallel_closure != "native":
-            total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
+            total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre, self.mesh)
             origin = 0
             if pre["sbp"].get("origin") is not None:
                 origin = origin_rate(df, params, pre["sbp"]["origin"])
