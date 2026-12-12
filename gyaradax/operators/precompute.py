@@ -661,7 +661,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         out.update(precompute_collisions(geometry, params))
         out["geom_tensors"] = geom_tensors(geometry, params=params)
 
-        pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero = (
+        pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, has_zonal, ixzero, iyzero = (
             precompute_phi_adiabatic(geometry, params)
         )
         out["phi_weight"] = pw
@@ -672,7 +672,6 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         out["phi_de_e"] = de_e
         out["phi_signz"] = signz
         out["phi_gamma"] = gamma
-        out["phi_ints"] = ints
         out["phi_has_zonal"] = has_zonal
         out["phi_ixzero"] = ixzero
         out["phi_iyzero"] = iyzero

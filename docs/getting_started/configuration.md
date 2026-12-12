@@ -58,7 +58,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
 The Landau operator matches evolved species to collision backgrounds by mass, charge, temperature and density. Additional backgrounds have fixed Maxwellians with zero perturbation. Fixed-only backgrounds act on each target independently. A list that includes evolved backgrounds must include all evolved species for reciprocal pair collisions.
 
@@ -91,7 +91,25 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Both SBP closures split incoming and outgoing characteristics using the field response
+The default `parallel_closure: native` uses the GKW stencil. The `sbp_4_2` closure requires at least eight parallel cells per block (`ns >= 8`) and a single JAX device. For characteristic upwinding, set these keys in the solver section.
+
+```yaml
+solver:
+  backend: jax
+  parallel_closure: sbp_4_2
+  sbp_damping: upwind
+  disp_par: 0.1
+```
+
+The `sbp_4_2` closure supports `sbp_damping: curvature` (default)
+and `upwind` (experimental). Choose one volume operator. In the upwind
+case `disp_par` is the dimensionless characteristic strength, independent
+of `idisp`. The value above is an example. Zero disables volume damping
+and retains the open-face penalties. The constrained origin keeps its own curvature damping. Rebuild stage coefficients and
+the timestep estimate when changing these controls. See the
+[construction and storage cost](../numerics/sbp-upwind.md).
+
+The SBP closure splits incoming and outgoing characteristics using the field response
 at the open block endpoint. Analytic geometries supply endpoint values directly.
 For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
 magnetic field and perpendicular metric before evaluating the endpoint field response.
