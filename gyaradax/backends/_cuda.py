@@ -296,7 +296,8 @@ class CUDAOps(SolverOps):
             log.warning("CUDA backend: use_z2z=True ignored (CUDA is Z2Z-only)")
 
         super().__init__(pre, use_z2z, mixed_precision, mesh)
-        self.fused_bracket = fused_bracket
+        # fp64 always uses callbacks and needs only one cached plan per grid
+        self.fused_bracket = mixed_precision and fused_bracket
         _assert_dead_taps_zero(pre)
         if float(np.asarray(stencils.VPAR_D1)[2]) != 0.0:
             raise ValueError("VPAR_D1 centre tap is not 0; linear_rhs_fused.cu drops it")
@@ -1122,18 +1123,15 @@ class CUDAOps(SolverOps):
         inverse_jind = inverse_jind.at[jind].set(jnp.arange(jind.shape[0], dtype=jnp.int32))
         static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
 
-        # output scale in the association XLA uses for fft_prefactor * scale * efun_sign
-        scale = complex(fft_prefactor) * complex(mrad * mphi, 0.0) * complex(efun_sign, 0.0)
-        # an FP32 value times an integer below 2^29 is exact in FP64, so the kernel can apply it
-        fold = (
-            v6
-            and not fp64
-            and scale.imag == 0.0
-            and float(scale.real).is_integer()
-            and abs(scale.real) < 2**29
-        )
+        fold = False
         v6_attrs = {}
         if v6:
+            # only static scales can be passed as ffi attributes
+            scale = 1.0 + 0.0j
+            if not fp64 and np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
+                scale = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
+                # the product of an fp32 value and a 29-bit integer is exact in fp64
+                fold = scale.imag == 0.0 and scale.real.is_integer() and abs(scale.real) < 2**29
             v6_attrs = dict(
                 fold=np.int32(fold),
                 out_scale_re=scale.real,

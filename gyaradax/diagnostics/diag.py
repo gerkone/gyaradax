@@ -2,6 +2,7 @@
 
 import jax.numpy as jnp
 from typing import Dict, Tuple, Any
+from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import (
     build_jind,
@@ -11,7 +12,6 @@ from gyaradax.operators.precompute import (
     pack_half_spectrum,
     unpack_half_spectrum,
 )
-from gyaradax.solver.rk4 import nonlinear_term_iii
 
 
 def kx0_mode_columns(mode_label: jnp.ndarray, kxrh: jnp.ndarray) -> Tuple[int, jnp.ndarray]:
@@ -78,17 +78,20 @@ def term_iii_rhs(
     from gyaradax.operators.poisson import calculate_phi
 
     phi = calculate_phi(geometry, df, params=params, pre=pre)
-    return nonlinear_term_iii(
+    ops = create_ops(
+        pre,
+        backend=params.backend,
+        use_z2z=params.use_z2z,
+        mixed_precision=params.mixed_precision,
+        fused_bracket=params.fused_bracket,
+    )
+    return ops.nonlinear_term_iii(
         df,
         phi,
         geometry,
-        pre,
         efun_sign=efun_sign,
         fft_prefactor=fft_prefactor,
         exclude_zero_mode=exclude_zero_mode,
-        mixed_precision=params.mixed_precision,
-        backend=params.backend,
-        use_z2z=params.use_z2z,
     )
 
 

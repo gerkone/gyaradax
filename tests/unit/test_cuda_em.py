@@ -271,14 +271,53 @@ def test_bracket_v6_warns_when_running_v5(monkeypatch, caplog):
 
 
 @pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
-def test_fused_bracket_matches_unfused(monkeypatch):
+@pytest.mark.parametrize("mrad", ["auto", "294"])
+def test_fused_bracket_matches_unfused(monkeypatch, mrad):
     monkeypatch.setenv("GYARADAX_BRACKET", "auto")
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", mrad)
     df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=True)
-    phi, apar, _ = _fields(df, geometry, params, pre)
+    phi, apar, bpar = _fields(df, geometry, params, pre)
     out = []
     for fused in (False, True):
         ops = create_ops(pre, backend="cuda", mixed_precision=True, fused_bracket=fused)
         leaves, tree = jax.tree_util.tree_flatten(ops)
         assert jax.tree_util.tree_unflatten(tree, leaves).fused_bracket is fused
-        out.append(jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(df, phi, apar))
-    assert rel_l2(out[1], out[0]) < 1e-6
+        bracket = jax.jit(lambda d, p, a, b: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b))
+        out.append(bracket(df, phi, apar, bpar))
+    assert rel_l2(out[1], out[0]) < (1e-6 if mrad == "auto" else 1e-5)
+
+
+@pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
+@pytest.mark.parametrize("mixed_precision", [False, True])
+def test_term_iii_diagnostic_fusion(monkeypatch, mixed_precision):
+    from gyaradax.diagnostics.diag import term_iii_rhs
+
+    monkeypatch.setenv("GYARADAX_BRACKET", "auto")
+    df, geometry, params, _, _ = _setup(
+        "adiabatic_collisions", mixed_precision=mixed_precision, backend="cuda", fused_bracket=True
+    )
+    diagnostic = jax.jit(lambda d: term_iii_rhs(d, geometry, params))
+    hlo = diagnostic.lower(df).as_text()
+    precision = "fp32" if mixed_precision else "fp64"
+    assert f"@cufft_bracket_v6_{precision}_ffi" in hlo
+    assert f"fused = {int(mixed_precision)} : i32" in hlo
+    ref = term_iii_rhs(df, geometry, replace(params, backend="jax", mixed_precision=False))
+    assert rel_l2(diagnostic(df), ref) < (1e-5 if mixed_precision else 1e-12)
+
+
+@pytest.mark.parametrize("mode, mixed_precision", [("auto", True), ("auto", False), ("v5", True)])
+def test_bracket_dynamic_scale(monkeypatch, mode, mixed_precision):
+    monkeypatch.setenv("GYARADAX_BRACKET", mode)
+    df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
+    phi, apar, bpar = _fields(df, geometry, params, pre)
+    ops = create_ops(pre, backend="cuda", mixed_precision=mixed_precision, fused_bracket=True)
+
+    @jax.jit
+    def bracket(d, sign, prefactor):
+        return ops.nonlinear_term_iii(
+            d, phi, geometry, apar=apar, bpar=bpar, efun_sign=sign, fft_prefactor=prefactor
+        )
+
+    ref = ops.nonlinear_term_iii(df, phi, geometry, apar=apar, bpar=bpar)
+    for sign, scale in ((-1.0, 0.25 + 0.5j), (1.0, 2.0 + 0j)):
+        assert rel_l2(bracket(df, sign, scale), sign * scale * ref) < 1e-12
