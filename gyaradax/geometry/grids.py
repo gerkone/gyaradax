@@ -35,6 +35,11 @@ def _build_velocity_grids(nvpar, nmu, vpar_max):
     return vpgr, vperp**2 / 2, jnp.full(nvpar, dvp), 2 * jnp.pi * vperp * dvperp
 
 
+def _zero_shear(shat):
+    """Use the same shear threshold for radial spacing and parallel links."""
+    return abs(shat) <= 1e-10
+
+
 def _build_wavevector_grids(
     nkx, nky, kxmax, krhomax, q=1.0, shat=0.0, eps=0.1, ikxspace=5, kthnorm: Any = 1.0
 ):
@@ -56,13 +61,13 @@ def _build_wavevector_grids(
     # branch on static shape only; the (q, shat, eps)-dependent choice is traced
     # via jnp.where so the function stays jit/AD-safe when those are tracers
     # (the torax-plugin path jits over q, shat, eps).
-    if half == 0:
-        kxspace = jnp.asarray(0.0)
+    if half == 0 or ikxspace == 0:
+        kxspace = jnp.asarray(kxmax / half if half else 0.0)
     else:
         eps_safe = jnp.where(jnp.abs(eps) > 1e-30, eps, 1.0)
         shat_safe = jnp.where(jnp.abs(shat) > 1e-30, shat, 1.0)
         kxspace_shear = jnp.abs(q * shat_safe * krho_norm[1] / (eps_safe * ikxspace))
-        use_shear = (jnp.abs(shat) > 1e-10) & (eps > 1e-10)
+        use_shear = jnp.logical_not(_zero_shear(shat)) & (eps > 1e-10)
         kxspace = jnp.where(use_shear, kxspace_shear, kxmax / half)
 
     kxrh = jnp.arange(-half, half + 1) * kxspace
@@ -80,6 +85,7 @@ def _build_mode_label(nkx, nky, ikxspace, nperiod=1):
     input.dat omits it, matching GKW's ``gridsize`` namelist default
     (grid.F90:416); GKW rejects nperiod <= 0 (grid.F90:532).
 
+    With zero shear, pass a zero stride for independent periodic modes.
     The ky=0 mode is periodic in s and connects to itself, so every kx gets
     its own label. For ky>0 the twist-shift condition connects kx to
     kx + (2*nperiod-1)*|q*shat*ky/eps| after one pass through the parallel
@@ -94,6 +100,8 @@ def _build_mode_label(nkx, nky, ikxspace, nperiod=1):
     effective shear of shat/iy and gives it an over-long extended domain,
     which under-damps the high-ky growth-rate tail.
     """
+    if ikxspace == 0:
+        return np.arange(1, nkx * nky + 1, dtype=np.int32).reshape(nky, nkx).T
     ml = np.zeros((nkx, nky), dtype=np.int32)
     label = 1
     for ix in range(nkx):

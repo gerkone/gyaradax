@@ -17,8 +17,7 @@ Loaded/reference construction entry points:
   grids/config in a sibling GKW ``input.dat``.
 
 The geometry spec, registry protocol types, and model lookup helpers are also
-exported here. Private connectivity helpers remain re-exported only for
-backward compatibility with older internal imports.
+exported here.
 """
 
 from gyaradax.geometry.geom import (
@@ -43,11 +42,6 @@ from gyaradax.geometry.spec import (
     geometry_spec_from_compute_kwargs,
     geometry_spec_from_config,
 )
-from gyaradax.geometry.topology import (
-    _build_mode_connectivity,
-    _build_parallel_shift_maps,
-    _build_pos_par_grid_classes,
-)
 
 __all__ = [
     "compute_geometry",
@@ -67,7 +61,4 @@ __all__ = [
     "load_loaded_geometry",
     "build_topology",
     "compute_continuous_geometry",
-    "_build_mode_connectivity",
-    "_build_pos_par_grid_classes",
-    "_build_parallel_shift_maps",
 ]

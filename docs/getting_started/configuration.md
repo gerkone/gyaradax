@@ -174,7 +174,9 @@ Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp
 
 ### Choosing the grid
 
-- `nkx` and `ikxspace` fix the radial box. The kx spacing follows the magnetic shear, so that at the `iy`-th ky the modes `(2 nperiod - 1) ikxspace iy` cells apart connect through the ends of the field line. Kinetic runs need a larger `nkx` than adiabatic ones: `configs/kinetic/nonlinear/benchmark.yaml` uses 192, `configs/adiabatic/nonlinear/itg_high_shear.yaml` 85.
+- For a sheared box, `nkx` and `ikxspace` fix the radial box. The kx spacing follows the magnetic shear, so that at the `iy`-th ky the modes `(2 nperiod - 1) ikxspace iy` cells apart connect through the ends of the field line. Kinetic runs need a larger `nkx` than adiabatic ones: `configs/kinetic/nonlinear/benchmark.yaml` uses 192, `configs/adiabatic/nonlinear/itg_high_shear.yaml` 85.
+- With zero shear and multiple ky modes, each Fourier mode connects to itself. Set `geometry.kxmax` to specify the radial extent.
+- With `nky = 1`, `krhomax = 0` selects a periodic zonal mode. A finite ky selects open ends.
 - `ns` points cover `2 nperiod - 1` poloidal turns. Linear benchmarks need enough of them to resolve Landau damping: the Cyclone Base Case uses `ns = 160` with `nperiod = 5`. At `ns = 16` its growth rates come out too high.
 - The FFT lengths of the nonlinear term follow from `nkx` and `nky`, see
   {doc}`../performance/index` for sizes that run fastest.

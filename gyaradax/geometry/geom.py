@@ -20,6 +20,7 @@ from gyaradax.geometry.grids import (
     _build_wavevector_grids,
     _parallel_grid,
     _parallel_weights,
+    _zero_shear,
 )
 from gyaradax.geometry.miller import register_miller_geometry_model
 from gyaradax.geometry.registry import ContinuousGeometryModel, get_geometry_model
@@ -206,13 +207,17 @@ def _compute_geometry_impl(
         krho_np = np.asarray(jax.lax.stop_gradient(krho))
         nkx_actual = len(kxrh_np)
         flip = connection_flip(*(np.asarray(jax.lax.stop_gradient(v)) for v in (q, shat, eps)), signB, signJ)
-        ml = _build_mode_label(nkx_actual, nky, ikxspace, nperiod)
-        ml_kxky, ixp, ixm, ixz, iyz, iyz_bc = _build_mode_connectivity(ml, kxrh_np, krho_np, flip=flip)
+        periodic = nky > 1 and _zero_shear(jax.lax.stop_gradient(shat))
+        ml = _build_mode_label(nkx_actual, nky, 0 if periodic else ikxspace, nperiod)
+        ml_kxky, ixp, ixm, ixz, iyz, iyz_bc = _build_mode_connectivity(
+            ml, kxrh_np, krho_np, flip=flip, periodic=periodic
+        )
         pos = _build_pos_par_grid_classes(ixp, ixm, ns)
         ss, ks, vs = _build_parallel_shift_maps(ixp, ixm, iyz_bc, ns, max_shift=4)
     else:
         # prebuilt topology (jit/AD-safe path; see build_topology)
-        topo = _oriented_topology(topology, q, shat, eps, signB, signJ)
+        periodic = _zero_shear(shat) if nky > 1 else abs(krho[0]) < 1e-10
+        topo = _oriented_topology(topology, q, shat, eps, signB, signJ, periodic)
         ml_kxky = topo["mode_label"]
         ixp, ixm = topo["ixplus"], topo["ixminus"]
         ixz, iyz = topo["ixzero"], topo["iyzero"]
@@ -251,8 +256,13 @@ register_miller_geometry_model(_compute_geometry_impl)
 _FLIP_KEYS = ("ixplus", "ixminus", "pos_par_grid_class", "s_shift", "kx_shift", "valid_shift")
 
 
-def _oriented_topology(topology, q, shat, eps, signB, signJ):
+def _oriented_topology(topology, q, shat, eps, signB, signJ, periodic):
     """The prebuilt topology for the field-line direction of (q, shat, eps), traced or not."""
+    if not isinstance(periodic, jax.core.Tracer) and periodic:
+        return {
+            **topology,
+            **{k: jnp.broadcast_to(v, topology[k].shape) for k, v in topology["periodic"].items()},
+        }
     try:
         flip = connection_flip(q, shat, eps, signB, signJ)
     except (TypeError, jax.errors.ConcretizationTypeError, jax.errors.TracerBoolConversionError):
@@ -264,24 +274,29 @@ def _oriented_topology(topology, q, shat, eps, signB, signJ):
                 "build it with build_topology(..., flip=None) or flip=connection_flip(...)"
                 % (topology["flip"], flip)
             )
-        return topology
-    if flip is not None:
-        return {**topology, **topology["flipped"]} if flip else topology
-    # traced (q, shat, eps): pick the orientation per call
-    flip_t = signB * signJ * jnp.sign(q * shat * eps) < 0
+        oriented = topology
+    elif flip is not None:
+        oriented = {**topology, **topology["flipped"]} if flip else topology
+    else:
+        flip_t = signB * signJ * jnp.sign(q * shat * eps) < 0
+        oriented = {
+            **topology,
+            **{k: jnp.where(flip_t, topology["flipped"][k], topology[k]) for k in _FLIP_KEYS},
+        }
+    if not isinstance(periodic, jax.core.Tracer):
+        return oriented
     return {
-        **topology,
-        **{k: jnp.where(flip_t, topology["flipped"][k], topology[k]) for k in _FLIP_KEYS},
+        **oriented,
+        **{k: jnp.where(periodic, v, oriented[k]) for k, v in topology["periodic"].items()},
     }
 
 
 def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
     """Discrete topology of a grid: mode labels, parallel connectivity, stencil classes.
 
-    It depends only on the grid shape, ``nperiod`` and the direction of the field
-    line in kx, not on the values of (q, shat, eps): the radial spacing is the
-    one-turn shift divided by ``ikxspace``, so the shift is a whole number of kx
-    cells. Safe to close over inside ``jax.jit``.
+    Precompute the sheared and periodic alternatives. The physical shear
+    selects the topology of a box. A single ky is periodic only when zonal.
+    Safe to close over inside ``jax.jit``.
 
     Args:
         nkx: Radial modes.
@@ -297,16 +312,16 @@ def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
         Dict of int32 / bool / int8 arrays and Python ints.
     """
     half = (nkx - 1) // 2
-    # surrogate grids for connectivity: zero positions are all that matters
+    # The single-mode sheared alternative must represent a finite ky.
     kxrh_surrogate = np.arange(-half, half + 1, dtype=np.float64)
-    krho_surrogate = np.arange(nky, dtype=np.float64)
+    krho_surrogate = np.arange(nky, dtype=np.float64) if nky > 1 else np.ones(1)
     nkx_actual = kxrh_surrogate.shape[0]
 
     ml = _build_mode_label(nkx_actual, nky, ikxspace, nperiod)
 
-    def oriented(f):
+    def oriented(f, ky=krho_surrogate):
         ml_kxky, ixp, ixm, ixz, iyz, iyz_bc = _build_mode_connectivity(
-            ml, kxrh_surrogate, krho_surrogate, flip=f
+            ml, kxrh_surrogate, ky, flip=f
         )
         pos = _build_pos_par_grid_classes(ixp, ixm, ns)
         ss, ks, vs = _build_parallel_shift_maps(ixp, ixm, iyz_bc, ns, max_shift=max_shift)
@@ -316,21 +331,23 @@ def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
             "ixminus": _i32(ixm),
             "ixzero": _i32(ixz),
             "iyzero": _i32(iyz),
-            "iyzero_bc": int(iyz_bc),
             "pos_par_grid_class": jnp.array(pos, dtype=jnp.int8),
             "s_shift": _i32(ss),
             "kx_shift": _i32(ks),
             "valid_shift": jnp.array(vs, dtype=jnp.bool_),
-            "nkx_actual": int(nkx_actual),
             "flip": bool(f),
         }
 
-    if flip is not None:
-        return oriented(flip)
-    topology = oriented(False)
-    flipped = oriented(True)
-    topology["flip"] = None
-    topology["flipped"] = {k: flipped[k] for k in _FLIP_KEYS}
+    topology = oriented(bool(flip))
+    if flip is None:
+        flipped = oriented(True)
+        topology["flip"] = None
+        topology["flipped"] = {k: flipped[k] for k in _FLIP_KEYS}
+    # All periodic stencils are identical to the zonal one. Store one ky
+    # column and broadcast it at selection time, keeping labels distinct.
+    zonal = topology if nky > 1 else oriented(False, ky=np.zeros(1))
+    topology["periodic"] = {k: zonal[k][..., :1] for k in _FLIP_KEYS}
+    topology["periodic"]["mode_label"] = _i32(_build_mode_label(nkx_actual, nky, 0))
     return topology
 
 

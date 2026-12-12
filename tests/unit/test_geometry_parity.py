@@ -65,3 +65,55 @@ def test_prebuilt_topology_follows_traced_shear(shat):
     )
     for k in ("ixplus", "ixminus", "pos_par_grid_class", "s_shift", "kx_shift", "valid_shift"):
         assert np.array_equal(np.asarray(got[k]), np.asarray(ref[k])), k
+
+
+def _check_boundaries(g, periodic):
+    nx, ny = g["ixplus"].shape
+    ix = np.broadcast_to(np.arange(nx)[:, None], (nx, ny))
+    for key in ("ixplus", "ixminus"):
+        np.testing.assert_array_equal(g[key], ix if periodic else -1)
+    assert np.unique(g["mode_label"]).size == nx * ny
+    if periodic:
+        np.testing.assert_array_equal(g["pos_par_grid_class"], 0)
+    else:
+        np.testing.assert_array_equal(g["pos_par_grid_class"][:, 0, 0], [-2, -1, 0, 0, 0, 0, 1, 2])
+    for offset in range(-4, 5):
+        for s in range(8):
+            valid = periodic or 0 <= s + offset < 8
+            idx = (offset + 4, s)
+            np.testing.assert_array_equal(g["valid_shift"][idx], valid)
+            if valid:
+                np.testing.assert_array_equal(g["kx_shift"][idx], ix)
+                np.testing.assert_array_equal(g["s_shift"][idx], (s + offset) % 8)
+
+
+def test_zero_shear_self_links_and_independent_mode_labels():
+    grid = dict(nkx=7, nky=4, ns=8, ikxspace=2)
+    kw = dict(**grid, q=1.4, eps=0.19, nvpar=4, nmu=2, kxmax=1.5, krhomax=0.3)
+    _check_boundaries(compute_continuous_geometry(**kw, shat=0.0), True)
+    topo = build_topology(**grid)
+
+    @jax.jit
+    def geometry(shat):
+        return compute_continuous_geometry(**kw, shat=shat, topology=topo)
+
+    for shear in (0.8, 0.0, -0.8):
+        g = geometry(shear)
+        if shear == 0:
+            _check_boundaries(g, True)
+        else:
+            assert int(g["ixplus"][3, 1]) == (5 if shear > 0 else 1)
+
+
+def test_single_mode_uses_physical_ky_with_prebuilt_topology():
+    grid = dict(nkx=1, nky=1, ns=8, ikxspace=1)
+    kw = dict(**grid, q=1.4, shat=0.78, eps=0.19, nvpar=4, nmu=2)
+    topo = build_topology(**grid)
+
+    @jax.jit
+    def geometry(ky):
+        return compute_continuous_geometry(**kw, krhomax=ky, topology=topo)
+
+    for ky in (0.3, 0.0):
+        _check_boundaries(compute_continuous_geometry(**kw, krhomax=ky), ky == 0)
+        _check_boundaries(geometry(ky), ky == 0)

@@ -15,14 +15,14 @@ def connection_flip(q, shat, eps, signB=1.0, signJ=1.0) -> bool:
     return bool(np.sign(float(signB) * float(signJ) * float(q) * float(shat) * float(eps)) < 0)
 
 
-def _build_mode_connectivity(mode_label, kxrh, krho, flip=False):
+def _build_mode_connectivity(mode_label, kxrh, krho, flip=False, *, periodic=False):
     """Build spectral parallel-boundary connectivity from mode labels.
 
     Returns (mode_label_kxky, ixplus, ixminus, ixzero, iyzero, iyzero_bc).
     `ixplus`/`ixminus` use -1 to mark open boundaries; ``flip`` (see
     ``connection_flip``) swaps them for the finite-ky chains. `iyzero_bc` is -1
     when ky=0 is absent so the periodic zonal treatment never applies to
-    a non-zonal mode.
+    a non-zonal mode. A periodic box has one independent chain per (kx, ky).
     """
     mode_label = np.atleast_1d(np.asarray(mode_label, dtype=np.int32))
     kxrh_np = np.atleast_1d(np.asarray(kxrh))
@@ -49,7 +49,7 @@ def _build_mode_connectivity(mode_label, kxrh, krho, flip=False):
     ixminus = -np.ones((nkx, nky), dtype=np.int32)
 
     for iy in range(nky):
-        if iy == iyzero and ky_is_truly_zonal:
+        if periodic or (iy == iyzero and ky_is_truly_zonal):
             ix = np.arange(nkx, dtype=np.int32)
             ixplus[:, iy] = ix
             ixminus[:, iy] = ix
@@ -60,7 +60,6 @@ def _build_mode_connectivity(mode_label, kxrh, krho, flip=False):
             chain = np.where(labels == lbl)[0].astype(np.int32)
             if chain.size <= 1:
                 continue
-            chain = np.sort(chain)
             up, down = (ixminus, ixplus) if flip else (ixplus, ixminus)
             up[chain[:-1], iy] = chain[1:]
             down[chain[1:], iy] = chain[:-1]
