@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from conftest import HAS_CUDA
 
 from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
@@ -36,7 +37,8 @@ SCHEMES = ("sbp_4_1", "sbp_4_2")
 
 
 def _case(
-    scheme, model, *, box=True, ns=8, signB=1.0, nmu=2, compute=linear_precompute, **geometry
+    scheme, model, *, box=True, ns=8, signB=1.0, nmu=2, nvpar=4,
+    compute=linear_precompute, **geometry
 ):
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
@@ -74,7 +76,7 @@ def _case(
         nkx=5 if box else 1,
         nky=3 if box else 1,
         signB=signB,
-        nvpar=4,
+        nvpar=nvpar,
         nmu=nmu,
         **geometry,
         ikxspace=1,
@@ -241,7 +243,7 @@ def test_face_reduction(scheme, model, geom_type):
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
 def test_ky_slice_face_lift(model):
     """Each per-ky slice applies the same face penalties as the full operator."""
-    geom, params, pre, _ = _case("sbp_4_2", model, nmu=4, compute=stage_coefficients)
+    _, _, pre, _ = _case("sbp_4_2", model, nmu=4, compute=stage_coefficients)
     sbp = pre["sbp"]
     counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
     assert counts.min() < counts.max()
@@ -529,3 +531,69 @@ def test_cfl_sbp_4_2_streaming_stability():
     out, _, _ = gksolve(g, geom_init, p42, state, n_steps=80, pre=pre42)
     assert np.isfinite(out).all()
     assert float(np.linalg.norm(out)) <= float(np.linalg.norm(g)) * 1.05
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA not available")
+@pytest.mark.parametrize(
+    "model,ns,nvpar,nmu,disp",
+    [
+        ("adiabatic", 8, 4, 3, 0.38),
+        ("kinetic", 13, 4, 3, 0.0),
+        ("compressive", 11, 4, 3, 0.38),
+        ("adiabatic_em", 9, 4, 3, 0.38),
+        ("bpar_only", 10, 4, 3, 0.38),
+        ("adiabatic", 16, 32, 8, 1.0),
+        ("kinetic", 18, 32, 12, 1.0),
+        ("kinetic", 8, 32, 17, 0.38),
+    ],
+)
+def test_cuda_sbp_linear_rhs(model, ns, nvpar, nmu, disp):
+    """Check linked, open and zonal cells with fields independent of the input."""
+    geom, params, pre, reference = _case(
+        "sbp_4_2", model, ns=ns, nvpar=nvpar, nmu=nmu, signB=-1, compute=stage_coefficients
+    )
+    params = replace(params, backend="cuda", disp_par=disp, disp_vp=0.2, drive_scale=1.0)
+    ops = create_ops(pre, "cuda")
+    assert type(create_ops(pre, "auto")) is type(ops)
+    g = _state(pre)
+    f, _, (phi, apar, bpar) = _stage(g, geom, params, pre, reference)
+    phi = (1.5 - 0.3j) * phi
+
+    def apply(backend, x, coeff):
+        return backend.linear_rhs(x, phi, geom, params, coeff, apar=apar, bpar=bpar)
+
+    fused = jax.jit(apply).lower(ops, f, pre)
+    assert str(fused.compiler_ir()).count("custom_call @sbp_linear_rhs_ffi") == 1
+    actual = fused.compile()(ops, f, pre)
+    expected = jax.jit(apply)(reference, f, pre)
+    np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-13)
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA not available")
+def test_cuda_sbp_rk4():
+    """Exercise the per-ky CFL map, constrained origin and solver stage dispatch."""
+    geom = compute_geometry(
+        q=1.5, shat=0.35, eps=0.12, ns=9, nkx=5, nky=3, nvpar=8, nmu=4, ikxspace=1, krhomax=1.0
+    )
+    params = GKParams(
+        parallel_closure="sbp_4_2",
+        backend="cuda",
+        sbp_origin="constrained",
+        non_linear=False,
+        dt=1e-4,
+        fused_linear=True,
+        disp_par=0.38,
+        collisions=True,
+        coll_freq_override=True,
+        coll_freq=0.1,
+    )
+    _, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    assert 0 < float(pre["linear_dt_limit"]) < np.inf
+    f = _state(pre) + 1e-4 * pre["fmaxwl"]
+
+    def solve(backend):
+        p = replace(params, backend=backend)
+        return gksolve(f, geom, p, state, n_steps=3, pre=pre)[0]
+
+    np.testing.assert_allclose(solve("cuda"), solve("jax"), rtol=2e-12, atol=2e-13)

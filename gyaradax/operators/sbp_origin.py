@@ -327,16 +327,19 @@ def _origin_rhs(f, params, origin):
     return rhs, field
 
 
-def origin_rate(df, params, origin):
-    """Evaluate the field-coupled rate and scatter it onto the origin Fourier plane."""
+def origin_plane_rate(df, params, origin):
+    """Evaluate the field-coupled rate on the Fourier origin."""
     ix, iy = origin["ix"], origin["iy"]
     f = df[..., ix, iy]
     fm, mass = origin["fm"], origin["mass"]
     rhs, _ = _origin_rhs(f, params, origin)
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
-    return (
-        jnp.zeros_like(df).at[..., ix, iy].set(jnp.where(origin["present"] & (mass > 0), rate, 0))
-    )
+    return jnp.where(origin["present"] & (mass > 0), rate, 0)
+
+
+def origin_rate(df, params, origin):
+    rate = origin_plane_rate(df, params, origin)
+    return jnp.zeros_like(df).at[..., origin["ix"], origin["iy"]].set(rate)
 
 
 def project_origin(df, params, origin):

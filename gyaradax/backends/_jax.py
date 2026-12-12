@@ -635,7 +635,7 @@ class JAXOps(SolverOps):
         else:
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         if params.parallel_closure != "native":
-            total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
+            total += sbp_parallel_rhs(df, phi, bpar, params, pre)
             origin = 0
             if pre["sbp"].get("origin") is not None:
                 origin = origin_rate(df, params, pre["sbp"]["origin"])

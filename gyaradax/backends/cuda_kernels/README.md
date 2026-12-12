@@ -137,6 +137,7 @@ term. Separately computed collisions and cuFFT results use the
 `complex128` input. Rebuild the CUDA library when updating these FFI signatures.
 
 ## Files
+- `kernels/sbp_linear_rhs.cu` evaluates the FP64 SBP 4-2 linear operator in one block per spatial cell or adiabatic zonal line. Rebuild the library to register `sbp_linear_rhs_ffi`.
 - `CMakeLists.txt`: Build system configuration.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
 - `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).

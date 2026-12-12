@@ -522,7 +522,7 @@ def _face_lift(x, sbp):
     return _lift(left, right, sbp["trace"], x) / sbp["norm"]
 
 
-def sbp_parallel_rhs(df, phi, apar, bpar, params, pre):
+def sbp_parallel_rhs(df, phi, bpar, params, pre):
     """Orbit and damping contributions to dg/dt, evaluated on physical stage f.
 
     Ampère has already acted in g_to_f. Only the even fields enter h = K f.

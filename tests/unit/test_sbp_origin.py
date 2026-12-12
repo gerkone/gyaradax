@@ -251,7 +251,7 @@ def test_nearly_uniform_production(sign):
         phi[:, 0, 0] - _potential(f, p, o),
         np.sum(abs(o["charge"] * f), axis=(0, 1)),
     )
-    stage = sbp_parallel_rhs(df, phi * 0, None, None, p, pre)
+    stage = sbp_parallel_rhs(df, phi * 0, None, p, pre)
     _check("production", origin_rate(df, p, o) - stage, stage, 1e-6)
 
 
@@ -380,8 +380,8 @@ def test_parallel_damping_matches_production(scheme):
     pre0 = stage_coefficients(geom, p0)
     damped = (origin_rate(df, p, o) - origin_rate(df, p0, pre0["sbp"]["origin"]))[..., 0, 0]
     stage = (
-        sbp_parallel_rhs(df, zero, None, None, p, pre)
-        - sbp_parallel_rhs(df, zero, None, None, p0, pre0)
+        sbp_parallel_rhs(df, zero, None, p, pre)
+        - sbp_parallel_rhs(df, zero, None, p0, pre0)
     )[..., 0, 0]
     metric = np.asarray(pre["sbp"]["mass"] * pre["sbp"]["norm"])
     metric = np.broadcast_to(metric, df.shape)[..., 0, 0]

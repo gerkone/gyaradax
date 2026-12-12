@@ -682,9 +682,9 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
     if params.linear_arith not in ("fp64", "ds"):
         raise ValueError(f"linear_arith must be 'fp64' or 'ds', got {params.linear_arith!r}")
-    if params.linear_arith == "ds" and (
-        params.backend == "jax" or params.parallel_closure != "native"
-    ):
+    if params.linear_arith == "ds" and params.parallel_closure != "native":
+        raise ValueError("SBP requires linear_arith='fp64'")
+    if params.linear_arith == "ds" and params.backend == "jax":
         raise ValueError("linear_arith='ds' needs backend='cuda' (or 'auto' on a GPU)")
     if params.linear_arith == "ds":
         from gyaradax.backends._ds import ds_tables

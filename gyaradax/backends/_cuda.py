@@ -21,6 +21,7 @@ from jax.sharding import PartitionSpec
 
 import gyaradax.operators.stencils as stencils
 import gyaradax.sharding as sharding
+from gyaradax.backends._sbp_cuda import sbp_linear_rhs
 from gyaradax.backends.ops import SolverOps, warn_once
 from gyaradax.core.state import GKPre
 from gyaradax.operators.collisions import (
@@ -42,6 +43,7 @@ _has_bracket_v6 = False
 _has_linear_es = False
 _has_collision_rhs = False
 _has_linear_ds = False
+_has_sbp = False
 
 
 # kernel-side fallbacks (e.g. a cuFFT callback the plan-time probe found skipped) report here
@@ -57,6 +59,7 @@ def _cuda_zero_mode_index(pre: GKPre, key: str, size: int) -> np.int32:
 
 def _register_ffi():
     global _ffi_registered, _has_bracket_v6, _has_linear_es, _has_collision_rhs, _has_linear_ds
+    global _has_sbp
     if _ffi_registered:
         return True
 
@@ -83,6 +86,7 @@ def _register_ffi():
     _has_bracket_v6 = "cufft_bracket_v6_fp32_ffi" in targets
     for name in (
         "bracket_plane_ffi",
+        "sbp_linear_rhs_ffi",
         "linear_rhs_es_ffi",
         "linear_rhs_es_rk_ffi",
         "collision_rhs_ffi",
@@ -91,6 +95,7 @@ def _register_ffi():
     ):
         if hasattr(_lib, name):
             targets[name] = getattr(_lib, name)
+    _has_sbp = "sbp_linear_rhs_ffi" in targets
     _has_linear_es = "linear_rhs_es_rk_ffi" in targets
     _has_collision_rhs = "collision_rhs_ffi" in targets
     _has_linear_ds = "linear_rhs_ds_rk_ffi" in targets
@@ -301,8 +306,13 @@ class CUDAOps(SolverOps):
         fused_bracket: bool = False,
     ):
         if "sbp" in pre:
-            raise NotImplementedError("SBP parallel closure requires the JAX backend")
+            if pre["sbp"]["trace"].shape != (4,):
+                raise NotImplementedError("sbp_4_1 requires the JAX backend")
+            if mesh is not None:
+                raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
         _register_ffi()
+        if "sbp" in pre and not _has_sbp:
+            raise RuntimeError("Rebuild libgyaradax_cuda.so to enable sbp_4_2")
         if use_z2z:
             log.warning("CUDA backend: use_z2z=True ignored (CUDA is Z2Z-only)")
 
@@ -806,7 +816,7 @@ class CUDAOps(SolverOps):
         Returns:
             True when :meth:`rk_stage` applies; warns once when ``fused_linear`` falls back.
         """
-        if not params.fused_linear or params.nlapar or params.nlbpar:
+        if "sbp" in pre or not params.fused_linear or params.nlapar or params.nlbpar:
             return False
         has_dpc = "s_disp_par_tab" in pre
         if params.linear_arith == "ds":
@@ -943,7 +953,8 @@ class CUDAOps(SolverOps):
         """
         em = params.nlapar or params.nlbpar
         if (
-            dg.ndim != 6
+            pre.get("sbp", {}).get("origin") is not None
+            or dg.ndim != 6
             or params.adiabatic_electrons
             or "phi_weight" not in pre
             or not (em or params.fused_linear)
@@ -980,6 +991,11 @@ class CUDAOps(SolverOps):
 
         def physical_f():
             return g_to_f(df, apar, params, pre) if df_is_g else df
+
+        if "sbp" in pre:
+            f = physical_f()
+            coll = self._collisions(f, params, pre) if collisions_on(params, pre) else None
+            return sbp_linear_rhs(f, phi, apar, bpar, coll, params, pre)
 
         dproj = None
         if "s_disp_par_tab" in pre:

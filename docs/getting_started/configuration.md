@@ -91,6 +91,8 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
+Set `solver.parallel_closure: sbp_4_2` and `solver.backend: cuda` for the fused FP64 operator on one GPU. Rebuild the CUDA library after updating. With `backend: auto` the solver selects CUDA when available. Use `backend: jax` for differentiation. The `sbp_4_1` closure requires JAX.
+
 Both SBP closures split incoming and outgoing characteristics using the field response
 at the open block endpoint. Analytic geometries supply endpoint values directly.
 For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
@@ -133,7 +135,7 @@ See {doc}`../performance/index` for when to use them.
 | `backend` | `jax` | `jax`, `cuda`, or `auto` (CUDA when available) |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
 | `use_z2z` | false | Z2Z FFTs in the JAX bracket |
-| `fused_linear` | false | CUDA: one fused kernel per RK4 stage (electrostatic) |
+| `fused_linear` | false | Fuse the native electrostatic CUDA stencil with the RK4 update. CUDA always fuses the SBP 4-2 linear operator and updates RK4 separately. |
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 

@@ -186,9 +186,17 @@ On the kinetic benchmark, the intermediate occupies 676 MB per stage
 and saves 5.41 GB of logical reads and writes per four-stage step.
 Peak device memory also depends on how XLA reuses the other buffers.
 
+### SBP 4-2 on CUDA
+
+For `parallel_closure: sbp_4_2`, a single FP64 CUDA kernel evaluates the linear RHS on the physical distribution. It handles the interior and boundary rows, linked traces, open-face characteristic penalties, trapping and its metric adjoint, curvature damping, velocity dissipation, magnetic drift and drive. It supports electrostatic and electromagnetic fields.
+
+The kernel uses a contiguous velocity vector for each spatial cell. XLA can insert layout conversions at the kernel boundaries. Each block reduces the field moments for one cell. For an adiabatic zonal mode, one block processes the entire parallel line to include the surface average and its transpose. The code specializes the velocity indexing for the two benchmark grids and uses the same formulas with runtime dimensions on other grids.
+
+The field solve, conversion from mixed to physical distribution, collisions, constrained Fourier origin, nonlinear bracket and RK4 accumulation remain separate. The kernel adds the supplied collision term on active modes and writes the supplied origin rate or zero on the inactive mode.
+
 ### Fused linear stage
 
-`fused_linear` runs a whole electrostatic RK4 stage in one kernel: the linear RHS reads $v_\parallel$ planes from a ring in shared memory, adds the collision stencil and writes the RK update from registers, so the stage's RHS is never stored.
+With the native parallel closure, `fused_linear` runs a whole electrostatic RK4 stage in one kernel. The linear RHS reads $v_\parallel$ planes from a ring in shared memory, adds the collision stencil and writes the RK update from registers, so the stage's RHS is never stored.
 
 ```{figure} ../_static/figs/diagrams/fused_linear.png
 :width: 65%

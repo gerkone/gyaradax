@@ -49,9 +49,9 @@ def create_ops(
     Returns:
         A :class:`SolverOps` instance.
     """
-    if "sbp" in pre:
+    if "sbp" in pre and pre["sbp"]["trace"].shape != (4,):
         if backend == "cuda":
-            raise NotImplementedError("SBP parallel closure requires the JAX backend")
+            raise NotImplementedError("sbp_4_1 requires the JAX backend")
         if backend == "auto":
             backend = "jax"
     if backend == "jax":
