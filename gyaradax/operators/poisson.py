@@ -15,16 +15,11 @@ from gyaradax.operators.bessel import j0
 ADIABATIC_SURFACE_FLOOR = 1e-15
 
 
-def i1e(b):
-    """``Gamma_1(b) = I_1(b) exp(-b)``, GKW ``gamma1_gkw`` (functions.f90).
-
-    Args:
-        b: Argument ``(k_perp rho)^2 / 2``.
-
-    Returns:
-        ``I_1(b) exp(-b)``, same shape as ``b``.
-    """
-    return jax.scipy.special.i1e(b)
+def _gamma0_minus_one(b):
+    """Polarization exp(-b) I0(b) - 1 without small-b cancellation."""
+    # The first omitted term is 77 b^6 / 3840 (relative error < 3e-17 at 1e-3).
+    series = b * (-1 + b * (3 / 4 + b * (-5 / 12 + b * (35 / 192 - b * 21 / 320))))
+    return jnp.where(b < 1e-3, series, i0e(b) - 1)
 
 
 def geom_tensors(
@@ -296,11 +291,11 @@ def calculate_phi_adiabatic(
     return phi.reshape(phi.shape[2], phi.shape[3], phi.shape[4])
 
 
-def _species_bessel_gamma(geometry):
-    """Per-species Bessel J0 and Gamma_0 for multi-species phi solve."""
-    mas = jnp.asarray(geometry["mas"], dtype=jnp.float64)
-    signz = jnp.asarray(geometry["signz"], dtype=jnp.float64)
-    vthrat = jnp.asarray(geometry["vthrat"], dtype=jnp.float64)
+def _gyroarguments(geometry, species):
+    """Per-species Bessel argument and b = (k_perp rho)^2 / 2."""
+    mas = jnp.asarray(species["mas"], dtype=jnp.float64).reshape(-1)
+    signz = jnp.asarray(species["signz"], dtype=jnp.float64).reshape(-1)
+    vthrat = jnp.asarray(species["vthrat"], dtype=jnp.float64).reshape(-1)
     nsp = mas.shape[0]
 
     mas_6d = mas.reshape(nsp, 1, 1, 1, 1, 1)
@@ -318,19 +313,16 @@ def _species_bessel_gamma(geometry):
     g1 = little_g[:, 1].reshape(1, 1, 1, -1, 1, 1)
     g2 = little_g[:, 2].reshape(1, 1, 1, -1, 1, 1)
     krloc_sq = krho**2 * g0 + 2 * krho * kxrh * g1 + kxrh**2 * g2
-    krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
+    k2 = jnp.maximum(krloc_sq, 0.0)
+    scale = mas_6d * vthrat_6d / sz
+    # Keep the square root differentiable at the (fixed) Fourier origin.
+    k = jnp.where(k2 > 0, jnp.sqrt(jnp.where(k2 > 0, k2, 1.0)), 0.0)
+    return scale * k * jnp.sqrt(2 * mugr / bn), 0.5 * (scale / bn)**2 * k2
 
-    mugr_bn = jnp.maximum(2.0 * mugr / jnp.maximum(bn, EPS), EPS)
-    bessel_arg = mas_6d * vthrat_6d * krloc * jnp.sqrt(mugr_bn) / sz
-    bessel_arg = jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg)
-    bessel = j0(bessel_arg)
 
-    gamma_arg = 0.5 * (mas_6d * vthrat_6d * krloc / (sz * bn)) ** 2
-    gamma_arg = jnp.clip(gamma_arg, 0.0, 500.0)
-    gamma_arg_nommu = gamma_arg[:, :, 0:1, :, :, :]
-    gamma = i0e(gamma_arg_nommu)
-
-    return bessel, gamma
+def _species_bessel_and_b(geometry):
+    argument, b = _gyroarguments(geometry, geometry)
+    return j0(argument), b
 
 
 def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
@@ -345,10 +337,10 @@ def precompute_phi_kinetic(geometry: Dict[str, jnp.ndarray]):
         and the diagonal ``sum_s Z^2 n (Gamma_0 - 1) / T``, (ns, nkx, nky), set to 1
         at (kx, ky) = (0, 0).
     """
-    return _kinetic_phi_weights(geometry, *_species_bessel_gamma(geometry))
+    return _kinetic_phi_weights(geometry, *_species_bessel_and_b(geometry))
 
 
-def _kinetic_phi_weights(geometry, bessel, gamma):
+def _kinetic_phi_weights(geometry, bessel, b):
     mas = jnp.asarray(geometry["mas"], dtype=jnp.float64)
     signz = jnp.asarray(geometry["signz"], dtype=jnp.float64)
     tmp = jnp.asarray(geometry["tmp"], dtype=jnp.float64)
@@ -367,18 +359,14 @@ def _kinetic_phi_weights(geometry, bessel, gamma):
     weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, weight)
 
     # Poisson diagonal: sum_sp Z^2*n*(Gamma_0 - 1)/T
-    diag_per_sp = signz_6d**2 * de_6d * (gamma - 1.0) / tmp_6d
+    diag_per_sp = signz_6d**2 * de_6d * _gamma0_minus_one(b) / tmp_6d
     diag = jnp.sum(diag_per_sp, axis=0)
     diag = diag.reshape(diag.shape[-3], diag.shape[-2], diag.shape[-1])
 
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     krho = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    ixzero = jnp.argmin(jnp.abs(kxrh))
-    iyzero = jnp.argmin(jnp.abs(krho))
-    has_zonal = jnp.abs(krho[iyzero]) < 1e-10
-    diag_with_zonal = diag.at[:, ixzero, iyzero].set(1.0)
-    diag = jnp.where(has_zonal, diag_with_zonal, diag)
-    diag = jnp.where(jnp.abs(diag) < EPS, -1.0, diag)
+    origin = (kxrh[:, None] == 0) & (krho[None, :] == 0)
+    diag = jnp.where(origin, 1.0, diag)
     return weight, diag
 
 

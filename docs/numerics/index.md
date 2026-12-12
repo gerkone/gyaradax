@@ -144,7 +144,7 @@ The fields are solved at every RK stage. Apart from the zonal correction, which 
   ({mod}`gyaradax.operators.ampere`).
 - **$B_\parallel$** (perpendicular Ampère) is coupled to quasineutrality through $\Gamma_0 - \Gamma_1$. The 2x2 system is solved in closed form at every point, with $\hat J_1 = 2J_1(x)/x$ for the gyro-average.
 
-The solver computes $J_0(x)$ and $2J_1(x)/x$ on the device during setup and reuses the tables in Runge–Kutta stages and flux diagnostics. Both functions are even and equal one at the origin. The perpendicular Ampère operator separately applies GKW's zero-mode value of one half.
+The solver computes $J_0(x)$ and $2J_1(x)/x$ on the device during setup and reuses the tables in Runge–Kutta stages and flux diagnostics. Both functions are even and equal one at the origin. For kinetic electrons the field solve evaluates $\Gamma_0(b)-1$ by series at small $b$, and sums the equilibrium charge separately from the finite-wavelength correction to $\Gamma_0-\Gamma_1$. This retains the polarization and pressure coupling as $k_\perp$ tends to zero. The singular Fourier origin has a separate [constraint](sbp-origin.md).
 
 For $|x|<2$, the implementation uses the first 13 terms of the even power series. For $2\leq |x|<26$, it evaluates degree-26 Taylor polynomials centred at 4, 8, 12, 16, 20 and 24. For either order $n=0,1$, the normalized function $F_n=n!(2/x)^n J_n$ satisfies $x F_n''+(2n+1)F_n'+xF_n=0$. This gives the local coefficients from the value and slope at the centre. The tabulated $J_0$ and $J_1$ at each centre were evaluated at 256-bit precision and rounded to binary64.
 

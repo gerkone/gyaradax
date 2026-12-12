@@ -7,13 +7,14 @@ same block norm. Only physical ends carry dense velocity-space penalties.
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.scipy.special import i0e
 
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.poisson import (
     ADIABATIC_SURFACE_FLOOR,
     _adiabatic_charge_weight,
     _kinetic_phi_weights,
-    _species_bessel_gamma,
+    _species_bessel_and_b,
 )
 from gyaradax.operators.stencils import VPAR_D1
 
@@ -246,7 +247,7 @@ def _endpoint_response(geometry, params, cell_pre, trace):
     face = {**geometry, **samples}
     for key in ("de", "mas", "signz", "tmp", "vthrat"):
         face[key] = jnp.atleast_1d(getattr(params, key))
-    bessel, gamma = _species_bessel_gamma(face)
+    bessel, b = _species_bessel_and_b(face)
     vp = face["vpgr"].reshape(-1, 1, 1, 1, 1)
     mu = face["mugr"].reshape(-1, 1, 1, 1)
     bn = face["bn"].reshape(-1, 1, 1)
@@ -256,7 +257,7 @@ def _endpoint_response(geometry, params, cell_pre, trace):
         bessel, fmax = bessel[0], fmax[0]
         scalars = ("phi_tmp", "phi_de", "phi_tmp_e", "phi_de_e", "phi_signz")
         pre = {key: cell_pre[key] for key in scalars}
-        pre["phi_gamma"] = gamma[0]
+        pre["phi_gamma"] = i0e(b[0])
         pre["phi_weight"] = _adiabatic_charge_weight(
             params.signz,
             params.de,
@@ -268,7 +269,7 @@ def _endpoint_response(geometry, params, cell_pre, trace):
     elif params.nlbpar:
         pre = precompute_bpar(face, params, {"bessel": bessel})
     else:
-        weight, diag = _kinetic_phi_weights(face, bessel, gamma)
+        weight, diag = _kinetic_phi_weights(face, bessel, b)
         pre = {"phi_weight": weight, "phi_diag": diag}
     pre["bessel"] = bessel
     if params.nlapar:

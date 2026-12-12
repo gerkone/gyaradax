@@ -5,7 +5,6 @@ import pytest
 import scipy.special as ss
 
 from conftest import config_path
-from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams, gkparams_from_config, load_config
 from gyaradax.geometry import (
     build_topology,
@@ -124,7 +123,7 @@ def test_high_shear_precompute_tables(kinetic):
 
     ky, kx = np.meshgrid(geom["krho"], geom["kxrh"])
     gyy, gxy, gxx = np.asarray(geom["little_g"]).T[:, :, None, None]
-    k = np.sqrt(np.maximum(ky**2 * gyy + 2 * ky * kx * gxy + kx**2 * gxx, EPS))
+    k = np.sqrt(np.maximum(ky**2 * gyy + 2 * ky * kx * gxy + kx**2 * gxx, 0.0))
     mu = np.asarray(geom["mugr"])[:, None]
     vperp = np.sqrt(2 * mu / np.asarray(geom["bn"]))
     species = np.atleast_1d(np.asarray(params.mas) * params.vthrat / params.signz)
@@ -134,7 +133,7 @@ def test_high_shear_precompute_tables(kinetic):
     actual = np.asarray(pre["bessel"]).reshape(x.shape)
     np.testing.assert_allclose(actual, ss.jv(0, x), rtol=0, atol=8e-15)
     if kinetic:
-        reference = np.where(k < 1e-5, 0.5, 2 * ss.jv(1, x) / x)
+        reference = np.divide(2 * ss.jv(1, x), x, out=np.ones_like(x), where=x != 0)
         factor = (2 * np.asarray(params.tmp) / params.signz)[:, None] * mu.T
         actual = np.asarray(pre["bpar_chi_factor"]).reshape(x.shape)
         normalized = actual / factor[:, :, None, None, None]

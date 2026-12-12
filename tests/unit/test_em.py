@@ -398,7 +398,7 @@ def _candy_geometry(nvpar, nmu, vpar_max, ns=8, krhomax=0.5):
     """Single-(kx,ky) circ geometry with a controllable velocity grid.
 
     Returns (geometry, geom_sp) where geom_sp carries unit single-ion
-    species arrays as required by ampere_gamma_num/_species_bessel_gamma.
+    species arrays as required by ampere_gamma_num/_species_bessel_and_b.
     """
     from gyaradax.geometry import compute_geometry
 
@@ -421,6 +421,18 @@ def _candy_geometry(nvpar, nmu, vpar_max, ns=8, krhomax=0.5):
     return geometry, geom_sp
 
 
+def test_kinetic_polarization_below_roundoff():
+    """Gamma_0 rounds to one here, while the finite-k diagonal is nonzero."""
+    from gyaradax.operators.poisson import precompute_phi_kinetic
+
+    _, geom = _candy_geometry(8, 4, 3.0)
+    geom["krho"] = jnp.array([0., 1e-9])
+    _, diag = precompute_phi_kinetic(geom)
+    np.testing.assert_array_equal(diag[:, 0, 0], 1.0)
+    expected = -0.5e-18 * geom["little_g"][:, 0] / geom["bn"]**2
+    np.testing.assert_allclose(diag[:, 0, 1], expected, rtol=2e-15, atol=0)
+
+
 class TestAmpereCandyMoment:
     """Ampere diagonal must use the numerical velocity-grid (Candy) moment.
 
@@ -434,11 +446,12 @@ class TestAmpereCandyMoment:
 
     @staticmethod
     def _gammas(geom_sp):
-        from gyaradax.operators.poisson import _species_bessel_gamma
+        from gyaradax.operators.poisson import _species_bessel_and_b
         from gyaradax.operators.ampere import ampere_gamma_num
 
         gamma_num = np.asarray(ampere_gamma_num(geom_sp)).squeeze()
-        _, gamma0 = _species_bessel_gamma(geom_sp)
+        _, b = _species_bessel_and_b(geom_sp)
+        gamma0 = jax.scipy.special.i0e(b)
         gamma0 = np.asarray(gamma0).squeeze()
         return gamma_num, gamma0
 
@@ -470,7 +483,7 @@ class TestAmpereCandyMoment:
     def test_adiabatic_5d_matches_kinetic_6d_diag(self):
         """5D (adiabatic) and 6D (kinetic) paths give the same Ampere diagonal
         for identical single-ion parameters, and it is the numerical one."""
-        from gyaradax.operators.poisson import _species_bessel_gamma
+        from gyaradax.operators.poisson import _species_bessel_and_b
 
         geometry, geom_sp = _candy_geometry(nvpar=16, nmu=8, vpar_max=3.0)
         common: dict[str, Any] = dict(
@@ -521,7 +534,8 @@ class TestAmpereCandyMoment:
         # regression vs the pre-fix behavior: the 5D diagonal must NOT be the
         # analytic kperp^2 + beta*Gamma_0 on this coarse grid
         kperp_sq = np.asarray(pre_5d["kperp_sq"]).reshape(diag_5d.shape)
-        _, gamma0 = _species_bessel_gamma(geom_sp)
+        _, b = _species_bessel_and_b(geom_sp)
+        gamma0 = jax.scipy.special.i0e(b)
         gamma0 = np.asarray(gamma0).reshape(diag_5d.shape[0], 1, 1)
         diag_analytic = kperp_sq + 0.234 * gamma0
         rel = np.abs(diag_5d - diag_analytic) / np.abs(diag_analytic)

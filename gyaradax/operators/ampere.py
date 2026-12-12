@@ -3,12 +3,12 @@
 from typing import Any, Dict, Mapping, Optional
 
 import jax.numpy as jnp
-from jax.scipy.special import i0e
+from jax.scipy.special import i0e, i1e
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import Precompute
 from gyaradax.operators.bessel import j1_hat
-from gyaradax.operators.poisson import _species_bessel_gamma, i1e
+from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
 
 
 def maxwellian(de, dgrid, vp_squared, bn, mu):
@@ -35,7 +35,7 @@ def ampere_gamma_num(
         ``Gamma_num``, (nsp, ns, nkx, nky).
     """
     if bessel is None:
-        bessel, _ = _species_bessel_gamma(geometry)
+        bessel, _ = _species_bessel_and_b(geometry)
     de = jnp.atleast_1d(jnp.asarray(geometry["de"], dtype=jnp.float64))
     nsp = de.shape[0]
     de_6d = de.reshape(nsp, 1, 1, 1, 1, 1)
@@ -94,7 +94,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     geom_sp["de"] = de
     geom_sp["vthrat"] = vthrat
     if bessel is None:
-        bessel, _ = _species_bessel_gamma(geom_sp)
+        bessel, _ = _species_bessel_and_b(geom_sp)
 
     signz_6d = signz.reshape(nsp, 1, 1, 1, 1, 1)
     de_6d = de.reshape(nsp, 1, 1, 1, 1, 1)
@@ -218,52 +218,40 @@ def precompute_bpar(
 
     kx = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     ky = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    little_g = jnp.asarray(geometry["little_g"], dtype=jnp.float64)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
 
     signz_6 = jnp.asarray(params.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
     tmp_6 = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    vthrat_6 = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    mas_6 = jnp.asarray(params.mas, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
     de_6 = jnp.asarray(params.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
     intmu_6 = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
     intvp_6 = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn_6 = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
     mugr_6 = mugr.reshape(1, 1, -1, 1, 1, 1)
 
-    kxrh_6 = jnp.reshape(kx, (1, 1, 1, 1, -1, 1))
-    ky_6 = jnp.reshape(ky, (1, 1, 1, 1, 1, -1))
-    krloc_sq = (
-        ky_6**2 * little_g[:, 0].reshape(1, 1, 1, -1, 1, 1)
-        + 2 * ky_6 * kxrh_6 * little_g[:, 1].reshape(1, 1, 1, -1, 1, 1)
-        + kxrh_6**2 * little_g[:, 2].reshape(1, 1, 1, -1, 1, 1)
+    argument, b = _gyroarguments(
+        geometry, {"mas": params.mas, "signz": params.signz, "vthrat": params.vthrat}
     )
-    krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
-    krloc_is_zero = jnp.abs(krloc) < 1e-5
+    j1hat = j1_hat(argument)
+    polarization = _gamma0_minus_one(b)
+    gamma1 = i1e(b)
+    gamma_diff = i0e(b) - gamma1
 
-    sz_6 = jnp.where(jnp.abs(signz_6) < EPS, 1.0, signz_6)
-    gamma_arg = 0.5 * (mas_6 * vthrat_6 * krloc / (sz_6 * bn_6)) ** 2
-    gamma_arg = jnp.clip(gamma_arg, 0.0, 500.0)
-    gamma0 = i0e(gamma_arg)
-    gamma1 = i1e(gamma_arg)
-    gamma_diff = jnp.where(krloc_is_zero, 1.0, gamma0 - gamma1)
-
-    mugr_bn = jnp.maximum(2.0 * mugr_6 / bn_6, EPS)
-    bessel_arg = mas_6 * vthrat_6 * krloc * jnp.sqrt(mugr_bn) / sz_6
-    bessel_arg = jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg)
-    j1hat = jnp.where(krloc_is_zero, 0.5, j1_hat(bessel_arg))
-
-    # coupling coefficients (summed over species)
-    gamma0_for_fsp1 = jnp.where(krloc_is_zero, 1.0, gamma0)
-    F_sp1 = jnp.sum(signz_6**2 * de_6 * (gamma0_for_fsp1 - 1.0) / tmp_6, axis=0, keepdims=True)
-    F_sp2 = jnp.sum(signz_6 * beta * de_6 * gamma_diff / (2.0 * bn_6), axis=0, keepdims=True)
-    B_sp1 = jnp.sum(signz_6 * de_6 * gamma_diff / bn_6, axis=0, keepdims=True)
+    # Sum the equilibrium charge separately so neutral species do not
+    # cancel the O(b) part of the Poisson-pressure coupling.
+    charge = signz_6 * de_6
+    F_sp1 = jnp.sum(charge * signz_6 * polarization / tmp_6, axis=0, keepdims=True)
+    B_sp1 = (
+        jnp.sum(charge, axis=0, keepdims=True)
+        + jnp.sum(charge * (polarization - gamma1), axis=0, keepdims=True)
+    ) / bn_6
+    F_sp2 = 0.5 * beta * B_sp1
     B_sp2 = jnp.sum(tmp_6 * de_6 * beta * gamma_diff / bn_6**2, axis=0, keepdims=True)
 
     cdiag = F_sp1 * (1.0 + B_sp2) - F_sp2 * B_sp1
     cdiag_3d = cdiag.reshape(cdiag.shape[-3], cdiag.shape[-2], cdiag.shape[-1])
-    cdiag_3d = jnp.where(jnp.abs(cdiag_3d) < EPS, 1.0, cdiag_3d)
+    origin = (kx[:, None] == 0) & (ky[None, :] == 0)
+    cdiag_3d = jnp.where(origin, 1.0, cdiag_3d)
 
     I_sp1 = signz_6 * de_6 * bn_6 * species_precompute["bessel"] * intvp_6 * intmu_6
     I_sp2 = beta * bn_6 * tmp_6 * de_6 * intvp_6 * intmu_6 * mugr_6 * j1hat
