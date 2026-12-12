@@ -162,7 +162,7 @@ The high-shear adiabatic grid reaches $|x|=60.224$. The right panel shows error 
 
 ## Collisions
 
-The native and SBP parallel closures share one velocity-space Fokker–Planck operator. The shared operator uses the species-pair coefficients of GKW. {func}`~gyaradax.operators.collisions.precompute_collisions` assembles a nine-point velocity stencil before time integration.
+The native and SBP parallel closures share one velocity-space Fokker–Planck operator at nonzero wave number. The native closure also uses it at the Fourier origin. SBP either freezes that mode or applies the separate [constrained origin operator](sbp-origin.md#dissipation-and-collisions). The shared operator uses the species-pair coefficients of GKW. {func}`~gyaradax.operators.collisions.precompute_collisions` assembles a nine-point velocity stencil before time integration.
 
 Write $z=v_\parallel$, $r=v_\perp$, $E=z^2+r^2$ and $F_M=\exp(-E)$ in the target species' thermal units. The angular derivative $r\partial_z-z\partial_r$ annihilates $F_M$. We therefore interpolate $h=f/F_M$ bilinearly on each rectangle between four velocity nodes. At its centre $(x,y)$, let $G$ approximate $y\partial_z-x\partial_r$ and $Q$ be the mixed difference. For node signs $i,j=\pm1$ their coefficients are
 

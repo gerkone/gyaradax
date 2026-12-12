@@ -188,7 +188,7 @@ Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp
 
 ## `collisions`
 
-The section switches collisions on (`enabled: true` by default once present). The defaults are GKW's. With a constrained SBP origin, the term switches `pitch_angle`, `en_scatter` and `friction`, and the corrections `mom_conservation` and `ene_conservation`, select the GKW operator at nonzero wave number only. The origin exchanges momentum and energy between kinetic species through the Landau operator linearized at their configured Maxwellian temperatures. Its physical velocity scale is fixed by species temperature and mass. A configured adiabatic electron collision background supplies test-particle diffusion and drag. Background temperatures are held fixed.
+The section switches collisions on (`enabled: true` by default once present). The defaults are GKW's. With a constrained SBP origin, the term switches `pitch_angle`, `en_scatter` and `friction`, and the corrections `mom_conservation` and `ene_conservation`, control the [nine-point collision stencil](../numerics/index.md#collisions) at nonzero wave number only. The origin exchanges momentum and energy between kinetic species through the Landau operator linearized at their configured Maxwellian temperatures. Its physical velocity scale is fixed by species temperature and mass. A configured adiabatic electron collision background supplies test-particle diffusion and drag. Background temperatures are held fixed.
 
 | Key | Default | Meaning |
 |---|---|---|
