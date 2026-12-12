@@ -11,6 +11,7 @@ from gyaradax.operators.poisson import (
     calculate_phi_adiabatic,
     phi_from_moment,
 )
+from gyaradax.operators.sbp_origin import origin_bpar
 from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
 
 
@@ -129,6 +130,12 @@ def sbp_stage_fields(dg, params, pre, carry=None):
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
+        origin = pre["sbp"].get("origin")
+        if origin is not None:
+            # The cut-cell weights vary along v_parallel and cannot contract with q.
+            ix, iy = origin["ix"], origin["iy"]
+            value = origin_bpar(dg[..., ix, iy] / origin["fm"], origin)
+            bpar = bpar.at[:, ix, iy].set(jnp.where(origin["present"], value, bpar[:, ix, iy]))
     return moments, (phi, apar, bpar)
 
 

@@ -828,7 +828,7 @@ def test_kinetic_steps(nonlinear, em):
             velocity_weight = geom["bn"] * geom["intvp"][:, None, None] * geom["intmu"][:, None]
             thermal_weight = (p.tmp * p.de)[:, None, None, None] * o["theta"] * fm
             pressure = (geom["mugr"][:, None] * thermal_weight * velocity_weight * h).sum((0, 1, 2))
-            _check("reported_pressure", field + p.beta * pressure / 2, field)
+            _check("reported_pressure", field + p.beta * pressure, field)
     energy = energy_of(x)
     for step in range(3):
         if step == 0:

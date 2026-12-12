@@ -253,7 +253,8 @@ def precompute_sbp_origin(geometry, params, coeff):
     field = {}
     charge_direction = u
     if params.nlbpar:
-        zeta = active * mu[:, None]
+        # The normalized gyroaverage 2 J1(x) / x tends to one.
+        zeta = active * (2 * mu[:, None])
         pressure = mass * zeta
         # convert the cell mass to the local velocity quadrature in pressure balance
         coupling = float(params.beta) / (2 * measure)
@@ -416,6 +417,11 @@ def _dissipation(z, origin):
     return result
 
 
+def origin_bpar(x, origin):
+    """Solve pressure balance at the origin for the normalized distribution f/F_M."""
+    return -origin["kappa"] * (origin["pressure"] * x).sum(axis=(0, 1, 2))
+
+
 def _origin_rhs(f, params, origin):
     """Evaluate the weak rate and its parallel electric field on one plane."""
     fm, mass = origin["fm"], origin["mass"]
@@ -424,8 +430,7 @@ def _origin_rhs(f, params, origin):
     if params.adiabatic_electrons:
         h = h + origin["u"] * _potential(f, params, origin)
     elif params.nlbpar:
-        bpar = -origin["kappa"] * (origin["pressure"] * x).sum(axis=(0, 1, 2))
-        h = x + origin["zeta"] * bpar
+        h = x + origin["zeta"] * origin_bpar(x, origin)
     rhs = _orbit(h, origin) - _dissipation(h if params.adiabatic_electrons else x, origin)
     if params.collisions:
         blocks = []
