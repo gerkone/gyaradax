@@ -161,3 +161,68 @@ def test_scan_and_collision_scoring():
     meta = dict(model=asdict(p), amplitude=8, modes=wt.COLLISION_MODES)
     rows = list(th.score("N1", dict(t=t, signals=signals, meta=meta)))
     assert max(r["absolute_error"] for r in rows) < 1e-10
+
+
+def test_compressive_branch_rejects_nearer_oscillatory_pole():
+    point = wt.model("E2", beta=10)
+    t = np.linspace(0, 10, 241)
+    y = np.exp(-0.53 * t) + 0.01 * np.cos(0.31 * t)
+    w, _, _ = th.fit_mode(point, t, np.tile(y[:, None], (1, 3)), 2.0, -0.047j)
+    assert w == pytest.approx(-0.53j)
+
+
+def test_campaign_plan():
+    from scripts.validation.campaign import plan
+    from scripts.validation.wave_run import window
+
+    runs = list(plan())
+    assert len({name for name, _, _ in runs}) == len(runs)
+    assert {args.case for _, args, _ in runs} == set(wt.CASES)
+    groups = {}
+    for name, args, steps in runs:
+        label, tag = name.split("/")
+        groups.setdefault(label, []).append((tag, args, steps))
+        if args.case != "N1":
+            window(wt.model(args.case, beta=args.beta), {"nvpar": args.nvpar, "vpmax": 4.0})
+    for group in groups.values():
+        spatial = [
+            (a, n) for tag, a, n in group if tag.startswith("s") and not tag.startswith("sub")
+        ]
+        assert len({(a.nvpar, a.nmu, n) for a, n in spatial}) == 1
+        assert len({(a.ns, a.damping, a.strength) for a, _ in spatial}) == 15
+        for axis in ("nvpar", "nmu", "substeps"):
+            base = next(item for item in group if item[0] == "s24-upwind0.1")
+            series = [base] + [item for item in group if item[0].startswith(axis)]
+            assert len({n if axis == "substeps" else getattr(a, axis) for _, a, n in series}) == 3
+            assert (
+                len(
+                    {
+                        tuple((k, v) for k, v in dict(vars(a), substeps=n).items() if k != axis)
+                        for _, a, n in series
+                    }
+                )
+                == 1
+            )
+
+
+def test_campaign_rejects_mismatched_timestep():
+    import json
+
+    from scripts.validation.campaign import plan, verify
+
+    _, args, n = next(plan())
+    meta = {
+        "grid": {"ns": args.ns, "nvpar": args.nvpar, "nmu": args.nmu, "vpmax": 4.0},
+        "model": json.loads(json.dumps(asdict(wt.model(args.case, beta=args.beta)))),
+        "dt": 0.1 / n,
+        "substeps": n,
+        "parallel_closure": "sbp_4_2",
+        "sbp_damping": args.damping,
+        "disp_par": args.strength,
+        "precision": "fp64",
+    }
+    data = {"meta": meta, "t": np.array([0, 0.1])}
+    verify(data, args, n)
+    meta["dt"] *= 2
+    with pytest.raises(ValueError, match="campaign plan"):
+        verify(data, args, n)

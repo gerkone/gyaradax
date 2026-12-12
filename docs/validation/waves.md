@@ -190,3 +190,48 @@ repeating at $P/2$. The saved array has axes amplitude, time, mode and
 field. Keep $k^2 P/v_A\ll1$ and check convergence toward the long-wavelength,
 small electron inertia limit. Finite gyroradius, initial kinetic transients
 and higher-order terms all contribute to the difference.
+
+## Matched refinement campaign
+
+Run the complete experiment and then rebuild the reports from the saved traces.
+
+```sh
+python -m scripts.validation.campaign results
+python -m scripts.validation.campaign results --summarize
+```
+
+For parallel jobs, use the same output directory and pass each worker a distinct
+zero-based `--shard` and the same `--count`. Select devices with
+`CUDA_VISIBLE_DEVICES` per process. Use `--group K4-critical` for the
+five-drive scans alone. A restart skips existing NPZ/JSON pairs after checking
+the model, grid, timestep and damping. Use a fresh directory after changing
+the solver. Summarization requires all groups. It checks matching sample
+times, refreshes the JSON reports and writes `scores.csv` with signed
+changes from the named controls as well as absolute theory errors.
+For single-point dispersion runs, `fit_windows.csv` repeats the fit with
+the first 12.5% and 25% of the original fit interval omitted. An unresolved
+late pole leaves a blank measurement and a diagnostic.
+
+There are 21 configurations per group, with separate groups for K4 growth
+and marginality and E2 at $\beta=0.1,1,10$ (`E2`, `E2-mid`, `E2-high`).
+The other cases use their default physics. Each group follows the same plan.
+
+- Cross 12, 24 and 36 parallel cells with zero volume damping and both
+  operators at strengths 0.1 and 0.3. Compare with zero on the same grid.
+- At 24 cells with upwinding at 0.1, independently increase the parallel
+  velocity count by factors 1.5 and 2, increase the magnetic moment count
+  by factors 2 and 3, and halve and quarter the RK4 step.
+- Start at 96 parallel velocities except for K3 (144), K4 and C2 (64),
+  E3 (128) and N1 (24). Start at 16 magnetic moments except for N1 (8).
+  Keep the velocity cutoff at 4. The fixed RK4 substep counts in
+  `campaign.py` replace per-run stability estimation so every spatial
+  comparison uses identical physical timesteps. Recheck stability when
+  changing the plan.
+
+For E2 at $\beta\ge1$, require less than 0.1 radian of fitted phase
+advance across the window to identify the nonpropagating branch.
+Check pole sensitivity to the fit window if the mode decays rapidly.
+K7 is constant along the field and acts as a parallel null control.
+Equal strength parameters do not guarantee equal grid-scale attenuation.
+A smaller shift from the control measures less contamination of a
+resolved wave. It does not establish sufficient damping of unresolved modes.

@@ -224,6 +224,10 @@ def fit_mode(point, t, signals, start, target):
     amplitudes = coeff[:, channel]
     # Reject negligible SVD poles. Do not force the fitted sign or damping.
     resolved = abs(amplitudes) > 1e-5 * np.max(abs(amplitudes))
+    if point.case == "E2" and point.beta >= 1:
+        # The compressive branch is nonpropagating. A weak shear wave can
+        # be closer to the continuum root when compression is overdamped.
+        resolved &= abs(roots.real) * time[-1] < 0.1
     if not np.isfinite(roots).all() or not resolved.any():
         raise ValueError("No resolved pole")
     index = np.argmin(np.where(resolved, abs(roots - target), np.inf))
@@ -429,7 +433,7 @@ def experiment_results(case, d):
         yield from mode_results(d)
 
 
-def run_wave(args):
+def run_wave(args, *, substeps=None):
     from scripts.validation import wave_run
 
     nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
@@ -455,7 +459,7 @@ def run_wave(args):
         if args.case != "K4" or args.drive is not None:
             raise ValueError("--threshold selects the K4 drives automatically")
         traces = [
-            wave_run.run(wt.model("K4", drive=f, **config), *options)
+            wave_run.run(wt.model("K4", drive=f, **config), *options, substeps=substeps)
             for f in (0.9, 0.97, 1.0, 1.03, 1.1)
         ]
         data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
@@ -464,8 +468,10 @@ def run_wave(args):
         return data
     point = wt.model(args.case, drive=args.drive, **config)
     if args.case == "N1":
-        return wave_run.collide(point, *options, 8.0 if args.amplitude is None else args.amplitude)
-    return wave_run.run(point, *options)
+        return wave_run.collide(
+            point, *options, 8.0 if args.amplitude is None else args.amplitude, substeps=substeps
+        )
+    return wave_run.run(point, *options, substeps=substeps)
 
 
 def slab_results(ns, strength):
