@@ -370,7 +370,8 @@ def gkstep_single(
 
     The four stages are summed in the order of the closed form, behind
     ``optimization_barrier``, so each stage's RHS is freed before the next. A CUDA
-    ``fused_linear`` step runs each stage as one kernel. Nonlinear runs also return
+    ``fused_linear`` step combines the linear RHS and RK update in one kernel
+    per stage. The nonlinear bracket runs separately. Nonlinear runs also return
     the CFL estimate ``2 / m``, with ``m`` the largest over the four stages of
     ``max|grad phi|`` and ``2 vthrat_max vpar_max max|grad A_par|``. Linear runs
     renormalise at the end of every ``naverage`` window.
@@ -414,13 +415,8 @@ def gkstep_single(
     if getattr(ops, "supports_rk_fused", lambda *a: False)(prev_df, params, pre):
 
         def _stage(dg, acc, c_acc, c_stage, want_stage):
-            phi_l, apar_l, bpar_l = ops.compute_fields(dg, geometry, params, pre)
-            nl = None
-            if params.non_linear:
-                nl = ops.nonlinear_term_iii(dg, phi_l, geometry, apar=apar_l, bpar=bpar_l)
-            acc, stage = ops.rk_stage(
-                dg, phi_l, params, pre, prev_df, acc, nl, c_acc, c_stage, want_stage
-            )
+            phi_l, apar_l, _ = ops.compute_fields(dg, geometry, params, pre)
+            acc, stage = ops.rk_stage(dg, phi_l, params, pre, prev_df, acc, c_acc, c_stage, want_stage)
             return acc, stage, phi_l, apar_l
 
         acc, stage, phi1, apar1 = _stage(prev_df, prev_df, dt6, 0.5 * dt, True)

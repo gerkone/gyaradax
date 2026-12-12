@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 #include "radius_batch.cuh"
+#include "rk_extra.cuh"
 #include "shard_halo.cuh"
 
 namespace xla_ffi = xla::ffi;
@@ -28,7 +29,7 @@ struct LinearRhsEsArgs {
     // rk mode (acc_out set): acc_out = acc_in + coef[0] k, stage_out = prev + coef[1] k, k = rhs + extra
     const double2* prev;
     const double2* acc_in;
-    const double2* extra;
+    RkExtra extra;
     const double* coef;
     double2* acc_out;
     double2* stage_out;
@@ -49,7 +50,7 @@ constexpr int ES_TAP_OFFKX = 1 << 30;
 constexpr int ES_RING = 5;
 constexpr int ES_MAX_THREADS = 576;
 
-template <int VCH, bool COLL, bool HALO>
+template <int VCH, bool COLL, bool HALO, bool PLANE>
 __global__ __launch_bounds__(ES_MAX_THREADS, 2) void linear_rhs_es_kernel(const LinearRhsEsArgs a) {
     const int ns = a.ns, nky = a.nky, nv = a.nv, nmu = a.nmu, nkx = a.nkx, kyt = a.ky_tile;
     const int nt = ns * kyt;
@@ -112,6 +113,9 @@ __global__ __launch_bounds__(ES_MAX_THREADS, 2) void linear_rhs_es_kernel(const 
 
     #pragma unroll 1
     for (int v = v0; v < v1; ++v) {
+        const int field = base0 + v * plane;
+        // Overlap the plane load with the stencil. Padded threads use a valid ky.
+        const float2 nl = PLANE ? __ldg(a.extra.plane + field) : make_float2(0, 0);
         const int vn = v + 2;
         ptrdiff_t shift = 0;
         const bool halo = vn >= nv && HALO && halo_shift(a.df, a.vp_halo, nullptr, sp, vn, mu, nv, nmu, nspat, shift);
@@ -120,7 +124,6 @@ __global__ __launch_bounds__(ES_MAX_THREADS, 2) void linear_rhs_es_kernel(const 
         const double2* cur = ring + (v % ES_RING) * nt;
         const double2 my_df = cur[tid];
         const int row_vms = ((sp * nv + v) * nmu + mu) * ns + s;
-        const int field = base0 + v * plane;
         const double* c_upar_row = a.s_upar_tab + (((sp * nv + v) * ns + s) * a.n_class + cls) * 9;
         const double* c_t7_row = a.s_t7_tab + (row_vms * a.n_class + cls) * 9;
 
@@ -192,15 +195,11 @@ __global__ __launch_bounds__(ES_MAX_THREADS, 2) void linear_rhs_es_kernel(const 
         rx -= drive_c * my_gyro.y;
         ry += drive_c * my_gyro.x;
         if (!live) continue;
-        if (a.acc_out == nullptr) {
+        if (!PLANE && a.acc_out == nullptr) {
             a.rhs_out[field] = make_double2(rx, ry);
             continue;
         }
-        if (a.extra) {
-            const double2 e = __ldg(&a.extra[field]);
-            rx += e.x;
-            ry += e.y;
-        }
+        a.extra.add<PLANE>(field, nl, rx, ry);
         const double2 q = __ldg(&a.acc_in[field]);
         a.acc_out[field] = make_double2(q.x + c_acc * rx, q.y + c_acc * ry);
         if (a.stage_out) {
@@ -215,10 +214,11 @@ static cudaError_t launch_es(const LinearRhsEsArgs& a, cudaStream_t stream) {
     const int nt = a.ns * a.ky_tile;
     const int blocks = a.nsp * a.nmu * a.nkx * ((a.nv + VCH - 1) / VCH) * ((a.nky + a.ky_tile - 1) / a.ky_tile);
     const size_t smem = (ES_RING + 1) * (size_t)nt * sizeof(double2);
-    cudaError_t e = cudaFuncSetAttribute(linear_rhs_es_kernel<VCH, COLL, HALO>,
-                                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    auto kernel = a.extra.plane ? linear_rhs_es_kernel<VCH, COLL, HALO, true>
+                                : linear_rhs_es_kernel<VCH, COLL, HALO, false>;
+    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
     if (e != cudaSuccess) return e;
-    linear_rhs_es_kernel<VCH, COLL, HALO><<<blocks, nt, smem, stream>>>(a);
+    kernel<<<blocks, nt, smem, stream>>>(a);
     return cudaGetLastError();
 }
 
@@ -315,13 +315,15 @@ xla_ffi::Error LinearRhsEsRkImpl(
     xla_ffi::Buffer<xla_ffi::DataType::C128> prev,
     xla_ffi::Buffer<xla_ffi::DataType::C128> acc_in,
     xla_ffi::Buffer<xla_ffi::DataType::C128> extra,
+    xla_ffi::Buffer<xla_ffi::DataType::C64> plane,
     xla_ffi::Buffer<xla_ffi::DataType::F64>  coef,
     xla_ffi::Buffer<xla_ffi::DataType::C128> vp_halo,
     xla_ffi::Buffer<xla_ffi::DataType::C128> mu_halo,
     xla_ffi::Result<xla_ffi::Buffer<xla_ffi::DataType::C128>> acc_out,
     xla_ffi::Result<xla_ffi::Buffer<xla_ffi::DataType::C128>> stage_out,
     int32_t nsp, int32_t nv, int32_t nmu, int32_t ns, int32_t nkx, int32_t nky, int32_t n_class,
-    int32_t has_coll, int32_t has_extra, int32_t has_stage, int32_t has_vp_halo, int32_t has_mu_halo)
+    int32_t has_coll, int32_t has_extra, double plane_scale, int32_t has_stage,
+    int32_t has_vp_halo, int32_t has_mu_halo)
 {
     const int64_t n = batch_count(*acc_out, (int64_t)nsp * nv * nmu * ns * nkx * nky);
     for (int64_t i = 0; i < n; ++i) {
@@ -329,7 +331,8 @@ xla_ffi::Error LinearRhsEsRkImpl(
         ES_TABLE_FILL(a, n, i);
         a.prev = batch_at<const double2>(prev, n, i);
         a.acc_in = batch_at<const double2>(acc_in, n, i);
-        a.extra = has_extra ? batch_at<const double2>(extra, n, i) : nullptr;
+        a.extra = {has_extra ? batch_at<const double2>(extra, n, i) : nullptr,
+                   plane_scale ? batch_at<const float2>(plane, n, i) : nullptr, plane_scale};
         a.coef = batch_at<const double>(coef, n, i);
         a.acc_out = batch_at<double2>(*acc_out, n, i);
         a.stage_out = has_stage ? batch_at<double2>(*stage_out, n, i) : nullptr;
@@ -398,6 +401,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // prev
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // acc_in
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // extra
+        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C64>>()  // plane
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // coef
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // vp_halo
         .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // mu_halo
@@ -412,6 +416,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int32_t>("n_class")
         .Attr<int32_t>("has_coll")
         .Attr<int32_t>("has_extra")
+        .Attr<double>("plane_scale")
         .Attr<int32_t>("has_stage")
         .Attr<int32_t>("has_vp_halo")
         .Attr<int32_t>("has_mu_halo")

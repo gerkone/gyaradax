@@ -72,11 +72,76 @@ lists what was built. Without cuFFTDx, or for grids v6 has no kernel for, the v5
 with a one-time warning. Set `GYARADAX_BRACKET=v5` to force the v5 pipeline (bitwise reproduction
 of earlier runs).
 
+## Experimental plane bracket
+
+The plane kernel implements both FFT axes directly in CUDA. It builds with or without cuFFTDx.
+
+Set `GYARADAX_BRACKET=plane` before JAX traces the mixed-precision bracket.
+With `GYARADAX_BRACKET_MRAD=auto`, the retained spectrum selects the padded grid.
+An explicit override must match its X length. Both grids require centered kx
+modes and one potential field, including corrections already combined into it.
+Separate A_parallel gradients are unsupported. Incompatible requests raise an
+error. The v6 `fused_bracket` callback setting has no effect on this path.
+
+| Retained modes | Padded grid | Shared memory per block | Y rows per warp |
+|---|---|---:|---:|
+| 85 × 32 | 128 × 96 | 81.75 KiB | 4 |
+| 191 × 32 | 288 × 96 | 163 KiB | 4 |
+
+The kinetic benchmark config requests 192 kx modes and produces 191 retained
+modes. The 288-point kernel requires at least 163 KiB of
+opt-in shared memory per block. Run `GYARADAX_BRACKET=plane gyaradax info`
+to see which sizes the local build and device support.
+
+One kernel prepares potential gradients once per potential plane. The second
+assigns one 512-thread block per distribution plane and keeps both X passes,
+both Y passes and the determinant in that block. Both kernels group the
+independent input loads before forming the packed derivatives. Each thread
+handles up to 6 retained coefficients on the smaller grid and 12 on the
+larger grid. During packing, the block borrows the Y transpose buffer for
+the ky = 0 column. After a block barrier, consecutive threads read opposite
+kx pairs from that buffer and enforce Hermitian symmetry before the inverse
+X transform. This avoids rereading the mirrored coefficients from global
+memory. Check the compiler's spill report when changing the load grouping
+or the FFT stages.
+
+Each half warp owns one X column. Each lane transforms 8 or 18 values in
+registers, then the half warp transposes in the signed ky buffer. For 128
+points the two interleaved 8 × 8 transposes leave one butterfly across
+adjacent lanes. For 288 points a 16 × 16 transpose gives each lane a
+complete 16-point FFT. The remaining two 16-point FFTs use XOR shuffles.
+C++17 `constexpr` generates both axes' twiddle tables in FFT register
+order. Threads copy them from read-only device data into shared memory
+once per block. The X table uses 1 KiB or 2.25 KiB per block.
+
+Along Y, eight lanes compute one 96-point FFT as a 12-point transform per
+lane followed by an 8-point transform across lanes. The potential gradients
+and distribution use the same permuted physical order, so the determinant
+needs no sorting. The forward 8-point stage exchanges real samples between
+adjacent lanes and reconstructs bins 5–7 by conjugation. Only the first
+32 Y modes survive, so each final radix-3 butterfly needs just its sum.
+Each warp runs two rounds on the smaller grid. On the larger grid every
+warp runs four rounds and the first eight warps handle the last 32 rows.
+
+The Y stage uses 16 KiB for warp-local transposes and 768 bytes for shared
+twiddle factors. Compare outputs with a mixed-precision tolerance because
+the FFT factorization differs from v6.
+
+`bracket_plane_ffi` returns the masked spectrum and gradient scratch as
+`complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96.
+The public nonlinear operator widens it to `complex128` before applying
+the scale, so JAX can fuse both operations into the RK4 update.
+The fused electrostatic RK kernels accept the raw plane directly. They
+load it before the stencil and scale it in FP64 when adding the nonlinear
+term. Separately computed collisions and cuFFT results use the
+`complex128` input. Rebuild the CUDA library when updating these FFI signatures.
+
 ## Files
 - `CMakeLists.txt`: Build system configuration.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
 - `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).
 - `kernels/cufft_bracket_v6.cu`: v6 Poisson bracket (needs cuFFTDx, see above).
+- `kernels/bracket_plane.cu` implements both optional plane sizes.
 - `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
 - `lto_callbacks/`: cuFFT LTO load/store callbacks and the shared pack routines.
