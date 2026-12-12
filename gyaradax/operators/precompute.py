@@ -272,12 +272,6 @@ def _compute_species_coeffs(
         kx_b = jnp.reshape(kx, (1, 1, 1, -1, 1))
         ky_b = jnp.reshape(ky, (1, 1, 1, 1, -1))
 
-        def g_shape(arr):
-            return jnp.reshape(arr, (1, 1, -1, 1, 1))
-
-        def d_shape(arr):
-            return jnp.reshape(arr, (1, 1, -1, 1, 1))
-
         sz = jnp.where(jnp.abs(signz) < EPS, 1.0, signz)
         uprim = jnp.asarray(uprim, dtype=jnp.float64).reshape(-1)[0]
     else:
@@ -308,18 +302,15 @@ def _compute_species_coeffs(
         kx_b = jnp.reshape(kx, (1, 1, 1, 1, -1, 1))
         ky_b = jnp.reshape(ky, (1, 1, 1, 1, 1, -1))
 
-        def g_shape(arr):
-            return jnp.reshape(arr, (1, 1, 1, -1, 1, 1))
-
-        def d_shape(arr):
-            return jnp.reshape(arr, (1, 1, 1, -1, 1, 1))
-
         sz = jnp.where(jnp.abs(signz) < EPS, 1.0, signz)
 
+    def parallel_profile(arr):
+        return jnp.reshape(arr, (1,) * (ndim - 3) + (-1, 1, 1))
+
     krloc_sq = (
-        ky_b**2 * g_shape(little_g[:, 0])
-        + 2.0 * ky_b * kx_b * g_shape(little_g[:, 1])
-        + kx_b**2 * g_shape(little_g[:, 2])
+        ky_b**2 * parallel_profile(little_g[:, 0])
+        + 2.0 * ky_b * kx_b * parallel_profile(little_g[:, 1])
+        + kx_b**2 * parallel_profile(little_g[:, 2])
     )
     krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
 
@@ -339,13 +330,13 @@ def _compute_species_coeffs(
     # tgrid(is)=tmp(is) convention this is 2*bt_frac*rfun*uprim*vpar/vthrat.
     up_drive = 0.0
     if hfun is not None and bt_frac is not None and rfun is not None:
-        up_drive = (2.0 * d_shape(bt_frac * rfun) * uprim * vp / vthrat)
+        up_drive = (2.0 * parallel_profile(bt_frac * rfun) * uprim * vp / vthrat)
     dmax_ek = (rln + rlt * et + up_drive) * fmax * (efun_b * ky_b)
 
     # drifts: GKW drift() scales by tgrid(is) = tmp(is) (linear_terms.f90:4154-4156).
     ed = vp2 + bn_b * mu
-    drift_x = tmp * ed * d_shape(dfun[:, 0]) / sz
-    drift_y = tmp * ed * d_shape(dfun[:, 1]) / sz
+    drift_x = tmp * ed * parallel_profile(dfun[:, 0]) / sz
+    drift_y = tmp * ed * parallel_profile(dfun[:, 1]) / sz
     # beta-prime: finite-beta pressure-gradient correction of the curvature
     # drift (GKW drift(), linear_terms.f90:4186-4197):
     #   drift_x += tgrid*vpgr^2*veta_prime*efun(1,1)/bn^2
@@ -371,8 +362,8 @@ def _compute_species_coeffs(
     # 2*mas*vthrat*vpar*vcor*hfun / signz, added to the curvature drift.
     vcor = jnp.asarray(getattr(params, "vcor", 0.0), dtype=jnp.float64)
     if hfun is not None:
-        drift_x = drift_x + 2.0 * mas * vthrat * vp * vcor * d_shape(hfun[:, 0]) / sz
-        drift_y = drift_y + 2.0 * mas * vthrat * vp * vcor * d_shape(hfun[:, 1]) / sz
+        drift_x = drift_x + 2.0 * mas * vthrat * vp * vcor * parallel_profile(hfun[:, 0]) / sz
+        drift_y = drift_y + 2.0 * mas * vthrat * vp * vcor * parallel_profile(hfun[:, 1]) / sz
 
     upar = -ffun_b * vthrat * vp
     utrap = vthrat * mu * bn_b * gfun_b
@@ -391,6 +382,8 @@ def _compute_species_coeffs(
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
     abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))
 
+    # The kinetic vmap needs a species axis even for a single species.
+    species_shape = () if ndim == 5 else (mas.shape[0],)
     term7_fac = -signz * ffun_b * vthrat * vp * fmax / tmp
 
     return {
@@ -404,8 +397,8 @@ def _compute_species_coeffs(
         "abs_dum2_par": abs_par,
         "abs_dum2_vp": abs_vp,
         "term7_fac": term7_fac,
-        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).squeeze(),
-        "signz0": jnp.asarray(signz, dtype=jnp.float64).squeeze(),
+        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).reshape(species_shape),
+        "signz0": jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
     }
 
 

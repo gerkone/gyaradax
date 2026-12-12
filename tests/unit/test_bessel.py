@@ -12,7 +12,7 @@ from gyaradax.geometry import (
     compute_geometry_from_config,
 )
 from gyaradax.operators.bessel import j0, j1_hat
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import stage_coefficients
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -119,7 +119,7 @@ def test_high_shear_precompute_tables(kinetic):
     cfg = load_config(config_path(config))
     params = gkparams_from_config(cfg, nlbpar=kinetic, beta=0.01 if kinetic else 0.0)
     geom = compute_geometry_from_config(cfg)
-    pre = linear_precompute(geom, params)
+    pre = stage_coefficients(geom, params)
 
     ky, kx = np.meshgrid(geom["krho"], geom["kxrh"])
     gyy, gxy, gxx = np.asarray(geom["little_g"]).T[:, :, None, None]
@@ -149,7 +149,7 @@ def test_fixed_topology_precompute_shear_gradient():
             q=4.57, shat=shear, eps=0.19, ns=8, nkx=9, nky=4, nvpar=4, nmu=4,
             ikxspace=2, krhomax=1.4, topology=topo,
         )
-        return linear_precompute(geom, params)["bessel"][0, -1, 0, -1, -1]
+        return stage_coefficients(geom, params)["bessel"][0, -1, 0, -1, -1]
 
     shear, step = 3.07514, 1e-5
     finite_difference = (edge_weight(shear + step) - edge_weight(shear - step)) / (2 * step)
