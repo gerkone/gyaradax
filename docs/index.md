@@ -114,6 +114,7 @@ numerics/index
 
 validation/development
 validation/closed-form
+validation/waves
 validation/analytical
 validation/verification
 validation/crosscode

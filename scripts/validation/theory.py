@@ -10,6 +10,7 @@ from scripts.validation import collisions as co
 from scripts.validation import common as cm
 from scripts.validation import electromagnetic as em
 from scripts.validation import kinetic as kn
+from scripts.validation import wave_theory as wt
 from scripts.validation import zonal_gam as zg
 
 
@@ -103,6 +104,9 @@ def invariants(d):
 def score(case, d):
     """Use the scan coordinates and initial-state conventions of the notebook drivers."""
     m = d["meta"]
+    if "model" in m:
+        yield from experiment_results(case, d)
+        return
     if case == "S1":
         yield from slowing(d)
         return
@@ -205,50 +209,263 @@ def score(case, d):
             raise ValueError(f"Unknown case {case}")
 
 
+def fit_mode(point, t, signals, start, target):
+    """Fit poles first, then identify the branch and recover all complex residues."""
+    selected = t >= start
+    if np.count_nonzero(selected) < 32 or start < t[0]:
+        raise ValueError("Insufficient fit window")
+    values = signals[selected]
+    time = t[selected] - t[selected][0]
+    channel = {"E2": 2 if point.beta >= 1 else 0, "E1": 1, "E3": 1}.get(point.case, 0)
+    y = values[:, channel]
+    if np.all(y == y[0]) or abs(target.real) * time[1] >= np.pi:
+        raise ValueError("Stationary or undersampled wave")
+    roots, coeff = cm.matrix_pencil(values, time[1], 12 if point.case == "K3" else 8)
+    amplitudes = coeff[:, channel]
+    # Reject negligible SVD poles. Do not force the fitted sign or damping.
+    resolved = abs(amplitudes) > 1e-5 * np.max(abs(amplitudes))
+    if not np.isfinite(roots).all() or not resolved.any():
+        raise ValueError("No resolved pole")
+    index = np.argmin(np.where(resolved, abs(roots - target), np.inf))
+    basis = np.exp(-1j * np.outer(time, roots))
+    residual = np.linalg.norm(y - basis @ coeff[:, channel]) / np.linalg.norm(y)
+    return roots[index], coeff[index], float(residual)
+
+
+def mode_results(d):
+    m = d["meta"]
+    point = wt.Model(**m["model"])
+    case = point.case
+    t, signals = d["t"], d["signals"]
+    if m.get("t_rec") is not None and t[-1] >= m["t_rec"]:
+        raise ValueError("Trace includes velocity-grid recurrence")
+    if np.all(signals == signals[0]):
+        raise ValueError("Stationary trace")
+    if m["channels"] != point.channels or signals.shape != (len(t), len(point.channels)):
+        raise ValueError("Incorrect channel layout")
+    if case == "C2":
+        ref = wt.pitch_trace(point, t)
+        for channel, errors in zip(point.channels, (signals - ref).T, strict=True):
+            yield result(
+                case,
+                "B.2",
+                "Legendre_Volterra",
+                channel + "_max_error",
+                0,
+                np.max(abs(errors)),
+                nu=point.nu,
+                k=point.k,
+            )
+        return
+    target = wt.frequency(point)
+    ref = wt.polarization(point, target)
+    w, fit, residual = fit_mode(point, t, signals, m["fit_start"], target)
+    inputs = dict(
+        k=point.k, beta=point.beta, fit_start=m["fit_start"], fit_end=t[-1], fit_residual=residual
+    )
+    if case == "K4":
+        inputs["a"] = point.species[0][-1] * point.k
+    yield from poles(
+        case, "B.2", "dispersion", (target.real, target.imag), (w.real, w.imag), **inputs
+    )
+    pivot = int(np.argmax(abs(ref[: len(point.fields)])))
+    if abs(fit[pivot]) < 1e-12 * np.max(abs(fit)):
+        raise ValueError("Unresolved field for polarization")
+    ref = ref / ref[pivot]
+    fit = fit / fit[pivot]
+    channels = point.channels
+    for species in range(len(point.species)):
+        density = channels.index(f"density_{species}")
+        temp = channels.index(f"Tperp_{species}")
+        channels.append(f"Pperp_{species}")
+        ref = np.append(ref, ref[density] + ref[temp])
+        fit = np.append(fit, fit[density] + fit[temp])
+    if point.beta:
+        # GKW's normalized vector potential enters chi as -2 v_parallel A_parallel.
+        channels.append("Epar")
+        ref = np.append(ref, 1j * (2 * target * ref[1] - ref[0]))
+        fit = np.append(fit, 1j * (2 * w * fit[1] - fit[0]))
+    for i, name in enumerate(channels):
+        if i == pivot:
+            continue
+        for part in ("real", "imag"):
+            yield result(
+                case,
+                "B.2",
+                "polarization",
+                f"{name}/{channels[pivot]}.{part}",
+                getattr(ref[i], part),
+                getattr(fit[i], part),
+                **inputs,
+            )
+    if not point.beta and target.imag > 1e-7 and "final_f" in d:
+        vp, y = d["vp"][:, None], d["yperp"][None, :]
+        fm = np.exp(-(vp**2) - y) / np.pi**1.5
+        exact = wt.distribution(point, target, vp, y)
+        # Compare the entire final state, including any initial-value transient.
+        measured = d["final_f"] / (signals[-1, pivot] * fm)
+        weight = d["weights"] * fm
+        for i, error in enumerate(measured - exact):
+            norm = np.sum(weight * abs(exact[i]) ** 2)
+            yield result(
+                case,
+                "B.2",
+                "eigenfunction",
+                f"relative_L2_{i}",
+                0,
+                np.sqrt(np.sum(weight * abs(error) ** 2) / norm),
+                **inputs,
+            )
+
+
+def nonlinear_results(d, point):
+    m, time, signal = d["meta"], d["t"], d["signals"]
+    if signal.shape != (2, len(time), 5, 2) or np.all(signal == signal[:, :1]):
+        raise ValueError("N1 requires both amplitudes and five modes")
+    if tuple(map(tuple, m["modes"])) != wt.COLLISION_MODES:
+        raise ValueError("Unexpected N1 wavevectors")
+    ideal = wt.collision_modes(point, time, m["amplitude"])
+    for i, order in enumerate((1, 1, 2, 3, 3)):
+        for j, field in enumerate(("phi", "psi")):
+            name = f"{field}_{i}"
+            target = ideal[:, i, j]
+            peak = np.argmax(abs(target))
+            if peak == 0:
+                peak = np.argmax(abs(ideal[:, i, 1]))
+            inputs = dict(mode=m["modes"][i], amplitude=m["amplitude"], t=time[peak])
+            for part in ("real", "imag"):
+                yield result(
+                    "N1",
+                    "B.1",
+                    "RMHD",
+                    name + "." + part,
+                    getattr(target[peak], part),
+                    getattr(signal[0, peak, i, j], part),
+                    **inputs,
+                )
+            yield result(
+                "N1",
+                "B.1",
+                "RMHD",
+                name + "_max_error",
+                0,
+                np.max(abs(signal[0, :, i, j] - target)),
+                **inputs,
+            )
+            if np.any(target):
+                norms = np.linalg.norm(signal[:, :, i, j], axis=1)
+                yield result(
+                    "N1",
+                    "B.1",
+                    "amplitude_scaling",
+                    name + "_power",
+                    order,
+                    np.log2(norms[0] / norms[1]),
+                    **inputs,
+                )
+
+
+def threshold_results(drives, rates, critical):
+    """Local sign-changing interpolation. Never extrapolate a marginal point."""
+    if (
+        not np.all(np.diff(drives) > 0)
+        or not np.all(np.diff(rates) > 0)
+        or not rates[0] <= 0 <= rates[-1]
+    ):
+        raise ValueError("K4 needs a monotone bracket around zero growth")
+    estimate = np.interp(0, rates, drives)
+    yield result("K4", "B.1", "pure_ITG", "critical_a", critical, estimate)
+    yield result("K4", "B.1", "pure_ITG", "fractional_shift", 0, estimate / critical - 1)
+
+
+def experiment_results(case, d):
+    m = d["meta"]
+    point = wt.Model(**m["model"])
+    t = d["t"]
+    if (
+        case != point.case
+        or t.ndim != 1
+        or len(t) < 2
+        or t[0] != 0
+        or t[1] <= 0
+        or not np.allclose(np.diff(t), t[1], rtol=1e-8, atol=0)
+        or not np.isfinite(d["signals"]).all()
+        or np.all(d["signals"] == 0)
+    ):
+        raise ValueError("Invalid wave trace or case mismatch")
+    if case == "N1":
+        yield from nonlinear_results(d, point)
+    elif "scan" in m:
+        if case != "K4" or len(m["scan"]) != len(d["signals"]) or len(m["scan"]) < 2:
+            raise ValueError("Invalid K4 scan")
+        drives, rates, frequencies = [], [], []
+        for i, meta in enumerate(m["scan"]):
+            sample = wt.Model(**meta["model"])
+            if (
+                sample.case != case
+                or sample.k != point.k
+                or sample.adiabatic != point.adiabatic
+                or sample.beta
+                or sample.drift
+                or sample.nu
+                or len(sample.species) != 1
+                or tuple(sample.species[0][:-1]) != (1, 1, 1, 1, 0)
+            ):
+                raise ValueError("Only the K4 temperature gradient may vary")
+            trace = dict(d, meta=meta, signals=d["signals"][i])
+            if "final_f" in d:
+                trace["final_f"] = d["final_f"][i]
+            rows = list(mode_results(trace))
+            yield from rows
+            drives.append(rows[1]["inputs"]["a"])
+            rates.append(rows[1]["measured"])
+            frequencies.append(rows[0]["measured"])
+        zc, ac = wt.marginal(point.k, 1 / point.adiabatic)
+        yield from threshold_results(drives, rates, ac)
+        yield result(
+            "K4", "B.1", "pure_ITG", "critical_omega", zc, np.interp(0, rates, frequencies)
+        )
+    else:
+        yield from mode_results(d)
+
+
 def run_wave(args):
-    """One reproducible SBP measurement, in the same format as the archived scans."""
-    alfven = args.case == "E1"
-    if args.ns < 8 or args.nvpar < 2 or args.nmu < 1 or not np.isfinite(args.kde) or args.kde <= 0:
-        raise ValueError("Invalid grid or perpendicular wavenumber")
-    grid = dict(ns=args.ns, nvpar=args.nvpar, nmu=args.nmu, vpmax=4.0)
-    beta = em.ME if alfven else 0.0
-    q = 1.0 if alfven else kn.K1["q"]
-    kx = args.kde if alfven else 0.1  # d_e = 1 for beta = m_e/m_i
-    period = 2 * np.pi * np.sqrt(beta) if alfven else None
-    t_end = 0.9 * period * grid["nvpar"] / (2 * grid["vpmax"]) if alfven else 1.0
-    if alfven and t_end < 0.6:
-        raise ValueError("E1 needs more parallel velocities before electron recurrence")
-    init = "electron_current" if alfven else "ion_density"
-    options = dict(parallel_closure="sbp_4_2", sbp_damping=args.damping, disp_par=args.strength)
-    r = kn.uniform_run(
-        kx,
-        grid,
-        t_end,
-        period / 16 if alfven else kn.K1["dt_sample"],
-        em.SPECIES if alfven else kn.ION,
-        not alfven,
-        q=q,
-        beta=beta,
-        init=init,
-        **options,
+    from scripts.validation import wave_run
+
+    nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
+    if args.nu is not None and args.case != "C2":
+        raise ValueError("--nu applies only to C2")
+    if args.amplitude is not None and args.case != "N1":
+        raise ValueError("--amplitude applies only to N1")
+    if (
+        args.ns < 8
+        or nvpar < 4
+        or args.nmu < 2
+        or not 0 < args.safety <= 1
+        or not np.isfinite(args.strength)
+        or args.strength < 0
+    ):
+        raise ValueError("Invalid grid, damping or timestep safety")
+    grid = dict(ns=args.ns, nvpar=nvpar, nmu=args.nmu, vpmax=4.0)
+    config = dict(
+        k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
     )
-    meta = kn.meta_gyx(
-        grid,
-        dict(
-            q=q,
-            eps=1e-3,
-            kpar=r["kpar"],
-            dt=r["dt"],
-            init=init,
-            beta=beta,
-            me=em.ME,
-            disp_vp=0,
-            **options,
-        ),
-    )
-    coord = dict(kde=[args.kde]) if alfven else dict(kx=[kx])
-    y = r["apar" if alfven else "phi"]
-    return dict(t=r["t"], y=y[None], meta=meta, **coord)
+    options = (grid, args.damping, args.strength, args.safety)
+    if args.threshold:
+        if args.case != "K4" or args.drive is not None:
+            raise ValueError("--threshold selects the K4 drives automatically")
+        traces = [
+            wave_run.run(wt.model("K4", drive=f, **config), *options)
+            for f in (0.9, 0.97, 1.0, 1.03, 1.1)
+        ]
+        data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
+        for key in ("signals", "final_f"):
+            data[key] = np.stack([d[key] for d in traces])
+        return data
+    point = wt.model(args.case, drive=args.drive, **config)
+    if args.case == "N1":
+        return wave_run.collide(point, *options, 8.0 if args.amplitude is None else args.amplitude)
+    return wave_run.run(point, *options)
 
 
 def slab_results(ns, strength):
@@ -297,17 +514,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     read = sub.add_parser("score")
-    read.add_argument("case", choices=["K1", "E1", "Z1", "Z2", "Z3", "Z4", "C1", "S1", "S2"])
+    read.add_argument("case", choices=[*wt.CASES, "Z1", "Z2", "Z3", "Z4", "C1", "S1", "S2"])
     read.add_argument("trace", type=Path)
     slab = sub.add_parser("slab")
     slab.add_argument("--ns", type=int, default=36)
     slab.add_argument("--strength", type=float, default=0.1)
     run = sub.add_parser("wave")
-    run.add_argument("case", choices=["K1", "E1"])
+    run.add_argument("case", choices=wt.CASES)
     run.add_argument("--ns", type=int, default=32)
-    run.add_argument("--nvpar", type=int, default=128)
+    run.add_argument("--nvpar", type=int)
     run.add_argument("--nmu", type=int, default=16)
-    run.add_argument("--kde", type=float, default=1.0)
+    run.add_argument("--kperp", type=float, help="k_perp rho_ref")
+    run.add_argument("--me", type=float, help="electron/reference mass ratio")
+    run.add_argument("--te", type=float, help="T_e / T_i")
+    run.add_argument("--beta", type=float)
+    run.add_argument("--drive", type=float, help="K4/K6 threshold multiple, K5 R/L_n, K7 R/L_T")
+    run.add_argument("--threshold", action="store_true", help="K4 marginal scan")
+    run.add_argument("--nu", type=float, help="C2 self pitch coefficient")
+    run.add_argument("--amplitude", type=float, help="N1 primary phi coefficient")
+    run.add_argument("--safety", type=float, default=0.75, help="fraction of RK4 stability limit")
     run.add_argument("--strength", type=float, default=0.1)
     run.add_argument("--damping", choices=["upwind", "curvature"], default="upwind")
     run.add_argument("--save", type=Path)

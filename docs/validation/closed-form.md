@@ -15,19 +15,15 @@ pass threshold. The regression tests below enforce specific numerical identities
 ```sh
 python -m scripts.validation.theory slab --ns 36 --strength 0.1
 python -m scripts.validation.theory wave K1 --ns 32 --nvpar 128 --nmu 16 --save /tmp/k1.npz
-python -m scripts.validation.theory wave E1 --kde 1 --strength 0.1 --save /tmp/e1.npz
+python -m scripts.validation.theory wave E1 --kperp 1 --strength 0.1 --save /tmp/e1.npz
 python -m scripts.validation.theory score E1 /tmp/e1.npz
 ```
 
-The wave runs use SBP 4–2 and JAX FP64. Vary `--ns`, `--nvpar`, `--nmu`,
-`--damping curvature|upwind` and `--strength` independently. Each saved trace
-includes the grid, actual timestep, measured parallel wavenumber and damping
-settings. K1 uses $q=0.05$, $k_x=0.1$ and equal temperatures. Fit the potential
-over $2 \le k_\parallel t \le 20$ with the existing adaptive endpoint.
-E1 uses $q=1$ and $\beta=m_e/m_i$. Fit $A_\parallel$ starting at $t=0.12$
-and stop sampling before the electron velocity-grid recurrence. For both
-cases the report divides frequency and signed damping by $k_\parallel$ in
-solver units. Check velocity convergence before interpreting a fitted pole.
+See [wave experiments](waves.md) for all 13 cases, the K4 threshold scan,
+complex polarization, the collision reference and nonlinear mode transfer.
+The live driver now uses an exactly uniform periodic slab with a prescribed
+parallel harmonic. The archived notebook scans below use near-uniform
+circular geometry and their original scalar fit windows.
 
 Use `score CASE PATH` on NPZ files produced by the [existing drivers](analytical.md)
 or equivalent traces in the same units. The scorer uses the scan coordinates,
@@ -47,7 +43,7 @@ collision models. The constrained origin on this branch evolves a different
 linearized Landau operator. Test its invariants and drag separately.
 
 ```sh
-python -m pytest -q tests/unit/test_theory_validation.py tests/unit/test_sbp_slab.py
+python -m pytest -q tests/unit/test_theory_validation.py tests/unit/test_wave_validation.py tests/unit/test_sbp_slab.py
 python -m pytest -q tests/unit/test_sbp_parallel.py tests/unit/test_sbp_origin.py tests/unit/test_collisions.py
 python -m pytest -q tests/unit/test_bessel.py tests/unit/test_em.py::TestAmpereCandyMoment
 ```
@@ -75,6 +71,8 @@ The numbers below are rounded evaluations of existing reference functions in `sc
 
 | Case and reference function | Example target | What the comparison can establish |
 |---|---|---|
+| [K4 marginal slab ITG](waves.md#instability-threshold) | At $k_y=0.5$ and equal temperatures, $a_c=2.1445980552$ and $\omega_c=1.0526308382$. | Measure the zero of the growth rate and its shift as dissipation changes. |
+| [N1 Alfvén collisions](waves.md#nonlinear-transfer) | Primary, secondary and tertiary amplitudes scale as powers 1, 2 and 3 of the launch amplitude. | Weak, long-wavelength reduced MHD limit. Compare complex fields through a period. |
 | Z1 long-wavelength zonal residual, `zonal_gam.residual_long` | $\phi_\infty/\phi_0=0.09280535$ at $q=1.3$, $\varepsilon=0.1$ | Circular geometry, flux-surface response and orbit polarization in the long-wavelength, large-aspect-ratio limit. The archived Z1 score uses a different, finite-wavelength reference. |
 | Z3 shaped residual, `zonal_gam.residual_shaping` | $0.17654013$ at $q=1.4$, $\varepsilon=0.1$, $\kappa=2$ | Miller elongation dependence, with zero triangularity and shift derivative in the scan. |
 | Z4 geodesic acoustic mode, `zonal_gam.gam_explicit` | $(\omega,\gamma)=(1.79962117,-0.00975448)$ at $q=2$, $T_e/T_i=1$, $k_r v_{Ti}/\Omega_i=0.055$ | Geodesic restoring force and collisionless damping. Score frequency and damping separately. The damping formula omits trapped-ion and finite-aspect-ratio corrections. |
@@ -91,6 +89,10 @@ The reference comes from solving a dispersion relation, evaluating an orbit inte
 
 | Case and reference function | Reference calculation | Observable and conditions |
 |---|---|---|
+| [K2 and K3](waves.md) | Kinetic electron and multi-ion acoustic dispersion roots. | Frequency, damping and complex species moments. |
+| [K4–K7](waves.md) | Slab temperature and density gradients, and constant magnetic drift. | Signed phase velocity, growth and distribution eigenfunctions of unstable branches. |
+| [E2–E4](waves.md) | Compressive and shear roots of the full electromagnetic response and the high-frequency electrostatic root. | Three-field polarization, parallel electric field and electron inertia. |
+| [C2](waves.md#collisional-acoustic-wave) | Legendre expansion and causal field integral with ion pitch scattering. | Time-dependent potential and velocity moments. |
 | K1 ion acoustic wave, `kinetic.iaw_root` | Follow the least-damped ion acoustic root from high $T_e/T_i$ with kinetic ions and adiabatic electrons. | At $k_x=0.1$, $T_e/T_i=1$ and $k_\parallel=1$, $(\omega,\gamma)=(1.44373917,-0.60488613)$. Tests ion Landau damping and finite gyroradius effects. |
 | E1 kinetic shear Alfvén wave, `electromagnetic.kaw_theory_curve` | Follow the shear Alfvén branch from small $k_\perp d_e$ with kinetic ions and electrons, $\phi$ and $A_\parallel$. | At $k_\perp d_e=1$, $\beta=m_e/m_i=0.0002724486$ and $k_\parallel=1$, $(\omega,\gamma)=(66.26901843,-14.12715247)$ in solver units, before division by $k_\parallel v_A$. |
 | Z1 and Z2 finite-wavelength zonal residual, `zonal_gam.residual_orbit` | Integrate over particle orbits for the specified initial perturbation. | Compare $\phi_\infty/\phi_0$ across inverse aspect ratio (Z1) and radial wavenumber (Z2). This is the archived Z1 reference. |
@@ -126,13 +128,13 @@ The [recurrence loss estimate](../numerics/sbp-upwind.md#a-prediction-for-artifi
 | Solver area | Missing independent target |
 |---|---|
 | Parallel boundaries and geometry | Transmission and phase across a twist-and-shift link, reflection and outgoing energy at an open end, and propagation in a varying field. Present work identities constrain net energy. |
-| Magnetic drift and mirror force | Separate curvature, grad-$B$, trapping, bounce motion and velocity-boundary errors. Zonal residuals combine several of these effects. |
-| Gradient drive and rotation | Signed growth or phase from density, temperature and flow gradients, Coriolis and equilibrium pressure-gradient terms. Both slabs are undriven. |
-| Fields and electrons | A propagating compressive $B_\parallel$ mode, fully coupled three-field response, and convergence of the weakest E1 damping rates under SBP refinement. |
-| Collisions and species | Finite-time energy diffusion, interspecies momentum and heat exchange, unequal temperatures, and competition between physical and numerical damping. |
-| Nonlinear dynamics | Reciprocal feedback between field-producing modes, nonlinear zonal generation and electromagnetic transfer beyond the neutral pair-plasma perturbation. |
+| Magnetic drift and mirror force | Separate curvature from grad-$B$ beyond the combined K7 drift, trapping, bounce motion and velocity-boundary errors. Zonal residuals combine several of these effects. |
+| Gradient drive and rotation | Flow gradients, Coriolis and equilibrium pressure-gradient terms beyond the density and temperature drives of K4–K7. |
+| Fields and electrons | Convergence of weak damping and field cancellation at physical mass ratio across the E1–E3 range. |
+| Collisions and species | Finite-time energy diffusion, interspecies momentum and heat exchange, and finite-collisionality dispersion with the full Landau operator. |
+| Nonlinear dynamics | Nonlinear zonal generation and feedback beyond weakly interacting Alfvén waves. |
 | Diagnostics | Absolute signed particle, heat and momentum fluxes per species, including magnetic flutter and Fourier multiplicity. A sideband energy alone cannot establish these. |
-| Time integration and mode extraction | Independent phase and amplitude errors under timestep refinement, adaptive stepping, and recovery of signed frequencies and damping by the eigenvalue and time-trace paths. |
+| Time integration and mode extraction | Independent phase and amplitude errors under timestep refinement, adaptive stepping, and recovery of signed frequencies and damping by the eigensolver alongside the time-trace fits. |
 
 ## Comparing codes
 

@@ -33,11 +33,8 @@ def evolve(u, g, p, pre, dt, steps):
     return jax.lax.fori_loop(0, steps, step, u)
 
 
-def slab(ns, *, kx, mass_ratio, sidebands=None):
-    """Use the ordinary velocity quadrature with constant geometry and periodic links."""
-    nonlinear = sidebands is not None
-    width = sidebands if nonlinear else 1
-    nx, ny = 2 * width + 1, 2 if nonlinear else 1
+def periodic_geometry(ns, nx, ny, kxmax, kymax, nvpar, nmu, vpmax, ffun):
+    """Constant unit metric and reciprocal self-links for every Fourier mode."""
     geom = compute_geometry(
         q=1.0,
         shat=0.0,
@@ -45,11 +42,11 @@ def slab(ns, *, kx, mass_ratio, sidebands=None):
         ns=ns,
         nkx=nx,
         nky=ny,
-        krhomax=float(nonlinear),
-        kxmax=kx * width,
-        nvpar=2,
-        nmu=4,
-        vpar_max=2.0,
+        krhomax=kymax,
+        kxmax=kxmax,
+        nvpar=nvpar,
+        nmu=nmu,
+        vpar_max=vpmax,
     )
     links = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
     geom.update(
@@ -57,11 +54,20 @@ def slab(ns, *, kx, mass_ratio, sidebands=None):
         ixminus=links,
         efun=-jnp.ones(ns),
         bn=jnp.ones(ns),
-        ffun=jnp.ones(ns),
+        ffun=jnp.full(ns, ffun),
         gfun=jnp.zeros(ns),
         dfun=jnp.zeros_like(geom["dfun"]),
         little_g=jnp.tile(jnp.array([1.0, 0.0, 1.0]), (ns, 1)),
     )
+    return geom
+
+
+def slab(ns, *, kx, mass_ratio, sidebands=None):
+    """Use the ordinary velocity quadrature with constant geometry and periodic links."""
+    nonlinear = sidebands is not None
+    width = sidebands if nonlinear else 1
+    nx, ny = 2 * width + 1, 2 if nonlinear else 1
+    geom = periodic_geometry(ns, nx, ny, kx * width, float(nonlinear), 2, 4, 2.0, 1.0)
     mass = jnp.array([1.0, mass_ratio])
     p = GKParams(
         parallel_closure="sbp_4_2",
