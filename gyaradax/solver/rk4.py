@@ -112,50 +112,6 @@ def normalize_per_ky(
     return df * jnp.reshape(inv_xy, inv_shape), inv, amp_per_ky
 
 
-def nonlinear_term_iii(
-    df: jnp.ndarray,
-    phi: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
-    pre: GKPre,
-    efun_sign: float = 1.0,
-    fft_prefactor: complex = 1.0 + 0.0j,
-    exclude_zero_mode: bool = True,
-    mixed_precision: bool = True,
-    ops: Optional[SolverOps] = None,
-    backend: str = "jax",
-    use_z2z: bool = False,
-) -> jnp.ndarray:
-    """Nonlinear ExB term (Term III) of a 5D distribution, for diagnostics.
-
-    Args:
-        df: Distribution function, (nvpar, nmu, ns, nkx, nky).
-        phi: Potential, (ns, nkx, nky).
-        geometry: Geometry dict.
-        pre: Precomputed coefficients.
-        efun_sign: Sign of the ExB bracket.
-        fft_prefactor: Prefactor of the FFTs.
-        exclude_zero_mode: Zero the (kx, ky) = (0, 0) mode.
-        mixed_precision: FP32 FFTs.
-        ops: Backend operations; built from ``backend`` when None.
-        backend: ``"jax"`` or ``"cuda"``.
-        use_z2z: Z2Z FFTs in the JAX backend.
-
-    Returns:
-        Term III, same shape as ``df``.
-    """
-    if ops is None:
-        ops = create_ops(pre, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
-
-    return ops.nonlinear_term_iii(
-        df,
-        phi,
-        geometry,
-        efun_sign=efun_sign,
-        fft_prefactor=fft_prefactor,
-        exclude_zero_mode=exclude_zero_mode,
-    )
-
-
 def init_f(
     geometry: Dict[str, jnp.ndarray],
     finit: str = "cosine2",

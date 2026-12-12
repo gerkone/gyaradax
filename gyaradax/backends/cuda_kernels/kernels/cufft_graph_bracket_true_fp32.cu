@@ -11,6 +11,7 @@
 #include <string>
 #include <mutex>
 #include <map>
+#include <memory>
 #include <utility>
 #include "xla/ffi/api/ffi.h"
 #include <cuda_runtime.h>
@@ -73,7 +74,7 @@ struct V5TrueFp32State {
     }
 };
 
-static std::map<V5TrueFp32Key, V5TrueFp32State*> g_true_fp32_cache;
+static std::map<V5TrueFp32Key, std::unique_ptr<V5TrueFp32State>> g_true_fp32_cache;
 static std::mutex g_true_fp32_mutex;
 
 } // namespace
@@ -116,7 +117,8 @@ xla_ffi::Error CufftGraphBracketTrueFp32Impl(
 
     V5TrueFp32Key key = {device, b_df, b_pot, mrad, mphi, nkx, nky, em};
     std::lock_guard<std::mutex> lock(g_true_fp32_mutex);
-    V5TrueFp32State* s = g_true_fp32_cache[key];
+    auto& cached = g_true_fp32_cache[key];
+    V5TrueFp32State* s = cached.get();
     size_t z_dist = (size_t)mrad * mphi;
     size_t c_dist = (size_t)mrad * mphi_half;
     size_t n_c2c  = (size_t)(b_df + b_pot) * z_dist;
@@ -124,8 +126,8 @@ xla_ffi::Error CufftGraphBracketTrueFp32Impl(
         kx.typed_data(), ky.typed_data(), inverse_jind.typed_data(), mrad, mphi, nkx, nky, b_df, b_pot};
 
     if (!s) {
-        s = new V5TrueFp32State();
-        g_true_fp32_cache[key] = s;
+        auto pending = std::make_unique<V5TrueFp32State>();
+        s = pending.get();
         CHECK_CUDA(cudaMalloc(&s->ws_c2c,     (size_t)(b_df + b_pot) * z_dist * sizeof(float2)));
         CHECK_CUDA(cudaMalloc(&s->ws_r2c_out,  (size_t)b_df * c_dist * sizeof(float2)));
         CHECK_CUDA(cudaMalloc(&s->d_z2z_cb,    sizeof(V5Z2zInfo)));    s->d_z2z_ptr    = (void*)s->d_z2z_cb;
@@ -169,6 +171,7 @@ xla_ffi::Error CufftGraphBracketTrueFp32Impl(
             CUFFT_CB_ST_COMPLEX, &s->d_store_ptr));
         CHECK_CUFFT(cufftXtMakePlanMany(s->plan_r2c, 2, n_ll, NULL, 1, (long long)z_dist, CUDA_R_32F,
             NULL, 1, (long long)c_dist, CUDA_C_32F, b_df, &ws, CUDA_R_32F));
+        cached = std::move(pending);
     }
 
     CHECK_CUFFT(cufftSetStream(s->plan_c2c, stream));
