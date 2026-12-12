@@ -20,7 +20,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.operators.sbp_parallel import _inverse, _velocity_derivative
-from gyaradax.solver.driver import gk_init
+from gyaradax.solver.driver import _diagnostics, _initial_state, gk_init
 from gyaradax.solver.rk4 import gksolve
 
 COLLISIONS = dict(
@@ -190,3 +190,23 @@ def test_sharded_field_remainder_adjoint(mesh):
     forward, adjoint = out
     lhs, rhs = jnp.sum(y * forward), jnp.sum(adjoint * df)
     assert abs(lhs - rhs) < 1e-13 * abs(lhs)
+
+
+@_need(2)
+def test_initial_state_and_diagnostics_trace():
+    """The initial state and the run diagnostics run as one program, as several processes need."""
+    df, geom, params, _, pre = _case("sbp_4_1", "constrained", "kinetic", "b", True)
+    ref = _initial_state(df, geom, params, pre)
+    diag = _diagnostics(ref[0], geom, params, pre)
+
+    sharded = replace(params, n_gpus_vp=2)
+    device_mesh = sharding.build_mesh(sharded)
+    pre_s = linear_precompute(geom, sharded)
+    df_s = sharding.shard_df(df, device_mesh, sharding.grid_shape_from(sharded, geom))
+    out = _initial_state(df_s, geom, sharded, pre_s)
+    diag_s = jax.jit(lambda d, p: _diagnostics(d, geom, sharded, p))(out[0], pre_s)
+
+    assert rel_l2(out[0], ref[0]) < 1e-13
+    assert rel_l2(out[1].window_start_amp, ref[1].window_start_amp) < 1e-13
+    for a, b in zip(jax.tree.leaves(diag_s), jax.tree.leaves(diag)):
+        assert rel_l2(a, b) < 1e-13

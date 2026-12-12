@@ -285,6 +285,7 @@ def get_integrals(
     pre: Optional[Precompute] = None,
     adiabatic_electrons: bool = True,
     geom: Optional[Dict[str, jnp.ndarray]] = None,
+    origin: Optional[Dict[str, Any]] = None,
 ) -> Tuple[jnp.ndarray, Any]:
     """Potential and fluxes of a distribution.
 
@@ -295,20 +296,22 @@ def get_integrals(
         pre: Precomputed coefficients, or None.
         adiabatic_electrons: Electron model; with False and 6D ``df`` the kinetic path.
         geom: :func:`~gyaradax.operators.poisson.geom_tensors` dict to use, or None.
+        origin: SBP origin tables for the potential
+            (:func:`~gyaradax.operators.poisson.calculate_phi`).
 
     Returns:
         ``(phi, fluxes)``: fluxes are ``(pflux, eflux, vflux)`` for adiabatic
         electrons and an (nsp, 3) array for kinetic ones.
     """
     if not adiabatic_electrons and df.ndim == 6:
-        phi = calculate_phi(geometry, df, params=params, pre=pre)
+        phi = calculate_phi(geometry, df, params=params, pre=pre, origin=origin)
         fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
         gt = geom or (
             pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
         )
         if getattr(params, "sbp_origin", None) == "constrained":
-            phi = calculate_phi(geometry, df, params=params, pre=pre)
+            phi = calculate_phi(geometry, df, params=params, pre=pre, origin=origin)
         else:
             phi = _phi_adiabatic(gt, df)
         fluxes = calculate_fluxes(gt, df, phi)
