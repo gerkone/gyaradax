@@ -591,21 +591,30 @@ def _write_run_record(setup: RunSetup) -> None:
         fh.write(json.dumps(record) + "\n")
 
 
-def _bracket_name(params: Any, shape: Sequence[int]) -> str | None:
-    if params.backend == "jax" or not _cuda_available():
+def _bracket_name(params: Any, shape: Sequence[int], pre: Any) -> str | None:
+    if not params.non_linear or params.backend == "jax" or not _cuda_available():
         return None
     from gyaradax.backends import _cuda
-    from gyaradax.operators.precompute import extended_firstdim_fft_size
 
     _cuda._register_ffi()
-    if os.environ.get("GYARADAX_BRACKET", "auto") == "v5":
+    mode = os.environ.get("GYARADAX_BRACKET", "auto")
+    if mode == "plane":
+        try:
+            nx = _cuda._plane_grid_mrad(
+                shape[-2], shape[-1], pre["ixzero"], pre["nl_mphi"],
+                fp64=not params.mixed_precision, separate_apar=params.nlapar,
+            )
+        except (ValueError, RuntimeError) as exc:
+            return f"plane unavailable ({exc})"
+        return f"plane ({nx} x 96)"
+    if mode == "v5":
         return "v5"
     kinetic = len(shape) == 6
     n_dev = max(1, params.n_gpus_vp * params.n_gpus_mu * (params.n_gpus_sp if kinetic else 1))
     nky, ns, nmu = shape[-1], shape[-3], shape[-4]
     _, reason = _cuda._v6_row_size(
         not params.mixed_precision,
-        extended_firstdim_fft_size(nky)[0],
+        pre["nl_mphi"],
         nky,
         math.prod(shape[:-2]) // n_dev,
         shape[0] if kinetic else 1,
@@ -705,7 +714,7 @@ def _run_telemetry(setup: RunSetup) -> Any:
             "resumed_from": setup["resumed_from"],
             "grid": list(setup["df"].shape),
             "backend": params.backend,
-            "bracket": _bracket_name(params, setup["df"].shape),
+            "bracket": _bracket_name(params, setup["df"].shape, setup["pre"]),
             "mixed_precision": bool(params.mixed_precision),
             "fused_linear": bool(params.fused_linear),
             "fused_bracket": bool(params.fused_bracket),
@@ -1001,6 +1010,18 @@ def _cmd_info(args: argparse.Namespace) -> int:
             archs, sizes = _cuda.v6_build(False)
             sms = ", ".join(str(a // 10) for a in archs)
             bracket = f"v6 (cuFFTDx, SM {sms}; v5 with a warning elsewhere)"
+        if forced == "plane":
+            sizes_xy = []
+            for nkx in (85, 191):
+                try:
+                    nx = _cuda._plane_grid_mrad(
+                        nkx, 32, nkx // 2, 96, fp64=False, separate_apar=False
+                    )
+                except (ValueError, RuntimeError):
+                    continue
+                sizes_xy.append(f"{nx} x 96")
+            bracket = f"plane ({', '.join(sizes_xy)})" if sizes_xy else "plane unavailable"
+            bracket += " (requires mixed precision and a single potential)"
         print(f"bracket     : {bracket}{f'; GYARADAX_BRACKET={forced}' if forced else ''}")
         if _cuda._has_bracket_v6:
             cover = f"nky <= {(max(sizes) + 2) // 3}" if sizes else "none on this GPU"

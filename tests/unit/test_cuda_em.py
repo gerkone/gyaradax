@@ -18,7 +18,7 @@ from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-fou
 from gyaradax.backends import create_ops
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import gksolve
+from gyaradax.solver.rk4 import gksolve, gkstep_single
 
 pytestmark = pytest.mark.skipif(not HAS_CUDA, reason="CUDA not available")
 
@@ -297,6 +297,90 @@ def test_v6_96_point_rows(monkeypatch, name, fused):
         return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(df, phi, apar)
 
     assert rel_l2(bracket("cuda"), bracket("jax")) < 1e-5
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize(
+    "config,nkx,mrad",
+    [("adiabatic/nonlinear/itg_high_shear.yaml", 85, 128), ("kinetic/nonlinear/benchmark.yaml", 191, 288)],
+)
+def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad):
+    """Keep the perpendicular production grid and reduce the velocity batch."""
+    from gyaradax.backends import _cuda
+
+    _cuda._register_ffi()
+    if not _cuda.plane_mrad(nkx):
+        pytest.skip(f"{mrad} x 96 plane bracket unavailable on this GPU")
+    assert _cuda.plane_mrad(nkx) == mrad
+    monkeypatch.setenv("GYARADAX_BRACKET", "plane")
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
+    df, geometry, params, _ = noisy_case(config, dict(nvpar=8, nmu=2), seed=3, mixed_precision=True)
+    assert df.shape[-2:] == (nkx, 32)
+    pre = linear_precompute(geometry, params)
+    phi, _, _ = _fields(df, geometry, params, pre)
+
+    def bracket(backend):
+        ops = create_ops(pre, backend=backend, mixed_precision=backend == "cuda")
+
+        @jax.jit
+        def apply(d, p, scale):
+            return ops.nonlinear_term_iii(
+                d, p, geometry, fft_prefactor=scale if dynamic else 1.0, exclude_zero_mode=not dynamic
+            )
+
+        args = (df, phi, 0.25 + 0.5j)
+        if backend == "cuda":
+            hlo = apply.lower(*args).as_text()
+            call = next(line for line in hlo.splitlines() if "@bracket_plane_ffi" in line)
+            assert "xcomplex<f32>" in call.split(" -> ")[-1].split(",")[0]
+        return apply(*args)
+
+    actual = bracket("cuda")
+    assert actual.dtype == jnp.complex128
+    assert rel_l2(actual, bracket("jax")) < 1e-5
+    if not dynamic:
+        assert np.all(np.asarray(actual[..., pre["ixzero"], pre["iyzero"]]) == 0)
+
+
+@pytest.mark.parametrize(
+    "config,nkx,arith,conserve",
+    [
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", True),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "ds", False),
+    ],
+)
+def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, conserve):
+    """Use the same field solve and stencil to isolate where the plane is scaled."""
+    from gyaradax.backends import _cuda
+
+    if not _cuda.plane_mrad(nkx):
+        pytest.skip("Plane bracket unavailable on this GPU")
+    monkeypatch.setenv("GYARADAX_BRACKET", "plane")
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
+    opts = dict(fused_linear=True, linear_arith=arith, non_linear=True)
+    if conserve:
+        opts.update(collisions=True, coll_mom_conservation=True, **_OLD_COLL)
+    df, geometry, params, state = noisy_case(
+        config, dict(nvpar=8, nmu=2), opts, seed=3, backend="cuda", mixed_precision=True
+    )
+    pre = linear_precompute(geometry, params)
+    ops = create_ops(pre, backend="cuda", mixed_precision=True)
+    assert ops.supports_rk_fused(df, params, pre)
+
+    def step(d, backend):
+        return gkstep_single(d, geometry, params, state, backend.pre, backend)[0]
+
+    fused = jax.jit(step).lower(df, ops)
+    target = "linear_rhs_ds_rk_ffi" if arith == "ds" else "linear_rhs_es_rk_ffi"
+    stages = [line for line in fused.as_text().splitlines() if f"@{target}" in line]
+    assert len(stages) == 4
+    shape = "x".join(map(str, df.shape))
+    assert all(f"tensor<{shape}xcomplex<f32>>" in line for line in stages)
+    actual = fused.compile()(df, ops)
+    monkeypatch.setattr(ops, "supports_rk_fused", lambda *args: False)
+    reference = jax.jit(lambda d: step(d, ops))(df)
+    assert rel_l2(actual, reference) < 1e-13
 
 
 @pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
