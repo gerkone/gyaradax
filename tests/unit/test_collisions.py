@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from dataclasses import replace
 
-from gyaradax.operators.collisions import precompute_collisions, collision_rhs
+from gyaradax.operators.collisions import collision_rhs, collision_term, precompute_collisions
 from gyaradax.geometry import compute_geometry
 from gyaradax.core.params import GKParams
 
@@ -72,7 +72,7 @@ def test_full_operator_preserves_maxwellian():
     df = (fmax[:, :, :, None, None] + 0j).astype(jnp.complex128)
     rhs = collision_rhs(df, st)
     rel = float(jnp.max(jnp.abs(rhs)) / jnp.max(jnp.abs(df)))
-    assert rel < 1e-2, f"rel = {rel:.4e}"
+    assert rel < 1e-13, f"rel = {rel:.4e}"
 
 
 def test_radial_equilibrium_at_background_temperature():
@@ -91,20 +91,98 @@ def test_radial_equilibrium_at_background_temperature():
     assert float(jnp.max(jnp.abs(residual)) / jnp.max(equilibrium)) < 1e-13
 
 
-def test_pitch_angle_preserves_isotropic_function():
-    """C_pitch vanishes for any f(v); verified with f = v^2."""
-    geom = _geom(nvpar=32, nmu=8, ns=8)
-    p = _base_params(geom, coll_pitch_angle=True, coll_en_scatter=False, coll_friction=False)
-    st = precompute_collisions(geom, p)["coll_stencil"]
-    vpgr = jnp.asarray(geom["vpgr"], dtype=jnp.float64)
-    mugr = jnp.asarray(geom["mugr"], dtype=jnp.float64)
-    bn = jnp.asarray(geom["bn"], dtype=jnp.float64)
-    f = vpgr[:, None, None] ** 2 + 2.0 * mugr[None, :, None] * bn[None, None, :]
-    df = (f[:, :, :, None, None] + 0j).astype(jnp.complex128)
-    rhs = collision_rhs(df, st)
-    # exact away from the mass-conserving vpar and mu_max edges, mu = 0 included
-    rel = float(jnp.max(jnp.abs(rhs[2:-2, :-1])) / jnp.max(jnp.abs(df[2:-2, :-1])))
-    assert rel < 1e-13, f"rel = {rel:.4e}"
+@pytest.mark.parametrize("closed", [True, False])
+def test_pitch_angle_null_states(closed):
+    """Density and temperature perturbations are isotropic in target thermal units."""
+    geom = _geom(nvpar=32, nmu=12)
+    p = _base_params(geom, coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
+    stencil = precompute_collisions(geom, p)["coll_stencil"]
+    z = geom["vpgr"][:, None, None]
+    energy = z**2 + 2 * geom["mugr"][None, :, None] * geom["bn"]
+    fm = _fmax(geom)
+    for f in (fm, (energy - 1.5) * fm):
+        rhs = collision_rhs(f[..., None, None], stencil)
+        # With zero exterior data only the outer stencil touches the truncation.
+        active = rhs if closed else rhs[1:-1, :-1]
+        assert float(jnp.max(jnp.abs(active))) < 1e-13 * float(jnp.max(jnp.abs(f)))
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_pitch_angle_free_energy_and_kernel(closed):
+    """Check all eigenmodes after the similarity transform by sqrt(d³v / F_M)."""
+    geom = _geom(nvpar=12, nmu=5)
+    p = _base_params(geom, coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
+    pre = precompute_collisions(geom, p)
+    _, nv, nr, ns = pre["coll_stencil"].shape
+    basis = jnp.eye(nv * nr).reshape(nv, nr, 1, 1, nv * nr)
+    basis = jnp.broadcast_to(basis, (nv, nr, ns, 1, nv * nr))
+
+    def matrix(params, tables):
+        action = collision_term(basis, params, tables)
+        return np.asarray(action).reshape(nv * nr, ns, -1).swapaxes(0, 1)
+
+    operator = matrix(p, pre)
+    weight = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * geom["bn"]
+    scale = np.sqrt(weight / _fmax(geom)).reshape(-1, ns).T
+    symmetric = operator * scale[:, :, None] / scale[:, None, :]
+    np.testing.assert_allclose(symmetric, symmetric.transpose(0, 2, 1), atol=1e-14, rtol=1e-13)
+    eig = np.linalg.eigvalsh(symmetric)
+    assert np.all(eig[:, -1] < 1e-13)
+    assert np.all(np.sum(abs(eig) < 1e-12, axis=1) == (2 if closed else 0))
+    if not closed:
+        return
+
+    z = geom["vpgr"][:, None, None]
+    energy = z**2 + 2 * geom["mugr"][None, :, None] * geom["bn"]
+    for moment in (weight, weight * energy):
+        left = np.asarray(moment).reshape(-1, ns).T
+        np.testing.assert_allclose(left[:, None, :] @ operator, 0, atol=1e-13)
+
+    # Reflection in v_parallel splits the spectrum into even and odd blocks.
+    def odd_spectrum(op):
+        half = op[:, : nv * nr // 2].reshape(ns, nv * nr // 2, nv, nr)
+        odd = half[:, :, : nv // 2] - half[:, :, nv // 2 :][:, :, ::-1]
+        return np.linalg.eigvals(odd.reshape(ns, nv * nr // 2, -1))
+
+    assert np.all(odd_spectrum(operator).real < -1e-12)
+    restored = replace(p, coll_mom_conservation=True)
+    odd = odd_spectrum(matrix(restored, precompute_collisions(geom, restored)))
+    assert np.all(np.sum(abs(odd) < 1e-12, axis=1) == 1)
+    assert np.all(odd.real < 1e-13)
+
+
+def test_pitch_work_matches_bilinear_quadrature():
+    """Integrate the interpolated derivative directly at four Gauss points."""
+    from scipy.special import erf
+
+    geom = _geom(nvpar=12, nmu=5)
+    p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+    z = np.asarray(geom["vpgr"])[:, None, None]
+    r = np.sqrt(2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"]))
+    fm = np.exp(-z**2 - r**2)
+    rng = np.random.default_rng(42)
+    h = rng.normal(size=fm.shape) + 1j * rng.normal(size=fm.shape)
+    f = jnp.asarray((fm * h)[..., None, None])
+    rhs = collision_term(f, p, precompute_collisions(geom, p))
+    work = np.sum(r * h.conj() * np.asarray(rhs)[..., 0, 0], axis=(0, 1))
+
+    x = (z[1:] + z[:-1]) / 2
+    y = (r[:, 1:] + r[:, :-1]) / 2
+    v = np.hypot(x, y)
+    diffusion = p.coll_freq * (
+        (2 - 1 / v**2) * erf(v) + 2 * np.exp(-v**2) / (np.sqrt(np.pi) * v)
+    ) / (4 * v)
+    weight = y * diffusion * np.exp(-v**2) / v**2
+    dz = np.diff(h, axis=0) / np.diff(z, axis=0)
+    dr = np.diff(h, axis=1) / np.diff(r, axis=1)
+    loss = np.zeros_like(work.real)
+    points = (1 + np.polynomial.legendre.leggauss(2)[0]) / 2
+    for a in points:
+        for b in points:
+            grad_z = (1 - b) * dz[:, :-1] + b * dz[:, 1:]
+            grad_r = (1 - a) * dr[:-1] + a * dr[1:]
+            loss += np.sum(weight * abs(y * grad_z - x * grad_r)**2, axis=(0, 1)) / 4
+    np.testing.assert_allclose(work, -loss, rtol=2e-13)
 
 
 def test_perturbation_relaxes_to_maxwellian():
@@ -160,7 +238,7 @@ def test_xu_conservation_zeroes_deltas():
     energy = vpgr[:, None, None] ** 2 + 2.0 * mugr[None, :, None] * bn[None, None, :]
     fmax = jnp.exp(-energy) / (jnp.sqrt(jnp.pi) ** 3)
     # non-equilibrium df that has nonzero delta_p and delta_e under C
-    df = ((fmax * (1.0 + 0.1 * vpgr[:, None, None]))[:, :, :, None, None] + 0j).astype(
+    df = ((fmax * (1.0 + 0.1 * vpgr[:, None, None] + 0.05 * energy))[:, :, :, None, None] + 0j).astype(
         jnp.complex128
     )
 
@@ -179,6 +257,7 @@ def test_xu_conservation_zeroes_deltas():
         return dp, de
 
     (dp0, de0), (dp, de) = moments(rhs_base), moments(rhs)
+    assert min(dp0, de0) > 1e-8
     assert dp < 1e-12 * dp0, f"|dp| = {dp:.4e} of {dp0:.4e}"
     assert de < 1e-12 * de0, f"|dE| = {de:.4e} of {de0:.4e}"
 
@@ -214,7 +293,7 @@ def test_kinetic_produces_per_species_stencil():
         vthrat=jnp.array([1.0, 60.6]),
         rlt=jnp.array([6.9, 6.9]),
         rln=jnp.array([2.2, 2.2]),
-        # self-collision only for this test: target = bg, pair sum reduces to self
+        # Each target scatters off both ion and electron backgrounds.
         coll_bg_mas=jnp.array([1.0, 2.72e-4]),
         coll_bg_signz=jnp.array([1.0, -1.0]),
         coll_bg_tmp=jnp.array([1.0, 1.0]),
@@ -224,10 +303,6 @@ def test_kinetic_produces_per_species_stencil():
     st = precompute_collisions(geom, p)["coll_stencil"]
     nvpar, nmu, ns = 32, 8, 8
     assert st.shape == (2, 9, nvpar, nmu, ns), f"got {st.shape}"
-    # Finite stencil, no NaNs. (Per-species residual on T=1 Maxwellian is
-    # expected to be nonzero when species temperatures/velocities differ —
-    # the full operator's fixed point is the matched Maxwellian at each
-    # species' own temperature.)
     assert jnp.all(jnp.isfinite(st)), "stencil has NaN/Inf"
 
 
@@ -371,7 +446,6 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
 def test_stage_rhs_applies_collisions(closure, krhomax):
     """Assembled linear_rhs includes the collision operator for every parallel closure."""
     from gyaradax.backends import create_ops
-    from gyaradax.operators.collisions import collision_term
     from gyaradax.operators.precompute import linear_precompute
 
     geom = compute_geometry(
@@ -408,7 +482,6 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
 
 def test_kinetic_conservation_uses_self_collisions():
     """Momentum / energy corrections cancel the self-collision moments only (GKW selfcollcon)."""
-    from gyaradax.operators.collisions import collision_term
 
     geom = _geom(nvpar=16, nmu=8, ns=4)
     p = _kinetic_params(
@@ -418,7 +491,7 @@ def test_kinetic_conservation_uses_self_collisions():
     assert pre["coll_self_stencil"].shape == pre["coll_stencil"].shape
     vp = jnp.asarray(geom["vpgr"])[:, None, None]
     fm = _fmax(geom)
-    df = jnp.stack([fm * (1.0 + 0.1 * vp), fm * (1.0 - 0.2 * vp + 0.05 * vp**2)])
+    df = jnp.stack([fm * (1.0 + 0.1 * vp + 0.05 * vp**2), fm * (1.0 - 0.2 * vp + 0.05 * vp**2)])
     df = (df[..., None, None] + 0j).astype(jnp.complex128)
     total = collision_term(df, p, pre)
     for sp in range(2):
@@ -428,10 +501,23 @@ def test_kinetic_conservation_uses_self_collisions():
             w = pre[key][sp][..., None, None]
             before = float(jnp.abs(jnp.sum(w * self_part)))
             after = float(jnp.abs(jnp.sum(w * conserved)))
+            assert before > 1e-8
             assert after < 1e-12 * before, f"species {sp} {key}: {after:.3e} of {before:.3e}"
     # the inter-species momentum exchange (e-i friction) is kept
     w = pre["coll_vpar_weight"][1][..., None, None]
     assert float(jnp.abs(jnp.sum(w * total[1]))) > 1e-6 * float(jnp.sum(jnp.abs(w * total[1])))
+
+
+def test_pitch_unequal_temperatures_preserves_target_equilibria():
+    """Each target uses its own thermal units even for unlike collision partners."""
+    geom = _geom(nvpar=16, nmu=8, ns=4)
+    p = _kinetic_params(te=0.5, coll_freq=0.1, coll_en_scatter=False, coll_friction=False)
+    pre = precompute_collisions(geom, p)
+    fm = _fmax(geom)
+    energy = geom["vpgr"][:, None, None] ** 2 + 2 * geom["mugr"][None, :, None] * geom["bn"]
+    f = jnp.stack([fm, energy * fm], axis=-1)[..., None, :]
+    rhs = collision_term(jnp.stack([f, f]), p, pre)
+    np.testing.assert_allclose(rhs, 0, atol=1e-12)
 
 
 def test_conservation_maxwellian_is_the_species_own():

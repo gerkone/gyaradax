@@ -158,8 +158,32 @@ The high-shear adiabatic grid reaches $|x|=60.224$. The right panel shows error 
 
 ## Collisions
 
-The linearised Fokker-Planck operator of GKW (`collision_differential_numu`, GKW manual chapter "Collisions"): pitch-angle scattering, energy scattering and friction between every pair of species, in the conservative flux form on the $(v_\parallel, v_\perp)$ grid. Each point gets a 9-point stencil, precomputed in
-{func}`~gyaradax.operators.collisions.precompute_collisions`. At $\mu = 0$ the ghost point is the mirror image of the first $v_\perp$ cell, as in GKW. Optional momentum and energy conservation follow GKW's `cons_type = 'Xu'` on the self-collision part. Frequencies come from `coll_freq` or from Coulomb logarithms at the reference values `rref`, `nref`, `tref`.
+The native and SBP parallel closures share one velocity-space Fokker–Planck operator. The shared operator uses the species-pair coefficients of GKW. {func}`~gyaradax.operators.collisions.precompute_collisions` assembles a nine-point velocity stencil before time integration.
+
+Write $z=v_\parallel$, $r=v_\perp$, $E=z^2+r^2$ and $F_M=\exp(-E)$ in the target species' thermal units. The angular derivative $r\partial_z-z\partial_r$ annihilates $F_M$. We therefore interpolate $h=f/F_M$ bilinearly on each rectangle between four velocity nodes. At its centre $(x,y)$, let $G$ approximate $y\partial_z-x\partial_r$ and $Q$ be the mixed difference. For node signs $i,j=\pm1$ their coefficients are
+
+$$
+G_{ij}=\tfrac12(iy/\Delta z-jx/\Delta r),\qquad Q_{ij}=ij.
+$$
+
+Freeze the direction and diffusion weight at the centre. Averaging the squared angular derivative over the rectangle adds the variance of the two linear terms to the squared centre derivative. Each normalized coordinate has variance $1/12$. With $M=\operatorname{diag}(r)$ after cancelling common quadrature factors, this gives
+
+$$
+C_\theta f=-M^{-1}(G^T W G+Q^T W V Q)h,\qquad
+W=\frac{yD_{\theta\theta}(\sqrt{x^2+y^2})}{x^2+y^2}e^{-x^2-y^2},\qquad
+V=\frac{(y/\Delta z)^2+(x/\Delta r)^2}{12}.
+$$
+
+Setup folds the Maxwellian ratio into each input coefficient using $\exp(E_{ij}-x^2-y^2)$. The application uses the same nine neighbours and no velocity reduction. For nonnegative diffusion, $\operatorname{Re}(h^* M C_\theta f)\leq 0$ before optional moment corrections.
+
+With closed boundaries and positive interior weights, $Qh=0$ implies $h_{ij}=a_i+b_j$. Then $Gh=0$ requires the first differences of $a$ and $b$ to be proportional to those of $z^2$ and $r^2$ with the same coefficient. On a nondegenerate grid this leaves exactly $F_M$ and $E F_M$ as independent stationary states. The left null vectors in the velocity quadrature are $1$ and $E$, so particle number and energy are conserved. With zero exterior data the outer stencil samples the truncation and these identities need not hold.
+
+Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails.
+
+For radial diffusion and drag together, define $L(u)=u\coth u$ with $L(0)=1$. The Cartesian flux uses the fitted face difference
+$[(L(u)+u)f_+-(L(u)-u)f_-]/\Delta x$, where $u=(T_a/T_b)x\Delta x$ for the face coordinate $x$ in target thermal units. This vanishes for the background-temperature Maxwellian ratio $f_+/f_-=\exp(-2u)$. The transverse component averages adjacent face differences before radial projection.
+
+Optional momentum and energy conservation follow GKW's `cons_type = 'Xu'` on the self-collision part. Frequencies come from `coll_freq` or from Coulomb logarithms at the reference values `rref`, `nref`, `tref`.
 
 ## Time integration
 
@@ -180,7 +204,7 @@ Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_
 
 Implemented as in GKW: the terms above, electrostatic and electromagnetic
 ($A_\parallel$, $B_\parallel$) fields, adiabatic and kinetic electrons, the
-linearised collision operator, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the nonlinear CFL estimate, the initial conditions (`finit`) and the GKW input format.
+collision frequencies, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the nonlinear CFL estimate, the initial conditions (`finit`) and the GKW input format.
 
 Choices that differ:
 
@@ -191,6 +215,7 @@ Choices that differ:
 | nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed inverse transforms on CUDA |
 | linear normalisation | one global factor by default | every connected kx chain of every $k_y$ separately |
 | parallel dissipation | plain upwind | plain upwind, optionally conservative (`disp_par_conserve`) |
+| collision discretization | face differences | Maxwellian-weighted pitch scattering and fitted radial fluxes |
 | linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |

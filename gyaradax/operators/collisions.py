@@ -138,6 +138,44 @@ def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b
     return c * de_b * z2 * L_ab / tmp_a_safe**2
 
 
+def _pitch_stencil(z, r, dz, dr, gamma_pref, vtb_scale, mass_conserve):
+    """Integrate the squared angular derivative of bilinear h = f / F_M.
+
+    Freeze r d/dz - z d/dr and the Maxwellian-weighted diffusion at the
+    corner. The cell average of the square is the squared centre derivative
+    plus the variance of the two linear terms in the mixed difference.
+    """
+    nv, nmu = z.shape[0], r.shape[1]
+    # Include exterior corners for zero extension. At the axis the cylindrical
+    # measure vanishes, and closed outer boundaries omit the exterior flux.
+    x = jnp.concatenate((z[:1] - dz, z)) + dz / 2
+    y = jnp.arange(nmu + 1)[None, :, None] * dr
+    speed2 = x**2 + y**2
+    safe = jnp.where(y == 0, 1.0, speed2)
+    weight = y * _D_thth(jnp.sqrt(safe), gamma_pref, vtb_scale) / safe
+    if mass_conserve:
+        weight = weight.at[[0, -1], :, :].set(0).at[:, -1, :].set(0)
+
+    gz, gr = y / dz, -x / dr
+    variance = (gz**2 + gr**2) / 12
+    corners = {}
+    for i in (0, 1):
+        for j in (0, 1):
+            si, sj = 2 * i - 1, 2 * j - 1
+            # F_M(corner) / F_M(input cell) in target thermal units.
+            # Form the local ratio directly, even in the Maxwellian tail.
+            delta = si * x * dz + sj * y * dr + (dz**2 + dr**2) / 4
+            corners[i, j] = ((si * gz + sj * gr) / 2, si * sj, weight * jnp.exp(delta))
+
+    entries = dict.fromkeys(_SHIFTS, 0)
+    for (i, j), (g, q, _) in corners.items():
+        cell = (slice(1 - i, nv + 1 - i), slice(1 - j, nmu + 1 - j))
+        for (k, l), (other_g, other_q, scale) in corners.items():
+            gram = g * other_g + variance * (q * other_q)
+            entries[k - i, l - j] -= (gram * scale)[cell]
+    return jnp.stack([entries[offset] for offset in _SHIFTS]) / r
+
+
 def _build_stencil(
     vpgr,
     mugr,
@@ -157,97 +195,17 @@ def _build_stencil(
 
     Returns an array of shape (9, nv, nmu, ns).
     """
-    nv = int(vpgr.shape[0])
-    nmu = int(mugr.shape[0])
-    ns = int(bn.shape[0])
-
-    vp = vpgr.reshape(nv, 1, 1)
-    vperp = jnp.sqrt(jnp.maximum(2.0 * mugr, 0.0)).reshape(1, nmu, 1)
-    bn_b = bn.reshape(1, 1, ns)
-    sqrtB = jnp.sqrt(jnp.maximum(bn_b, EPS))
-    dvrp = sqrtB * dvperp
-    vperp_phys = vperp * sqrtB
-
-    def Dth(v):
-        return _D_thth(v, gamma_pref, vtb_scale)
-
-    # block A: vpar + 1/2
-    vpar_A = vp + 0.5 * dvp
-    v_A = jnp.sqrt(jnp.maximum(vpar_A**2 + vperp_phys**2, EPS))
-    denom_A = jnp.maximum(vpar_A**2 + vperp_phys**2, EPS)
-    fac_A = jnp.where(pitch_angle, vperp_phys**2 * Dth(v_A) / (denom_A * dvp**2), 0.0)
-    mask_top = (jnp.arange(nv).reshape(nv, 1, 1) < nv - 1) | (not mass_conserve)
-    fac_A = jnp.where(mask_top, fac_A, 0.0)
-
-    # block B: vpar - 1/2
-    vpar_B = vp - 0.5 * dvp
-    v_B = jnp.sqrt(jnp.maximum(vpar_B**2 + vperp_phys**2, EPS))
-    denom_B = jnp.maximum(vpar_B**2 + vperp_phys**2, EPS)
-    fac_B = jnp.where(pitch_angle, vperp_phys**2 * Dth(v_B) / (denom_B * dvp**2), 0.0)
-    mask_bot = (jnp.arange(nv).reshape(nv, 1, 1) > 0) | (not mass_conserve)
-    fac_B = jnp.where(mask_bot, fac_B, 0.0)
-
-    # block C: v_perp + 1/2
-    vperp_C = vperp_phys + 0.5 * dvrp
-    v_C = jnp.sqrt(jnp.maximum(vp**2 + vperp_C**2, EPS))
-    denom_C = jnp.maximum(vp**2 + vperp_C**2, EPS)
-    vzero = jnp.maximum(vperp_phys, EPS)
-    fac_C = jnp.where(pitch_angle, vperp_C * vp**2 * Dth(v_C) / (denom_C * vzero * dvrp**2), 0.0)
-    mask_muhi = (jnp.arange(nmu).reshape(1, nmu, 1) < nmu - 1) | (not mass_conserve)
-    fac_C = jnp.where(mask_muhi, fac_C, 0.0)
-
-    # block D: v_perp - 1/2 (natural zero flux at mu=0)
-    vperp_D = vperp_phys - 0.5 * dvrp
-    v_D = jnp.sqrt(jnp.maximum(vp**2 + vperp_D**2, EPS))
-    denom_D = jnp.maximum(vp**2 + vperp_D**2, EPS)
-    fac_D = jnp.where(pitch_angle, vperp_D * vp**2 * Dth(v_D) / (denom_D * vzero * dvrp**2), 0.0)
-
-    # cross blocks E, F (vperp half-points; no friction)
-    fac_cross_E = jnp.where(pitch_angle, -(vperp_C**2) * vp * Dth(v_C) / (vzero * denom_C), 0.0)
-    fac_cross_E = jnp.where(mask_muhi, fac_cross_E, 0.0)
-
-    mask_mulo = (jnp.arange(nmu).reshape(1, nmu, 1) > 0) | (not mass_conserve)
-    fac_cross_F = jnp.where(pitch_angle, -(vperp_D**2) * vp * Dth(v_D) / (vzero * denom_D), 0.0)
-    fac_cross_F = jnp.where(mask_mulo, fac_cross_F, 0.0)
-
-    # cross blocks G, H (vpar half-points; no friction)
-    fac_cross_G = jnp.where(pitch_angle, -vperp_phys * vpar_A * Dth(v_A) / denom_A, 0.0)
-    fac_cross_G = jnp.where(mask_top, fac_cross_G, 0.0)
-
-    fac_cross_H = jnp.where(pitch_angle, -vperp_phys * vpar_B * Dth(v_B) / denom_B, 0.0)
-    fac_cross_H = jnp.where(mask_bot, fac_cross_H, 0.0)
-
-    cross_factor = 1.0 / (4.0 * dvp * dvrp)
-    sum_E = fac_cross_E * cross_factor
-    sum_F = fac_cross_F * cross_factor
-    sum_G = fac_cross_G * cross_factor
-    sum_H = fac_cross_H * cross_factor
-
-    c_self = -(fac_A + fac_B + fac_C + fac_D)
-    c_vpar_p = fac_A + sum_E - sum_F
-    c_vpar_m = fac_B - sum_E + sum_F
-    c_mu_p = fac_C + sum_G - sum_H
-    c_mu_m = fac_D - sum_G + sum_H
-    c_pp = sum_E + sum_G
-    c_mp = -sum_E - sum_H
-    c_pm = -sum_F - sum_G
-    c_mm = sum_F + sum_H
-
-    # mu = 0: the ghost below mirrors onto the first point (vgridboundary, velocitygrid.f90:798)
-    mu0 = jnp.arange(nmu).reshape(1, nmu, 1) == 0
-    c_self = c_self + jnp.where(mu0, c_mu_m, 0.0)
-    c_vpar_p = c_vpar_p + jnp.where(mu0, c_pm, 0.0)
-    c_vpar_m = c_vpar_m + jnp.where(mu0, c_mm, 0.0)
-    c_mu_m, c_pm, c_mm = (jnp.where(mu0, 0.0, c) for c in (c_mu_m, c_pm, c_mm))
-
-    stencil = jnp.stack(
-        [c_self, c_vpar_p, c_vpar_m, c_mu_p, c_mu_m, c_pp, c_mp, c_pm, c_mm],
-        axis=0,
-    )
+    z = vpgr[:, None, None]
+    sqrt_b = jnp.sqrt(bn[None, None, :])
+    r = jnp.sqrt(2 * mugr[None, :, None]) * sqrt_b
+    dz, dr = dvp, sqrt_b * dvperp
+    stencil = jnp.zeros((9, len(vpgr), len(mugr), len(bn)), dtype=z.dtype)
+    if pitch_angle:
+        stencil = _pitch_stencil(z, r, dz, dr, gamma_pref, vtb_scale, mass_conserve)
     if en_scatter or friction:
         alpha = mrat * vtb_scale**2 if friction else 0.0
         stencil += _radial_stencil(
-            vp, vperp_phys, dvp, dvrp, gamma_pref, vtb_scale, alpha, en_scatter, mass_conserve
+            z, r, dz, dr, gamma_pref, vtb_scale, alpha, en_scatter, mass_conserve
         )
     return vthrat_target * stencil
 
