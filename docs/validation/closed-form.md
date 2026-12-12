@@ -1,0 +1,141 @@
+# Theory-based validation suite
+
+The unit of comparison is an **observable**. A case can have an exact initial rate, an approximate late-time value and no closed-form trajectory. For a cross-code test, each code should compare the same observable with a value computed from the specified inputs alone. A fit to a simulated trace can measure that observable.
+
+A reference belongs here if it can be obtained independently of a gyrokinetic simulation. Section A gives exact solutions and identities for specified models. Section B groups physics benchmarks by how the reference is evaluated. Section C covers checks specific to a numerical implementation.
+
+## Running the suite
+
+Run these commands from the repository root with the project environment active.
+The CLI writes JSON to standard output. Each row identifies the case, section,
+reference method, observable, inputs, prediction, measurement and absolute error.
+Zero targets and weak damping remain visible. The reports have no universal
+pass threshold. The regression tests below enforce specific numerical identities.
+
+```sh
+python -m scripts.validation.theory slab --ns 36 --strength 0.1
+python -m scripts.validation.theory wave K1 --ns 32 --nvpar 128 --nmu 16 --save /tmp/k1.npz
+python -m scripts.validation.theory wave E1 --kde 1 --strength 0.1 --save /tmp/e1.npz
+python -m scripts.validation.theory score E1 /tmp/e1.npz
+```
+
+The wave runs use SBP 4–2 and JAX FP64. Vary `--ns`, `--nvpar`, `--nmu`,
+`--damping curvature|upwind` and `--strength` independently. Each saved trace
+includes the grid, actual timestep, measured parallel wavenumber and damping
+settings. K1 uses $q=0.05$, $k_x=0.1$ and equal temperatures. Fit the potential
+over $2 \le k_\parallel t \le 20$ with the existing adaptive endpoint.
+E1 uses $q=1$ and $\beta=m_e/m_i$. Fit $A_\parallel$ starting at $t=0.12$
+and stop sampling before the electron velocity-grid recurrence. For both
+cases the report divides frequency and signed damping by $k_\parallel$ in
+solver units. Check velocity convergence before interpreting a fitted pole.
+
+Use `score CASE PATH` on NPZ files produced by the [existing drivers](analytical.md)
+or equivalent traces in the same units. The scorer uses the scan coordinates,
+metadata and time series, without reading archived scores.
+
+| Case | Trace inputs |
+|---|---|
+| K1, E1 | Complex `y` with `t`, wave coordinates `te_ti` or `kx` for K1 and `kde` for E1. Supply `kpar` or `q` in metadata and `beta`, `me` for E1. |
+| Z1, Z2, Z3, Z4 | Normalized potential `y` with `t` and the scan axis `eps`, `kx`, `kappa` or `q` respectively. Use the documented scan constants and code-specific start. Z1 and Z4 report both theories for each trace. |
+| C1 | Ion-only pitch scattering with momentum restoration. Supply `eps`, `nu`, `t`, `y` and the driver’s collision metadata. The e-folding measurement uses the XCD threshold. |
+| S1 | `t` and mean velocity `u` from zero. Compare the first forward difference and every sample of the cold-beam trajectory, including the electron background when specified. |
+| S2 | The three operator-specific moment and distance arrays. Compare maximum absolute moment drift over the trace. Require changing pitch momentum and decreasing distance to the null space for the other operators. |
+
+For the scan format, `y` has one row per point. Time can be shared or per point.
+Use uniformly sampled waves and pad only at the end. S1 and S2 retain the native
+collision models. The constrained origin on this branch evolves a different
+linearized Landau operator. Test its invariants and drag separately.
+
+```sh
+python -m pytest -q tests/unit/test_theory_validation.py tests/unit/test_sbp_slab.py
+python -m pytest -q tests/unit/test_sbp_parallel.py tests/unit/test_sbp_origin.py tests/unit/test_collisions.py
+python -m pytest -q tests/unit/test_bessel.py tests/unit/test_em.py::TestAmpereCandyMoment
+```
+
+## A. Exact model results
+
+| Case | Observable and expected value | Coverage and conditions |
+|---|---|---|
+| Electromagnetic slab wave | Signed speeds $c=\pm1.35914217,\ \pm9.29540435$ and the corresponding complex distribution, $\phi$ and $A_\parallel$ amplitudes | Streaming in both directions, gyroaveraging, quasineutrality, parallel Ampère response and conversion between $g$ and $f$. Periodic unit slab, masses $(1,0.04)$, $k_x=0.3$, $\beta=0.01$. |
+| Nonlinear slab recurrence | Neutral sideband energy fractions $J_m^2(z(t))$ and complex amplitudes. The carrier vanishes at $T/2$. The full neutral state returns at $T=0.38718501\ldots$, with zero energy loss in the ideal problem. | Nonlinear electromagnetic advection, parallel phase, perpendicular Fourier coupling and reversible transfer. Equal masses, $k_x=1$ pump and the first zero of $J_0$. Only the neutral component recurs. |
+| S2 collision invariants | Zero change in density for all three operators, energy for pitch scattering, momentum and energy for the conserving operator. The test-particle equilibrium is $nF_M$. | Homogeneous self collisions. Check a changing non-equilibrium distribution as well as the conserved moments. The equilibrium specifies a limit, with no prescribed finite-time relaxation rate. |
+| Pitch scattering on Legendre modes | The local rate on mode $\ell$ is $-\ell(\ell+1)D_{\theta\theta}(v)/v^2$ times the input, for the test's diffusion convention. Degrees 0, 1 and 2 give factors 0, $-2$ and $-6$. | Velocity-space angular diffusion on a known input. The existing test measures the interior rate. It excludes the velocity-box edges and uses a numerical derivative in the separate full diffusion check. |
+
+The [two slab tests](../numerics/sbp-upwind.md#two-analytic-slab-checks) use **two parallel velocities and four magnetic moments per species**. Their exact solutions have continuous space and time with that fixed velocity rule. The numerical speeds depend on its nodes, weights and field conventions. A code using a different velocity rule cannot use the quoted speeds or return time unchanged. The recurrence also assumes untruncated radial harmonics. Compare complex amplitudes as well as energies, since the latter discard phase.
+
+The slab driver is `scripts/validation/sbp_slab.py`, with regression tests in `tests/unit/test_sbp_slab.py`. S2 has a gyaradax driver in `scripts/validation/collisions.py`. The native pitch checks are in `tests/unit/test_collisions.py`. The separate Landau checks are in `tests/unit/test_sbp_origin.py` (`test_landau_invariants` and `test_landau_drag_refinement`). These are existing gyaradax checks. Running them in other codes requires matching the initial states and operators.
+
+## B. Physics benchmarks
+
+### B.1 Direct formulas
+
+These formulas give the reference directly from the inputs. The value is exact for the stated formula, but the formula may describe only a physical limit. Section A lists the cases with exact model solutions.
+
+The numbers below are rounded evaluations of existing reference functions in `scripts/validation/`, in the units of {doc}`analytical`. They illustrate individual scan points. A discrepancy includes the error of the limiting model.
+
+| Case and reference function | Example target | What the comparison can establish |
+|---|---|---|
+| Z1 long-wavelength zonal residual, `zonal_gam.residual_long` | $\phi_\infty/\phi_0=0.09280535$ at $q=1.3$, $\varepsilon=0.1$ | Circular geometry, flux-surface response and orbit polarization in the long-wavelength, large-aspect-ratio limit. The archived Z1 score uses a different, finite-wavelength reference. |
+| Z3 shaped residual, `zonal_gam.residual_shaping` | $0.17654013$ at $q=1.4$, $\varepsilon=0.1$, $\kappa=2$ | Miller elongation dependence, with zero triangularity and shift derivative in the scan. |
+| Z4 geodesic acoustic mode, `zonal_gam.gam_explicit` | $(\omega,\gamma)=(1.79962117,-0.00975448)$ at $q=2$, $T_e/T_i=1$, $k_r v_{Ti}/\Omega_i=0.055$ | Geodesic restoring force and collisionless damping. Score frequency and damping separately. The damping formula omits trapped-ion and finite-aspect-ratio corrections. |
+| C1 collisional zonal decay, `collisions.tau_xcd` | $\tau_d/\tau_{ii}=0.26324493$ at $q=1.4$, $\varepsilon=0.1$ | Pitch scattering with momentum restoration in the banana regime. Match collision backgrounds, frequency conventions and the definition of the e-folding time. |
+| S1 fast pulse, `collisions.nu_s_sum` | Initial $dU/dt=-0.002221245$ for $U_0=3$, self background only, collision coefficient $0.01$ | Test-particle drag. The cold-beam slope approximates the width-0.2 start. Adding an electron background changes the target. |
+
+The [archived campaign](analytical.md) has gyaradax, GKW, CGYRO and GENE results for the zonal and C1 scans. S1 has gyaradax and GKW results. The current repository provides gyaradax and GKW drivers for those scans. The raw archived traces are unavailable here.
+
+The zonal and collision notebooks also plot Hinton–Rosenbluth limits. Keep the formula name with each result. In particular, the single zonal test in `tests/unit/test_gk_cases.py` uses a leading coefficient of 1.6 and a late-time RMS amplitude. The Z1 function above uses 1.635 and the scan fits the flux-surface-averaged potential. Their scores are not interchangeable.
+
+### B.2 Numerically evaluated theory
+
+The reference comes from solving a dispersion relation, evaluating an orbit integral or integrating a reduced equation. The simulation supplies only the measured observable. Where a case appears in both subsections, record which reference was used.
+
+| Case and reference function | Reference calculation | Observable and conditions |
+|---|---|---|
+| K1 ion acoustic wave, `kinetic.iaw_root` | Follow the least-damped ion acoustic root from high $T_e/T_i$ with kinetic ions and adiabatic electrons. | At $k_x=0.1$, $T_e/T_i=1$ and $k_\parallel=1$, $(\omega,\gamma)=(1.44373917,-0.60488613)$. Tests ion Landau damping and finite gyroradius effects. |
+| E1 kinetic shear Alfvén wave, `electromagnetic.kaw_theory_curve` | Follow the shear Alfvén branch from small $k_\perp d_e$ with kinetic ions and electrons, $\phi$ and $A_\parallel$. | At $k_\perp d_e=1$, $\beta=m_e/m_i=0.0002724486$ and $k_\parallel=1$, $(\omega,\gamma)=(66.26901843,-14.12715247)$ in solver units, before division by $k_\parallel v_A$. |
+| Z1 and Z2 finite-wavelength zonal residual, `zonal_gam.residual_orbit` | Integrate over particle orbits for the specified initial perturbation. | Compare $\phi_\infty/\phi_0$ across inverse aspect ratio (Z1) and radial wavenumber (Z2). This is the archived Z1 reference. |
+| Z4 implicit GAM, `zonal_gam.gam_implicit` | Solve the complex GAM dispersion relation at the same parameters as B.1. | $(\omega,\gamma)=(1.81661263,-0.00993531)$. Keep the implicit and explicit predictions separate when reporting errors. |
+| S1 fast pulse, `collisions.slowing_down_ode` | Integrate the cold-beam drag equation with the specified initial speed and collision backgrounds. | Compare the velocity history $U(t)$ beyond the initial slope. Finite pulse width and spreading limit the cold-beam approximation. |
+
+For K1 and E1, compare frequency and signed damping separately. The [archived E1 scan](analytical.md) scored damping only for $|\gamma|/\omega\ge 10^{-3}$. Retain weaker roots as diagnostics of numerical dissipation. Report the absolute damping error while varying parallel resolution, velocity resolution and stabilization strength independently.
+
+## C. Exact implementation checks
+
+These isolate errors within a solver. Only codes implementing the same discrete operator should share a target for its numerical damping.
+
+| Existing check | Target and scope |
+|---|---|
+| Scalar SBP pair and coupled wave | One constant stationary direction per closed scalar chain for nonzero speed and positive upwinding. For the slab harmonic, the initial fractional energy loss per transit is $2\epsilon n\sin^6(\pi m/n)$, or $9.87015\times10^{-5}$ at $n=18$, $m=1$, $\epsilon=0.1$. The finite-transit loss depends on the evolving profile. |
+| SBP work and constraints | Polynomial exactness through degree two at the boundary, skewness on closed lines, open-face and volume work, zero net bracket work, and charge preservation at the [constrained origin](../numerics/sbp-origin.md). See `test_sbp_parallel.py` and `test_sbp_origin.py`. |
+| Geometry and links | Recovery of prescribed face metrics from sampled profiles and agreement of per-mode and full open-face lifts. See `test_sbp_parallel.py`. |
+| Gyroaveraging and field conversion | $J_0$, $2J_1(x)/x$, their limits at zero, and convergence of the numerical Ampère moment to $e^{-b}I_0(b)$ with velocity refinement. The mixed-variable solve uses the discrete moment on a finite grid. See `test_bessel.py` and `test_em.py`. |
+| Collision identities | Maxwellian and pitch-only isotropic null states, restored moments, and the S1 first-moment balance. S1 evaluates the balance on the evolving distribution, so it checks consistency without prescribing the trace. See `test_collisions.py` and the collisions notebook. |
+
+The [recurrence loss estimate](../numerics/sbp-upwind.md#a-prediction-for-artificial-loss) is **asymptotic**. At 36 cells and $\epsilon=0.1$ it predicts a neutral energy loss of $5.399\times10^{-5}$, compared with $5.358\times10^{-5}$ measured with SBP 4–2. The predicted fifth-order scaling concerns artificial loss. The exact undamped return remains the shared physics target.
+
+## What stays outside the theory-based set
+
+| Existing material | Reason |
+|---|---|
+| C1 full collision operator | The decay formula in B.1 assumes a different collision model. |
+| Drift-wave example in `notebooks/kinetic_analytical.ipynb` | The diamagnetic frequency is a limiting scale. The finite-geometry scan lacks a validated closed-form eigenfrequency for its parameters. |
+| Checkpoint replays, code-to-code reference runs, matrix exponentials of a measured generator and turbulent statistics | Their target comes from a numerical solution. Keep these in separate regression and convergence studies. |
+
+## Open coverage
+
+| Solver area | Missing independent target |
+|---|---|
+| Parallel boundaries and geometry | Transmission and phase across a twist-and-shift link, reflection and outgoing energy at an open end, and propagation in a varying field. Present work identities constrain net energy. |
+| Magnetic drift and mirror force | Separate curvature, grad-$B$, trapping, bounce motion and velocity-boundary errors. Zonal residuals combine several of these effects. |
+| Gradient drive and rotation | Signed growth or phase from density, temperature and flow gradients, Coriolis and equilibrium pressure-gradient terms. Both slabs are undriven. |
+| Fields and electrons | A propagating compressive $B_\parallel$ mode, fully coupled three-field response, and convergence of the weakest E1 damping rates under SBP refinement. |
+| Collisions and species | Finite-time energy diffusion, interspecies momentum and heat exchange, unequal temperatures, and competition between physical and numerical damping. |
+| Nonlinear dynamics | Reciprocal feedback between field-producing modes, nonlinear zonal generation and electromagnetic transfer beyond the neutral pair-plasma perturbation. |
+| Diagnostics | Absolute signed particle, heat and momentum fluxes per species, including magnetic flutter and Fourier multiplicity. A sideband energy alone cannot establish these. |
+| Time integration and mode extraction | Independent phase and amplitude errors under timestep refinement, adaptive stepping, and recovery of signed frequencies and damping by the eigenvalue and time-trace paths. |
+
+## Comparing codes
+
+Use the [validation notebook conventions](https://github.com/gerkone/gyaradax/blob/master/notebooks/validation/README.md) for units, trace files and scan coordinates. Record the initial distribution, geometry, velocity weights, field definitions, collision backgrounds, grid, actual timestep, fit window and every numerical sink. Report the reference value and measured error separately. Use absolute errors for zero targets.
+
+The older scan drivers use the native parallel solver. An SBP run needs an explicit closure choice. For S1 and S2 the only mode is $k_x=k_y=0$. The default SBP origin is frozen, so a conservation check alone could pass without any evolution. The constrained adiabatic origin projects out the net charge. Check the projected initial moments and a nonzero relaxation or drag signal before comparing those runs with the original starts.

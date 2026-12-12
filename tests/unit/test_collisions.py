@@ -558,3 +558,35 @@ def test_gkw_import_collision_defaults(tmp_path, extra, refused):
     assert not (rt["coll_freq_override"] or rt["coll_mass_conserve"])
     assert not (rt["coll_mom_conservation"] or rt["coll_ene_conservation"])
     assert (rt["coll_freq"], rt["coll_rref"], rt["coll_nref"], rt["coll_tref"]) == (0, 1, 10, 1)
+
+
+def test_pitch_legendre_rates():
+    """Interior angular eigenvalues of the native test-particle operator."""
+    from scipy.special import erf
+    import numpy as np
+
+    errors = []
+    for n in (32, 64):
+        geom = _geom(nvpar=2 * n, nmu=n)
+        p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+        stencil = precompute_collisions(geom, p)["coll_stencil"]
+        z = np.asarray(geom["vpgr"])[:, None, None]
+        r2 = 2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"])
+        v = np.sqrt(z**2 + r2)
+        diffusion = (
+            p.coll_freq
+            * ((2 - 1 / v**2) * erf(v) + 2 * np.exp(-(v**2)) / (np.sqrt(np.pi) * v))
+            / (4 * v)
+        )
+        interior = (v > 1.0) & (v < 2.5)
+        interior[:2] = interior[-2:] = False
+        interior[:, -1] = False
+        row = []
+        for degree, polynomial in ((1, np.broadcast_to(z, v.shape)), (2, z**2 - r2 / 2)):
+            rhs = collision_rhs(jnp.asarray(polynomial[..., None, None]), stencil)
+            target = -degree * (degree + 1) * diffusion * polynomial / v**2
+            diff = (np.asarray(rhs)[..., 0, 0] - target)[interior]
+            row.append(np.linalg.norm(diff) / np.linalg.norm(target[interior]))
+        errors.append(row)
+    assert max(errors[1]) < 1e-3
+    assert np.all(np.array(errors[1]) < np.array(errors[0]) / 2)

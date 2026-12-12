@@ -21,7 +21,6 @@ import sys
 import time
 
 import numpy as np
-from scipy.optimize import fsolve
 from scipy.special import i0e
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,7 +68,7 @@ def dispersion_root(kperp, kpar, beta, species, guess, tau_ad=None):
         d = uniform_dispersion(x[0] + 1j * x[1], kperp, kpar, beta, species, tau_ad) / scale
         return [d.real, d.imag]
 
-    sol = fsolve(f, [guess.real, guess.imag], xtol=1e-13)
+    sol = cm.dispersion_zero(f, [guess.real, guess.imag])
     return sol[0] + 1j * sol[1]
 
 
@@ -117,6 +116,8 @@ def uniform_run(
     disp_par=1.0,
     dt_safety=0.9,
     te=1.0,
+    parallel_closure="native",
+    sbp_damping="curvature",
 ):
     """gyaradax run at ky = 0, one k_x (nkx 3), periodic in s; returns the m = 1 projections of phi and A_par.
 
@@ -131,6 +132,8 @@ def uniform_run(
         init: ``ion_density`` (n_i F_M exp(2 pi i s)) or ``electron_current`` (v_par F_M exp(2 pi i s)).
         q, eps, shat: Circular geometry (eps small: near-uniform B).
         disp_par: Parallel dissipation.
+        parallel_closure: Native stencil or SBP 4-2.
+        sbp_damping: Volume damping form when using SBP.
         dt_safety: Fraction of the linear CFL estimate.
         te: Adiabatic electron temperature in reference units.
 
@@ -143,7 +146,6 @@ def uniform_run(
 
     from gyaradax import interop
     from gyaradax.operators.fields import _compute_fields
-    from gyaradax.operators.precompute import linear_precompute
     from gyaradax.solver.cfl import estimate_linear_timestep
     from gyaradax.solver.driver import gk_run
     from gyaradax.solver.rk4 import default_state
@@ -157,12 +159,11 @@ def uniform_run(
         dt=1e-3, naverage=10**8,
         dissipation=dict(disp_par=disp_par, disp_vp=0.0, disp_x=0.0, disp_y=0.0),
     )
-    params, geom, pre = cm.gyaradax_setup(case)
+    params, geom, pre = cm.gyaradax_setup(case, parallel_closure=parallel_closure, sbp_damping=sbp_damping)
     dt = dt_safety * float(estimate_linear_timestep(pre, params=params))
     nsub = max(1, int(np.ceil(dt_sample / dt)))
     dt = dt_sample / nsub
     params = replace(params, dt=dt)
-    pre = linear_precompute(geom, params)
 
     s = np.asarray(geom["sgrid"])
     vp = np.asarray(geom["vpgr"])

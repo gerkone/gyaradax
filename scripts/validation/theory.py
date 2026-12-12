@@ -1,0 +1,347 @@
+"""Score independent theory against validation traces. See docs/validation/closed-form.md."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from scripts.validation import collisions as co
+from scripts.validation import common as cm
+from scripts.validation import electromagnetic as em
+from scripts.validation import kinetic as kn
+from scripts.validation import zonal_gam as zg
+
+
+def result(case, section, method, observable, reference, measured, **inputs):
+    """Use absolute errors even when the expected value vanishes."""
+    if not np.isfinite([reference, measured]).all():
+        raise ValueError(f"{case} {observable}: nonfinite reference or measurement")
+    return dict(
+        case=case,
+        section=section,
+        method=method,
+        observable=observable,
+        inputs=inputs,
+        reference=float(reference),
+        measured=float(measured),
+        absolute_error=float(abs(measured - reference)),
+    )
+
+
+def poles(case, section, method, target, fit, **inputs):
+    for name, value, measurement in zip(("omega", "gamma"), target, fit, strict=True):
+        yield result(case, section, method, name, value, measurement, **inputs)
+
+
+def wave(case, t, y, *, kpar, kx=None, tau=None, kde=None, beta=None, me=em.ME):
+    """Compare both components in units of k_parallel v_th,i."""
+    if kpar <= 0 or np.all(y == y[0]):
+        raise ValueError("Expected positive kpar and a time-dependent wave")
+    if case == "K1":
+        scaled = t * kpar
+        if np.count_nonzero((scaled >= 2) & (scaled <= 20)) < 20:
+            raise ValueError("K1 needs at least 20 samples in the fit window")
+        root = kn.iaw_root(kx, tau)
+        fit = kn.fit_wave(scaled, y, 2.0, min(scaled[-1], 20.0))
+        inputs = dict(kx=kx, tau=tau)
+        method = "iaw_root"
+    else:
+        if np.count_nonzero((t >= 0.12) & (t <= 0.6)) < 16:
+            raise ValueError("E1 needs at least 16 samples in the initial fit window")
+        root = em.kaw_theory_curve([kde], beta, me=me)[0]
+        fit = np.asarray(em.fit_kaw(t, y)) / kpar
+        inputs = dict(kde=kde, beta=beta, me=me)
+        method = "kaw_theory_curve"
+    yield from poles(case, "B.2", method, (root.real, root.imag), fit, kpar=kpar, **inputs)
+
+
+def slowing(d):
+    m = d["meta"]
+    t, u = d["t"], d["u"]
+    if t[0] != 0 or not np.all(np.diff(t) > 0) or not np.any(u != u[0]):
+        raise ValueError("S1 needs a changing trace starting at zero")
+    u0, gamma = m["u0"], m["gamma"]
+    bg = [(gamma, 1.0, 1.0)]
+    if "gamma_ie" in m:
+        bg.append((m["gamma_ie"], 1 / em.ME, np.sqrt(em.ME)))
+    slope = -u0 * co.nu_s_sum(u0, bg)
+    yield result(
+        "S1",
+        "B.1",
+        "nu_s_sum",
+        "initial_slope",
+        slope,
+        (u[1] - u[0]) / t[1],
+        dt=t[1],
+        u0=u0,
+        backgrounds=bg,
+    )
+    history = co.slowing_down_ode(t, u0, gamma, bg)
+    for time, ref, obs in zip(t, history, u, strict=True):
+        yield result("S1", "B.2", "slowing_down_ode", "U", ref, obs, t=time, u0=u0, backgrounds=bg)
+
+
+def invariants(d):
+    for op, conserved in (("pitch", (0, 2)), ("test_particle", (0,)), ("conserving", (0, 1, 2))):
+        moments = d[op + "_mom"]
+        if not np.isfinite(moments).all():
+            raise ValueError(f"Nonfinite S2 moments for {op}")
+        if op == "pitch":
+            evolving = not np.allclose(moments[:, 1], moments[0, 1])
+        else:
+            distance = d[op + "_dist"]
+            evolving = np.isfinite(distance).all() and distance[-1] < distance[0]
+        if not evolving:
+            raise ValueError(f"No S2 relaxation for {op}")
+        for i in conserved:
+            name = ("density", "momentum", "energy")[i]
+            drift = np.max(abs(moments[:, i] - moments[0, i]))
+            yield result("S2", "A", op, name + "_max_drift", 0, drift)
+
+
+def score(case, d):
+    """Use the scan coordinates and initial-state conventions of the notebook drivers."""
+    m = d["meta"]
+    if case == "S1":
+        yield from slowing(d)
+        return
+    if case == "S2":
+        yield from invariants(d)
+        return
+    for i in range(len(d["y"])):
+        t, y = cm.trace(d, i)
+        # Only trailing NaNs are valid padding. Never silently fit around a failed sample.
+        raw = d["y"][i]
+        if (
+            len(t) < 2
+            or not np.isfinite(raw[: len(t)]).all()
+            or not np.isnan(raw[len(t) :]).all()
+            or not np.all(np.diff(t) > 0)
+        ):
+            raise ValueError(f"{case} point {i}: invalid samples")
+        if case in ("K1", "E1", "Z4") and not np.allclose(np.diff(t), t[1] - t[0], rtol=1e-5):
+            raise ValueError("Matrix pencil fits require uniform time sampling")
+        if case in ("K1", "E1"):
+            kp = np.asarray(m["kpar"]) if "kpar" in m else 1 / float(m["q"])
+            kp = float(np.broadcast_to(kp, (len(d["y"]),))[i])
+            if case == "K1":
+                if "kx" not in d and "te_ti" not in d:
+                    raise ValueError("K1 needs a kx or te_ti scan")
+                kx = d["kx"][i] if "kx" in d else m.get("kx", kn.K1["kx_tau"])
+                tau = d["te_ti"][i] if "te_ti" in d else m.get("tau", 1.0)
+                yield from wave(case, t, y, kpar=kp, kx=kx, tau=tau)
+            else:
+                yield from wave(case, t, y, kpar=kp, kde=d["kde"][i], beta=m["beta"], me=m["me"])
+        elif case == "C1":
+            if m["background"] != "ii" or m["collisions"] != co.C1_OPS["c1"]:
+                raise ValueError("C1 requires ion-only pitch scattering with momentum restoration")
+            q, eps, nu = m["q"], d["eps"][i], d["nu"][i]
+            decay = co.efold_time(t, y.real, q, eps) * nu
+            yield result(
+                case,
+                "B.1",
+                "tau_xcd",
+                "tau_d/tau_ii",
+                co.tau_xcd(eps, q),
+                decay,
+                q=q,
+                eps=eps,
+                nu=nu,
+            )
+        elif case == "Z4":
+            q = d["q"][i]
+            kx = float(np.broadcast_to(m["kx"], (len(d["y"]),))[i])
+            fit = zg.gam_fit(d, i, m["code"], kx)
+            for section, theory in (("B.1", zg.gam_explicit), ("B.2", zg.gam_implicit)):
+                yield from poles(case, section, theory.__name__, theory(q, 1, kx), fit, q=q, kx=kx)
+        elif case in ("Z1", "Z2", "Z3"):
+            defaults = getattr(zg, case)
+            q = m.get("q", defaults["q"])
+            eps = d["eps"][i] if case == "Z1" else m.get("eps", defaults["eps"])
+            value = zg.fit_residual(t, y.real)
+            if case == "Z3":
+                kappa = d["kappa"][i]
+                yield result(
+                    case,
+                    "B.1",
+                    "residual_shaping",
+                    "residual",
+                    zg.residual_shaping(q, eps, kappa),
+                    value,
+                    q=q,
+                    eps=eps,
+                    kappa=kappa,
+                )
+                continue
+            kx = d["kx"][i] if case == "Z2" else np.broadcast_to(m["kx"], (len(d["y"]),))[i]
+            start = zg.INIT_OF[m["code"]]
+            if case == "Z1":
+                yield result(
+                    case,
+                    "B.1",
+                    "residual_long",
+                    "residual",
+                    zg.residual_long(q, eps),
+                    value,
+                    q=q,
+                    eps=eps,
+                    kx=kx,
+                )
+            orbit = zg.residual_orbit(kx / np.sqrt(2), q, eps)[start]
+            yield result(
+                case,
+                "B.2",
+                "residual_orbit",
+                "residual",
+                orbit,
+                value,
+                q=q,
+                eps=eps,
+                kx=kx,
+                start=start,
+            )
+        else:
+            raise ValueError(f"Unknown case {case}")
+
+
+def run_wave(args):
+    """One reproducible SBP measurement, in the same format as the archived scans."""
+    alfven = args.case == "E1"
+    if args.ns < 8 or args.nvpar < 2 or args.nmu < 1 or not np.isfinite(args.kde) or args.kde <= 0:
+        raise ValueError("Invalid grid or perpendicular wavenumber")
+    grid = dict(ns=args.ns, nvpar=args.nvpar, nmu=args.nmu, vpmax=4.0)
+    beta = em.ME if alfven else 0.0
+    q = 1.0 if alfven else kn.K1["q"]
+    kx = args.kde if alfven else 0.1  # d_e = 1 for beta = m_e/m_i
+    period = 2 * np.pi * np.sqrt(beta) if alfven else None
+    t_end = 0.9 * period * grid["nvpar"] / (2 * grid["vpmax"]) if alfven else 1.0
+    if alfven and t_end < 0.6:
+        raise ValueError("E1 needs more parallel velocities before electron recurrence")
+    init = "electron_current" if alfven else "ion_density"
+    options = dict(parallel_closure="sbp_4_2", sbp_damping=args.damping, disp_par=args.strength)
+    r = kn.uniform_run(
+        kx,
+        grid,
+        t_end,
+        period / 16 if alfven else kn.K1["dt_sample"],
+        em.SPECIES if alfven else kn.ION,
+        not alfven,
+        q=q,
+        beta=beta,
+        init=init,
+        **options,
+    )
+    meta = kn.meta_gyx(
+        grid,
+        dict(
+            q=q,
+            eps=1e-3,
+            kpar=r["kpar"],
+            dt=r["dt"],
+            init=init,
+            beta=beta,
+            me=em.ME,
+            disp_vp=0,
+            **options,
+        ),
+    )
+    coord = dict(kde=[args.kde]) if alfven else dict(kx=[kx])
+    y = r["apar" if alfven else "phi"]
+    return dict(t=r["t"], y=y[None], meta=meta, **coord)
+
+
+def slab_results(ns, strength):
+    from scripts.validation.sbp_slab import check, recurrence
+
+    if ns < 10 or strength < 0 or not np.isfinite(strength):
+        raise ValueError("The interior speed probe needs ns >= 10 and finite nonnegative strength")
+    for row in check(ns, strength):
+        yield result("slab", "A", "two_speed", "c", row["c"], row["measured_c"], ns=ns)
+        loss = 2 * strength * ns * np.sin(np.pi / ns) ** 6
+        yield result(
+            "slab",
+            "C",
+            "initial_rate",
+            "loss_per_transit",
+            loss,
+            row["initial_loss"],
+            ns=ns,
+            strength=strength,
+            c=row["c"],
+        )
+    (row,) = recurrence(ns, strengths=(strength,), steps=max(128, 2 * ns))
+    for key, target in (
+        ("half_carrier", 0),
+        ("half_error", 0),
+        ("returned", 1),
+        ("error", 0),
+        ("loss", 0),
+    ):
+        yield result(
+            "recurrence", "A", "ideal_return", key, target, row[key], ns=ns, strength=strength
+        )
+    yield result(
+        "recurrence",
+        "C",
+        "asymptotic_loss",
+        "loss",
+        row["leading_loss"],
+        row["loss"],
+        ns=ns,
+        strength=strength,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    read = sub.add_parser("score")
+    read.add_argument("case", choices=["K1", "E1", "Z1", "Z2", "Z3", "Z4", "C1", "S1", "S2"])
+    read.add_argument("trace", type=Path)
+    slab = sub.add_parser("slab")
+    slab.add_argument("--ns", type=int, default=36)
+    slab.add_argument("--strength", type=float, default=0.1)
+    run = sub.add_parser("wave")
+    run.add_argument("case", choices=["K1", "E1"])
+    run.add_argument("--ns", type=int, default=32)
+    run.add_argument("--nvpar", type=int, default=128)
+    run.add_argument("--nmu", type=int, default=16)
+    run.add_argument("--kde", type=float, default=1.0)
+    run.add_argument("--strength", type=float, default=0.1)
+    run.add_argument("--damping", choices=["upwind", "curvature"], default="upwind")
+    run.add_argument("--save", type=Path)
+    args = parser.parse_args()
+    if args.action != "score":
+        from gyaradax.core.jax_config import enable_x64
+
+        enable_x64()
+    if args.action == "slab":
+        rows = list(slab_results(args.ns, args.strength))
+        meta = dict(
+            code="gyaradax",
+            parallel_closure="sbp_4_2",
+            sbp_damping="upwind",
+            disp_par=args.strength,
+            ns=args.ns,
+            nvpar=2,
+            nmu=4,
+            sidebands=10,
+            steps_per_half=max(128, 2 * args.ns),
+        )
+    elif args.action == "wave":
+        data = run_wave(args)
+        if args.save:
+            cm.save_npz(args.save.resolve(), **data)
+    else:
+        data = cm.load_npz(args.trace)
+    if args.action != "slab":
+        rows = list(score(args.case, data))
+        meta = data["meta"]
+    if not rows:
+        raise ValueError("No scan points")
+    print(json.dumps(dict(meta=meta, results=rows), allow_nan=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

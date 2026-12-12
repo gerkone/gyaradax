@@ -37,6 +37,17 @@ def plasma_dispersion(x):
     return 1j * np.sqrt(np.pi) * wofz(x)
 
 
+def dispersion_zero(equation, guess):
+    """Check the final residual even when MINPACK stops on a small step."""
+    from scipy.optimize import fsolve
+
+    root, info, _, message = fsolve(equation, guess, xtol=1e-13, full_output=True)
+    residual = np.linalg.norm(info["fvec"])
+    if not np.isfinite(residual) or residual > 1e-9:
+        raise ValueError(f"Unresolved dispersion root (residual {residual:.3g}): {message}")
+    return root
+
+
 def work(*parts):
     # run directory under $validation_runs (required for runs, not for loading caches)
     if not WORK:

@@ -113,6 +113,7 @@ numerics/index
 :caption: Development and validation
 
 validation/development
+validation/closed-form
 validation/analytical
 validation/verification
 validation/crosscode
