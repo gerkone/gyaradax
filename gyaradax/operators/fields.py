@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from gyaradax.core.jax_config import enable_x64
@@ -101,6 +102,28 @@ def sbp_carry(dg, params, pre):
         g = dg[None] if dg.ndim == 5 else dg
         current = jnp.einsum("avmjkl,avmjkl->jkl", pre["apar_weight"], g)
     return sbp_moments(dg, pre), current
+
+
+def sbp_projected_carry(dg, params, pre, carry):
+    """Refresh only the Fourier plane changed by the kinetic projection."""
+    sbp = pre["sbp"]
+    origin = sbp["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+
+    def plane(x):
+        return x[..., ix, iy, None, None]
+
+    local = dict(sbp, minus=plane(sbp["minus"]), plus=plane(sbp["plus"]))
+    coeff = {"sbp": local, "field_vp": pre["field_vp"]}
+    if params.nlapar:
+        coeff["apar_weight"] = plane(pre["apar_weight"])
+    updated = sbp_carry(plane(dg), params, coeff)
+
+    def update_plane(x, value):
+        value = jnp.where(origin["present"], value[..., 0, 0], x[..., ix, iy])
+        return x.at[..., ix, iy].set(value)
+
+    return jax.tree.map(update_plane, carry, updated)
 
 
 def sbp_stage_fields(dg, params, pre, carry=None):

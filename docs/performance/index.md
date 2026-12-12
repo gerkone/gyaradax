@@ -169,6 +169,8 @@ The local SAT cancels the signed endpoint term of the streaming operator. With o
 
 The volume kernel reads the unscaled plane spectrum before the spatial barrier and applies the FFT scale in FP64 after the linear mask. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three can overwrite the running sum, and stage four leaves the result buffer free for XLA to place directly in the scan output. The scan seeds the moments at entry and refreshes them after normalization.
 
+The kinetic origin projection changes only $k_x=k_y=0$. After the fused fourth stage, the solver recomputes the projected moments at that point and keeps the CUDA sums elsewhere. Those sums accumulate in velocity order, so the result can differ at roundoff from recomputing the full grid with paired velocities.
+
 ### v6 bracket and kx padding
 
 The 2D transforms of v5 include the zero padding in $k_y$. The v6 bracket splits them into 1D passes:

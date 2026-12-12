@@ -14,13 +14,14 @@ from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.ampere import calculate_apar
-from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
 from gyaradax.operators.precompute import (
     _linear_coefficients,
     linear_precompute,
     stage_coefficients,
 )
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.sbp_parallel import (
     _curvature_rate,
     _derivative,
@@ -925,6 +926,27 @@ def test_sbp_scan_moments(scheme, model, nonlinear):
     np.testing.assert_allclose(final.accumulated_norm_factor, state.accumulated_norm_factor)
 
 
+@pytest.mark.parametrize("model,idisp", [("kinetic", 2), ("compressive", 1)])
+def test_sbp_projected_carry(model, idisp):
+    """Projecting the origin changes just one column of the carried contractions."""
+    geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
+    params = replace(params, sbp_origin="constrained", idisp=idisp)
+    pre = stage_coefficients(geom, params)
+    origin = pre["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
+    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
+    carry = sbp_carry(g, params, pre)
+    projected = project_origin(g, params, origin)
+    expected = sbp_carry(projected, params, pre)
+    assert not np.array_equal(expected[0][0], carry[0][0])
+    updated = jax.jit(sbp_projected_carry)(projected, params, pre, carry)
+    assert jax.tree.structure(updated) == jax.tree.structure(expected)
+    for actual, ref, old in zip(*map(jax.tree.leaves, (updated, expected, carry))):
+        _assert_close(actual[..., ix, iy], ref[..., ix, iy], 5e-14)
+        np.testing.assert_array_equal(actual.at[..., ix, iy].set(old[..., ix, iy]), old)
+
+
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
 @pytest.mark.parametrize(
     "scheme,model,ns,nv,idisp,quadrature",
@@ -1086,7 +1108,8 @@ def test_cuda_sbp_collisions_and_mask():
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
 def test_cuda_constrained_origin(model):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
-    geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
+    ns = 19 if model == "kinetic" else 9
+    geom, params, _, _ = _case("sbp_4_2", model, ns=ns, nvpar=8, compute=stage_coefficients)
     params = replace(
         params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0
     )
@@ -1105,4 +1128,5 @@ def test_cuda_constrained_origin(model):
     out, (phi, _), _ = gksolve(g, geom, params, state, 2, pre)
     reference, (potential, _), _ = gksolve(g, geom, replace(params, backend="jax"), state, 2, pre)
     _assert_close(out[..., ix, iy], reference[..., ix, iy], 2e-12)
+    _assert_close(out, reference, 2e-12)
     _assert_close(phi, potential, 2e-12)

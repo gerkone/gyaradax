@@ -26,7 +26,13 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
-from gyaradax.operators.fields import _compute_fields, g_to_f, sbp_carry, sbp_stage_fields
+from gyaradax.operators.fields import (
+    _compute_fields,
+    g_to_f,
+    sbp_carry,
+    sbp_projected_carry,
+    sbp_stage_fields,
+)
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
 from gyaradax.operators.sbp_origin import project_origin
@@ -471,8 +477,8 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
 
     if not params.adiabatic_electrons and pre.get("sbp", {}).get("origin") is not None:
         next_df_raw = project_origin(next_df_raw, params, pre["sbp"]["origin"])
-        # the fused moments describe the state before projection
-        final_carry = None
+        if final_carry is not None:
+            final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
 
     # inline NL CFL: max grad across all RK4 substages (GKW non_linear_terms.F90:1538)
     if params.non_linear:
