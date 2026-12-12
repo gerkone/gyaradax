@@ -826,6 +826,17 @@ def test_landau_fixed_positive_background():
     p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
     coeff = _linear_coefficients(geom, p)
     base = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    # The finite-wave-number stencil switches must leave the Landau matrix intact.
+    disabled = replace(
+        p, coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False,
+        coll_mom_conservation=True, coll_ene_conservation=True,
+    )
+    off = _linear_coefficients(geom, disabled)
+    np.testing.assert_array_equal(off["coll_stencil"], 0)
+    assert np.any(coeff["coll_stencil"])
+    np.testing.assert_array_equal(
+        precompute_sbp_origin(geom, disabled, off)["collision_stiffness"], base
+    )
     p = replace(p, coll_bg_mas=[1., .01, 4.], coll_bg_signz=[1., -1., 2.],
                 coll_bg_tmp=[1., 1., 1.], coll_bg_de=[1., 1., .1],
                 coll_bg_vthrat=[1., 10., .5])
