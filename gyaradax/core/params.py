@@ -58,7 +58,8 @@ class GKParams:
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
-        parallel_closure: Parallel orbit and damping ("native", "sbp_4_1" or "sbp_4_2").
+        parallel_closure: Parallel orbit and damping ("native" or "sbp_4_2").
+        sbp_damping: SBP volume form ("curvature" or "upwind"), scaled by disp_par.
         sbp_origin: Fourier origin evolution ("frozen" or "constrained").
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (CUDA always uses Z2Z).
@@ -204,9 +205,14 @@ class GKParams:
     n_gpus_mu: int = 1
 
     parallel_closure: str = "native"
+    sbp_damping: str = "curvature"
     sbp_origin: str = "frozen"
 
     def __post_init__(self):
+        if self.sbp_damping not in ("curvature", "upwind"):
+            raise ValueError(f"Unknown sbp_damping {self.sbp_damping!r}")
+        if self.sbp_damping == "upwind" and self.parallel_closure == "native":
+            raise ValueError("sbp_damping='upwind' requires an SBP closure")
         if self.sbp_origin not in ("frozen", "constrained"):
             raise ValueError(f"Unknown sbp_origin {self.sbp_origin!r}")
         if self.sbp_origin == "constrained":
@@ -216,7 +222,7 @@ class GKParams:
                 raise ValueError("sbp_origin with nlbpar requires nlapar")
             if self.nlapar and self.adiabatic_electrons:
                 raise ValueError("sbp_origin with nlapar requires kinetic electrons")
-        if self.parallel_closure not in ("native", "sbp_4_1", "sbp_4_2"):
+        if self.parallel_closure not in ("native", "sbp_4_2"):
             raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
         if self.parallel_closure != "native" and self.backend == "cuda":
             raise NotImplementedError("SBP parallel closure requires the JAX backend")
@@ -237,6 +243,7 @@ class GKParams:
         "mixed_precision",
         "backend",
         "parallel_closure",
+        "sbp_damping",
         "sbp_origin",
         "use_z2z",
         "fused_linear",
@@ -350,6 +357,7 @@ def gkparams_from_runtime(runtime: Dict[str, Any], **overrides: Any) -> GKParams
         "fac_dtim_est": fac_dtim_est,
         "fac_dtim_nl": fac_dtim_nl,
         "parallel_closure": str(runtime.get("parallel_closure", "native")),
+        "sbp_damping": str(runtime.get("sbp_damping", "curvature")),
         "sbp_origin": str(runtime.get("sbp_origin", "frozen")),
         "backend": str(runtime.get("backend", "jax")),
         "fused_linear": bool(runtime.get("fused_linear", False)),
@@ -583,6 +591,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "fac_dtim_est": float(getattr(solver_cfg, "fac_dtim_est", 0.95)),
         "fac_dtim_nl": fac_dtim_nl,
         "parallel_closure": str(getattr(solver_cfg, "parallel_closure", "native")),
+        "sbp_damping": str(getattr(solver_cfg, "sbp_damping", "curvature")),
         "sbp_origin": str(getattr(solver_cfg, "sbp_origin", "frozen")),
         "backend": str(getattr(solver_cfg, "backend", "jax")),
         "nlapar": bool(getattr(solver_cfg, "nlapar", False)),

@@ -57,7 +57,7 @@ built once in {func}`~gyaradax.operators.precompute.linear_precompute`.
 
 ## Parallel derivatives and boundary conditions
 
-Terms I and VII use fourth-order finite differences along $s$
+With the native closure, terms I and VII use fourth-order finite differences along $s$
 (GKW `differential_scheme`, {mod}`gyaradax.operators.stencils`). Streaming carries
 a fourth-derivative upwind dissipation scaled by $|v|$ and $\Delta s^3$, so that the coefficient `disp_par` of order one damps grid-scale oscillations:
 
@@ -83,10 +83,16 @@ classes at the two open ends.
 
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
+### SBP volume damping
+
+The SBP closure `sbp_4_2` supports either curvature damping of the physical distribution
+or a [characteristic upwind pair](sbp-upwind.md) acting on the coupled energy
+variable. Both retain central interface fluxes and the following open faces.
+
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
-For analytic geometry, both SBP closures evaluate $B$, $F$, and the perpendicular
+For analytic geometry, the SBP closure evaluates $B$, $F$, and the perpendicular
 metric at the face coordinates $s=\pm(n_{\rm period}-1/2)$. The circular
 geometry model keeps the poloidal winding when evaluating the shear term there.
 The face geometry enters the same gyroaverage, polarization, and magnetic
@@ -117,15 +123,13 @@ a=g^{xx},\quad u=g^{xy}/a,\quad d=g^{yy}-g^{xy}u .
 $$
 
 A positive-definite metric has $a,d>0$. From each boundary inward, let $T$
-be the one-sided trace with weights $(3,-1)/2$ for `sbp_4_1` or
-$(15,-10,3)/8$ for `sbp_4_2`. Set $a_f=\exp(T\log a)$,
+be the one-sided trace with weights $(15,-10,3)/8$. Set $a_f=\exp(T\log a)$,
 $d_f=\exp(T\log d)$ and $u_f=Tu$. Reassemble the face metric as
 $(g_f^{yy},g_f^{xy},g_f^{xx})=(d_f+a_fu_f^2,a_fu_f,a_f)$.
 Its determinant is $a_fd_f>0$. Apply the same log reconstruction to $B$ and
-$|F|$, retaining the fixed orientation of $F$. The traces reproduce linear
-and quadratic polynomials, respectively. For smooth, resolved inputs the
-face geometry therefore has error $O(\Delta s^2)$ and $O(\Delta s^3)$,
-respectively, up to input rounding.
+$|F|$, retaining the fixed orientation of $F$. The trace reproduces quadratic
+polynomials. For smooth, resolved inputs the face geometry therefore has
+error $O(\Delta s^3)$, up to input rounding.
 
 ## Velocity derivatives
 
@@ -182,7 +186,7 @@ Setup folds the Maxwellian ratio into each input coefficient using $\exp(E_{ij}-
 
 With closed boundaries and positive interior weights, $Qh=0$ implies $h_{ij}=a_i+b_j$. Then $Gh=0$ requires the first differences of $a$ and $b$ to be proportional to those of $z^2$ and $r^2$ with the same coefficient. On a nondegenerate grid this leaves exactly $F_M$ and $E F_M$ as independent stationary states. The left null vectors in the velocity quadrature are $1$ and $E$, so particle number and energy are conserved. With zero exterior data the outer stencil samples the truncation and these identities need not hold.
 
-Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails.
+Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails. The [angular relaxation tests](../validation/closed-form.md) check both these polynomials and perturbations with a Maxwellian envelope.
 
 For radial diffusion and drag together, define $L(u)=u\coth u$ with $L(0)=1$. The Cartesian flux uses the fitted face difference
 $[(L(u)+u)f_+-(L(u)-u)f_-]/\Delta x$, where $u=(T_a/T_b)x\Delta x$ for the face coordinate $x$ in target thermal units. This vanishes for the background-temperature Maxwellian ratio $f_+/f_-=\exp(-2u)$. The transverse component averages adjacent face differences before radial projection.
@@ -218,7 +222,7 @@ Choices that differ:
 | data layout | sparse matrix of the linear operator, MPI decomposition over species, $s$ and velocity space | dense arrays, operator applied as stencils, sharding over species, $v_\parallel$, $\mu$ |
 | nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed inverse transforms on CUDA |
 | linear normalisation | one global factor by default | every connected kx chain of every $k_y$ separately |
-| parallel dissipation | plain upwind | plain upwind, optionally conservative (`disp_par_conserve`) |
+| parallel dissipation | plain upwind | native, optionally conservative (`disp_par_conserve`), or SBP with curvature or characteristic damping |
 | collision discretization | face differences | Maxwellian-weighted pitch scattering and fitted radial fluxes |
 | linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
@@ -233,4 +237,5 @@ Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB
 :hidden:
 
 sbp-origin
+sbp-upwind
 ```

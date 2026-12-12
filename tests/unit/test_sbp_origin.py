@@ -36,7 +36,7 @@ from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve
 
 
-def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
+def _case(ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
     geom = compute_geometry(
         q=1.5,
         shat=0.35,
@@ -51,7 +51,7 @@ def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
         ikxspace=1,
     )
     params = GKParams(
-        parallel_closure=scheme,
+        parallel_closure="sbp_4_2",
         sbp_origin="constrained",
         backend="jax",
         tmp_e=te,
@@ -145,10 +145,10 @@ def _reference(geom, params, o, x):
 @pytest.mark.parametrize(
     "case",
     [
-        ("sbp_4_1", 9, 16, 4, "circ", 1, 1.0, 0.0),
-        ("sbp_4_1", 10, 24, 6, "s-alpha", -1, 1.72, 0.6),
-        ("sbp_4_2", 9, 24, 6, "circ", -1, 1.0, 0.6),
-        ("sbp_4_2", 10, 16, 4, "s-alpha", 1, 1.72, 0.0),
+        (9, 16, 4, "circ", 1, 1.0, 0.0),
+        (10, 24, 6, "s-alpha", -1, 1.72, 0.6),
+        (9, 24, 6, "circ", -1, 1.0, 0.6),
+        (10, 16, 4, "s-alpha", 1, 1.72, 0.0),
     ],
 )
 def test_identities(case):
@@ -160,7 +160,7 @@ def test_identities(case):
         tmp=1.5,
         tmp_e=params.tmp_e * 1.5,
         de_e=2.6,
-        idisp=1 if case[5] == -1 else 2,
+        idisp=1 if case[4] == -1 else 2,
     )
     coeff = _linear_coefficients(geom, params)
     o = {k: np.asarray(v) for k, v in precompute_sbp_origin(geom, params, coeff).items()}
@@ -233,7 +233,7 @@ def test_identities(case):
 
 @pytest.mark.parametrize("sign", [1, -1])
 def test_nearly_uniform_production(sign):
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
+    geom, p = _case(9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
     pre = stage_coefficients(geom, p)
     o = pre["sbp"]["origin"]
     assert np.all(o["theta"] > 0)
@@ -251,13 +251,13 @@ def test_nearly_uniform_production(sign):
         phi[:, 0, 0] - _potential(f, p, o),
         np.sum(abs(o["charge"] * f), axis=(0, 1)),
     )
-    stage = sbp_parallel_rhs(df, phi * 0, None, None, p, pre)
+    stage = sbp_parallel_rhs(df, phi * 0, None, p, pre)
     _check("production", origin_rate(df, p, o) - stage, stage, 1e-6)
 
 
 @pytest.mark.parametrize("nonlinear", [False, True])
 def test_steps(nonlinear):
-    geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
     p = replace(p, non_linear=nonlinear)
     if not nonlinear:
         p = _electron_background(
@@ -323,7 +323,7 @@ def test_steps(nonlinear):
 
 
 def test_single_ky_blocks():
-    geom, p = _case("sbp_4_2", 9, 15, 3, "circ", 1, 1.72, 0.6)
+    geom, p = _case(9, 15, 3, "circ", 1, 1.72, 0.6)
     pre = stage_coefficients(geom, p)
     o = pre["sbp"]["origin"]
     rng = np.random.default_rng(42)
@@ -343,7 +343,7 @@ def test_single_ky_blocks():
 
 
 def test_defaults_and_guards(tmp_path):
-    p = GKParams(parallel_closure="sbp_4_1")
+    p = GKParams(parallel_closure="sbp_4_2")
     assert p.sbp_origin == "frozen"
     for kw in (
         dict(parallel_closure="native"),
@@ -356,17 +356,16 @@ def test_defaults_and_guards(tmp_path):
         replace(p, sbp_origin="unknown")
     config = Path(__file__).resolve().parents[2] / "configs/adiabatic/linear/itg_flat_density.yaml"
     text = config.read_text().replace(
-        "solver:\n", "solver:\n  parallel_closure: sbp_4_1\n  sbp_origin: constrained\n", 1
+        "solver:\n", "solver:\n  parallel_closure: sbp_4_2\n  sbp_origin: constrained\n", 1
     )
     path = tmp_path / "origin.yaml"
     path.write_text(text)
     assert gkparams_from_config(load_config(path)).sbp_origin == "constrained"
 
 
-@pytest.mark.parametrize("scheme", ["sbp_4_1", "sbp_4_2"])
-def test_parallel_damping_matches_production(scheme):
+def test_parallel_damping_matches_production():
     """On cell-neutral states the origin damping removes energy at the stage's rate."""
-    geom, p = _case(scheme, 9, 16, 4, "circ", 1, 1.72, 0.6, eps=1e-6)
+    geom, p = _case(9, 16, 4, "circ", 1, 1.72, 0.6, eps=1e-6)
     p = replace(p, disp_vp=0.0, idisp=2)
     pre = stage_coefficients(geom, p)
     o = pre["sbp"]["origin"]
@@ -380,8 +379,8 @@ def test_parallel_damping_matches_production(scheme):
     pre0 = stage_coefficients(geom, p0)
     damped = (origin_rate(df, p, o) - origin_rate(df, p0, pre0["sbp"]["origin"]))[..., 0, 0]
     stage = (
-        sbp_parallel_rhs(df, zero, None, None, p, pre)
-        - sbp_parallel_rhs(df, zero, None, None, p0, pre0)
+        sbp_parallel_rhs(df, zero, None, p, pre)
+        - sbp_parallel_rhs(df, zero, None, p0, pre0)
     )[..., 0, 0]
     metric = np.asarray(pre["sbp"]["mass"] * pre["sbp"]["norm"])
     metric = np.broadcast_to(metric, df.shape)[..., 0, 0]
@@ -397,7 +396,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
     from gyaradax.solver import driver
     from gyaradax.solver.rk4 import mode_amplitude
 
-    geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.72, 0)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.72, 0)
     pre = stage_coefficients(geom, p)
     o = pre["sbp"]["origin"]
     values = np.random.default_rng(42).normal(size=(*o["fm"].shape, 1, 2))
@@ -414,7 +413,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
 
 
 def test_nonuniform_collision_grid():
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", 1, 1.0, 0)
+    geom, p = _case(9, 16, 4, "circ", 1, 1.0, 0)
     coeff = _linear_coefficients(geom, p)
     geom = {**geom, "mugr": geom["mugr"].at[2].multiply(1.01)}
     with pytest.raises(ValueError, match="sbp_origin.*vperp"):
@@ -435,18 +434,18 @@ def _kinetic(p, ratio, te):
     )
 
 
-@pytest.mark.parametrize("scheme,ns,nv,nmu,model,sign,ratio,te,disp,collision,em", [
-    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "es"),
-    ("sbp_4_2", 11, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "es"),
-    ("sbp_4_2", 9, 8, 2, "circ", 1, 0.01, 1.72, 0., "pitch", "es"),
-    ("sbp_4_1", 11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full", "es"),
-    ("sbp_4_1", 8, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "b"),
-    ("sbp_4_2", 9, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "b"),
-    ("sbp_4_2", 8, 8, 2, "circ", 1, 0.01, 1.72, 0.6, "pitch", "a"),
-    ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0.6, "full", "b"),
+@pytest.mark.parametrize("ns,nv,nmu,model,sign,ratio,te,disp,collision,em", [
+    (9, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "es"),
+    (11, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "es"),
+    (9, 8, 2, "circ", 1, 0.01, 1.72, 0., "pitch", "es"),
+    (11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full", "es"),
+    (8, 8, 2, "circ", 1, 0.000272, 1.72, 0., "off", "b"),
+    (9, 16, 4, "s-alpha", -1, 0.01, 1., 0.6, "full", "b"),
+    (8, 8, 2, "circ", 1, 0.01, 1.72, 0.6, "pitch", "a"),
+    (9, 8, 2, "circ", 1, 0.000272, 1.72, 0.6, "full", "b"),
 ])
-def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
-    geom, p = _case(scheme, ns, nv, nmu, model, sign, te, disp)
+def test_kinetic_constraints(ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
+    geom, p = _case(ns, nv, nmu, model, sign, te, disp)
     p = replace(_kinetic(p, ratio, te), collisions=collision != "off", coll_freq_override=True,
                 coll_freq=0.1, coll_en_scatter=collision == "full", coll_friction=collision == "full",
                 coll_mom_conservation=True, coll_ene_conservation=True)
@@ -549,7 +548,7 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
 @pytest.mark.parametrize("nonlinear", [False, True])
 @pytest.mark.parametrize("em", ["es", "a", "b"])
 def test_kinetic_steps(nonlinear, em):
-    geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
     p = replace(_kinetic(p, 0.000272, 1.), non_linear=nonlinear, naverage=2,
                 nlapar=em != "es", nlbpar=em == "b", beta=0.04)
     frozen = replace(p, sbp_origin="frozen")
@@ -602,13 +601,13 @@ def test_kinetic_steps(nonlinear, em):
 def test_kinetic_config_grid(tmp_path):
     config = Path(__file__).resolve().parents[2] / "configs/kinetic/nonlinear/benchmark.yaml"
     cfg = load_config(config)
-    cfg.solver.parallel_closure = "sbp_4_1"
+    cfg.solver.parallel_closure = "sbp_4_2"
     cfg.solver.sbp_origin = "constrained"
     path = tmp_path / "kinetic.yaml"
     OmegaConf.save(cfg, path)
     p = gkparams_from_config(load_config(path))
     assert p.sbp_origin == "constrained" and not p.adiabatic_electrons
-    geom, _ = _case("sbp_4_1", 10, 8, 2, "circ", 1, 1.0, 0.6)
+    geom, _ = _case(10, 8, 2, "circ", 1, 1.0, 0.6)
     with pytest.raises(ValueError, match="odd ns"):
         precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
     finite = slice_ky_geometry(geom, 1)
@@ -647,7 +646,7 @@ def test_landau_ring_measure():
 
 @pytest.mark.parametrize("te,impurity", [(1.0, False), (2.0, False), (2.0, True)])
 def test_landau_invariants(te, impurity):
-    geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, te, 0)
+    geom, p = _case(9, 12, 4, "circ", 1, te, 0)
     p = replace(_kinetic(p, 0.000272, te), collisions=True, coll_freq_override=True,
                 coll_freq=0.002)
     if impurity:
@@ -701,7 +700,7 @@ def test_landau_drag_refinement(te, me, ni):
 
     measured = []
     for nv, nr in ((12, 6), (24, 12), (40, 20)):
-        geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, te, 0)
+        geom, p = _case(9, nv, nr, "circ", 1, te, 0)
         p = replace(_kinetic(p, me, te), de=jnp.array([ni, 1.]), coll_freq_override=True, coll_freq=0.002)
         v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
         w = np.exp(-(v[:, None] ** 2) - 2 * mu) / np.pi**1.5
@@ -747,7 +746,7 @@ def _electron_background(p):
 def test_landau_adiabatic_background(nv, nr, tolerance):
     from gyaradax.operators.collisions import _collision_pairs, _D_thth, _D_vv
 
-    geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, 1.72, 0)
+    geom, p = _case(9, nv, nr, "circ", 1, 1.72, 0)
     p = replace(p, collisions=True, coll_freq_override=True, coll_freq=0.002)
     coeff = _linear_coefficients(geom, p)
     ion = precompute_sbp_origin(geom, p, coeff)
@@ -822,7 +821,7 @@ def test_landau_close_ring_quadrature():
 
 
 def test_landau_fixed_positive_background():
-    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
+    geom, p = _case(9, 8, 2, "circ", 1, 1, 0)
     p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
     coeff = _linear_coefficients(geom, p)
     base = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
@@ -858,3 +857,42 @@ def test_landau_fixed_positive_background():
     with pytest.raises(ValueError, match="nonreciprocal"):
         precompute_sbp_origin(geom, replace(fixed_only, coll_bg_mas=[1.], coll_bg_signz=[1.],
                                              coll_bg_de=[1.], coll_bg_vthrat=[1.]), coeff)
+
+
+@pytest.mark.parametrize("ky", [4e-6, 1.1e-5, 0.02])
+def test_long_wavelength_pressure_response(ky):
+    """Check the physical stage across the former small-k cutoff."""
+    from scipy.special import j0, j1, roots_legendre
+
+    geom, p = _case(8, 2, 2, "circ", 1, 1., 0.)
+    geom = {**geom, "krho": jnp.array([0., ky])}
+    p = replace(_kinetic(p, 0.04, 1.), nlapar=True, nlbpar=True, beta=0.01)
+    pre = stage_coefficients(geom, p)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+
+    # Integral representation of exp(-b) I_n(b), keeping the deviations
+    # from the k=0 limits inside the quadrature for both neutral species.
+    bn = np.asarray(geom["bn"])
+    k2 = ky**2 * np.asarray(geom["little_g"])[:, 0]
+    b = np.asarray(p.mas)[:, None] * k2 / (2 * bn**2)
+    u, w = roots_legendre(32)
+    d = 1 - np.cos(np.pi * (1 + u) / 2)
+    delta = np.expm1(-b[..., None] * d)
+    polarization = (delta @ (w / 2)).sum(axis=0)
+    field = delta @ (w * d / 2)
+    coupling = (field[0] - field[1]) / bn
+    stiffness = 1 + p.beta * (2 + field.sum(axis=0)) / bn**2
+
+    # Each even-in-v_parallel ion source has zero current. Check the two
+    # field equations directly to avoid inverting an ill-conditioned map.
+    for j in (0, 1):
+        g = jnp.zeros_like(pre["phi_weight"]).at[0, :, j, :, 0, 1].set(1.)
+        phi, _, bp = ops.compute_fields(g, geom, p, pre)
+        phi, bp = np.asarray(phi[:, 0, 1]), np.asarray(bp[:, 0, 1])
+        mu = float(geom["mugr"][j])
+        arg = np.sqrt(k2 * 2 * mu / bn)
+        weight = bn * float(geom["intmu"][j]) * float(geom["intvp"].sum())
+        charge = weight * j0(arg)
+        pressure = p.beta * weight * mu * 2 * j1(arg) / arg
+        np.testing.assert_allclose(polarization * phi + coupling * bp, -charge, rtol=2e-12)
+        np.testing.assert_allclose(stiffness * bp + p.beta / 2 * coupling * phi, -pressure, rtol=2e-12)

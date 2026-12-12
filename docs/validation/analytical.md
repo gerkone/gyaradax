@@ -1,5 +1,7 @@
 # Analytical benchmarks
 
+See {doc}`closed-form` for direct formulas, numerically evaluated theory, the two electromagnetic slab tests and the remaining gaps in coverage.
+
 The tables and figures on this page report the archived analytical campaign in gyaradax, GKW, CGYRO and GENE. Each code was compared with the analytical result using the tolerance listed for that case. The archived tables give point counts, the largest relative error and the point where it occurred.
 
 The [validation notebooks](https://github.com/gerkone/gyaradax/tree/master/notebooks/validation) use the current gyaradax and GKW drivers and can also read reference traces supplied as NPZ files. The [rerun instructions](https://github.com/gerkone/gyaradax/blob/master/notebooks/validation/README.md) describe the trace format and commands. The archived campaign's raw traces are unavailable in this repository.

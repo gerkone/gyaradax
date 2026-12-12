@@ -81,7 +81,6 @@ def _compute_phi(df, geometry, params, pre):
             de_e=pre["phi_de_e"],
             signz=pre["phi_signz"],
             gamma=pre["phi_gamma"],
-            ints=pre["phi_ints"],
             has_zonal=pre["phi_has_zonal"],
             ixzero=pre["phi_ixzero"],
             iyzero=pre["phi_iyzero"],

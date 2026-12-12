@@ -12,8 +12,8 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -35,6 +35,17 @@ def gkw_ranks(text):
 
 def plasma_dispersion(x):
     return 1j * np.sqrt(np.pi) * wofz(x)
+
+
+def dispersion_zero(equation, guess):
+    """Check the final residual even when MINPACK stops on a small step."""
+    from scipy.optimize import fsolve
+
+    root, info, _, message = fsolve(equation, guess, xtol=1e-13, full_output=True)
+    residual = np.linalg.norm(info["fvec"])
+    if not np.isfinite(residual) or residual > 1e-9:
+        raise ValueError(f"Unresolved dispersion root (residual {residual:.3g}): {message}")
+    return root
 
 
 def work(*parts):
@@ -104,11 +115,20 @@ def trace(d, i):
 
 def matrix_pencil(y, dt, m):
     """Poles w and amplitudes a of y_n = sum_m a_m exp(-i w_m n dt)."""
+    # Stack channel Hankel matrices to recover a shared pole set. Rows of
+    # V^H already carry the phase of exp(-i*w*t). Conjugating flips its sign.
     n = len(y)
-    ell = n // 2
-    mat = np.array([y[i : i + ell + 1] for i in range(n - ell)])
-    _, _, vh = np.linalg.svd(mat, full_matrices=False)
-    v = vh[:m].conj().T
+    width = n // 2 + 1 if y.ndim == 1 else min(n // 2 + 1, 256)
+    windows = np.lib.stride_tricks.sliding_window_view(y, width, axis=0)
+    # For long traces limit the number of Hankel rows. Keep consecutive
+    # columns at the original cadence so high-frequency poles do not alias.
+    stride = 1 if y.ndim == 1 else max(1, len(windows) // 256)
+    mat = windows[::stride].reshape(-1, width)
+    _, singular, vh = np.linalg.svd(mat, full_matrices=False)
+    rank = np.count_nonzero(singular > singular[0] * np.finfo(float).eps * max(mat.shape))
+    if rank == 0:
+        raise ValueError("No wave signal")
+    v = vh[: min(rank, m)].T
     z = np.linalg.eigvals(np.linalg.pinv(v[:-1]) @ v[1:])
     w = 1j * np.log(z) / dt
     a = np.linalg.lstsq(np.vander(z, n, increasing=True).T, y, rcond=None)[0]
@@ -362,7 +382,7 @@ def deviation_table(rows, title=None):
     if title:
         print(title)
     for r in [head] + out:
-        print("  ".join(str(c).ljust(w) for c, w in zip(r, width)))
+        print("  ".join(str(c).ljust(w) for c, w in zip(r, width, strict=True)))
     return out
 
 

@@ -33,7 +33,7 @@ def _step_jitted(prev_df, geom, params, state, pre):
 
 
 def _small_adiabatic_geometry():
-    nkx, nky, ns, nvpar, nmu = 1, 1, 4, 4, 3
+    nky, ns, nvpar, nmu = 1, 4, 4, 3
     krho = jnp.array([0.426], dtype=jnp.float64)
     kxrh = jnp.array([0.0], dtype=jnp.float64)
     return {
@@ -82,24 +82,7 @@ def test_phi_adiabatic_no_zonal_bug():
     phi_ref = _phi_adiabatic(gt, df)
 
     # Optimized path
-    pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixz, iyz = precompute_phi_adiabatic(
-        typed_geometry, params
-    )
-    phi_new = calculate_phi_adiabatic(
-        df,
-        pw,
-        pcw,
-        tmp,
-        de,
-        tmp_e,
-        de_e,
-        signz,
-        gamma,
-        ints,
-        cast(float, has_zonal),
-        cast(int, ixz),
-        cast(int, iyz),
-    )
+    phi_new = calculate_phi_adiabatic(df, *precompute_phi_adiabatic(typed_geometry, params))
 
     diff = float(jnp.linalg.norm(phi_new - phi_ref))
     assert diff < 1e-12, f"calculate_phi_adiabatic deviates from _phi_adiabatic; diff={diff:.3e}"

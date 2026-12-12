@@ -101,8 +101,8 @@ def precompute_sbp_origin(geometry, params, coeff):
         raise ValueError("The SBP origin requires symmetric vpar quadrature")
     if not np.isfinite(params.disp_vp) or params.disp_vp < 0:
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
-    norm = float(geometry["sgr_dist"]) * block_weights(params.parallel_closure, ns)
-    rows, trace = _boundary_rows(params.parallel_closure)
+    norm = float(geometry["sgr_dist"]) * block_weights(ns)
+    rows, trace = _boundary_rows()
     link = np.zeros((1, 1), dtype=np.int32)
     periodic = dict(
         boundary_rows=rows, trace=trace, minus=link, plus=link, norm=norm[:, None, None]

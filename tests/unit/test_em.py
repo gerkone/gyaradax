@@ -526,6 +526,9 @@ class TestAmpereCandyMoment:
         )
         pre_5d = linear_precompute(geometry, params_5d)
         pre_6d = linear_precompute(geometry, params_6d)
+        for key in ("tmp0", "signz0"):
+            assert pre_5d[key].shape == ()
+            assert pre_6d[key].shape == (1,)
 
         diag_5d = np.asarray(pre_5d["apar_diag"])
         diag_6d = np.asarray(pre_6d["apar_diag"])

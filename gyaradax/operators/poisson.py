@@ -51,7 +51,7 @@ def geom_tensors(
     if getattr(params, "parallel_closure", "native") != "native":
         from gyaradax.operators.sbp_parallel import block_weights
 
-        norm = block_weights(params.parallel_closure, len(geometry["ints"]))[:, None, None]
+        norm = block_weights(len(geometry["ints"]))[:, None, None]
         measure = norm / (geom_["bn"] * jnp.abs(geom_["ffun"]))
         geom_["zonal_weights"] = measure / jnp.sum(measure)
     geom_["efun"] = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")
@@ -184,7 +184,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
         params: Run parameters (ion species scalars).
 
     Returns:
-        ``(phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints,
+        ``(phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma,
         has_zonal, ixzero, iyzero)``, the arguments of :func:`calculate_phi_adiabatic` after ``df``.
     """
     return _adiabatic_weights(geom_tensors(geometry, params=params))
@@ -221,7 +221,7 @@ def _adiabatic_weights(geom):
     matz = matz * ky_is_zonal[None, None, None, None, :] * has_zonal
     phi_corr_weight = matz
 
-    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero
+    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, has_zonal, ixzero, iyzero
 
 
 def calculate_phi_adiabatic(
@@ -234,7 +234,6 @@ def calculate_phi_adiabatic(
     de_e: jnp.ndarray,
     signz: jnp.ndarray,
     gamma: jnp.ndarray,
-    ints: jnp.ndarray,
     has_zonal: float,
     ixzero: int,
     iyzero: int,
@@ -254,7 +253,6 @@ def calculate_phi_adiabatic(
         de_e: Electron density.
         signz: Ion charge.
         gamma: Gamma_0 of the ions.
-        ints: Parallel integration weights.
         has_zonal: 1 when the grid holds ky = 0.
         ixzero: Index of kx = 0.
         iyzero: Index of ky = 0.

@@ -24,7 +24,6 @@ import sys
 import time
 
 import numpy as np
-from scipy.optimize import fsolve
 from scipy.special import i0e
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -190,7 +189,7 @@ def gam_implicit(q, tau=1.0, kr_vti_over_omega_i=0.0):
         r = _gam_inv_k(x[0] + 1j * x[1], q, tau, kr_vti_over_omega_i * q)
         return [r.real, r.imag]
 
-    sol = fsolve(f, [q * wg, q * g], xtol=1e-13)
+    sol = cm.dispersion_zero(f, [q * wg, q * g])
     return sol[0] / q, sol[1] / q
 
 
