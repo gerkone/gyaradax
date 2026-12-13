@@ -60,7 +60,7 @@ class GKParams:
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
         parallel_closure: Parallel orbit and damping ("native", "sbp_4_1" or "sbp_4_2").
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
-        use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (CUDA always uses Z2Z).
+        use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (ignored by CUDA).
         fused_linear: CUDA: one fused electrostatic linear kernel (with
             collisions, RK4 stage updates and field moments).
         fused_bracket: CUDA: pack and unpack the mixed-precision v6 bracket

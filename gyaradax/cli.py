@@ -1084,8 +1084,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         "--linear-arith", choices=["fp64", "ds"], default=None,
         help="CUDA linear rhs arithmetic: fp64, or ds (double-single, for weak-FP64 GPUs)",
     )
-    p.add_argument("--z2z", action="store_true", default=None, help="Z2Z FFT for the nonlinear term")
-    p.add_argument("--no-z2z", dest="z2z", action="store_false", help="R2C FFT for the nonlinear term")
+    p.add_argument("--z2z", action="store_true", default=None, help="Z2Z FFT for the JAX nonlinear term")
+    p.add_argument("--no-z2z", dest="z2z", action="store_false", help="R2C FFT for the JAX nonlinear term")
     p.add_argument("--device", type=int, default=None, help="pin to a single GPU index")
     p.add_argument("--device-list", type=str, default=None, help="comma-separated GPU indices")
     p.add_argument(
