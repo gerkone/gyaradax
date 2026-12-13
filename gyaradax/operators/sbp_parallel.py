@@ -46,7 +46,7 @@ def _boundary_rows(scheme):
     skew[np.triu_indices(width, 1)] = upper
     rows = (skew - skew.T)[:width]
     rows[:, :width] -= np.outer(trace, trace) / 2
-    return rows, trace
+    return rows, np.trim_zeros(trace, "b")
 
 
 def _linked(plane, links):
@@ -54,44 +54,77 @@ def _linked(plane, links):
     return plane[..., jnp.maximum(links, 0), jnp.arange(links.shape[1])]
 
 
-def _traces(x, trace):
-    width = len(trace)
-    left = jnp.einsum("s,...sxy->...xy", trace, x[..., :width, :, :])
-    right = jnp.einsum("s,...sxy->...xy", trace[::-1], x[..., -width:, :, :])
+def _block_stencil(rows, ns):
+    """Pack the nonzero columns of Q, including the wider closure rows."""
+    width, support = rows.shape
+    interior = np.array([1, -8, 0, 8, -1]) / 12
+    count = max(np.count_nonzero(interior), np.count_nonzero(rows, axis=1).max())
+    columns = np.zeros((count, ns), dtype=np.int32)
+    weights = np.zeros((count, ns))
+    for i in range(ns):
+        if i < width:
+            start, row = 0, rows[i]
+        elif i >= ns - width:
+            start, row = ns - support, -rows[ns - 1 - i, ::-1]
+        else:
+            start, row = i - 2, interior
+        idx = np.flatnonzero(row)
+        columns[: len(idx), i] = start + idx
+        weights[: len(idx), i] = row[idx]
+    return columns, weights[..., None, None]
+
+
+def _traces(sample, trace):
+    left = sum(c * sample(i) for i, c in enumerate(trace))
+    right = sum(c * sample(-1 - i) for i, c in enumerate(trace))
     return left, right
 
 
-def _lift(left, right, trace, x):
+def _lift(left, right, trace, ns):
     width = len(trace)
     t = trace[:, None, None]
+    middle = left.shape[:-2] + (ns - 2 * width,) + left.shape[-2:]
     return jnp.concatenate(
         (
             t * left[..., None, :, :],
-            jnp.zeros_like(x[..., width:-width, :, :]),
+            jnp.zeros(middle, left.dtype),
             t[::-1] * right[..., None, :, :],
         ),
         axis=-3,
     )
 
 
-def _derivative(x, sbp):
-    """One block derivative plus the two halves of every central interface SAT."""
-    rows, trace = sbp["boundary_rows"], sbp["trace"]
-    width, support = rows.shape
-    x = jnp.broadcast_to(x, x.shape[:-2] + sbp["plus"].shape)
-    left = jnp.einsum("ij,...jxy->...ixy", rows, x[..., :support, :, :])
-    right = jnp.einsum("ij,...jxy->...ixy", -rows[::-1, ::-1], x[..., -support:, :, :])
-    mid = (x[..., :-4, :, :] - x[..., 4:, :, :]) / 12 + (
-        x[..., 3:-1, :, :] - x[..., 1:-3, :, :]
-    ) * (2 / 3)
-    if width == 4:
-        mid = mid[..., 2:-2, :, :]
-    numerator = jnp.concatenate((left, mid, right), axis=-3)
-    left_face, right_face = _traces(x, trace)
+def _derivative(x, sbp, *, psi=None):
+    """Apply D to a profile or the streaming operator to a stage distribution.
+
+    With psi, sample A(f + F psi) at each tap and apply velocity and the
+    incoming characteristic penalty before lifting the two face terms.
+    Without psi, setup only needs the linked derivative of the Maxwellian.
+    """
+
+    def sample(i):
+        value = x[..., i, :, :]
+        if psi is None:
+            return value
+        return sbp["amplitude"][..., i, :, :] * (
+            value + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
+        )
+
+    taps = zip(sbp["columns"], sbp["weights"])
+    numerator = sum(c * sample(i) for i, c in taps)
+    trace = sbp["trace"]
+    left, right = _traces(sample, trace)
     minus, plus = sbp["minus"], sbp["plus"]
-    jump_left = jnp.where(minus >= 0, left_face - _linked(right_face, minus), 0)
-    jump_right = jnp.where(plus >= 0, _linked(left_face, plus) - right_face, 0)
-    return (numerator + _lift(jump_left, jump_right, trace, x) / 2) / sbp["norm"]
+    left, right = (jnp.broadcast_to(z, z.shape[:-2] + plus.shape) for z in (left, right))
+    jump_left = jnp.where(minus >= 0, left - _linked(right, minus), 0) / 2
+    jump_right = jnp.where(plus >= 0, _linked(left, plus) - right, 0) / 2
+    if psi is not None:
+        velocity = sbp["velocity"]
+        penalty_left, penalty_right = _face_penalties(left, right, sbp)
+        numerator = velocity * numerator
+        jump_left = velocity[..., 0, :, :] * jump_left - penalty_left
+        jump_right = velocity[..., 0, :, :] * jump_right - penalty_right
+    return (numerator + _lift(jump_left, jump_right, trace, x.shape[-3])) / sbp["norm"]
 
 
 def _metric_factors(columns, rows, skin, current):
@@ -253,10 +286,8 @@ def _mode_response(pre, params, mass, fz):
 
 def _sampled_face_geometry(geometry, trace):
     """Reconstruct geometry on both faces of a cell-centred SBP block."""
-    # Read each stencil from the boundary inwards, omitting zero trace weights.
-    offsets = np.flatnonzero(trace)
+    offsets = np.arange(len(trace))
     indices = np.stack((offsets, -1 - offsets))
-    weights = trace[offsets]
     bn = np.asarray(geometry["bn"], dtype=np.float64)[indices]
     ffun = np.asarray(geometry["ffun"], dtype=np.float64)[indices]
     gyy, gyx, gxx = np.moveaxis(np.asarray(geometry["little_g"], dtype=np.float64)[indices], -1, 0)
@@ -265,7 +296,7 @@ def _sampled_face_geometry(geometry, trace):
         if not np.all(np.isfinite(values) & (values > 0)):
             raise ValueError(f"SBP face reconstruction requires finite positive {name} samples")
         with np.errstate(over="ignore"):
-            result = np.exp(np.log(values) @ weights)
+            result = np.exp(np.log(values) @ trace)
         if not np.all(np.isfinite(result) & (result > 0)):
             raise ValueError(f"Reconstructed {name} is outside the floating-point range")
         return result
@@ -276,7 +307,7 @@ def _sampled_face_geometry(geometry, trace):
     radial = positive_face(gxx, "radial metric")
     shear = gyx / gxx
     residual = positive_face(gyy - gyx * shear, "perpendicular Schur complement")
-    shear_face = shear @ weights
+    shear_face = shear @ trace
     cross = radial * shear_face
     binormal = residual + cross * shear_face
     if not np.all(np.isfinite(binormal) & (binormal - cross * (cross / radial) > 0)):
@@ -411,9 +442,11 @@ def precompute_sbp_parallel(geometry, params, pre):
     if not np.isfinite(params.disp_par) or params.disp_par < 0:
         raise ValueError("SBP curvature damping requires nonnegative disp_par")
 
+    columns, weights = _block_stencil(rows, ns)
     sbp = {
         "norm": norm,
-        "boundary_rows": rows,
+        "columns": columns,
+        "weights": weights,
         "trace": trace,
         "minus": minus,
         "plus": plus,
@@ -560,12 +593,12 @@ def sbp_moments(df, pre, q=None):
     """Stage integrals of physical f, independent of the even fields."""
     sbp = pre["sbp"]
     if q is None:
-        q = parallel_moment(df, pre)
+        q = parallel_moment(df, pre["field_vp"])
     z = sbp["stream_v"] * sbp["stream_gradient"] + sbp["trap_gradient"]
-    t = jnp.sum((sbp["mass"] * sbp["norm"] * z) * df, axis=-5, keepdims=True)
+    t = parallel_moment(df, sbp["mass"] * sbp["norm"] * z)
     speed_q = None
     if "speed_v" in sbp:
-        speed_q = jnp.sum((pre["field_vp"] * sbp["speed_v"]) * df, axis=-5, keepdims=True)
+        speed_q = parallel_moment(df, pre["field_vp"] * sbp["speed_v"])
     return q, t, speed_q
 
 
@@ -581,11 +614,11 @@ def _adjoint_lift(t, psi, pre):
     return pre["field_vp"] * sum(row * u for row, u in zip(sbp["inverse_rows"], dual))
 
 
-def _face_lift(x, sbp):
-    # Gather only true open faces into (face, velocity), then gather their lifts back per plane.
+def _face_penalties(left, right, sbp):
+    """Apply characteristic penalties in trace space and return one plane per side."""
     if sbp["faces"].shape[0] == 0:
-        return jnp.zeros_like(x)
-    traces = jnp.stack(_traces(x, sbp["trace"]))
+        return jnp.zeros_like(left), jnp.zeros_like(right)
+    traces = jnp.stack((left, right))
     planes = jnp.moveaxis(traces, (-2, -1), (1, 2))
     side, ix, iy = sbp["faces"].T
     basis = sbp["mu_basis"]
@@ -598,29 +631,37 @@ def _face_lift(x, sbp):
         reduced = jnp.einsum("fsmr,fsvm->fsvr", basis, values)
         correction = jnp.einsum("fij,fj->fi", sbp["face_correction"], reduced.reshape(nface, -1))
         penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, correction.reshape(reduced.shape))
-    penalties = penalties.reshape((len(side),) + x.shape[:-3])
+    penalties = penalties.reshape((len(side),) + left.shape[:-2])
     slot = sbp["face_slot"]
     picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))
-    open_face = (slot >= 0).reshape((2,) + (1,) * (x.ndim - 3) + slot.shape[1:])
-    left, right = jnp.where(open_face, picked, 0)
-    return _lift(left, right, sbp["trace"], x) / sbp["norm"]
+    open_face = (slot >= 0).reshape((2,) + (1,) * (left.ndim - 2) + slot.shape[1:])
+    return jnp.where(open_face, picked, 0)
 
 
 def _curvature_rate(f, sbp):
-    """-W0^-1 Delta^T c0 Delta f. Only the inner difference has missing rows."""
+    """Evaluate -W0^-1 Delta^T c0 Delta as four differences from the centre.
+
+    A missing curvature row has zero weight. The adjacent interior row
+    still contributes to the endpoint through the transpose.
+    """
     minus, plus = sbp["minus"], sbp["plus"]
-    # Gather two neighbouring samples once. The transpose is then local and
-    # never gathers from a distribution-sized intermediate.
     left = _linked(f[..., -2:, :, :], minus)
     right = _linked(f[..., :2, :, :], plus)
-    ext = jnp.concatenate((left, f, right), axis=-3)
+    fm2 = jnp.concatenate((left, f[..., :-2, :, :]), axis=-3)
+    fm1 = jnp.concatenate((left[..., 1:, :, :], f[..., :-1, :, :]), axis=-3)
+    fp1 = jnp.concatenate((f[..., 1:, :, :], right[..., :1, :, :]), axis=-3)
+    fp2 = jnp.concatenate((f[..., 2:, :, :], right), axis=-3)
     c = sbp["curvature_rows"]
     rows = jnp.arange(c.shape[-3])[:, None, None]
     valid = ((rows >= 2) | (minus >= 0)) & ((rows < len(rows) - 2) | (plus >= 0))
-    y = jnp.where(valid, c, 0) * (
-        ext[..., :-2, :, :] - 2 * ext[..., 1:-1, :, :] + ext[..., 2:, :, :]
-    )
-    return (2 * y[..., 1:-1, :, :] - y[..., :-2, :, :] - y[..., 2:, :, :]) / sbp["metric_mu"]
+    c = jnp.where(valid, c, 0)
+    cm, cc, cp = c[..., :-2, :, :], c[..., 1:-1, :, :], c[..., 2:, :, :]
+    return (
+        -cm * (fm2 - f)
+        + 2 * (cm + cc) * (fm1 - f)
+        + 2 * (cc + cp) * (fp1 - f)
+        - cp * (fp2 - f)
+    ) / sbp["metric_mu"]
 
 
 def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
@@ -629,8 +670,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
     q, t, speed_q = moments
     mass, amplitude = sbp["mass"], sbp["amplitude"]
     psi = _gyro_field(phi, bpar, pre)
-    x = amplitude * (df + sbp["maxwell"] * psi)
-    orbit = amplitude / mass * (sbp["velocity"] * _derivative(x, sbp) - _face_lift(x, sbp))
+    orbit = amplitude / mass * _derivative(df, sbp, psi=psi)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.

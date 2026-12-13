@@ -112,6 +112,11 @@ The second supplies $Z^TWh$ after adding the precomputed response to $Je$
 and contracting over species and magnetic moment. Only the velocity-independent
 parts of the even field rows and the inverse rows are stored.
 
+The quadrature weights are real, so JAX reduces the real and imaginary components separately.
+Setup stores the nonzero columns and weights of each block row of $Q=ND_s$ before adding the interface terms.
+Each tap reconstructs $A(f+FJe)$ at its source cell, where $A$ is the diagonal streaming amplitude.
+The linked jumps and open-end penalties share the same two traces and are lifted together.
+
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
 operator acts on $f$ for raw damping and on $q$ for its field correction.
@@ -119,6 +124,18 @@ For `idisp=1` or `-1` the correction uses an additional integral with
 $|v|w_v$. The two-cell halo follows the reciprocal links. At an open end,
 zero the missing difference rows before applying the transpose. The
 endpoint still receives work from its adjacent interior row.
+
+Write $c_i$ for the remaining row weight, set to zero on missing rows, and $d_k=f_{i+k}-f_i$ along the linked chain.
+For the unscaled second difference $\Delta$, the direct stencil is
+
+$$
+(-\Delta^T C\Delta f)_i =
+-c_{i-1}d_{-2}+2(c_{i-1}+c_i)d_{-1}
++2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
+$$
+
+The stage divides by the receiving cell's reduced metric and applies the same stencil to the velocity moment.
+This form annihilates constants and retains the quadratic form $-\sum_i c_i|(\Delta f)_i|^2$ without storing a volume of weighted second differences.
 
 Without $A_\parallel$, RK4 forms the next moments from each updated stage
 and carries them across steps inside the scan. Normalization refreshes

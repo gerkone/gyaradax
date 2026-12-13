@@ -101,7 +101,7 @@ def sbp_stage_fields(dg, geometry, params, pre, q=None):
         apar = calculate_apar(geometry, dg[None] if dg.ndim == 5 else dg, params, pre)
     df = g_to_f(dg, apar, params, pre)
     if q is None:
-        q = parallel_moment(df, pre)
+        q = parallel_moment(df, pre["field_vp"])
     phi = phi_from_moment(q, pre)
     bpar = None
     if params.nlbpar:

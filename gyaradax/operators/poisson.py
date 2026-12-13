@@ -428,9 +428,16 @@ def _phi_kinetic(
     return -_velocity_moment(phi_weight, df, keep_species=False) / phi_diag
 
 
-def parallel_moment(df, pre):
-    """Integrate physical f over v_parallel, keeping the singleton velocity axis."""
-    return jnp.sum(pre["field_vp"] * df, axis=-5, keepdims=True)
+def parallel_moment(df, weight):
+    """Integrate over parallel velocity with real weights, retaining the axis."""
+
+    # separate reductions let XLA fuse each real product into its sum.
+    def contract(x):
+        return jnp.sum(weight * x, axis=-5, keepdims=True)
+
+    if jnp.iscomplexobj(df):
+        return jax.lax.complex(contract(df.real), contract(df.imag))
+    return contract(df)
 
 
 def phi_from_moment(q, pre):
@@ -478,7 +485,7 @@ def calculate_phi(
         return _phi_adiabatic(geometry, df)
 
     if pre is not None and "field_vp" in pre:
-        return phi_from_moment(parallel_moment(df, pre), pre)
+        return phi_from_moment(parallel_moment(df, pre["field_vp"]), pre)
 
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:

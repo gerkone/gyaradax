@@ -20,7 +20,6 @@ from gyaradax.operators.sbp_parallel import (
     _derivative,
     _endpoint_response,
     _face_factors,
-    _face_lift,
     _incoming,
     _project,
     _sampled_face_geometry,
@@ -250,17 +249,48 @@ def test_face_reduction(scheme, model, geom_type):
 
 
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
-def test_ky_slice_face_lift(model):
-    """Each per-ky slice applies the same face penalties as the full operator."""
+def test_ky_slice_streaming(model):
+    """Each per-ky slice applies the same streaming and SATs as the full operator."""
     _, _, pre, _ = _case("sbp_4_2", model, nmu=4, compute=stage_coefficients)
     sbp = pre["sbp"]
     counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
     assert counts.min() < counts.max()
     x = _state(pre)
-    full = _face_lift(x, sbp)
+    psi = pre["bessel"] * (0.25 + 0.5j)
+    full = _derivative(x, sbp, psi=psi)
     for iky in range(sbp["plus"].shape[1]):
-        part = _face_lift(x[..., iky : iky + 1], slice_sbp_ky(sbp, iky))
-        np.testing.assert_array_equal(part, full[..., iky : iky + 1])
+        col = slice(iky, iky + 1)
+        part = _derivative(x[..., col], slice_sbp_ky(sbp, iky), psi=psi[..., col])
+        np.testing.assert_array_equal(part, full[..., col])
+
+
+@pytest.mark.parametrize(
+    "scheme,model,ns", [("sbp_4_1", "adiabatic", 16), ("sbp_4_2", "kinetic", 18)]
+)
+def test_direct_stencil_and_stage_transpose(scheme, model, ns):
+    """Check interior taps and the reverse derivative of the complete linear stage."""
+    geom, params, pre, ops = _case(scheme, model, ns=ns, compute=stage_coefficients)
+    g = _state(pre)
+    sbp = pre["sbp"]
+    width = 2 if scheme == "sbp_4_1" else 4
+    interior = slice(width, ns - width)
+    reference = (
+        g[..., :-4, :, :] - 8 * g[..., 1:-3, :, :] + 8 * g[..., 3:-1, :, :] - g[..., 4:, :, :]
+    ) / (12 * pre["sgr_dist"])
+    np.testing.assert_allclose(
+        _derivative(g, sbp)[..., interior, :, :],
+        reference[..., width - 2 : ns - width - 2, :, :],
+        rtol=2e-13,
+        atol=2e-14,
+    )
+
+    def stage(x):
+        return ops.linear_stage(x, geom, params, pre)[0]
+
+    direction = jnp.roll(g, 1, axis=-3) * (0.25 + 0.75j)
+    grad = jax.jit(jax.grad(lambda x: jnp.vdot(g, stage(x)).real))(g)
+    expected = jnp.vdot(g, stage(direction)).real
+    np.testing.assert_allclose(jnp.sum(grad * direction).real, expected, rtol=2e-12, atol=2e-13)
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
@@ -272,7 +302,7 @@ def test_full_box_work(scheme, model):
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     # In particular this tests K^-1 on each active adiabatic zonal line.
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre), pre)
+    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
     if params.adiabatic_electrons:
         np.testing.assert_array_equal(pre["geom_tensors"]["ints"].ravel(), geom["ints"])
@@ -352,7 +382,7 @@ def test_adiabatic_electron_temperature_work(scheme):
     ops = create_ops(pre, "jax", mixed_precision=False)
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre), pre)
+    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
     metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
@@ -491,7 +521,7 @@ def test_zonal_inverse_with_guarded_surface_diagonal():
     g = _state(pre)
     f, h, (phi, _, _) = _stage(g, geom, params, pre, ops)
     np.testing.assert_allclose(calculate_phi(geom, f, params, pre), phi, atol=1e-14)
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre), pre)
+    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
 
 
@@ -608,7 +638,9 @@ def test_compact_moments(model, idisp):
     speed_v = sbp.get("speed_v", 1.0)
     np.testing.assert_allclose(speed_v * _curvature_rate(f, sbp), raw, rtol=2e-12, atol=2e-13)
     contracted = _curvature_rate(q if speed_q is None else speed_q, sbp)
-    np.testing.assert_allclose(contracted, parallel_moment(raw, pre), rtol=2e-12, atol=2e-13)
+    np.testing.assert_allclose(
+        contracted, parallel_moment(raw, pre["field_vp"]), rtol=2e-12, atol=2e-13
+    )
     standalone = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
     np.testing.assert_allclose(ops.linear_stage(g, geom, params, pre)[0], standalone, rtol=2e-13)
 
