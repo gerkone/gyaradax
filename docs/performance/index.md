@@ -131,7 +131,7 @@ The bracket needs the x and y derivatives of the potential and of the distributi
 
 ### CUDA kernels and the v5 bracket
 
-The CUDA backend replaces the XLA code with three kinds of kernels:
+With the native parallel closure the CUDA backend uses three kinds of kernels.
 
 - **Linear RHS.** One kernel applies the parallel and $v_\parallel$ stencils, the drifts, the drives and the dissipation in one pass, for all species in one launch. The stencil coefficients come from small per-class tables.
 - **Field moments.** The velocity moments behind the field solve, up to two per pass, with deterministic chunked sums.
@@ -150,6 +150,22 @@ The linear RHS as one fused kernel.
 
 The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 ```
+
+### SBP volume update
+
+The CUDA backend uses one FP64 volume kernel for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
+
+Each block covers one species, one magnetic moment, up to 18 spatial rows and 16 adjacent Fourier points. The binormal index remains contiguous. Both benchmark grids fit in a single spatial strip. For larger grids the launch balances the strips, keeping the wide closure columns within the end strips. Threads cooperatively load two halo rows at each internal cut. At a physical link they load the peer trace support, two rows for SBP 4-1 or three for SBP 4-2. The curvature stencil reuses those samples.
+
+Each thread sweeps parallel velocity. A five-plane ring including the halos and four complex moment sums per thread use 48 KiB of shared memory per block. Only the current plane is shared between threads, so one barrier per velocity suffices. The Hopper launch targets four blocks per SM. With CUDA 13.4 the kernel uses 56 registers per thread without spilling on H200. CUDA reports theoretical occupancy of 50% for the 256-thread adiabatic block and 56.25% for the 288-thread kinetic block.
+
+JAX solves for the stage fields from the carried moments. One CUDA kernel contracts the adjoint response and projected curvature over species and magnetic moment at each spatial and Fourier point. It applies the curvature stencil directly to the charge or speed-weighted charge. JAX then applies the same surface maps and lifts as the reference operator.
+
+The face kernel projects the physical trace onto the magnetic moment basis at each active open end. The characteristic kernel applies the symmetric core in mirrored sums and differences on paired grids and in the full reduced basis on asymmetric grids. Only the reduced response $y=C B^T x$ passes to the volume kernel, which evaluates $-B y$ on the receiving rows. A fully linked grid skips both kernels.
+
+The local SAT cancels the signed endpoint term of the streaming operator. With outward normal $n$ and signed velocity $V$, this leaves $-|V|/2$ on the local trace at open ends and $nV/2$ on the peer trace at links. The packed difference stencil includes the modified row sum. The field contribution uses two velocity signs and the source gyroaverage at links. The lift and outgoing adjoint weights share the same two link classes. The drive is stored per unit $k_y$, so the velocity-dependent tables omit both Fourier axes.
+
+The volume kernel reads the unscaled plane spectrum before the spatial barrier and applies the FFT scale in FP64 after the linear mask. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three can overwrite the running sum, and stage four leaves the result buffer free for XLA to place directly in the scan output. The scan seeds the moments at entry and refreshes them after normalization.
 
 ### v6 bracket and kx padding
 
@@ -180,8 +196,11 @@ and 163 KiB of shared memory per block, respectively.
 
 The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX
 update widens it to `complex128` and applies the FFT scale in the RHS
-expression. With `fused_linear`, the FP64 and double-single CUDA kernels
-do this in registers. Both routes keep the RK4 accumulation in FP64.
+expression. Both SBP closures consume the raw spectrum directly in the
+CUDA volume kernel. Native electrostatic runs do the same with
+`fused_linear`. All three paths keep the RK4 accumulation in FP64.
+The SBP kernel can reuse a full-precision cuFFT result as stage storage.
+The smaller plane spectrum needs separate storage from the FP64 stage.
 On the kinetic benchmark, the intermediate occupies 676 MB per stage
 and saves 5.41 GB of logical reads and writes per four-stage step.
 Peak device memory also depends on how XLA reuses the other buffers.
@@ -241,7 +260,7 @@ Hints:
 - The CUDA v6 bracket has a cuFFTDx row kernel for every `nky` up to `BRACKET_V6_NKY_MAX` (build option, default 192). Lengths cuFFTDx can only run with a workspace (70, 90, 98, 140, ...) are replaced by the next built length that is still alias free, so only round-off changes (`nky = 24` runs at 80).
 - Along x the v6 column passes pick the smallest alias-free length that cuFFT runs as a single kernel (the GKW length 294 at `nkx = 191` needs three passes). `GYARADAX_BRACKET_MRAD=native|auto|N` overrides the choice.
 - v6 needs an even number of distribution planes per device. Otherwise, and for any grid the build does not cover, the bracket runs v5 and warns once with the reason. `GYARADAX_BRACKET=v5` selects v5 quietly.
-- `fused_linear` and `linear_arith: ds` need `ns <= 576` and fewer than 2^31 points per device, and do not cover conservative dissipation. Otherwise they fall back to the default kernel with a one-time warning. Electromagnetic runs always use the default kernel. With the momentum or energy conservation corrections on, the collisions run outside the fused kernel.
+- `fused_linear` and `linear_arith: ds` need `ns <= 576` and fewer than 2^31 points per device, and do not cover conservative dissipation. Otherwise they fall back to the default kernel with a one-time warning. Native electromagnetic runs always use the default kernel. With the momentum or energy conservation corrections on, the collisions run outside the fused kernel.
 
 ## Memory
 

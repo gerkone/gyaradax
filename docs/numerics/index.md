@@ -81,7 +81,7 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
-### SBP volume terms in JAX
+### SBP volume terms
 
 Both closures use the same moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
@@ -124,10 +124,10 @@ Setup uses the discrete zero-exterior derivative of the sampled Maxwellian, incl
 The Maxwellian profile is common to all Fourier modes and each trace row touches only one face.
 Two tables, for open and linked rows, therefore cover every mode.
 On mirrored nodes with symmetric quadrature, $T$ is odd while the masked field weights are even.
-For each positive velocity the field moment uses $f_v+f_{-v}$ and the adjoint uses $f_v-f_{-v}$.
+For each positive velocity the JAX field moment uses $f_v+f_{-v}$ and the adjoint uses $f_v-f_{-v}$.
 A zero node contributes once to the even sum.
 Asymmetric grids use the full weights.
-JAX reduces real and imaginary parts separately.
+JAX reduces real and imaginary parts separately. During a CUDA RK update the kernel expands odd weights by reflection, uses zero adjoint weight at a central node and accumulates the outgoing contractions in increasing velocity order. This changes FP64 rounding.
 
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
@@ -164,7 +164,7 @@ The field sum has no parallel velocity axis.
 Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$.
 The projected damping applies $D$ to the even moment before the field solve.
 
-RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. XLA determines which operations share a kernel.
+RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 
 ### SBP open faces
 

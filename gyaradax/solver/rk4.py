@@ -368,10 +368,9 @@ def gkstep_single(
 ]:
     """One RK4 step.
 
-    The four stages are summed in the order of the closed form, behind
-    ``optimization_barrier``, so each stage's RHS is freed before the next. A CUDA
-    ``fused_linear`` step combines the linear RHS and RK update in one kernel
-    per stage. The nonlinear bracket runs separately. Nonlinear runs also return
+    The four stages use a running sum. CUDA SBP and native
+    ``fused_linear`` stages fuse the volume operator and update. The SBP
+    kernel also accumulates outgoing moments. Nonlinear runs also return
     the CFL estimate ``2 / m``, with ``m`` the largest over the four stages of
     ``max|grad phi|`` and ``2 vthrat_max vpar_max max|grad A_par|``. Linear runs
     renormalise at the end of every ``naverage`` window.
@@ -427,17 +426,26 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
     # rk4 as a running sum in the closed form's association
     dt6 = dt / 6.0
     dt3 = dt / 3.0
+    final_carry = None
     if getattr(ops, "supports_rk_fused", lambda *a: False)(prev_df, params, pre):
 
-        def _stage(dg, acc, c_acc, c_stage, want_stage):
-            phi_l, apar_l, _ = ops.compute_fields(dg, geometry, params, pre)
-            acc, stage = ops.rk_stage(dg, phi_l, params, pre, prev_df, acc, c_acc, c_stage, want_stage)
-            return acc, stage, phi_l, apar_l
+        def _stage(dg, acc, sums, c_acc, c_stage, prev):
+            if sums is None:
+                moments, fields = None, ops.compute_fields(dg, geometry, params, pre)
+            else:
+                moments, fields = sbp_stage_fields(dg, params, pre, sums)
+            phi_l, apar_l, _ = fields
+            acc, stage, sums = ops.rk_stage(
+                dg, fields, params, pre, prev, acc, c_acc, c_stage, moments
+            )
+            return acc, stage, sums, phi_l, apar_l
 
-        acc, stage, phi1, apar1 = _stage(prev_df, prev_df, dt6, 0.5 * dt, True)
-        acc, stage, phi2, apar2 = _stage(stage, acc, dt3, 0.5 * dt, True)
-        acc, stage, phi3, apar3 = _stage(stage, acc, dt3, dt, True)
-        next_df_raw, _, phi4, apar4 = _stage(stage, acc, dt6, 0.0, False)
+        # CUDA SBP recovers the first increment from the half-step at stage two.
+        initial, weight = (None, None) if "sbp" in pre else (prev_df, dt6)
+        acc, stage, sums, phi1, apar1 = _stage(prev_df, initial, carry, weight, 0.5 * dt, prev_df)
+        acc, stage, sums, phi2, apar2 = _stage(stage, acc, sums, dt3, 0.5 * dt, prev_df)
+        acc, stage, sums, phi3, apar3 = _stage(stage, acc, sums, dt3, dt, prev_df)
+        next_df_raw, _, final_carry, phi4, apar4 = _stage(stage, acc, sums, dt6, 0.0, None)
     else:
 
         def update(acc, slope, c_acc, c_stage):
@@ -518,8 +526,9 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     is_window_end = jnp.equal(jnp.mod(new_step, params.naverage), 0)
 
-    def final_fields(x):
-        sums = _stage_carry(x, params, pre)
+    def final_fields(x, sums=None):
+        if sums is None:
+            sums = _stage_carry(x, params, pre)
         if sums is None:
             phi, _, _ = ops.compute_fields(x, geometry, params, pre)
         else:
@@ -527,7 +536,7 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
         return phi, sums
 
     def unscaled(x):
-        phi, sums = final_fields(x)
+        phi, sums = final_fields(x, final_carry)
         amp = mode_amplitude(phi, geometry, params.norm_eps)
         return x, jnp.ones_like(state.accumulated_norm_factor), amp, phi, sums
 

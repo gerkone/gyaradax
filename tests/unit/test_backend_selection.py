@@ -59,7 +59,7 @@ def test_jax_backend_selection_does_not_require_cuda_module_in_fresh_process() -
         """
 from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
-from gyaradax.state import GKPre
+from gyaradax.core.state import GKPre
 ops = create_ops(GKPre({}), backend='jax')
 assert isinstance(ops, JAXOps)
 """
@@ -154,3 +154,20 @@ def test_forced_cuda_with_import_failure_raises_clear_error(
 
     with pytest.raises(RuntimeError, match="backend='cuda' but CUDA backend could not be imported"):
         backends.create_ops(GKPre({}), backend="cuda")
+
+
+def test_incomplete_cuda_library_rejected_before_registration(monkeypatch):
+    from gyaradax.backends import _cuda
+
+    class IncompleteLibrary:
+        def __getattr__(self, name):
+            if name == "sbp_faces_ffi":
+                raise AttributeError(name)
+            return object()
+
+    monkeypatch.setattr(_cuda, "_ffi_registered", False)
+    monkeypatch.setattr(_cuda.ctypes.cdll, "LoadLibrary", lambda _: IncompleteLibrary())
+    monkeypatch.setattr(_cuda.ffi, "pycapsule", lambda _: pytest.fail("partial registration"))
+    with pytest.raises(RuntimeError, match="Rebuild.*sbp_faces_ffi"):
+        _cuda._register_ffi()
+    assert not _cuda._ffi_registered

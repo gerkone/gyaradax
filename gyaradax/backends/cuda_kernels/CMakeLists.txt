@@ -98,6 +98,9 @@ add_library(gyaradax_cuda SHARED
     lto_callbacks/bracket_v5_lto_fatbins.cu
     kernels/linear_rhs_fused.cu
     kernels/linear_rhs_es.cu
+    kernels/sbp_volume.cu
+    kernels/sbp_faces.cu
+    kernels/sbp_fields.cu
     kernels/linear_rhs_ds.cu
     kernels/collision_rhs.cu
     kernels/field_moments.cu

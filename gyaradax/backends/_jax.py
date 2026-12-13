@@ -458,7 +458,8 @@ class JAXOps(SolverOps):
         term_II_drift_df = -1j * kdotvd * df
 
         # term V: gradient drive on chi
-        term_V_drive_chi = 1j * params.drive_scale * pre["dmaxwel_fm_ek"] * gyro_chi
+        drive = pre["dmaxwel_fm_ek"] if native else pre["drive_per_ky"] * pre["ky_b"]
+        term_V_drive_chi = 1j * params.drive_scale * drive * gyro_chi
 
         # term VIII: curvature drift × F_M × phi (NOT chi -- verified vs GKW iphi_ga)
         # In the SBP energy the magnetic drift acts on h, even at zero gradient drive.
@@ -591,10 +592,11 @@ class JAXOps(SolverOps):
         if df.ndim == 5:
             total = self._linear_rhs_core(df, phi, params, pre, apar=apar, bpar=bpar, **extra)
         elif df.ndim == 6:
+            drive_key = "dmaxwel_fm_ek" if params.parallel_closure == "native" else "drive_per_ky"
             sp_arrays = {
                 "bessel": pre["bessel"],
                 "fmaxwl": pre["fmaxwl"],
-                "dmaxwel_fm_ek": pre["dmaxwel_fm_ek"],
+                drive_key: pre[drive_key],
                 "drift_x": pre["drift_x"],
                 "drift_y": pre["drift_y"],
                 "utrap": pre["utrap"],

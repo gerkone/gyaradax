@@ -86,6 +86,8 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
+Set `solver.parallel_closure` to `native` (default), `sbp_4_1` or `sbp_4_2`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+
 Both SBP closures split incoming and outgoing characteristics using the field response
 at the open block endpoint. Analytic geometries supply endpoint values directly.
 For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
@@ -128,9 +130,18 @@ See {doc}`../performance/index` for when to use them.
 | `backend` | `jax` | `jax`, `cuda`, or `auto` (CUDA when available) |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
 | `use_z2z` | false | Z2Z FFTs in the JAX bracket |
-| `fused_linear` | false | CUDA: one fused kernel per RK4 stage (electrostatic) |
+| `fused_linear` | false | Fuse the native electrostatic CUDA update with RK4 |
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
+
+For electrostatic CUDA runs with `mixed_precision: true`, set
+`GYARADAX_BRACKET=plane` before starting the process to use the on-chip
+FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with both
+SBP closures and the native stencil. Leave `GYARADAX_BRACKET_MRAD` at
+`auto` or set it to the matching padded length (128 or 288, respectively).
+The plane kernel ignores `fused_bracket`. Check device support with
+`GYARADAX_BRACKET=plane gyaradax info`. Leave the variable unset for
+full-precision FFTs, other grids or separate $A_\parallel$ gradients.
 
 ## `physics`
 

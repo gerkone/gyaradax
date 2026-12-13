@@ -17,7 +17,7 @@ from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-fou
 
 from gyaradax.backends import create_ops
 from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 
 pytestmark = pytest.mark.skipif(not HAS_CUDA, reason="CUDA not available")
@@ -343,14 +343,16 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad):
 
 
 @pytest.mark.parametrize(
-    "config,nkx,arith,conserve",
+    "config,nkx,arith,conserve,closure",
     [
-        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", True),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "ds", False),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False, "native"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", True, "native"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "ds", False, "native"),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False, "sbp_4_1"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", False, "sbp_4_2"),
     ],
 )
-def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, conserve):
+def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, conserve, closure):
     """Use the same field solve and stencil to isolate where the plane is scaled."""
     from gyaradax.backends import _cuda
 
@@ -358,13 +360,15 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
         pytest.skip("Plane bracket unavailable on this GPU")
     monkeypatch.setenv("GYARADAX_BRACKET", "plane")
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
-    opts = dict(fused_linear=True, linear_arith=arith, non_linear=True)
+    opts = dict(
+        parallel_closure=closure, fused_linear=closure == "native", linear_arith=arith, non_linear=True
+    )
     if conserve:
         opts.update(collisions=True, coll_mom_conservation=True, **_OLD_COLL)
     df, geometry, params, state = noisy_case(
         config, dict(nvpar=8, nmu=2), opts, seed=3, backend="cuda", mixed_precision=True
     )
-    pre = linear_precompute(geometry, params)
+    pre = stage_coefficients(geometry, params)
     ops = create_ops(pre, backend="cuda", mixed_precision=True)
     assert ops.supports_rk_fused(df, params, pre)
 
@@ -373,6 +377,8 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
 
     fused = jax.jit(step).lower(df, ops)
     target = "linear_rhs_ds_rk_ffi" if arith == "ds" else "linear_rhs_es_rk_ffi"
+    if closure != "native":
+        target = "sbp_volume_ffi"
     stages = [line for line in fused.as_text().splitlines() if f"@{target}" in line]
     assert len(stages) == 4
     shape = "x".join(map(str, df.shape))

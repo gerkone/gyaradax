@@ -340,7 +340,7 @@ def _compute_species_coeffs(
     up_drive = 0.0
     if hfun is not None and bt_frac is not None and rfun is not None:
         up_drive = (2.0 * d_shape(bt_frac * rfun) * uprim * vp / vthrat)
-    dmax_ek = (rln + rlt * et + up_drive) * fmax * (efun_b * ky_b)
+    gradient = (rln + rlt * et + up_drive) * fmax
 
     # drifts: GKW drift() scales by tgrid(is) = tmp(is) (linear_terms.f90:4154-4156).
     ed = vp2 + bn_b * mu
@@ -396,7 +396,6 @@ def _compute_species_coeffs(
     coeffs = {
         "bessel": bessel,
         "fmaxwl": fmax,
-        "dmaxwel_fm_ek": dmax_ek,
         "drift_x": drift_x,
         "drift_y": drift_y,
         "upar": upar,
@@ -407,7 +406,10 @@ def _compute_species_coeffs(
         "signz0": jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
     }
     if params.parallel_closure == "native":
+        coeffs["dmaxwel_fm_ek"] = gradient * (efun_b * ky_b)
         coeffs["term7_fac"] = -signz * ffun_b * vthrat * vp * fmax / tmp
+    else:
+        coeffs["drive_per_ky"] = gradient * efun_b
     return coeffs
 
 

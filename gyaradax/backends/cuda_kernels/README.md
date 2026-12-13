@@ -1,4 +1,4 @@
-# Gyradax CUDA Backend Kernels
+# Gyaradax CUDA Backend Kernels
 
 This directory holds the CUDA kernels of the linear RHS, the EM field moments and the Poisson bracket, used via JAX FFI.
 
@@ -14,7 +14,11 @@ This directory holds the CUDA kernels of the linear RHS, the EM field moments an
 
 ## Building the Library
 
-The kernels are compiled into a shared library (`libgyaradax_cuda.so`). 
+CMake builds the native and SBP operators, collision and field kernels, and
+the v5 and plane brackets into `libgyaradax_cuda.so`. Only the v6 bracket
+depends on cuFFTDx. Rebuild the library when switching to a checkout with
+different FFI signatures. The backend checks for required kernel symbols
+before registering them with JAX.
 
 ### One-liner to Build
 From this directory:
@@ -131,17 +135,23 @@ the FFT factorization differs from v6.
 `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96.
 The public nonlinear operator widens it to `complex128` before applying
 the scale, so JAX can fuse both operations into the RK4 update.
-The fused electrostatic RK kernels accept the raw plane directly. They
-load it before the stencil and scale it in FP64 when adding the nonlinear
-term. Separately computed collisions and cuFFT results use the
-`complex128` input. Rebuild the CUDA library when updating these FFI signatures.
+The fused native electrostatic and SBP RK kernels read the raw spectrum
+and apply the scale in FP64 when adding the nonlinear term. SBP uses
+one bracket operand for either the raw `complex64` spectrum or a scaled
+`complex128` cuFFT result. Only the latter can share storage with the
+outgoing stage. The SBP collision term has its own FP64 input.
 
 ## Files
 - `CMakeLists.txt`: Build system configuration.
+- `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
+- `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
+- `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for both SBP closures, updates RK4 and accumulates outgoing velocity moments.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
+- `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.
+- `kernels/collision_rhs.cu` evaluates the separate native collision stencil.
 - `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).
 - `kernels/cufft_bracket_v6.cu`: v6 Poisson bracket (needs cuFFTDx, see above).
-- `kernels/bracket_plane.cu` implements both optional plane sizes.
 - `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
 - `lto_callbacks/`: cuFFT LTO load/store callbacks and the shared pack routines.
+- `kernels/bracket_plane.cu` implements both optional plane sizes.

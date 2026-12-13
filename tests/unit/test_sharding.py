@@ -67,7 +67,7 @@ def test_build_mesh_single_device():
 
 def test_shard_helpers_identity_on_single_device():
     """shard_df / shard_pre pass through unchanged when mesh is None."""
-    df, geometry, params, state, pre = _build()
+    df, _, params, _, pre = _build()
     mesh = sharding.build_mesh(params)
     assert mesh is None
     # Helpers return the same object (identity) when mesh is None.
@@ -79,7 +79,7 @@ def test_shard_helpers_identity_on_single_device():
 
 def test_grid_shape_inference():
     """grid_shape_from infers axis lengths from geometry / params."""
-    df, geometry, params, state, pre = _build()
+    df, geometry, params, _, _ = _build()
     grid = sharding.grid_shape_from(params, geometry)
     assert grid.nvpar == df.shape[0]
     assert grid.nmu == df.shape[1]
@@ -149,14 +149,14 @@ def test_equivalence_2gpu_vp():
 def test_equivalence_4gpu_vpmu():
     """100-step adiabatic with (vp=2, mu=2) vs single-device. Same targets."""
     df0, geom0, p0, st0, pre0 = _build()
-    df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
+    df_ref, phi_ref, _, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
 
     df1, geom1, p1, st1, pre1 = _build({"n_gpus_vp": 2, "n_gpus_mu": 2})
     mesh = sharding.build_mesh(p1)
     grid = sharding.grid_shape_from(p1, geom1)
     df1 = sharding.shard_df(df1, mesh, grid)
     pre1 = sharding.shard_pre(pre1, mesh, grid)
-    df_sh, phi_sh, flx_sh, _ = gk_run(df1, geom1, p1, st1, n_steps=100, pre=pre1)
+    df_sh, phi_sh, _, _ = gk_run(df1, geom1, p1, st1, n_steps=100, pre=pre1)
 
 
     assert rel_l2(df_sh, df_ref) < 1e-8
@@ -186,7 +186,7 @@ def _build_kinetic(params_overrides=None):
 def test_equivalence_2gpu_sp_kinetic():
     """50-step kinetic with (sp=2) vs single-device. Trivial species split."""
     df0, geom0, p0, st0, pre0 = _build_kinetic()
-    df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=50, pre=pre0)
+    df_ref, phi_ref, _, _ = gk_run(df0, geom0, p0, st0, n_steps=50, pre=pre0)
 
     df1, geom1, p1, st1, pre1 = _build_kinetic({"n_gpus_sp": 2})
     mesh = sharding.build_mesh(p1)
@@ -194,7 +194,7 @@ def test_equivalence_2gpu_sp_kinetic():
     grid = sharding.grid_shape_from(p1, geom1)
     df1 = sharding.shard_df(df1, mesh, grid)
     pre1 = sharding.shard_pre(pre1, mesh, grid)
-    df_sh, phi_sh, flx_sh, _ = gk_run(df1, geom1, p1, st1, n_steps=50, pre=pre1)
+    df_sh, phi_sh, _, _ = gk_run(df1, geom1, p1, st1, n_steps=50, pre=pre1)
 
 
     assert rel_l2(df_sh, df_ref) < 1e-8, (
@@ -324,7 +324,8 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     phi = df[0, 0, 0] * 0.1
 
     def stage(ops, d):
-        return ops.rk_stage(d, phi, params, ops.pre, 0.5 * d, d, 0.1, 0.05, True)
+        fields = (phi, None, None)
+        return ops.rk_stage(d, fields, params, ops.pre, 0.5 * d, d, 0.1, 0.05, None)[:2]
 
     ref = jax.jit(lambda d: stage(create_ops(pre, backend="cuda"), d))(df)
     ops = create_ops(sharding.shard_pre(pre, mesh, grid), backend="cuda", mesh=mesh)
