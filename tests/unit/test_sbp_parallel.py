@@ -20,9 +20,12 @@ from gyaradax.operators.sbp_parallel import (
     _derivative,
     _endpoint_response,
     _face_factors,
+    _face_penalties,
     _incoming,
+    _lift,
     _project,
     _sampled_face_geometry,
+    _spatial_rate,
     block_weights,
     precompute_sbp_parallel,
     sbp_moments,
@@ -257,10 +260,10 @@ def test_ky_slice_streaming(model):
     assert counts.min() < counts.max()
     x = _state(pre)
     psi = pre["bessel"] * (0.25 + 0.5j)
-    full = _derivative(x, sbp, psi=psi)
+    full = _spatial_rate(x, psi, sbp, 0.1)
     for iky in range(sbp["plus"].shape[1]):
         col = slice(iky, iky + 1)
-        part = _derivative(x[..., col], slice_sbp_ky(sbp, iky), psi=psi[..., col])
+        part = _spatial_rate(x[..., col], psi[..., col], slice_sbp_ky(sbp, iky), 0.1)
         np.testing.assert_array_equal(part, full[..., col])
 
 
@@ -579,17 +582,28 @@ def test_cfl_sbp_4_2_streaming_stability():
     assert float(np.linalg.norm(out)) <= float(np.linalg.norm(g)) * 1.05
 
 
-@pytest.mark.parametrize("model,idisp", [("adiabatic", 2), ("kinetic", -1), ("compressive", 1)])
-def test_compact_moments(model, idisp):
+@pytest.mark.parametrize(
+    "model,idisp,nvpar,asymmetric",
+    [
+        ("adiabatic", 2, 32, False),
+        ("kinetic", -1, 32, False),
+        ("compressive", 1, 32, False),
+        ("adiabatic", 1, 9, False),
+        ("adiabatic", 1, 9, True),
+    ],
+)
+def test_compact_moments(model, idisp, nvpar, asymmetric):
     """Check both contractions before any cancellation in the free-energy balance."""
     geom, params, _, _ = _case(
         "sbp_4_2",
         model,
         compute=stage_coefficients,
         signB=-1.0,
-        nvpar=32,
+        nvpar=nvpar,
         nmu=4,
     )
+    if asymmetric:
+        geom["intvp"] = geom["intvp"].at[0].multiply(1.05)
     params = replace(params, idisp=idisp, disp_vp=0.1)
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, "jax")
@@ -601,6 +615,15 @@ def test_compact_moments(model, idisp):
     assert q.shape[-5] == sbp["inverse_rows"].shape[-5] == 1
     assert sbp["stream_gradient"].shape == q.shape
     assert (speed_q is None) == (idisp == 2)
+    assert ("paired_vp" in sbp) == (not asymmetric)
+    np.testing.assert_allclose(q, parallel_moment(f, pre["field_vp"]), rtol=2e-13, atol=1e-14)
+    if speed_q is not None:
+        full = parallel_moment(f, pre["field_vp"] * sbp["speed_v"])
+        np.testing.assert_allclose(speed_q, full, rtol=2e-13, atol=1e-14)
+    if not asymmetric:
+        mirrored = jnp.flip(f, axis=-5)
+        np.testing.assert_array_equal(sbp_moments(f + mirrored, pre)[1], 0)
+        np.testing.assert_array_equal(sbp_moments(f - mirrored, pre)[0], 0)
     if not params.nlapar:
         assert sbp["mu_basis"].shape[-1] == 1
         assert sbp["face_correction"].shape[-1] == g.size // np.prod(g.shape[-4:])
@@ -643,6 +666,29 @@ def test_compact_moments(model, idisp):
     )
     standalone = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
     np.testing.assert_allclose(ops.linear_stage(g, geom, params, pre)[0], standalone, rtol=2e-13)
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+@pytest.mark.parametrize("idisp", [1, 2])
+def test_combined_spatial_rate(scheme, idisp):
+    """Compare every row with independent streaming, face and damping applications."""
+    geom, params, _, _ = _case(scheme, "kinetic", ns=13, compute=stage_coefficients)
+    pre = stage_coefficients(geom, replace(params, idisp=idisp))
+    sbp = pre["sbp"]
+    f = _state(pre)
+    psi = pre["bessel"] * (0.25 + 0.5j)
+    x = sbp["amplitude"] * (f + sbp["maxwell"] * psi)
+    trace = sbp["trace"]
+    left = sum(c * x[..., i, :, :] for i, c in enumerate(trace))
+    right = sum(c * x[..., -1 - i, :, :] for i, c in enumerate(trace))
+    penalties = _lift(*_face_penalties(left, right, sbp), trace, x.shape[-3])
+    stream = sbp["velocity"] * _derivative(x, sbp) - penalties / sbp["norm"]
+    expected = sbp["amplitude"] / sbp["mass"] * stream
+    for damping in (0.0, params.disp_par / 12):
+        raw = damping * sbp.get("speed_v", 1.0) * _curvature_rate(f, sbp)
+        np.testing.assert_allclose(
+            _spatial_rate(f, psi, sbp, damping), expected + raw, rtol=2e-12, atol=2e-13
+        )
 
 
 @pytest.mark.parametrize("nonlinear", [False, True])

@@ -10,7 +10,7 @@ from gyaradax.operators.ampere import calculate_apar
 from gyaradax.operators.poisson import (
     calculate_phi,
     calculate_phi_adiabatic,
-    parallel_moment,
+    even_moment,
     phi_from_moment,
 )
 
@@ -101,7 +101,7 @@ def sbp_stage_fields(dg, geometry, params, pre, q=None):
         apar = calculate_apar(geometry, dg[None] if dg.ndim == 5 else dg, params, pre)
     df = g_to_f(dg, apar, params, pre)
     if q is None:
-        q = parallel_moment(df, pre["field_vp"])
+        q = even_moment(df, pre)
     phi = phi_from_moment(q, pre)
     bpar = None
     if params.nlbpar:

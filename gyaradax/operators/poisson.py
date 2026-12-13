@@ -440,6 +440,29 @@ def parallel_moment(df, weight):
     return contract(df)
 
 
+def velocity_pairs(df):
+    """Match positive nodes with their reflected partners, excluding the centre."""
+    n = df.shape[-5] // 2
+    return df[..., -n:, :, :, :, :], jnp.flip(df[..., :n, :, :, :, :], axis=-5)
+
+
+def even_moment(df, pre, speed=None):
+    """Integrate the masked field quadrature, optionally weighted by absolute speed."""
+    paired = pre.get("sbp", {}).get("paired_vp")
+    if paired is None:
+        weight = pre["field_vp"]
+        return parallel_moment(df, weight if speed is None else weight * speed)
+    hi, lo = velocity_pairs(df)
+    if speed is not None:
+        paired = paired * speed[-len(paired) :]
+    total = parallel_moment(hi + lo, paired)
+    if df.shape[-5] % 2:
+        mid = df.shape[-5] // 2
+        w = pre["field_vp"][mid]
+        total += (w if speed is None else w * speed[mid]) * df[..., mid : mid + 1, :, :, :, :]
+    return total
+
+
 def phi_from_moment(q, pre):
     """Apply the even field solve to a parallel velocity integral."""
     if "phi_corr_weight" in pre:
@@ -485,7 +508,7 @@ def calculate_phi(
         return _phi_adiabatic(geometry, df)
 
     if pre is not None and "field_vp" in pre:
-        return phi_from_moment(parallel_moment(df, pre["field_vp"]), pre)
+        return phi_from_moment(even_moment(df, pre), pre)
 
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:

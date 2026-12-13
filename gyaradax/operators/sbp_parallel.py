@@ -15,7 +15,9 @@ from gyaradax.operators.poisson import (
     _adiabatic_charge_weight,
     _kinetic_phi_weights,
     _species_bessel_and_b,
+    even_moment,
     parallel_moment,
+    velocity_pairs,
 )
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
 
@@ -94,37 +96,31 @@ def _lift(left, right, trace, ns):
     )
 
 
-def _derivative(x, sbp, *, psi=None):
-    """Apply D to a profile or the streaming operator to a stage distribution.
-
-    With psi, sample A(f + F psi) at each tap and apply velocity and the
-    incoming characteristic penalty before lifting the two face terms.
-    Without psi, setup only needs the linked derivative of the Maxwellian.
-    """
-
-    def sample(i):
-        value = x[..., i, :, :]
-        if psi is None:
-            return value
-        return sbp["amplitude"][..., i, :, :] * (
-            value + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
-        )
-
-    taps = zip(sbp["columns"], sbp["weights"])
-    numerator = sum(c * sample(i) for i, c in taps)
+def _face_jumps(sample, sbp, *, streaming):
+    """Lift linked jumps and incoming characteristic penalties from shared traces."""
     trace = sbp["trace"]
     left, right = _traces(sample, trace)
     minus, plus = sbp["minus"], sbp["plus"]
     left, right = (jnp.broadcast_to(z, z.shape[:-2] + plus.shape) for z in (left, right))
     jump_left = jnp.where(minus >= 0, left - _linked(right, minus), 0) / 2
     jump_right = jnp.where(plus >= 0, _linked(left, plus) - right, 0) / 2
-    if psi is not None:
-        velocity = sbp["velocity"]
+    if streaming:
+        velocity = sbp["velocity"][..., 0, :, :]
         penalty_left, penalty_right = _face_penalties(left, right, sbp)
-        numerator = velocity * numerator
-        jump_left = velocity[..., 0, :, :] * jump_left - penalty_left
-        jump_right = velocity[..., 0, :, :] * jump_right - penalty_right
-    return (numerator + _lift(jump_left, jump_right, trace, x.shape[-3])) / sbp["norm"]
+        jump_left = velocity * jump_left - penalty_left
+        jump_right = velocity * jump_right - penalty_right
+    return _lift(jump_left, jump_right, trace, len(sbp["norm"]))
+
+
+def _derivative(x, sbp):
+    """Linked derivative for the Maxwellian gradient at setup."""
+
+    def sample(i):
+        return x[..., i, :, :]
+
+    taps = zip(sbp["columns"], sbp["weights"])
+    numerator = sum(c * sample(i) for i, c in taps)
+    return (numerator + _face_jumps(sample, sbp, streaming=False)) / sbp["norm"]
 
 
 def _metric_factors(columns, rows, skin, current):
@@ -531,7 +527,6 @@ def _volume_factors(geometry, params, pre, sbp):
     lf = trap * sum(c * x for c, x in zip(VPAR_D1, window) if c)
     sbp["skew_lift"] = sum(c * x for c, x in zip(skew, window)) - 0.5 * lf
     sbp["skew_taps"] = skew
-    sbp["trap_gradient"] = -lf
 
     # F = exp(-v^2) F0. Apply the actual linked derivative before multiplying
     # by the receiving cell's gyroaverage. No (v,mu,s,kx,ky) table is needed.
@@ -545,7 +540,8 @@ def _volume_factors(geometry, params, pre, sbp):
             raise ValueError("SBP requires separable parallel velocity factors")
         return jnp.asarray(base)
 
-    sbp["stream_gradient"] = _derivative(factor(fz, envelope), sbp)
+    f0 = factor(fz, envelope)
+    sbp["stream_gradient"] = _derivative(f0, sbp)
     sbp["stream_v"] = -pre["upar"] * envelope
     # Z^T W (f + F psi) uses one v sum of f and this precontracted response.
     sbp["z_response"] = jnp.sum(metric * fz * sbp["stream_v"], axis=-5, keepdims=True) * sbp[
@@ -553,6 +549,19 @@ def _volume_factors(geometry, params, pre, sbp):
     ] - jnp.sum(metric * fz * lf, axis=-5, keepdims=True)
     vp_mass = np.asarray(geometry["intvp"]).reshape(v.shape) / envelope
     mass0 = factor(sbp["mass"], vp_mass)
+    # A shared profile sees only the presence of a link on its side of the block.
+    # Preserve the full contraction on asymmetric imported velocity grids.
+    w = np.asarray(geometry["intvp"])
+    paired = np.array_equal(w, w[::-1]) and np.allclose(
+        v, -v[::-1], atol=8 * np.finfo(float).eps * np.max(abs(v)), rtol=0
+    )
+    if paired:
+        sbp["paired_vp"] = pre["field_vp"][(len(v) + 1) // 2 :]
+    for key, link in (("t_open", -1), ("t_link", 0)):
+        links = jnp.full((1, 1), link)
+        g = _derivative(f0, dict(sbp, minus=links, plus=links))
+        t = metric * (sbp["stream_v"] * g - lf)
+        sbp[key] = t[..., (len(v) + 1) // 2 :, :, :, :, :] if paired else t
     speed = np.asarray(pre["abs_dum2_par"])
     if abs(params.idisp) == 1:
         # Use the largest speed, including on grids with a zero node.
@@ -568,7 +577,39 @@ def _volume_factors(geometry, params, pre, sbp):
     c = mass0 * speed0
     c = jnp.concatenate((c[..., -1:, :, :], c, c[..., :1, :, :]), axis=-3)
     sbp["curvature_rows"] = c
-    sbp["metric_mu"] = mass0 * sbp["norm"]
+    sbp["inv_mu"] = 1 / (mass0 * sbp["norm"])
+    sbp["inv_metric"] = 1 / metric
+    sbp["face_scale"] = sbp["amplitude"] * sbp["inv_metric"]
+
+    # Cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric.
+    a = factor(sbp["amplitude"], np.sqrt(vp_mass))
+    _streaming_taps(sbp, a, f0)
+    sbp["velocity_envelope"] = sbp["velocity"] * envelope
+
+
+def _streaming_taps(sbp, a, f0):
+    """Align the sparse block rows with the four off-centre curvature taps."""
+    columns = np.asarray(sbp["columns"])
+    offsets = columns - np.arange(columns.shape[1])
+    wide = (abs(offsets) > 2) & (np.asarray(sbp["weights"])[..., 0, 0] != 0)
+    masks = [offsets == k for k in (-2, -1, 1, 2)]
+    if wide.any():
+        # The 4-2 closure has at most one extra column per row.
+        if np.any(wide.sum(axis=0) > 1):
+            raise ValueError("SBP block has more than one wide tap in a row")
+        sbp["wide"] = jnp.asarray(np.where(wide, columns, 0).sum(axis=0), dtype=jnp.int32)
+        masks.append(wide)
+
+    def gather(x):
+        return jnp.moveaxis(x[..., columns, :, :], -4, 0)
+
+    weights = sbp["weights"].reshape((len(columns),) + (1,) * (a.ndim - 3) + a.shape[-3:])
+    stream = a * sbp["inv_mu"] * weights * gather(a)
+    sbp["field_taps"] = stream * gather(f0)
+    sbp["stream_sum"] = jnp.sum(stream, axis=0)
+    sbp["stream_taps"] = jnp.stack(
+        [jnp.sum(stream * mask.reshape(weights.shape), axis=0) for mask in masks]
+    )
 
 
 def _surface(fields, sbp, *, transpose=False):
@@ -590,15 +631,19 @@ def _project(q, pre):
 
 
 def sbp_moments(df, pre, q=None):
-    """Stage integrals of physical f, independent of the even fields."""
+    """Contract the even field and odd adjoint weights on physical f."""
     sbp = pre["sbp"]
     if q is None:
-        q = parallel_moment(df, pre["field_vp"])
-    z = sbp["stream_v"] * sbp["stream_gradient"] + sbp["trap_gradient"]
-    t = parallel_moment(df, sbp["mass"] * sbp["norm"] * z)
-    speed_q = None
-    if "speed_v" in sbp:
-        speed_q = parallel_moment(df, pre["field_vp"] * sbp["speed_v"])
+        q = even_moment(df, pre)
+    odd = df
+    if "paired_vp" in sbp:
+        hi, lo = velocity_pairs(df)
+        odd = hi - lo
+    first = jnp.arange(df.shape[-3])[:, None, None] < df.shape[-3] // 2
+    linked = jnp.where(first, sbp["minus"], sbp["plus"]) >= 0
+    weight = jnp.where(linked, sbp["t_link"], sbp["t_open"])
+    t = parallel_moment(odd, weight)
+    speed_q = even_moment(df, pre, sbp["speed_v"]) if "speed_v" in sbp else None
     return q, t, speed_q
 
 
@@ -638,12 +683,8 @@ def _face_penalties(left, right, sbp):
     return jnp.where(open_face, picked, 0)
 
 
-def _curvature_rate(f, sbp):
-    """Evaluate -W0^-1 Delta^T c0 Delta as four differences from the centre.
-
-    A missing curvature row has zero weight. The adjacent interior row
-    still contributes to the endpoint through the transpose.
-    """
+def _neighbours(f, sbp):
+    """Four off-centre samples along reciprocal links."""
     minus, plus = sbp["minus"], sbp["plus"]
     left = _linked(f[..., -2:, :, :], minus)
     right = _linked(f[..., :2, :, :], plus)
@@ -651,26 +692,53 @@ def _curvature_rate(f, sbp):
     fm1 = jnp.concatenate((left[..., 1:, :, :], f[..., :-1, :, :]), axis=-3)
     fp1 = jnp.concatenate((f[..., 1:, :, :], right[..., :1, :, :]), axis=-3)
     fp2 = jnp.concatenate((f[..., 2:, :, :], right), axis=-3)
+    return fm2, fm1, fp1, fp2
+
+
+def _curvature_taps(sbp):
+    """Off-diagonal entries of -Delta^T C Delta with missing rows zeroed."""
+    minus, plus = sbp["minus"], sbp["plus"]
     c = sbp["curvature_rows"]
     rows = jnp.arange(c.shape[-3])[:, None, None]
     valid = ((rows >= 2) | (minus >= 0)) & ((rows < len(rows) - 2) | (plus >= 0))
     c = jnp.where(valid, c, 0)
     cm, cc, cp = c[..., :-2, :, :], c[..., 1:-1, :, :], c[..., 2:, :, :]
-    return (
-        -cm * (fm2 - f)
-        + 2 * (cm + cc) * (fm1 - f)
-        + 2 * (cc + cp) * (fp1 - f)
-        - cp * (fp2 - f)
-    ) / sbp["metric_mu"]
+    return -cm, 2 * (cm + cc), 2 * (cc + cp), -cp
+
+
+def _curvature_rate(f, sbp):
+    taps = zip(_curvature_taps(sbp), _neighbours(f, sbp))
+    return sum(c * (x - f) for c, x in taps) * sbp["inv_mu"]
+
+
+def _spatial_rate(f, psi, sbp, damping):
+    """Combine the block streaming and linked damping stencils on physical f."""
+
+    def sample(i):
+        return sbp["amplitude"][..., i, :, :] * (
+            f[..., i, :, :] + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
+        )
+
+    faces = _face_jumps(sample, sbp, streaming=True)
+    faces = sbp["face_scale"] * faces
+    field = sum(c * psi[..., j, :, :] for c, j in zip(sbp["field_taps"], sbp["columns"]))
+    v = sbp["velocity"]
+    # Restore the row sum of streaming after writing both stencils in differences.
+    rate = (v * sbp["stream_sum"]) * f
+    d = damping * sbp.get("speed_v", 1.0) * sbp["inv_mu"]
+    for s, c, neighbour in zip(sbp["stream_taps"][:4], _curvature_taps(sbp), _neighbours(f, sbp)):
+        rate += (v * s + d * c) * (neighbour - f)
+    if "wide" in sbp:
+        rate += v * sbp["stream_taps"][4] * (f[..., sbp["wide"], :, :] - f)
+    return rate + sbp["velocity_envelope"] * field + faces
 
 
 def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
     """SBP transport, trapping and dissipation on physical stage f and its moments."""
     sbp = pre["sbp"]
     q, t, speed_q = moments
-    mass, amplitude = sbp["mass"], sbp["amplitude"]
     psi = _gyro_field(phi, bpar, pre)
-    orbit = amplitude / mass * _derivative(df, sbp, psi=psi)
+    orbit = _spatial_rate(df, psi, sbp, params.disp_par / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
@@ -679,15 +747,13 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
         (k + c * diss) * u for k, c, u in zip(sbp["skew_taps"], VPAR_D4, _velocity_window(df))
     )
     lift = sbp["skew_lift"] + 0.5 * sbp["stream_v"] * sbp["stream_gradient"]
-    result = orbit + local + lift * psi - 0.5 * _adjoint_lift(t, psi, pre) / (mass * sbp["norm"])
+    result = orbit + local + lift * psi - 0.5 * _adjoint_lift(t, psi, pre) * sbp["inv_metric"]
     if isinstance(params.disp_par, (int, float)) and params.disp_par == 0:
         return result
 
     # The spatial operator commutes with the v sum, but not with the mu sum,
     # gyroaverage, geometry factors or the zonal surface solve.
-    raw = _curvature_rate(df, sbp)
     if "speed_v" in sbp:
-        raw = sbp["speed_v"] * raw
         q = speed_q
     projected = _project(_curvature_rate(q, sbp), pre)
-    return result + (params.disp_par / 12) * (raw - sbp["maxwell"] * projected)
+    return result - (params.disp_par / 12) * sbp["maxwell"] * projected

@@ -112,10 +112,22 @@ The second supplies $Z^TWh$ after adding the precomputed response to $Je$
 and contracting over species and magnetic moment. Only the velocity-independent
 parts of the even field rows and the inverse rows are stored.
 
-The quadrature weights are real, so JAX reduces the real and imaginary components separately.
-Setup stores the nonzero columns and weights of each block row of $Q=ND_s$ before adding the interface terms.
-Each tap reconstructs $A(f+FJe)$ at its source cell, where $A$ is the diagonal streaming amplitude.
-The linked jumps and open-end penalties share the same two traces and are lifted together.
+For $E_v=\exp(-v^2)$ write $F_{iv}=E_v F_i^0$, $M_{iv}=m_i w_v/E_v$ and $H_i=N_i m_i$, where $w_v$ is the unmasked parallel quadrature.
+With $u_\parallel=u_i v$, the weight of $f_{iv}$ in $t$ is
+
+$$
+T_{iv}=-H_i w_v\left[u_i v (D_s F^0)_i+
+u_{\mathrm{trap},i} F_i^0 (D_v E)_v/E_v\right].
+$$
+
+Setup uses the discrete zero-exterior derivative of the sampled Maxwellian, including at the velocity endpoints.
+The Maxwellian profile is common to all Fourier modes and each trace row touches only one face.
+Two tables, for open and linked rows, therefore cover every mode.
+On mirrored nodes with symmetric quadrature, $T$ is odd while the masked field weights are even.
+For each positive velocity the field moment uses $f_v+f_{-v}$ and the adjoint uses $f_v-f_{-v}$.
+A zero node contributes once to the even sum.
+Asymmetric grids use the full weights.
+JAX reduces real and imaginary parts separately.
 
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
@@ -134,8 +146,23 @@ $$
 +2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
 $$
 
-The stage divides by the receiving cell's reduced metric and applies the same stencil to the velocity moment.
-This form annihilates constants and retains the quadratic form $-\sum_i c_i|(\Delta f)_i|^2$ without storing a volume of weighted second differences.
+The distribution stencil combines these differences with streaming.
+Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms.
+Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$.
+Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$.
+The block streaming and raw linked damping terms are
+
+$$
+V b_i f_{iv} + \sum_{j\ne i}(V S_{ij}+\lambda d_v D_{ij})(f_{jv}-f_{iv})
++ V E_v \sum_j S_{ij} F^0_j \psi_j,\qquad \psi=Je.
+$$
+
+The row sum restores the streaming diagonal when the amplitude varies.
+The damping part annihilates constants and retains the negative weighted curvature form.
+Interior rows share four off-centre distribution samples and the 4-2 closure can add one more.
+The field sum has no parallel velocity axis.
+Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$.
+The projected damping applies $D$ to the even moment before the field solve.
 
 Without $A_\parallel$, RK4 forms the next moments from each updated stage
 and carries them across steps inside the scan. Normalization refreshes
