@@ -1105,13 +1105,35 @@ def test_cuda_sbp_collisions_and_mask():
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("nv,nmu,ns,paired", [
+    (9, 5, 9, False), (32, 12, 19, True), (14, 3, 10, True), (48, 16, 9, False),
+])
+def test_cuda_landau(nv, nmu, ns, paired):
+    """Test both column counts, central nodes, and partial warps on complex inputs."""
+    from gyaradax.operators.sbp_landau import apply_landau
+
+    _register_ffi()
+    rng = np.random.default_rng(42)
+    width = 2 * ((nv + 1) // 2) * nmu
+    cells = (ns + 1) // 2 if paired else ns
+    blocks = jnp.asarray(rng.normal(size=(cells, 2, width, width)))
+    shape = (2, nv, nmu, ns)
+    x = jnp.asarray(rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    actual = jax.jit(_sbp._landau)(x, blocks)
+    expected = jax.jit(apply_landau)(x, blocks)
+    _assert_close(actual, expected, 2e-14)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("collisions", [False, True])
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
-def test_cuda_constrained_origin(model):
+def test_cuda_constrained_origin(model, collisions):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
     ns = 19 if model == "kinetic" else 9
     geom, params, _, _ = _case("sbp_4_2", model, ns=ns, nvpar=8, compute=stage_coefficients)
     params = replace(
-        params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0
+        params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0,
+        collisions=collisions, coll_freq_override=True, coll_freq=0.002,
     )
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)

@@ -69,6 +69,7 @@ def _register_ffi() -> None:
         "sbp_volume_ffi",
         "sbp_faces_ffi",
         "sbp_fields_ffi",
+        "sbp_landau_ffi",
         "linear_rhs_es_ffi",
         "linear_rhs_es_rk_ffi",
         "collision_rhs_ffi",

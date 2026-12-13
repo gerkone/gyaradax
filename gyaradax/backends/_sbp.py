@@ -7,6 +7,7 @@ from jax import ffi
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.collisions import collision_term, collisions_on
 from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
 
@@ -151,6 +152,14 @@ def _face_response(g, psi, apar, skin, data):
     return response
 
 
+def _landau(h, blocks):
+    def contract(matrix, x):
+        call = ffi.ffi_call("sbp_landau_ffi", _result(x.shape), vmap_method="sequential")
+        return call(matrix, _complex(x))
+
+    return apply_landau(h, blocks, contract=contract)
+
+
 def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     """Apply the SBP volume operator or advance one RK stage with outgoing moments.
 
@@ -162,7 +171,9 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     nv, nmu, ns, nx, ny = g.shape[-5:]
     origin = data.get("origin")
     # A_parallel vanishes at the origin, so the mixed and physical inputs coincide.
-    rate = origin_rate(g, params, origin) if origin is not None else None
+    rate = None
+    if origin is not None:
+        rate = origin_rate(g, params, origin, landau=_landau)
     nsp = g.shape[0] if g.ndim == 6 else 1
     shape = (nsp, nv, nmu, ns, nx, ny)
     q, t, speed_q = moments
