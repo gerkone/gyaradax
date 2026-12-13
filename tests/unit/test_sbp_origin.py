@@ -650,6 +650,36 @@ def test_landau_cell_quadrature(gauss):
     np.testing.assert_allclose(rings.weight[inner], expected, rtol=2e-15)
 
 
+def test_landau_field_reuse():
+    """Only share reflected cells with matching measures, geometry and cut support."""
+    from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
+
+    geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, 1.72, 0)
+    p = replace(_kinetic(p, 0.000272, 1.72), collisions=True, coll_freq_override=True,
+                coll_freq=0.002)
+    v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
+    field = np.array([1., 1.1, np.nextafter(1., 2.)])
+    measure = np.array([1., 2., 1.])
+    w = np.exp(-v[:, None, None]**2 - 2 * mu[:, None] * field)
+    cut = np.ones_like(w)
+
+    def build(i):
+        return landau_blocks(v, mu, field[i], w[..., i], cut[..., i], measure[i], p)
+
+    paired = build(slice(None))
+    assert len(paired) == 2
+    full = np.concatenate([build([i]) for i in range(3)])
+    rng = np.random.default_rng(42)
+    h = rng.normal(size=(2, *w.shape))
+    expected = apply_landau(h, full)
+    _check("reflected cells", apply_landau(h, paired) - expected, expected, 2e-13)
+    measure[-1] += 1e-6
+    assert len(build(slice(None))) == 3
+    measure[-1] = 1.
+    cut[[0, -1], -1, -1] = 0.
+    assert len(build(slice(None))) == 3
+
+
 @pytest.mark.parametrize("nv", [8, 9])
 @pytest.mark.parametrize("complex_input", [False, True])
 def test_landau_parity(nv, complex_input):

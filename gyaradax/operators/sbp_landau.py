@@ -278,7 +278,11 @@ def landau_blocks(v, mu, bn, particle_weight, cut, measure, params):
     species.extend(fixed)
     count = len(v) * len(mu)
     width = n * ((len(v) + 1) // 2) * len(mu)
-    paired = all(np.array_equal(x, x[..., ::-1]) for x in (bn, measure, particle_weight, cut))
+    # use the origin grid tolerance with zero absolute tolerance to preserve the cut support
+    paired = all(
+        np.allclose(x, x[..., ::-1], rtol=2e-13, atol=0)
+        for x in (bn, measure, particle_weight, cut)
+    )
     cells = (len(bn) + 1) // 2 if paired else len(bn)
     result = np.empty((cells, 2, width, width))
     pairs = []
