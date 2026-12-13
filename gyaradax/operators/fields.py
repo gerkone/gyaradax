@@ -6,13 +6,12 @@ import jax.numpy as jnp
 
 from gyaradax.core.jax_config import enable_x64
 
-from gyaradax.operators.ampere import calculate_apar
 from gyaradax.operators.poisson import (
     calculate_phi,
     calculate_phi_adiabatic,
-    even_moment,
     phi_from_moment,
 )
+from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
 
 
 enable_x64()
@@ -94,19 +93,42 @@ def _compute_phi(df, geometry, params, pre):
         return calculate_phi(geometry, df, params=params, pre=pre)
 
 
-def sbp_stage_fields(dg, geometry, params, pre, q=None):
-    """Solve Ampère on g once, then share the even moment of f with SBP damping."""
+def sbp_carry(dg, params, pre):
+    """Contract the evolved g once: SBP moments and, with A_parallel, the Ampère current."""
+    current = None
+    if params.nlapar:
+        g = dg[None] if dg.ndim == 5 else dg
+        current = jnp.einsum("avmjkl,avmjkl->jkl", pre["apar_weight"], g)
+    return sbp_moments(dg, pre), current
+
+
+def sbp_stage_fields(dg, params, pre, carry=None):
+    """Solve the stage fields from contractions of the evolved g.
+
+    Ampère divides the current of g by the existing diagonal. With
+    f = g + K A_parallel and A_parallel constant in velocity, every SBP
+    contraction of f is M(g) + M(K) A_parallel, with M(K) precomputed.
+
+    Args:
+        dg: Evolved distribution g, 5D or 6D.
+        params: Run parameters.
+        pre: Precomputed coefficients with ``sbp``.
+        carry: ``sbp_carry(dg, params, pre)`` when already formed.
+
+    Returns:
+        ``(moments, (phi, apar, bpar))`` with the moments of physical f.
+    """
+    moments, current = sbp_carry(dg, params, pre) if carry is None else carry
     apar = None
     if params.nlapar:
-        apar = calculate_apar(geometry, dg[None] if dg.ndim == 5 else dg, params, pre)
-    df = g_to_f(dg, apar, params, pre)
-    if q is None:
-        q = even_moment(df, pre)
+        apar = current / pre["apar_diag"]
+        moments = skin_moments(moments, apar, pre["sbp"])
+    q = moments[0]
     phi = phi_from_moment(q, pre)
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
-    return df, q, (phi, apar, bpar)
+    return moments, (phi, apar, bpar)
 
 
 def _compute_fields(dg, geometry, params, pre):
@@ -123,7 +145,7 @@ def _compute_fields(dg, geometry, params, pre):
     not guaranteed for asymmetric grids or future non-Maxwellian/species models.
     """
     if "field_vp" in pre:
-        return sbp_stage_fields(dg, geometry, params, pre)[2]
+        return sbp_stage_fields(dg, params, pre)[1]
     if not params.nlapar and not params.nlbpar:
         phi = _compute_phi(dg, geometry, params, pre)
         return phi, None, None

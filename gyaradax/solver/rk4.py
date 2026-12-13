@@ -26,9 +26,8 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
-from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.poisson import calculate_phi, phi_from_moment
-from gyaradax.operators.sbp_parallel import sbp_moments
+from gyaradax.operators.fields import _compute_fields, g_to_f, sbp_carry, sbp_stage_fields
+from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
 from gyaradax.sharding import build_mesh
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
@@ -444,24 +443,20 @@ def gkstep_single(
 
     dt = dt_override if dt_override is not None else jnp.array(params.dt, dtype=jnp.float64)
 
-    moments = _stage_moments(prev_df, params, pre)
-    next_df, out, next_state, _ = _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments)
+    carry = _stage_carry(prev_df, params, pre)
+    next_df, out, next_state, _ = _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry)
     return next_df, out, next_state
 
 
-def _stage_moments(dg, params, pre):
-    # A_parallel needs the current solve before f is available. That path
-    # forms the same moments inside linear_stage after the skin correction.
-    if "sbp" in pre and not params.nlapar:
-        return sbp_moments(dg, pre)
-    return None
+def _stage_carry(dg, params, pre):
+    return sbp_carry(dg, params, pre) if "sbp" in pre else None
 
 
-def _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments):
+def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
     """Advance the distribution and its private scan carry in lockstep."""
 
     def _rhs(dg, sums):
-        kwargs = {} if sums is None else {"moments": sums}
+        kwargs = {} if sums is None else {"carry": sums}
         rhs, phi_local, apar_local, bpar_local = ops.linear_stage(
             dg, geometry, params, pre, **kwargs
         )
@@ -496,10 +491,10 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments):
         def update(acc, slope, c_acc, c_stage):
             stage = prev_df + c_stage * slope
             # Expose the producer to both reductions before the stage barrier.
-            sums = _stage_moments(stage, params, pre)
+            sums = _stage_carry(stage, params, pre)
             return jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums))
 
-        k1, phi1, apar1 = _rhs(prev_df, moments)
+        k1, phi1, apar1 = _rhs(prev_df, carry)
         acc, stage, sums = update(prev_df, k1, dt6, 0.5 * dt)
         k2, phi2, apar2 = _rhs(stage, sums)
         acc, stage, sums = update(acc, k2, dt3, 0.5 * dt)
@@ -572,11 +567,11 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments):
     is_window_end = jnp.equal(jnp.mod(new_step, params.naverage), 0)
 
     def final_fields(x):
-        sums = _stage_moments(x, params, pre)
+        sums = _stage_carry(x, params, pre)
         if sums is None:
             phi, _, _ = ops.compute_fields(x, geometry, params, pre)
         else:
-            phi = phi_from_moment(sums[0], pre)
+            phi = sbp_stage_fields(x, params, pre, sums)[1][0]
         return phi, sums
 
     def unscaled(x):
@@ -586,7 +581,7 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments):
 
     def normalized(x):
         # Record the pre-normalization amplitude for growth rates, but carry
-        # only moments of the state actually passed to the next RK step.
+        # only contractions of the state actually passed to the next RK step.
         x, factor, amp = normalize_per_ky(x, geometry, params, pre=pre)
         phi, sums = final_fields(x)
         return x, factor, amp, phi, sums
@@ -595,11 +590,11 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, moments):
         result = unscaled(next_df_raw)
     else:
         result = jax.lax.cond(is_window_end, normalized, unscaled, next_df_raw)
-    next_df, norm_factor, current_amp, phi, next_moments = result
+    next_df, norm_factor, current_amp, phi, next_carry = result
 
     z = jnp.array(0.0, dtype=jnp.float64)
     next_state = advance_state(state, params, is_window_end, current_amp, norm_factor, dt_used=dt)
-    return next_df, (phi, (z, z, substage_dt_est)), next_state, next_moments
+    return next_df, (phi, (z, z, substage_dt_est)), next_state, next_carry
 
 
 def gksolve(
@@ -674,7 +669,7 @@ def _gksolve(
 
     dt_input_scalar = jnp.array(params.dt, dtype=jnp.float64)
 
-    initial_moments = _stage_moments(df, params, pre)
+    initial_carry = _stage_carry(df, params, pre)
     dt_lin = estimate_linear_timestep(pre, params)
     if params.adaptive_dt and params.non_linear:
         # adaptive CFL path: carry dt as part of scan state
@@ -699,13 +694,13 @@ def _gksolve(
         # init_dt must reflect the CURRENT NL amplitude, not just params.dt,
         # to avoid resetting dt at every block boundary when gksolve is called
         # in a block loop with growing NL fields (blow-up observed at β=0.01).
-        if initial_moments is None:
+        if initial_carry is None:
             phi_init, apar_init, _ = ops.compute_fields(df, geometry, params, pre)
         else:
-            phi_init, apar_init = phi_from_moment(initial_moments[0], pre), None
+            phi_init, apar_init, _ = sbp_stage_fields(df, params, pre, initial_carry)[1]
         init_dt = estimate_timestep(phi_init, pre, dt_input, params, apar=apar_init)
         (final_df, final_state, _, _), dt_stack = jax.lax.scan(
-            _scan_body, (df, state, init_dt, initial_moments), None, length=n_steps
+            _scan_body, (df, state, init_dt, initial_carry), None, length=n_steps
         )
         # dt_stack shape: (n_steps, 3) -> split into named arrays
         dt_info = {
@@ -726,7 +721,7 @@ def _gksolve(
             return (next_df, next_state, sums), None
 
         (final_df, final_state, _), _ = jax.lax.scan(
-            _scan_body_fixed, (df, state, initial_moments), None, length=n_steps
+            _scan_body_fixed, (df, state, initial_carry), None, length=n_steps
         )
         dt_info = {
             "dt_used": jnp.full((n_steps,), dt_fixed, dtype=jnp.float64),

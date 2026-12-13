@@ -24,7 +24,7 @@ from gyaradax.operators.collisions import (
     collision_term,
     collisions_on,
 )
-from gyaradax.operators.fields import sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, sbp_stage_fields
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 
@@ -562,13 +562,11 @@ class JAXOps(SolverOps):
             total = total + value
         return total
 
-    def linear_stage(self, dg, geometry, params, pre, *, moments=None):
+    def linear_stage(self, dg, geometry, params, pre, *, carry=None):
         if "sbp" not in pre:
             return super().linear_stage(dg, geometry, params, pre)
-        q = None if moments is None else moments[0]
-        df, q, (phi, apar, bpar) = sbp_stage_fields(dg, geometry, params, pre, q)
-        if moments is None:
-            moments = sbp_moments(df, pre, q)
+        moments, (phi, apar, bpar) = sbp_stage_fields(dg, params, pre, carry)
+        df = g_to_f(dg, apar, params, pre)
         slope = self.linear_rhs(df, phi, geometry, params, pre, apar, bpar, moments=moments)
         return slope, phi, apar, bpar
 

@@ -21,6 +21,9 @@ from gyaradax.operators.poisson import (
 )
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
 
+# compact moments of the skin factor K, in the order returned by sbp_moments.
+SKIN_KEYS = ("skin_q", "skin_t", "skin_speed_q")
+
 
 def block_weights(scheme, ns):
     """Dimensionless diagonal norm of one cell-centred block."""
@@ -162,7 +165,71 @@ def _incoming(energy, velocity):
     return characteristic.mT @ (np.maximum(speed, 0)[:, :, None] * characteristic)
 
 
-def _face_factors(faces, endpoints, velocity, nmu):
+def _reflection(nsp, nvp, rank):
+    """Positive nodes, their mirrored partners and centre nodes in (species, v, rank) order."""
+    m = nvp // 2
+    ids = np.arange(nsp * nvp * rank).reshape(nsp, nvp, rank)
+    return ids[:, nvp - m :].ravel(), ids[:, :m][:, ::-1].ravel(), ids[:, m : nvp - m].ravel()
+
+
+def _even_odd_incoming(energy, speed, hi, lo, centre):
+    """Incoming corrections C_e, C_o of reflection-symmetric face energies.
+
+    With reflection J, J E J = E and J V J = -V. In the normalized even/odd
+    basis E is block diagonal and V couples the blocks through D = diag(speed).
+    For E_e = R_e^2, E_o = R_o^2 and R_e D R_o = U S W^T, the correction
+    P - V_+ = (E^(-1/2) |E^(1/2) V E^(1/2)| E^(-1/2) - |V|)/2 has blocks
+    C_e = (R_e^-1 U S U^T R_e^-1 - |D|)/2 and C_o = (R_o^-1 W S W^T R_o^-1 - |D|)/2.
+    Zero-speed centre nodes give zero rows and columns of P, so the blocks
+    use the principal submatrix without them. Positivity and the rounding
+    floor of the eigenvalues follow the full energy, as in the general split.
+
+    Args:
+        energy: Reduced face energies, (batch, n, n).
+        speed: Signed speed at the upper node of each pair, (m,).
+        hi: Positive node of each pair.
+        lo: Mirrored negative node of each pair.
+        centre: Zero-speed nodes.
+
+    Returns:
+        Corrections stacked as (batch, 2, m, m), even block first.
+    """
+    if not np.allclose(energy, energy.mT, rtol=1e-10, atol=2e-13):
+        raise ValueError("Nonreciprocal face energy")
+
+    def block(rows, cols):
+        return energy[:, rows[:, None], cols]
+
+    reflected = (
+        np.allclose(block(hi, hi), block(lo, lo), rtol=1e-10, atol=2e-13)
+        and np.allclose(block(hi, lo), block(lo, hi), rtol=1e-10, atol=2e-13)
+        and np.allclose(block(centre, hi), block(centre, lo), rtol=1e-10, atol=2e-13)
+    )
+    if not reflected:
+        raise ValueError("Face energy must be reflection symmetric on a paired velocity grid")
+    same = (block(hi, hi) + block(lo, lo)) / 2
+    cross = (block(hi, lo) + block(lo, hi)) / 2
+    blocks = np.stack((same + cross, same - cross), axis=1)
+    border = (block(hi, centre) + block(lo, centre)) / np.sqrt(2)
+    even = np.block([[blocks[:, 0], border], [border.mT, block(centre, centre)]])
+    bounds = [np.linalg.eigvalsh(x) for x in (even, blocks[:, 1])]
+    scale = np.max([np.max(abs(x), axis=-1, initial=0) for x in bounds], axis=0)
+    rounding = np.finfo(np.float64).eps * scale[:, None]
+    if any(np.any(x[:, :1] < -rounding) for x in bounds) or np.any(rounding == 0):
+        raise ValueError("Face energy must be positive definite")
+    eig, basis = np.linalg.eigh(blocks)
+    root_eig = np.sqrt(np.where(eig > 0, eig, rounding[:, None]))
+    root = (basis * root_eig[..., None, :]) @ basis.mT
+    inverse = (basis / root_eig[..., None, :]) @ basis.mT
+    u, singular, wt = np.linalg.svd((root[:, 0] * speed) @ root[:, 1])
+    absolute = np.stack(((u * singular[:, None]) @ u.mT, (wt.mT * singular[:, None]) @ wt), 1)
+    core = inverse @ absolute @ inverse
+    idx = np.arange(len(speed))
+    core[..., idx, idx] -= abs(speed)
+    return core / 2
+
+
+def _face_factors(faces, endpoints, velocity, nmu, paired):
     """Compute the coupled mu span and incoming correction at each face.
 
     Both factors of the metric update lie in the lifted mu span. On its
@@ -178,9 +245,11 @@ def _face_factors(faces, endpoints, velocity, nmu):
         endpoints: Local field response for a Fourier mode.
         velocity: Signed streaming velocity by species and parallel velocity.
         nmu: Number of magnetic moment nodes.
+        paired: Whether the velocity grid and quadrature are reflection symmetric.
 
     Returns:
-        Orthonormal mu bases and reduced corrections to diagonal upwinding.
+        Orthonormal mu bases and reduced corrections to diagonal upwinding,
+        as even and odd blocks over mirrored velocity pairs when ``paired``.
     """
     nsp, nvp = velocity.shape
     bases = []
@@ -202,7 +271,13 @@ def _face_factors(faces, endpoints, velocity, nmu):
 
     basis = np.zeros((len(faces), nsp, nmu, rank))
     size = nsp * nvp * rank
-    correction = np.empty((len(faces), size, size))
+    if paired:
+        hi, lo, centre = _reflection(nsp, nvp, rank)
+        m = nvp // 2
+        speed = np.repeat((velocity[:, nvp - m :] - velocity[:, :m][:, ::-1]).ravel() / 2, rank)
+        correction = np.empty((len(faces), 2, len(hi), len(hi)))
+    else:
+        correction = np.empty((len(faces), size, size))
     if size:
         diagonal = np.repeat(velocity.ravel(), rank)
         for start in range(0, len(faces), 64):
@@ -215,6 +290,9 @@ def _face_factors(faces, endpoints, velocity, nmu):
                 projected[i, :, :, :width] = factors[face]
             col, row = np.split(projected.reshape(count, size, -1), 2, axis=-1)
             energy = np.eye(size) + col @ row.mT
+            if paired:
+                correction[batch] = _even_odd_incoming(energy, speed, hi, lo, centre)
+                continue
             signed = (2 * faces[batch, :1] - 1) * diagonal
             core = _incoming(energy, signed)
             idx = np.arange(size)
@@ -359,7 +437,7 @@ def _endpoint_response(geometry, params, cell_pre, trace):
     return _mode_response(pre, params, *_kinetic_metric(face, params, fmax))
 
 
-def _field_data(geometry, pre, params, sbp):
+def _field_data(geometry, pre, params, sbp, paired):
     """Build volume Woodbury solves and characteristic penalties at true open ends."""
     mass, fz = sbp["mass"], sbp["maxwell"]
     shape = np.broadcast_shapes(mass.shape, pre["bessel"].shape)
@@ -400,7 +478,7 @@ def _field_data(geometry, pre, params, sbp):
     open_faces = (np.stack((sbp["minus"], sbp["plus"])) < 0) & sbp["active"]
     faces = np.argwhere(open_faces).astype(np.int32)
     endpoints = _endpoint_response(geometry, params, pre, sbp["trace"]) if len(faces) else None
-    basis, correction = _face_factors(faces, endpoints, velocity, nmu)
+    basis, correction = _face_factors(faces, endpoints, velocity, nmu, paired)
     face_slot = np.full((2, nx, ny), -1, dtype=np.int32)
     face_slot[tuple(faces.T)] = np.arange(len(faces))
     sbp.update(
@@ -408,13 +486,22 @@ def _field_data(geometry, pre, params, sbp):
         faces=faces,
         face_slot=face_slot,
         mu_basis=basis,
-        face_correction=correction,
     )
+    sbp["face_even_odd" if paired else "face_correction"] = correction
+
+
+def _paired_velocity(geometry):
+    """Whether the parallel velocity nodes and weights are reflection symmetric."""
+    w = np.asarray(geometry["intvp"])
+    v = np.asarray(geometry["vpgr"])
+    tolerance = 8 * np.finfo(float).eps * np.max(abs(v))
+    return np.array_equal(w, w[::-1]) and np.allclose(v, -v[::-1], atol=tolerance, rtol=0)
 
 
 def precompute_sbp_parallel(geometry, params, pre):
     """Concrete, one-time metric validation and face eigensolves before time stepping."""
     ns = len(geometry["ints"])
+    paired = _paired_velocity(geometry)
     ds = pre["sgr_dist"]
     norm = ds * block_weights(params.parallel_closure, ns)[:, None, None]
     rows, trace = _boundary_rows(params.parallel_closure)
@@ -452,7 +539,7 @@ def precompute_sbp_parallel(geometry, params, pre):
         "velocity": velocity,
         "amplitude": np.sqrt(mass * scale),
     }
-    _field_data(geometry, pre, params, sbp)
+    _field_data(geometry, pre, params, sbp, paired)
     if plus.shape[1] > 1:
         # pad only the indices for the fixed-width cfl map.
         face_ky = sbp["faces"][:, 2]
@@ -462,7 +549,13 @@ def precompute_sbp_parallel(geometry, params, pre):
             slots[iy, : len(indices)] = indices
         sbp["ky_face_indices"] = slots
     sbp = jax.tree.map(jnp.asarray, sbp)
-    _volume_factors(geometry, params, pre, sbp)
+    _volume_factors(geometry, params, pre, sbp, paired)
+    if params.nlapar:
+        # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
+        moments = sbp_moments(pre["g2f_factor"], {**dict(pre.items()), "sbp": sbp})
+        for key, value in zip(SKIN_KEYS, moments):
+            if value is not None:
+                sbp[key] = value
     return sbp
 
 
@@ -477,14 +570,16 @@ def slice_sbp_ky(sbp, iky):
         "stream_gradient",
         "z_response",
         "zonal_lift",
+        *SKIN_KEYS,
     ):
         if key in block:
             block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=-1)
     slots = block.pop("ky_face_indices")[iky]
     indices = jnp.maximum(slots, 0)
     block["faces"] = sbp["faces"][indices].at[:, 2].set(0)
-    for key in ("mu_basis", "face_correction"):
-        block[key] = sbp[key][indices]
+    for key in ("mu_basis", "face_correction", "face_even_odd"):
+        if key in sbp:
+            block[key] = sbp[key][indices]
     face_slot = jax.lax.dynamic_slice_in_dim(sbp["face_slot"], iky, 1, axis=-1)
     if slots.shape[0] == 0:
         block["face_slot"] = face_slot
@@ -510,7 +605,7 @@ def _velocity_window(x):
     return tuple(jax.lax.slice_in_dim(ext, i, i + x.shape[-5], axis=-5) for i in range(5))
 
 
-def _volume_factors(geometry, params, pre, sbp):
+def _volume_factors(geometry, params, pre, sbp, paired):
     """Separate v from the Fourier grid in the skew, adjoint and damping coefficients."""
     fz = sbp["maxwell"]
     metric = sbp["mass"] * sbp["norm"]
@@ -551,10 +646,6 @@ def _volume_factors(geometry, params, pre, sbp):
     mass0 = factor(sbp["mass"], vp_mass)
     # A shared profile sees only the presence of a link on its side of the block.
     # Preserve the full contraction on asymmetric imported velocity grids.
-    w = np.asarray(geometry["intvp"])
-    paired = np.array_equal(w, w[::-1]) and np.allclose(
-        v, -v[::-1], atol=8 * np.finfo(float).eps * np.max(abs(v)), rtol=0
-    )
     if paired:
         sbp["paired_vp"] = pre["field_vp"][(len(v) + 1) // 2 :]
     for key, link in (("t_open", -1), ("t_link", 0)):
@@ -630,11 +721,10 @@ def _project(q, pre):
     return _gyro_field(fields[0], fields[1] if len(fields) == 2 else None, pre)
 
 
-def sbp_moments(df, pre, q=None):
-    """Contract the even field and odd adjoint weights on physical f."""
+def sbp_moments(df, pre):
+    """Contract the even field, odd adjoint and optional speed weights over velocity."""
     sbp = pre["sbp"]
-    if q is None:
-        q = even_moment(df, pre)
+    q = even_moment(df, pre)
     odd = df
     if "paired_vp" in sbp:
         hi, lo = velocity_pairs(df)
@@ -647,6 +737,11 @@ def sbp_moments(df, pre, q=None):
     return q, t, speed_q
 
 
+def skin_moments(moments, apar, sbp):
+    """Moments of physical f = g + K A_parallel from those of the evolved g."""
+    return tuple(None if m is None else m + sbp[k] * apar for m, k in zip(moments, SKIN_KEYS))
+
+
 def _adjoint_lift(t, psi, pre):
     """R^T U^T Z^T W h, evaluated through the second parallel velocity sum."""
     sbp = pre["sbp"]
@@ -657,6 +752,18 @@ def _adjoint_lift(t, psi, pre):
         fields.append(jnp.sum(pre["bpar_chi_factor"] * t, axis=axes))
     dual = _surface(jnp.stack(fields), sbp, transpose=True)
     return pre["field_vp"] * sum(row * u for row, u in zip(sbp["inverse_rows"], dual))
+
+
+def _even_odd_apply(blocks, x):
+    """Apply even and odd corrections to mirrored velocity pairs, zero at centre nodes."""
+    nface, nsp, nvp, rank = x.shape
+    m = nvp // 2
+    hi, lo = x[:, :, nvp - m :], jnp.flip(x[:, :, :m], axis=2)
+    pairs = jnp.stack((hi + lo, hi - lo), axis=1).reshape(nface, 2, -1)
+    y = 0.5 * jnp.einsum("fpij,fpj->fpi", blocks, pairs).reshape(nface, 2, nsp, m, rank)
+    even, odd = y[:, 0], y[:, 1]
+    centre = jnp.zeros_like(x[:, :, m : nvp - m])
+    return jnp.concatenate((jnp.flip(even - odd, axis=2), centre, even + odd), axis=2)
 
 
 def _face_penalties(left, right, sbp):
@@ -674,8 +781,13 @@ def _face_penalties(left, right, sbp):
     penalties = jnp.maximum(normal * velocity, 0) * values
     if rank:
         reduced = jnp.einsum("fsmr,fsvm->fsvr", basis, values)
-        correction = jnp.einsum("fij,fj->fi", sbp["face_correction"], reduced.reshape(nface, -1))
-        penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, correction.reshape(reduced.shape))
+        if "face_even_odd" in sbp:
+            correction = _even_odd_apply(sbp["face_even_odd"], reduced)
+        else:
+            correction = jnp.einsum(
+                "fij,fj->fi", sbp["face_correction"], reduced.reshape(nface, -1)
+            ).reshape(reduced.shape)
+        penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, correction)
     penalties = penalties.reshape((len(side),) + left.shape[:-2])
     slot = sbp["face_slot"]
     picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))

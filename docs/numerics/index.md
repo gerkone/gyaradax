@@ -164,12 +164,7 @@ The field sum has no parallel velocity axis.
 Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$.
 The projected damping applies $D$ to the even moment before the field solve.
 
-Without $A_\parallel$, RK4 forms the next moments from each updated stage
-and carries them across steps inside the scan. Normalization refreshes
-them from the rescaled distribution. Each solve starts from its supplied
-distribution, so checkpoints need no additional data. With $A_\parallel$,
-the stage solves Ampère on $g$ first and forms the moments of $f$ after
-the skin correction. XLA determines which operations share a kernel.
+RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. XLA determines which operations share a kernel.
 
 ### SBP open faces
 
@@ -190,6 +185,8 @@ x_f^*(D/2-\Sigma)x_f =
 $$
 
 For each species and face, stack the $\mu$ profiles of both factors of $E-I$ at every parallel velocity into a matrix $M$. First scale each nonzero coupling vector to unit maximum amplitude within its species so that the rank is independent of the factor units. The right singular vectors of the scaled matrix give the coupled $\mu$ basis. The numerical rank counts singular values above $\epsilon_{64}\max(\operatorname{shape}(M))\sigma_{\max}$. The basis expands automatically for nonseparable profiles. Let $B$ lift these bases independently at each parallel velocity. The metric equals the identity on the orthogonal complement, and $D$ preserves both spaces because it is constant over $\mu$. The split on the complement is therefore $D_+$. With $\Sigma_r$ the characteristic split in the coupled coordinates, the full penalty is exactly $D_+ + B(\Sigma_r-B^T D_+ B)B^T$ up to roundoff. Only the bases and reduced corrections are stored. In the reduced metric eigensolve, a negative eigenvalue below $-\epsilon_{64}\|E_r\|_2$ is an error. A nonpositive eigenvalue within rounding error uses $\epsilon_{64}\|E_r\|_2$ for the square root and its inverse.
+
+When the parallel velocity nodes are antisymmetric and their weights mirror, the reduced energy commutes with the velocity reflection $J$ and $JD_rJ=-D_r$. Setup checks this reflection on every face, separately from reciprocity, and rejects a paired grid whose face energy is not reflected. The correction $C=\Sigma_r-(D_r)_+=\tfrac12(E_r^{-1/2}|E_r^{1/2}D_rE_r^{1/2}|E_r^{-1/2}-|D_r|)$ is independent of the normal and satisfies $JCJ=C$. In the normalized even and odd basis of mirrored pairs $E_r$ is block diagonal and $D_r$ couples the two blocks through the diagonal $S$ of signed speeds at the upper nodes. With $R_e^2=E_e$, $R_o^2=E_o$ and $R_eSR_o=U\Lambda W^T$, the blocks are $C_e=\tfrac12(R_e^{-1}U\Lambda U^TR_e^{-1}-|S|)$ and $C_o=\tfrac12(R_o^{-1}W\Lambda W^TR_o^{-1}-|S|)$. The zero-speed centre node of an odd grid has a zero row and column in $\Sigma_r$, so the blocks use the principal submatrix without it. Positivity and the rounding floor are evaluated on the full reduced energy including that node. For mirrored traces $x_+,x_-$ the stage applies $e=C_e(x_++x_-)/2$, $o=C_o(x_+-x_-)/2$ and returns $e+o$ at the upper and $e-o$ at the mirrored node. Two blocks of size $N_ar\lfloor N_v/2\rfloor$ replace one of size $N_arN_v$, which halves the stored correction and its matrix-vector work at even $N_v$. No singular values are discarded. Grids whose weights do not mirror, including asymmetric rules with a vanishing first moment, keep the general split.
 
 ### SBP open faces with sampled geometry
 

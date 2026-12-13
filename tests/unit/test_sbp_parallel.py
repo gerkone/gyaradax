@@ -12,18 +12,25 @@ from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
-from gyaradax.operators.fields import g_to_f
-from gyaradax.operators.poisson import calculate_phi, parallel_moment
-from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.operators.ampere import calculate_apar
+from gyaradax.operators.fields import g_to_f, sbp_stage_fields
+from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
+from gyaradax.operators.precompute import (
+    _linear_coefficients,
+    linear_precompute,
+    stage_coefficients,
+)
 from gyaradax.operators.sbp_parallel import (
     _curvature_rate,
     _derivative,
     _endpoint_response,
+    _even_odd_incoming,
     _face_factors,
     _face_penalties,
     _incoming,
     _lift,
     _project,
+    _reflection,
     _sampled_face_geometry,
     _spatial_rate,
     block_weights,
@@ -31,7 +38,8 @@ from gyaradax.operators.sbp_parallel import (
     sbp_moments,
     slice_sbp_ky,
 )
-from gyaradax.solver.cfl import estimate_linear_timestep
+from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
+from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.driver import gk_init
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 
@@ -107,6 +115,35 @@ def _state(pre):
         g[..., 0] = (g[..., 0] + g[..., ::-1, 0].conj()) / 2
         g[..., pre["ixzero"], pre["iyzero"]] = 0
     return jnp.asarray(g) * jnp.sqrt(pre["fmaxwl"])
+
+
+def _grid_case(scheme, model, nvpar, quadrature=None, **kwargs):
+    """Case on a velocity grid with paired, one-sided or first-moment balanced weights."""
+    geom, params, _, _ = _case(scheme, model, nvpar=nvpar, compute=stage_coefficients, **kwargs)
+    if quadrature is not None:
+        w = geom["intvp"]
+        geom["intvp"] = w.at[0].multiply(1.05)
+        if quadrature == "balanced":
+            v = geom["vpgr"]
+            z = v * jnp.exp(-(v**2))
+            geom["intvp"] = geom["intvp"].at[-2].add(-0.05 * w[-1] * z[0] / z[-2])
+    pre = stage_coefficients(geom, params)
+    assert ("face_even_odd" in pre["sbp"]) != ("face_correction" in pre["sbp"])
+    assert ("face_even_odd" in pre["sbp"]) == (quadrature is None)
+    return geom, params, pre, create_ops(pre, "jax", mixed_precision=False)
+
+
+def _dense_correction(sbp, i, nvp):
+    """Reassemble one face correction in (species, v, rank) order."""
+    if "face_correction" in sbp:
+        return np.asarray(sbp["face_correction"][i])
+    nsp, _, rank = sbp["mu_basis"].shape[1:]
+    hi, lo, _ = _reflection(nsp, nvp, rank)
+    even, odd = np.asarray(sbp["face_even_odd"][i])
+    c = np.zeros((nsp * nvp * rank,) * 2)
+    c[np.ix_(hi, hi)] = c[np.ix_(lo, lo)] = (even + odd) / 2
+    c[np.ix_(hi, lo)] = c[np.ix_(lo, hi)] = (even - odd) / 2
+    return c
 
 
 def _stage(g, geom, params, pre, ops):
@@ -194,7 +231,7 @@ def test_nonseparable_face_factors():
         return None, None, [active * scales] * 2, [active / scales] * 2
 
     velocity = np.array([[-0.5, 1.0]])
-    bases, corrections = _face_factors(faces, endpoints, velocity, 3)
+    bases, corrections = _face_factors(faces, endpoints, velocity, 3, False)
     assert bases.shape[-1] == 3
     for i, (side, ix, iy) in enumerate(faces):
         basis = np.kron(np.eye(2), bases[i, 0])
@@ -219,16 +256,55 @@ def test_face_metric_positivity():
         _incoming(np.diag([-1e-8, 1.0])[None], signed)
 
 
+def test_even_odd_face_guards():
+    """Check reflection apart from reciprocity and keep the general floor and zero speeds."""
+    hi, lo, centre = _reflection(1, 3, 1)
+    energy = np.array([[[2.0, 0.3, 0.5], [0.3, 1.5, 0.3], [0.5, 0.3, 2.0]]])
+    even, odd = _even_odd_incoming(energy, np.array([0.7]), hi, lo, centre)[0]
+    for normal in (-1, 1):
+        signed = normal * np.array([-0.7, 0.0, 0.7])
+        expected = _incoming(energy, signed[None])[0] - np.diag(np.maximum(signed, 0))
+        actual = np.zeros((3, 3))
+        actual[np.ix_(hi, hi)] = actual[np.ix_(lo, lo)] = (even + odd) / 2
+        actual[np.ix_(hi, lo)] = actual[np.ix_(lo, hi)] = (even - odd) / 2
+        np.testing.assert_allclose(actual, expected, atol=2e-15)
+    skewed = energy.copy()
+    skewed[0, 0, 0] = 2.1
+    with pytest.raises(ValueError, match="reflection symmetric"):
+        _even_odd_incoming(skewed, np.array([0.7]), hi, lo, centre)
+    lopsided = energy.copy()
+    lopsided[0, 1, 0] = lopsided[0, 0, 1] = 0.2
+    with pytest.raises(ValueError, match="reflection symmetric"):
+        _even_odd_incoming(lopsided, np.array([0.7]), hi, lo, centre)
+    nonreciprocal = energy.copy()
+    nonreciprocal[0, 0, 2] += 1e-3
+    with pytest.raises(ValueError, match="Nonreciprocal"):
+        _even_odd_incoming(nonreciprocal, np.array([0.7]), hi, lo, centre)
+
+    hi, lo, centre = _reflection(1, 2, 1)
+    pairs = np.array([[1.0, 1.0], [-1.0, 1.0]]) / np.sqrt(2)
+    tiny = (pairs.T @ np.diag([1.0, -3.8e-17]) @ pairs)[None]
+    assert np.isfinite(_even_odd_incoming(tiny, np.array([1.0]), hi, lo, centre)).all()
+    with pytest.raises(ValueError, match="positive definite"):
+        negative = (pairs.T @ np.diag([1.0, -1e-8]) @ pairs)[None]
+        _even_odd_incoming(negative, np.array([1.0]), hi, lo, centre)
+
+
 @pytest.mark.parametrize("scheme", SCHEMES)
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "bpar_only", "compressive"])
 @pytest.mark.parametrize("geom_type", ["circ", "miller"])
-def test_face_reduction(scheme, model, geom_type):
+@pytest.mark.parametrize("nvpar,quadrature", [(4, None), (9, None), (9, "balanced")])
+def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
     """Compare every factored face with the full characteristic eigensolve."""
     shape = {"kappa": 1.45, "delta": 0.22} if geom_type == "miller" else {}
-    geom, params, pre, _ = _case(
-        scheme, model, nmu=4, geom_type=geom_type, compute=stage_coefficients, **shape
+    geom, params, pre, _ = _grid_case(
+        scheme, model, nvpar, quadrature, nmu=4, geom_type=geom_type, **shape
     )
     sbp = pre["sbp"]
+    nsp, _, rank = sbp["mu_basis"].shape[1:]
+    if quadrature is None:
+        # two blocks over nvpar // 2 pairs replace one block over all nodes.
+        assert sbp["face_even_odd"].shape[1:] == (2,) + (nsp * (nvpar // 2) * rank,) * 2
     response = _endpoint_response(geom, params, pre, sbp["trace"])
     velocity = np.repeat(np.asarray(sbp["velocity"]).ravel(), 4)
     for i, (side, ix, iy) in enumerate(np.asarray(sbp["faces"])):
@@ -247,14 +323,23 @@ def test_face_reduction(scheme, model, geom_type):
         for sp, vp in np.ndindex(nsp, nvp):
             lift[sp, vp, :, sp, vp] = basis[sp]
         lift = lift.reshape(len(velocity), -1)
-        actual = np.diag(np.maximum(signed, 0)) + lift @ sbp["face_correction"][i] @ lift.T
+        correction = _dense_correction(sbp, i, nvp)
+        actual = np.diag(np.maximum(signed, 0)) + lift @ correction @ lift.T
         assert np.linalg.norm(actual - expected) <= 1e-12 * np.linalg.norm(expected)
 
 
-@pytest.mark.parametrize("model", ["kinetic", "compressive"])
-def test_ky_slice_streaming(model):
+@pytest.mark.parametrize(
+    "model,nvpar,quadrature",
+    [
+        ("kinetic", 4, None),
+        ("compressive", 9, None),
+        ("kinetic", 9, "one-sided"),
+        ("em", 9, "balanced"),
+    ],
+)
+def test_ky_slice_streaming(model, nvpar, quadrature):
     """Each per-ky slice applies the same streaming and SATs as the full operator."""
-    _, _, pre, _ = _case("sbp_4_2", model, nmu=4, compute=stage_coefficients)
+    _, _, pre, _ = _grid_case("sbp_4_2", model, nvpar, quadrature, nmu=4)
     sbp = pre["sbp"]
     counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
     assert counts.min() < counts.max()
@@ -301,7 +386,24 @@ def test_direct_stencil_and_stage_transpose(scheme, model, ns):
     "model", ["kinetic", "em", "bpar_only", "compressive", "adiabatic", "adiabatic_em"]
 )
 def test_full_box_work(scheme, model):
-    geom, params, pre, ops = _case(scheme, model)
+    _check_box_work(*_case(scheme, model))
+
+
+@pytest.mark.parametrize(
+    "scheme,model,nvpar,quadrature",
+    [
+        ("sbp_4_1", "compressive", 9, None),
+        ("sbp_4_2", "adiabatic_em", 9, None),
+        ("sbp_4_2", "kinetic", 9, "one-sided"),
+        ("sbp_4_1", "em", 9, "balanced"),
+    ],
+)
+def test_box_work_velocity_grids(scheme, model, nvpar, quadrature):
+    """Energy balance with even/odd faces on odd grids and general faces on unpaired grids."""
+    _check_box_work(*_grid_case(scheme, model, nvpar, quadrature))
+
+
+def _check_box_work(geom, params, pre, ops):
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     # In particular this tests K^-1 on each active adiabatic zonal line.
@@ -626,7 +728,7 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
         np.testing.assert_array_equal(sbp_moments(f - mirrored, pre)[0], 0)
     if not params.nlapar:
         assert sbp["mu_basis"].shape[-1] == 1
-        assert sbp["face_correction"].shape[-1] == g.size // np.prod(g.shape[-4:])
+        assert ("face_even_odd" in sbp) == ("face_correction" not in sbp) == (not asymmetric)
 
     metric = sbp["mass"] * sbp["norm"]
     fz = sbp["maxwell"]
@@ -691,15 +793,129 @@ def test_combined_spatial_rate(scheme, idisp):
         )
 
 
+def _direct_stage(g, geom, params, pre, ops):
+    """Stage slope and fields with every contraction taken on physical f."""
+    apar = None
+    if params.nlapar:
+        apar = calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
+    f = g_to_f(g, apar, params, pre)
+    q = parallel_moment(f, pre["field_vp"])
+    phi = phi_from_moment(q, pre)
+    bpar = None
+    if params.nlbpar:
+        bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
+    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
+    if params.non_linear:
+        rhs = rhs + ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+    return rhs, phi, apar
+
+
+def _assert_close(actual, expected, rtol):
+    scale = np.max(np.abs(expected))
+    np.testing.assert_allclose(actual, expected, rtol=rtol, atol=rtol * scale)
+
+
+@pytest.mark.parametrize(
+    "scheme,model,nvpar,idisp",
+    [
+        ("sbp_4_1", "em", 9, 1),
+        ("sbp_4_2", "compressive", 12, 1),
+        ("sbp_4_2", "compressive", 11, 2),
+        ("sbp_4_1", "adiabatic_em", 8, -1),
+    ],
+)
+def test_em_skin_moments(scheme, model, nvpar, idisp):
+    """Correct the contractions of g by M(K) A_parallel and compare with f directly."""
+    geom, params, _, _ = _case(scheme, model, nvpar=nvpar, nmu=3, compute=stage_coefficients)
+    params = replace(params, idisp=idisp, non_linear=False)
+    pre = stage_coefficients(geom, params)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    sbp = pre["sbp"]
+    g = _state(pre)
+    moments, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
+    np.testing.assert_array_equal(
+        apar, calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
+    )
+    f = g_to_f(g, apar, params, pre)
+    direct = sbp_moments(f, pre)
+    assert (direct[2] is None) == (abs(idisp) != 1) == ("skin_speed_q" not in sbp)
+    for corrected, expected in zip(moments, direct):
+        if expected is not None:
+            assert corrected.shape == expected.shape
+            _assert_close(corrected, expected, 2e-15)
+    assert sbp["skin_t"].shape == moments[1].shape and not np.iscomplexobj(sbp["skin_t"])
+    # the odd adjoint correction survives where the even charge correction cancels.
+    correction = np.linalg.norm(sbp["skin_t"] * apar) / np.linalg.norm(direct[1])
+    assert correction > 1e-4
+
+    rhs, direct_phi, _ = _direct_stage(g, geom, params, pre, ops)
+    _assert_close(phi, direct_phi, 1e-14)
+    slope = ops.linear_stage(g, geom, params, pre)[0]
+    _assert_close(slope, rhs, 2e-13)
+    uncorrected = dict(pre.items(), sbp={**sbp, "skin_t": jnp.zeros_like(sbp["skin_t"])})
+    wrong = ops.linear_stage(g, geom, params, uncorrected)[0]
+    assert np.linalg.norm(wrong - rhs) > 1e-6 * np.linalg.norm(rhs)
+
+
+@pytest.mark.parametrize("non_linear", [False, True])
+def test_em_rk_step_on_physical_f(non_linear):
+    """One carried RK4 step against stages contracted on physical f."""
+    geom, params, _, _ = _case("sbp_4_2", "compressive", compute=stage_coefficients)
+    params = replace(params, non_linear=non_linear, naverage=10**8)
+    _, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    ops = create_ops(pre, "jax", mixed_precision=False)
+    g = _state(pre)
+    dt = jnp.asarray(params.dt)
+    next_g, (phi, _), _ = jax.jit(
+        lambda x: gkstep_single(x, geom, params, state, pre, ops, dt_override=dt)
+    )(g)
+
+    k1 = _direct_stage(g, geom, params, pre, ops)[0]
+    k2 = _direct_stage(g + 0.5 * dt * k1, geom, params, pre, ops)[0]
+    k3 = _direct_stage(g + 0.5 * dt * k2, geom, params, pre, ops)[0]
+    k4 = _direct_stage(g + dt * k3, geom, params, pre, ops)[0]
+    expected = g + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    assert np.linalg.norm(expected - g) > 1e-6 * np.linalg.norm(g)
+    _assert_close(next_g, expected, 1e-13)
+    _assert_close(phi, _direct_stage(expected, geom, params, pre, ops)[1], 1e-12)
+
+
+@pytest.mark.parametrize("model", ["em", "compressive"])
+def test_em_ky_slice_stage(model):
+    """The per-ky CFL blocks slice the precomputed skin moments with the operator."""
+    geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients)
+    g = _state(pre)
+    full = ops.linear_stage(g, geom, params, pre)[0]
+    for iky in range(g.shape[-1]):
+        block = slice_ky_geometry(geom, iky)
+        block.update({k: pre[k] for k in ("ixzero", "dvp", "sgr_dist")})
+        coeff = _linear_coefficients(block, params)
+        coeff = dict(coeff.items(), sbp=slice_sbp_ky(pre["sbp"], iky))
+        assert coeff["sbp"]["skin_t"].shape[-1] == 1
+        col = slice(iky, iky + 1)
+        part = ops.linear_stage(g[..., col], block, params, coeff)[0]
+        _assert_close(part, full[..., col], 1e-13)
+
+
+@pytest.mark.parametrize(
+    "scheme,model", [("sbp_4_1", "adiabatic"), ("sbp_4_2", "em"), ("sbp_4_1", "compressive")]
+)
 @pytest.mark.parametrize("nonlinear", [False, True])
-def test_sbp_scan_moments(nonlinear):
+def test_sbp_scan_moments(scheme, model, nonlinear):
     """Restart from the stored distribution after every step, including normalization."""
-    geom, params, _, _ = _case("sbp_4_1", "adiabatic", compute=stage_coefficients)
+    geom, params, _, _ = _case(scheme, model, compute=stage_coefficients)
     params = replace(params, non_linear=nonlinear, adaptive_dt=nonlinear, naverage=2)
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
     g = _state(pre)
     out, (phi, _), final, info = gksolve(g, geom, params, state, 3, pre, return_dt_info=True)
+    if nonlinear and params.nlapar:
+        # the scan seeds its first step from the carried contractions of g.
+        ops = create_ops(pre, "jax", mixed_precision=False)
+        _, phi0, apar0 = _direct_stage(g, geom, params, pre, ops)
+        dt0 = estimate_timestep(phi0, pre, params.dt, params, apar=apar0)
+        np.testing.assert_allclose(info["dt_used"][0], dt0, rtol=1e-13)
     step = jax.jit(lambda x, s, dt: gkstep_single(x, geom, params, s, pre, dt_override=dt))
     for dt in info["dt_used"]:
         g, (restarted_phi, _), state = step(g, state, dt)
