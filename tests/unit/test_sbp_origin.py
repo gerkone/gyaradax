@@ -624,25 +624,29 @@ def test_kinetic_config_grid(tmp_path):
     assert em.sbp_origin == "constrained" and em.nlapar and em.nlbpar
 
 
-def test_landau_ring_measure():
-    from gyaradax.operators.sbp_landau import _rings
+@pytest.mark.parametrize("gauss", [False, True])
+def test_landau_cell_quadrature(gauss):
+    from gyaradax.operators.sbp_landau import _cell_rings
 
     v = np.arange(6) - 2.5
     r = np.arange(3) + 0.5
-    mass = np.arange(1., 19.).reshape(6, 3)
+    mass = r * np.exp(-v[:, None]**2 - r**2)
     mass[0, -1] = 0
-    rings = _rings(v, r, 1., mass, 1.)
-    dropped = 0.
-    for i, j in zip(*np.nonzero(mass)):
-        for iv in (i - 1, i + 1):
-            for jr in (j - 1, j + 1):
-                if (iv < 0 or iv >= len(v) or mass[iv, j] == 0
-                        or jr >= len(r) or (jr >= 0 and mass[i, jr] == 0)):
-                    dropped += mass[i, j] / 4
-    np.testing.assert_allclose(rings.weight.sum(), mass.sum() - dropped, rtol=2e-15)
+    rings = _cell_rings(v, r, 1., mass, 1., gauss=gauss)
     energy = ((v[:, None] ** 2 + r**2) / 2).ravel()
     for gradient, coordinate in zip(rings.gradient, (rings.v, rings.r)):
-        np.testing.assert_allclose(gradient @ energy, coordinate[rings.ring_index], atol=1e-15)
+        np.testing.assert_allclose(gradient @ energy, coordinate, atol=3e-15)
+        np.testing.assert_allclose(gradient @ np.ones_like(energy), 0, atol=1e-15)
+        np.testing.assert_array_equal(gradient[:, mass.ravel() == 0].toarray(), 0)
+    np.testing.assert_allclose(rings.value @ np.ones_like(energy), 1, atol=1e-15)
+    assert np.all(rings.weight > 0)
+    # The two central cells touch both axes. Test the cylindrical measure
+    # directly, independent of the stencil and outer boundary.
+    inner = (abs(rings.v) < 1) & (rings.r < 1)
+    assert inner.sum() == (8 if gauss else 2)
+    z, radius = rings.v[inner], rings.r[inner]
+    expected = radius * np.exp(-z**2 - radius**2) / (4 if gauss else 1)
+    np.testing.assert_allclose(rings.weight[inner], expected, rtol=2e-15)
 
 
 @pytest.mark.parametrize("te,impurity", [(1.0, False), (2.0, False), (2.0, True)])
@@ -728,7 +732,7 @@ def test_landau_drag_refinement(te, me, ni):
         np.testing.assert_allclose(exact, 0.0803627, rtol=1e-6)
     errors = abs(np.array(measured) / exact - 1)
     assert np.all(np.diff(errors) < 0)
-    assert errors[-1] < 0.15
+    assert errors[-1] < 0.005
 
 
 def _electron_background(p):
@@ -743,7 +747,7 @@ def _electron_background(p):
     )
 
 
-@pytest.mark.parametrize("nv,nr,tolerance", [(12, 4, 0.5), (24, 12, 0.25)])
+@pytest.mark.parametrize("nv,nr,tolerance", [(12, 4, 0.01), (24, 12, 0.003)])
 def test_landau_adiabatic_background(nv, nr, tolerance):
     from gyaradax.operators.collisions import _collision_pairs, _D_thth, _D_vv
 
@@ -762,29 +766,26 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     r = np.sqrt(2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
     mass = np.asarray(o["mass"])
     expected = np.zeros(mass.shape[-1])
-    for iv in (-1, 1):
-        for ir in (-1, 1):
-            valid = (np.roll(mass, -iv, axis=0) > 0) & (np.roll(mass, -ir, axis=1) > 0)
-            if ir < 0:
-                valid[:, 0] = np.roll(mass[:, 0], -iv, axis=0) > 0
-            else:
-                valid[:, -1] = False
-            valid[-1 if iv > 0 else 0] = False
-            neighbour = np.roll(v, -iv, axis=0)
-            z = (v + neighbour) / 2
-            radius = (r + np.roll(r, -ir, axis=0)) / 2
-            if ir < 0:
-                radius[0] = 0
-            speed = np.hypot(z, radius)
-            pitch = np.asarray(_D_thth(speed, gamma, scale))
-            radial = np.asarray(_D_vv(speed, gamma, scale))
-            # isotropic Maxwellian diffusion at zero speed
-            diffusion = np.divide(
-                pitch * radius**2 + radial * z**2, speed**2, where=speed > 0,
-                out=np.full_like(speed, 2 * gamma * scale / (3 * np.sqrt(np.pi))),
-            )
-            drag = 2 * (p.tmp / p.tmp_e - 1) * radial * z * (2 * v + neighbour) / 3
-            expected += (mass * valid * (diffusion + drag) / 4).sum((0, 1))
+    # Integrate the electron bath analytically at each ion midpoint.
+    for s, weight in enumerate(np.moveaxis(mass, -1, 0)):
+        active = weight > 0
+        left = np.vstack([np.zeros_like(active[:1]), active[:-1]])
+        right = np.vstack([active[1:], np.zeros_like(active[:1])])
+        inner = np.column_stack([active[:, 0], active[:, :-1]])
+        outer = np.column_stack([active[:, 1:], np.zeros_like(active[:, :1])])
+        dz = (right.astype(float) - left) * (v[1] - v[0]) / 2
+        z = v[:, 0] + dz
+        radius = r[:, s] + (outer.astype(float) - inner) * r[0, s]
+        speed = np.hypot(z, radius)
+        pitch = np.asarray(_D_thth(speed, gamma, scale))
+        radial = np.asarray(_D_vv(speed, gamma, scale))
+        diffusion = np.divide(
+            pitch * radius**2 + radial * z**2, speed**2, where=speed > 0,
+            out=np.full_like(speed, 2 * gamma * scale / (3 * np.sqrt(np.pi))),
+        )
+        drag = 2 * (p.tmp / p.tmp_e - 1) * radial * z**2
+        faces = (left.astype(float) + right) * (inner.astype(float) + outer)
+        expected[s] = (weight * faces * (diffusion + drag) / 4).sum()
     drift = np.broadcast_to(v, mass.shape).reshape(-1, mass.shape[-1])
     actual = np.einsum("is,sij,js->s", drift, k, drift)
     print("adiabatic drift relative to continuum background convolution", actual / expected)
@@ -796,28 +797,28 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     _check("adiabatic_density", o["collision_stiffness"].sum(axis=1), o["collision_stiffness"])
 
 
-def test_landau_close_ring_quadrature():
+@pytest.mark.parametrize("dz,ra,rb", [
+    (0.0002, 1.0001, 1.), (1., 1., 0.5), (1., 1., 0.001), (1., 0., 0.), (0., 1., 0.)
+])
+def test_landau_angular_quadrature(dz, ra, rb):
     from types import SimpleNamespace
     from scipy.integrate import quad_vec
     from gyaradax.operators.sbp_landau import _angular_tensors
 
-    cutoff = 0.001
-    a = SimpleNamespace(v=np.array([0.0002]), r=np.array([1.0001]))
-    b = SimpleNamespace(v=np.zeros(1), r=np.ones(1))
-    dz, ra, rb = a.v[0], a.r[0], b.r[0]
-    split = 2 * np.arcsin(np.sqrt((cutoff**2 - dz**2 - (ra - rb)**2) / (4 * ra * rb)))
+    a = SimpleNamespace(v=np.array([dz]), r=np.array([ra]), thermal=1.)
+    b = SimpleNamespace(v=np.zeros(1), r=np.array([rb]), thermal=1.)
 
     def projected(theta):
         c, s = np.cos(theta), np.sin(theta)
         velocity = np.array([ra - rb * c, -rb * s, dz])
         dist2 = velocity @ velocity
-        kernel = (dist2 * np.eye(3) - np.outer(velocity, velocity)) / max(dist2, cutoff**2)**1.5
+        kernel = (dist2 * np.eye(3) - np.outer(velocity, velocity)) / dist2**1.5
         axial = [0, 0, 1]
         left, right = np.array([axial, [1, 0, 0]]), np.array([axial, [c, s, 0]])
         return np.stack([left @ kernel @ left.T, right @ kernel @ right.T, left @ kernel @ right.T])
 
-    ref, _ = quad_vec(projected, 0, np.pi, points=[split], epsrel=1e-12)
-    result = np.asarray(_angular_tensors(a, b, slice(None), cutoff))[..., 0, 0]
+    ref, _ = quad_vec(projected, 0, np.pi, epsrel=1e-12)
+    result = np.asarray(_angular_tensors(a, b, slice(None)))[..., 0, 0]
     np.testing.assert_allclose(result, ref / np.pi, rtol=2e-11, atol=2e-13)
 
 
