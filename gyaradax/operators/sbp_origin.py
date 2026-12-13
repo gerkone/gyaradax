@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.operators.sbp_landau import landau_stiffness
+from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
 from gyaradax.operators.sbp_parallel import _block_stencil, _boundary_rows, _derivative, block_weights
 
 
@@ -177,7 +177,7 @@ def precompute_sbp_origin(geometry, params, coeff):
     if params.collisions:
         unit_fm = fm.reshape(-1, nv, len(mu), ns)[0] * params.dgrid / density.ravel()[0]
         weight = unit_fm * intvp[:, None, None] * intmu[:, None] * bn
-        origin["collision_stiffness"] = landau_stiffness(v, mu, bn, weight, theta, measure, params)
+        origin["landau"] = landau_blocks(v, mu, bn, weight, theta, measure, params)
         origin["collision_mass_ratio"] = temperature * density / params.dgrid
     if not params.adiabatic_electrons:
         current_dual = u * current / np.where(active, mass, 1)
@@ -186,6 +186,18 @@ def precompute_sbp_origin(geometry, params, coeff):
         origin["sigma"] = (u * current * current_dual).sum(axis=cell_axes)
         if not params.nlapar:
             origin["integration"] = _integration_factors(s)
+            if params.collisions:
+                # only the odd sector contributes to the electrostatic current multiplier
+                dual = current_dual * origin["collision_mass_ratio"]
+                half = (nv + 1) // 2
+                odd = (dual - dual[:, ::-1])[:, :half] / 2
+                blocks = origin["landau"][:, 1]
+                row = np.empty((blocks.shape[1], ns))
+                for i in range(ns):
+                    cell = i if len(blocks) == ns else min(i, ns - 1 - i)
+                    row[:, i] = np.einsum("ij,i->j", blocks[cell], odd[..., i].ravel())
+                row = row.reshape(odd.shape)
+                origin["landau_current"] = np.concatenate((row, -row[:, :nv // 2][:, ::-1]), axis=1)
     return jax.tree.map(jnp.asarray, origin)
 
 
@@ -272,7 +284,12 @@ def reported_origin_phi(phi, df, params, origin):
     elif params.nlapar:
         value = jnp.zeros_like(phi[:, ix, iy])
     else:
-        _, field = _origin_rhs(f, params, origin)
+        x = f / origin["fm"]
+        rhs = _orbit(x, origin) - _dissipation(x, origin)
+        current = origin["current_dual"] * rhs
+        if params.collisions:
+            current -= origin["landau_current"] * x
+        field = _current_field(current.sum(axis=(0, 1, 2)), origin, params)
         value = _integrate_field(field, origin)
     return phi.at[:, ix, iy].set(jnp.where(origin["present"], value, phi[:, ix, iy]))
 
@@ -311,9 +328,12 @@ def origin_bpar(x, origin):
     return -origin["kappa"] * (origin["pressure"] * x).sum(axis=(0, 1, 2))
 
 
-def _origin_rhs(f, params, origin):
-    """Evaluate the weak rate and its parallel electric field on one plane."""
-    x = f / origin["fm"]
+def origin_rate(df, params, origin, *, landau=apply_landau):
+    """Return the field-coupled rate on the origin plane only."""
+    ix, iy = origin["ix"], origin["iy"]
+    f = df[..., ix, iy]
+    fm, mass = origin["fm"], origin["mass"]
+    x = f / fm
     h = x
     if params.adiabatic_electrons:
         h = h + origin["u"] * _potential(f, params, origin)
@@ -321,23 +341,11 @@ def _origin_rhs(f, params, origin):
         h = x + origin["zeta"] * origin_bpar(x, origin)
     rhs = _orbit(h, origin) - _dissipation(h if params.adiabatic_electrons else x, origin)
     if params.collisions:
-        flat = h.reshape(-1, h.shape[-1])
-        collision = jnp.einsum("sij,js->is", origin["collision_stiffness"], flat)
-        rhs -= origin["collision_mass_ratio"] * collision.reshape(h.shape)
-    field = None
+        rhs -= origin["collision_mass_ratio"] * landau(h, origin["landau"])
     if not params.adiabatic_electrons:
         current_rate = jnp.sum(origin["current_dual"] * rhs, axis=(0, 1, 2))
         field = _current_field(current_rate, origin, params)
         rhs -= origin["u"] * origin["current"] * field
-    return rhs, field
-
-
-def origin_rate(df, params, origin):
-    """Return the field-coupled rate on the origin plane only."""
-    ix, iy = origin["ix"], origin["iy"]
-    f = df[..., ix, iy]
-    fm, mass = origin["fm"], origin["mass"]
-    rhs, _ = _origin_rhs(f, params, origin)
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
     return jnp.where(origin["present"] & (mass > 0), rate, 0)
 

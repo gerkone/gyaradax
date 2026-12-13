@@ -151,6 +151,14 @@ For $d=|w|$, let $b=(z-z')^2+(r-r')^2$, $f=b+4rr'$ and $m=1-b/f$. The gyroangle 
 
 The test functions $1$ in each species, $m_a v_\parallel$ and $m_a v^2/2$ have brackets zero, zero and $w$, respectively. They are exact left null vectors at all temperatures. At common temperature the extra force vanishes angle by angle, $K$ is symmetric positive semidefinite and all these modes are also right null vectors. At unequal temperatures $K$ is nonsymmetric and a common drift generally has a nonzero rate. Translating both Maxwellians translates their background equilibration, whose derivative is present even when the background source itself is omitted. Free-energy decay is then not guaranteed.
 
+#### Assembly and application
+
+For a self pair the two derivatives supply $(m_a c_a)^{-2}$, the Coulomb tensor supplies $c_a^{-1}$ and the normalized weights supply $n_a^2$. Assemble one dimensionless self matrix per spatial cell and multiply it by $w_i\gamma_{aa} n_a^2/(m_a^2 c_a^3)$ for each kinetic species. For the cross terms a tile accumulates only the rows touched by its derivative and value stencils. Accumulate local drift moments before applying the sparse stencils. This keeps assembly quadratic in the velocity node count for fixed species count.
+
+Parallel velocity reflection $J$ commutes with the collision matrix, even at unequal temperatures. Average $K$ with $JKJ$ to enforce this symmetry to roundoff. In mirrored order the row blocks are $[A,B]$ and $[B,A]$. Apply $A+B$ to $(h_-+Jh_+)/2$ and $A-B$ to $(h_--Jh_+)/2$. Add and subtract the two products to recover the nodal rate. On odd grids the central node appears in both halves. Its odd coefficient vanishes and its even column gets half weight.
+
+Store two real FP64 matrices of width $n_{\rm species}\lceil n_{v_\parallel}/2\rceil n_\mu$ per spatial cell. When field strength, spatial measure, particle weights and cut fractions coincide exactly under field-line reversal, each reflected pair shares both matrices. The real and imaginary parts of the distribution are separate columns. For the reported electrostatic potential only the odd sector contributes to the current. Precompute $K^T R^T d$ for the current dual $d$, so the collision contribution is one negative dot product per cell.
+
 #### Normalization and the test-particle limit
 
 The physical velocity quadrature is $n_a$ times the unit-density Maxwellian quadrature, including the kinetic cut fraction. The stored stage Maxwellian includes $n_a/\mathtt{dgrid}$ and its energy quadrature has another factor $n_aT_a$. Thus the stage mass is $\mathsf M=R M_0$, with $R_a=n_a T_a/\mathtt{dgrid}$. The stage subtracts $RKh$ before imposing the current constraint and dividing by $\mathsf M$. With magnetic compression $h=Hx$, the collision contribution to the stage free-energy rate is $-\mathrm{Re}(h^* RKh)$. In the physical mass metric the equal-temperature quadratic loss is $h^*Kh$. The two metrics are proportional when the species have common $n_aT_a$.
@@ -191,7 +199,9 @@ For $m_e/m_i=0.000272$, unit densities, $T_i=1$ and collision-frequency override
 
 In the nine-cell $12\times4$ cut-grid tests, relative left-null residuals for density, momentum and energy are below $3\times10^{-16}$ for both temperatures and for a three-species mixture. Relative momentum and energy exchange imbalances through the isolated stage stay below $5\times10^{-14}$. At equal temperature the active stiffness has exactly four null modes for two species. With a fixed electron background at $T_e/T_i=1.72$, the ion drift loss differs from the analytical Maxwellian convolution by at most 0.68% at $12\times4$ and 0.22% at $24\times12$ using the same ion integration.
 
-For two kinetic species at $32\times12$ velocity nodes and 19 spatial cells, the stored FP64 stiffness occupies 85.5 MiB. On wolverine with eight BLAS threads, precomputing the constrained origin for the kinetic benchmark geometry took 3.37 seconds after the linear coefficients were ready. See [collision relaxation and acoustic waves](../validation/relaxation.md) for rate and history comparisons.
+For a unit-temperature mixture with unit densities, perturb the first species by $h_1=v^2/c_1^2-3/2$. The initial heat gain of species two is $2\gamma_{12}\sqrt{2/\pi}/[(m_1+m_2)\sqrt{1/m_1+1/m_2}]$. Conditioning on relative velocity leaves a transverse variance of $1/(m_1+m_2)$ in each of two directions. The mean inverse relative speed supplies the remaining factor. On the $40\times20$ uniform-field test grid the errors were 0.034% for masses $(1,1.5)$ and 0.017% for $(1,0.000272)$. The drag and heat checks use the same staggered operator as the constrained stage. Run them with `python -m pytest tests/unit/test_sbp_origin.py -k landau`.
+
+For two kinetic species at $32\times12$ velocity nodes and 19 spatial cells, the FP64 matrices occupy 42.75 MiB, or 22.5 MiB with field-line reflection. Full nodal storage would take 85.5 MiB. The representation retains all species blocks and uses no rank truncation.
 
 ## Open items
 

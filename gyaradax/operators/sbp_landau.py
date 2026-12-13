@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from jax import lax
+import jax.numpy as jnp
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.special import ellipe, ellipkm1
@@ -19,13 +21,25 @@ class _Rings:
     gradient: tuple
 
 
-def _local(rings, tensor):
+def _local(rings, tensor, drift):
     block = sum(
         g.T @ h.multiply((rings.weight * tensor[i, j])[:, None])
         for i, g in enumerate(rings.gradient)
         for j, h in enumerate(rings.gradient)
     )
+    if drift is not None:
+        for g, force in zip(rings.gradient, drift):
+            block += g.T @ rings.value.multiply(force[:, None])
     return block.toarray()
+
+
+def _add_rows(out, stencil, values):
+    """Accumulate stencil.T @ values only on rows touched by this tile."""
+    rows, indices = np.unique(stencil.indices, return_inverse=True)
+    compact = csr_matrix(
+        (stencil.data, indices, stencil.indptr), shape=(stencil.shape[0], len(rows))
+    )
+    out[rows] += compact.T @ values
 
 
 def _cell_rings(v, r, thermal, mass, gradient_scale, *, gauss):
@@ -127,51 +141,99 @@ def _angular_tensors(a, b, tile):
 def _pair(a, b, ta, tb, fixed):
     """Integrate diffusion and the fixed-Maxwellian linearization on a pair of rings."""
     wa, wb = a.weight, b.weight
-    local_a = np.zeros((2, 2, len(wa)))
-    local_b = np.zeros((2, 2, len(wb)))
-    cross = np.zeros((a.gradient[0].shape[1], b.gradient[0].shape[1]))
-    forward_drift = np.zeros_like(cross)
-    reverse = np.zeros_like(cross.T)
-    drift_a = np.zeros((cross.shape[0], cross.shape[0]))
-    drift_b = np.zeros((cross.shape[1], cross.shape[1]))
+    local_a = np.empty((2, 2, len(wa)))
+    drift_a = np.empty((2, len(wa))) if ta != tb else None
+    if not fixed:
+        local_b = np.zeros((2, 2, len(wb)))
+        cross = np.zeros((a.value.shape[1], b.value.shape[1]))
+        drift_b = None
+        if ta != tb:
+            drift_b = np.zeros((2, len(wb)))
+            forward = np.zeros_like(cross)
+            reverse = np.zeros_like(cross)
     for start in range(0, len(wa), 48):
         tile = slice(start, start + 48)
         aa, bb, ab = _angular_tensors(a, b, tile)
-        local_a[:, :, tile] = aa @ wb
+        local_a[:, :, tile] = np.einsum("ijkt,t->ijk", aa, wb)
         if not fixed:
-            local_b += bb.transpose(0, 1, 3, 2) @ wa[tile]
-            for i in (0, 1):
-                for j in (0, 1):
-                    kernel = -wa[tile, None] * ab[i, j] * wb
-                    cross += a.gradient[i][tile].T @ (kernel @ b.gradient[j])
+            local_b += np.einsum("ijkt,k->ijt", bb, wa[tile])
+            for i, g in enumerate(a.gradient):
+                values = sum(
+                    (-wa[tile, None] * ab[i, j] * wb) @ h for j, h in enumerate(b.gradient)
+                )
+                _add_rows(cross, g[tile], values)
         if ta != tb:
-            # U(w)v' = U(w)v, so contract with the slower ring to limit cancellation
+            # contract U(w)v = U(w)v' with the slower ring to limit cancellation
             if a.thermal < b.thermal:
                 force_a = aa[:, 0] * a.v[tile, None] + aa[:, 1] * a.r[tile, None]
                 force_b = ab[0] * a.v[tile, None] + ab[1] * a.r[tile, None]
             else:
                 force_a = ab[:, 0] * b.v + ab[:, 1] * b.r
                 force_b = bb[:, 0] * b.v + bb[:, 1] * b.r
+            weight = (1 / tb - 1 / ta) * wa[tile, None] * wb
             for i in (0, 1):
-                fa = force_a[i] * ((1 / tb - 1 / ta) * wa[tile, None] * wb)
-                ga = a.gradient[i][tile]
-                drift_a += (ga.T @ a.value[tile].multiply(fa.sum(axis=1)[:, None])).toarray()
+                fa = force_a[i] * weight
+                drift_a[i, tile] = fa.sum(axis=1)
                 if not fixed:
-                    fb = force_b[i] * ((1 / ta - 1 / tb) * wa[tile, None] * wb)
-                    gb = b.gradient[i]
-                    forward_drift += ga.T @ (fa @ b.value)
-                    reverse += gb.T @ (fb.T @ a.value[tile])
-                    drift_b += (gb.T @ b.value.multiply(fb.sum(axis=0)[:, None])).toarray()
+                    fb = -force_b[i] * weight
+                    drift_b[i] += fb.sum(axis=0)
+                    _add_rows(forward, a.gradient[i][tile], fa @ b.value)
+                    _add_rows(reverse, a.value[tile], fb @ b.gradient[i])
 
-    first = _local(a, local_a) + drift_a
+    first = _local(a, local_a, drift_a)
     if fixed:
         return first, None, None, None
-    second = _local(b, local_b) + drift_b
-    return first, second, cross + forward_drift, cross.T + reverse
+    second = _local(b, local_b, drift_b)
+    if ta == tb:
+        return first, second, cross, cross.T
+    return first, second, cross + forward, (cross + reverse).T
 
 
-def landau_stiffness(v, mu, bn, particle_weight, cut, measure, params):
-    """Assemble dense weak collision blocks in species, parallel and radial speed order.
+def _parity_blocks(matrix, nv, nr):
+    """Average reflected rows and split the columns into even and odd sectors."""
+    half = (nv + 1) // 2
+    rows = np.arange(len(matrix)).reshape(-1, nv, nr)
+    lo = rows[:, :half].ravel()
+    hi = rows[:, ::-1][:, :half].ravel()
+    direct = (matrix[np.ix_(lo, lo)] + matrix[np.ix_(hi, hi)]) / 2
+    mirror = (matrix[np.ix_(lo, hi)] + matrix[np.ix_(hi, lo)]) / 2
+    even, odd = direct + mirror, direct - mirror
+    if nv % 2:
+        # the central node occurs in both halves but has only one even coefficient
+        even.reshape(len(lo), -1, half, nr)[:, :, -1] *= 0.5
+    return even, odd
+
+
+def _contract(blocks, x):
+    if jnp.iscomplexobj(x):
+        columns = jnp.stack((x.real, x.imag), axis=-1).reshape(*x.shape[:-1], -1)
+        y = (blocks @ columns).reshape(*x.shape, 2)
+        return lax.complex(y[..., 0], y[..., 1])
+    return blocks @ x
+
+
+def apply_landau(h, blocks, *, contract=_contract):
+    """Apply the real parity blocks to the normalized origin distribution."""
+    nv, nr, ns = h.shape[-3:]
+    half = (nv + 1) // 2
+    lo = h[..., :half, :, :]
+    hi = jnp.flip(h, axis=-3)[..., :half, :, :]
+    x = jnp.stack((lo + hi, lo - hi)).reshape(2, -1, ns).transpose(2, 0, 1)
+    cells = blocks.shape[0]
+    if cells == ns:
+        y = contract(blocks, x[..., None])[..., 0]
+    else:
+        # reflected field-line cells share the matrix, including the spatial weight
+        pair = jnp.stack((x[:cells], x[::-1][:cells]), axis=-1)
+        result = contract(blocks, pair)
+        y = jnp.concatenate((result[..., 0], result[:ns // 2, ..., 1][::-1]))
+    even, odd = y.transpose(1, 2, 0).reshape(2, *lo.shape) * 0.5
+    upper = jnp.flip((even - odd)[..., :nv // 2, :, :], axis=-3)
+    return jnp.concatenate((even + odd, upper), axis=-3)
+
+
+def landau_blocks(v, mu, bn, particle_weight, cut, measure, params):
+    """Assemble weak collision blocks in parallel-velocity parity coordinates.
 
     Args:
         v: Parallel cell centres in species thermal units.
@@ -183,7 +245,8 @@ def landau_stiffness(v, mu, bn, particle_weight, cut, measure, params):
         params: Kinetic species, collision backgrounds and frequency normalization.
 
     Returns:
-        One weak stiffness matrix per parallel cell, including inactive nodes.
+        Even and odd matrices with species, vpar and mu flattened. Store the first
+        half of the field line including the centre if reflected inputs coincide.
     """
     perp = np.sqrt(2 * mu)
     dr = 2 * perp[0]
@@ -214,14 +277,17 @@ def landau_stiffness(v, mu, bn, particle_weight, cut, measure, params):
         raise ValueError("Landau collision background list gives nonreciprocal evolved pairs")
     species.extend(fixed)
     count = len(v) * len(mu)
-    result = np.zeros((len(bn), n * count, n * count))
+    width = n * ((len(v) + 1) // 2) * len(mu)
+    paired = all(np.array_equal(x, x[..., ::-1]) for x in (bn, measure, particle_weight, cut))
+    cells = (len(bn) + 1) // 2 if paired else len(bn)
+    result = np.empty((cells, 2, width, width))
     pairs = []
     for a in range(n):
         for b in range(a if evolved_backgrounds else n, len(species)):
             gamma = float(coefficients(species[a], species[b])[0])
             strength = np.sqrt(2) * gamma * species[a][2] ** 2 / species[b][3]
             pairs.append((a, b, strength))
-    for s, field in enumerate(bn):
+    for s, field in enumerate(bn[:cells]):
         r = perp * np.sqrt(field)
         midpoint, gauss = [], []
         for a, (m, _, t, density, _) in enumerate(species):
@@ -232,24 +298,34 @@ def landau_stiffness(v, mu, bn, particle_weight, cut, measure, params):
             args = (v * thermal, r * thermal, thermal, weight, 1 / m)
             midpoint.append(_cell_rings(*args, gauss=False))
             gauss.append(_cell_rings(*args, gauss=True))
+        matrix = np.zeros((n * count, n * count))
+        if evolved_backgrounds:
+            # factor out n_a^2 / (m_a^2 c_a^3) from the common self interaction
+            args = (v, r, 1., particle_weight[:, :, s] * cut[:, :, s], 1.)
+            left = _cell_rings(*args, gauss=False)
+            right = _cell_rings(*args, gauss=True)
+            self_block = sum(_pair(left, right, 1., 1., False)) / 2
         for a, b, strength in pairs:
             p = slice(a * count, (a + 1) * count)
             q = slice(b * count, (b + 1) * count)
+            if a == b:
+                m, _, _, density, _ = species[a]
+                scale = (density / m)**2 / midpoint[a].thermal**3
+                matrix[p, p] += measure[s] * strength * scale * self_block
+                continue
             # Resolve the physically wider cells with the two-point rule.
             # Average both assignments for distinct species at equal thermal speed.
             ca, cb = midpoint[a].thermal, midpoint[b].thermal
             rules = [(gauss[a], midpoint[b])] if ca > cb else [(midpoint[a], gauss[b])]
-            if a != b and ca == cb:
+            if ca == cb:
                 rules.append((gauss[a], midpoint[b]))
             factor = measure[s] * strength / len(rules)
             for first, second in rules:
                 aa, bb, ab, ba = _pair(first, second, species[a][2], species[b][2], b >= n)
-                if a == b:
-                    result[s, p, p] += (factor / 2) * (aa + bb + ab + ba)
-                else:
-                    result[s, p, p] += factor * aa
-                    if b < n:
-                        result[s, q, q] += factor * bb
-                        result[s, p, q] += factor * ab
-                        result[s, q, p] += factor * ba
+                matrix[p, p] += factor * aa
+                if b < n:
+                    matrix[q, q] += factor * bb
+                    matrix[p, q] += factor * ab
+                    matrix[q, p] += factor * ba
+        result[s] = _parity_blocks(matrix, len(v), len(mu))
     return result

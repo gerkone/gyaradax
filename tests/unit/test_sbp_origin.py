@@ -3,6 +3,7 @@
 from dataclasses import replace
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -521,7 +522,7 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     _check("charge_projected_damping", jnp.vdot(h(x), damping) - raw_power, raw_power)
     if p.collisions:
         hx = h(x).reshape(-1, ns)
-        weak = jnp.einsum("sij,js->is", o["collision_stiffness"], hx)
+        weak = jnp.einsum("sij,js->is", _dense_landau(o["landau"], nv, nmu, ns), hx)
         damping += o["collision_mass_ratio"] * weak.reshape(m.shape)
     if not p.nlapar:
         from gyaradax.operators.sbp_origin import reported_origin_phi
@@ -649,6 +650,40 @@ def test_landau_cell_quadrature(gauss):
     np.testing.assert_allclose(rings.weight[inner], expected, rtol=2e-15)
 
 
+@pytest.mark.parametrize("nv", [8, 9])
+@pytest.mark.parametrize("complex_input", [False, True])
+def test_landau_parity(nv, complex_input):
+    from gyaradax.operators.sbp_landau import _parity_blocks, apply_landau
+
+    nr, ns = 3, 5
+    rng = np.random.default_rng(16)
+    h = rng.normal(size=(3, nv, nr, ns))
+    if complex_input:
+        h = h + 1j * rng.normal(size=h.shape)
+    flip = np.arange(3 * nv * nr).reshape(3, nv, nr)[:, ::-1].ravel()
+    k = rng.normal(size=(ns, len(flip), len(flip)))
+    k = (k + k[:, flip[:, None], flip]) / 2
+    blocks = np.array([_parity_blocks(cell, nv, nr) for cell in k])
+    expected = np.einsum("sij,js->is", k, h.reshape(-1, ns)).reshape(h.shape)
+    actual = jax.jit(apply_landau)(h, blocks)
+    _check("parity", actual - expected, expected, 2e-14)
+
+
+def _dense_landau(blocks, nv, nr, ns):
+    """Expand parity sectors for independent nodal moment and spectrum checks."""
+    if len(blocks) != ns:
+        blocks = np.concatenate((blocks, blocks[:ns // 2][::-1]))
+    width = blocks.shape[-1]
+    half = (nv + 1) // 2
+    rows = np.arange(width).reshape(-1, half, nr)
+    index = np.concatenate((rows, rows[:, :nv // 2][:, ::-1]), axis=1).ravel()
+    sign = np.sign((nv - 1) / 2 - np.arange(nv))
+    sign = np.broadcast_to(sign[None, :, None], (len(rows), nv, nr)).ravel()
+    even, odd = np.asarray(blocks).transpose(1, 0, 2, 3)
+    matrix = even[:, index[:, None], index] + sign[:, None] * sign * odd[:, index[:, None], index]
+    return matrix / np.where(sign == 0, 1, 2)
+
+
 @pytest.mark.parametrize("te,impurity", [(1.0, False), (2.0, False), (2.0, True)])
 def test_landau_invariants(te, impurity):
     geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, te, 0)
@@ -661,7 +696,7 @@ def test_landau_invariants(te, impurity):
                     rln=jnp.ones(3), rlt=jnp.ones(3))
     o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
     mass = np.asarray(o["mass"])
-    stiffness = np.asarray(o["collision_stiffness"])
+    stiffness = _dense_landau(o["landau"], 12, 4, 9)
     n = len(p.mas)
     v = np.asarray(geom["vpgr"])[:, None, None]
     energy = (v**2 + 2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
@@ -701,7 +736,7 @@ def test_landau_invariants(te, impurity):
 @pytest.mark.parametrize("te,me,ni", [(1., 0.000272, 1.), (2., 0.000272, 1.), (2., 0.5, 0.4)])
 def test_landau_drag_refinement(te, me, ni):
     from gyaradax.operators.collisions import _collision_pairs
-    from gyaradax.operators.sbp_landau import landau_stiffness
+    from gyaradax.operators.sbp_landau import landau_blocks
 
     measured = []
     for nv, nr in ((12, 6), (24, 12), (40, 20)):
@@ -710,8 +745,9 @@ def test_landau_drag_refinement(te, me, ni):
         v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
         w = np.exp(-(v[:, None] ** 2) - 2 * mu) / np.pi**1.5
         w *= np.asarray(geom["intvp"])[:, None] * np.asarray(geom["intmu"])
-        (k,) = landau_stiffness(v, mu, np.ones(1), w[..., None], np.ones_like(w[..., None]),
-                                np.ones(1), p)
+        blocks = landau_blocks(v, mu, np.ones(1), w[..., None], np.ones_like(w[..., None]),
+                               np.ones(1), p)
+        (k,) = _dense_landau(blocks, nv, nr, 1)
         momentum = np.sqrt(2 * np.asarray(p.mas * p.tmp))[:, None, None] * np.broadcast_to(
             v[:, None], w.shape
         )
@@ -733,6 +769,34 @@ def test_landau_drag_refinement(te, me, ni):
     errors = abs(np.array(measured) / exact - 1)
     assert np.all(np.diff(errors) < 0)
     assert errors[-1] < 0.005
+
+
+@pytest.mark.parametrize("mass", [0.000272, 1.5])
+def test_landau_heat_exchange(mass):
+    """Heat transferred from a perturbed unit-temperature Maxwellian to its partner."""
+    from gyaradax.operators.collisions import _collision_pairs
+    from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
+
+    errors = []
+    for nv, nr in ((12, 6), (24, 12), (40, 20)):
+        geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, 1., 0)
+        p = replace(_kinetic(p, mass, 1.), coll_freq_override=True, coll_freq=0.002)
+        v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
+        energy = v[:, None] ** 2 + 2 * mu
+        w = np.exp(-energy) / np.pi**1.5
+        w *= np.asarray(geom["intvp"])[:, None] * np.asarray(geom["intmu"])
+        blocks = landau_blocks(v, mu, np.ones(1), w[..., None], np.ones_like(w[..., None]),
+                               np.ones(1), p)
+        h = np.stack((energy - 1.5, np.zeros_like(energy)))
+        rate = -apply_landau(h[..., None], blocks)[..., 0]
+        loss, gain = (rate * energy).sum(axis=(1, 2))
+        np.testing.assert_allclose(-loss, gain, rtol=2e-12)
+        targets, _, coefficients = _collision_pairs(p)
+        gamma = np.sqrt(2) * float(coefficients(*zip(*targets))[0])
+        exact = 2 * gamma * np.sqrt(2 / np.pi) / ((1 + mass) * np.sqrt(1 + 1 / mass))
+        errors.append(abs(float(gain) / exact - 1))
+    assert np.all(np.diff(errors) < 0)
+    assert errors[-1] < 5e-4
 
 
 def _electron_background(p):
@@ -759,7 +823,7 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
         _electron_background(p), coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False
     )
     o = precompute_sbp_origin(geom, p, coeff)
-    k = np.asarray(o["collision_stiffness"] - ion["collision_stiffness"])
+    k = _dense_landau(o["landau"] - ion["landau"], nv, nr, 9)
     targets, backgrounds, coefficients = _collision_pairs(p)
     gamma, scale, _ = coefficients(next(zip(*targets)), list(zip(*backgrounds))[1])
     v = np.asarray(geom["vpgr"])[:, None, None]
@@ -794,7 +858,8 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     energy = np.broadcast_to(v**2 + r**2, mass.shape).reshape(-1, mass.shape[-1])
     assert np.all(-np.einsum("is,sij->s", energy, k) > 0)
     _check("background_density", k.sum(axis=1), k)
-    _check("adiabatic_density", o["collision_stiffness"].sum(axis=1), o["collision_stiffness"])
+    stiffness = _dense_landau(o["landau"], nv, nr, 9)
+    _check("adiabatic_density", stiffness.sum(axis=1), stiffness)
 
 
 @pytest.mark.parametrize("dz,ra,rb", [
@@ -826,7 +891,7 @@ def test_landau_fixed_positive_background():
     geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
     p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
     coeff = _linear_coefficients(geom, p)
-    base = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    base = precompute_sbp_origin(geom, p, coeff)["landau"]
     # The finite-wave-number stencil switches must leave the Landau matrix intact.
     disabled = replace(
         p, coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False,
@@ -836,26 +901,26 @@ def test_landau_fixed_positive_background():
     np.testing.assert_array_equal(off["coll_stencil"], 0)
     assert np.any(coeff["coll_stencil"])
     np.testing.assert_array_equal(
-        precompute_sbp_origin(geom, disabled, off)["collision_stiffness"], base
+        precompute_sbp_origin(geom, disabled, off)["landau"], base
     )
     p = replace(p, coll_bg_mas=[1., .01, 4.], coll_bg_signz=[1., -1., 2.],
                 coll_bg_tmp=[1., 1., 1.], coll_bg_de=[1., 1., .1],
                 coll_bg_vthrat=[1., 10., .5])
-    fixed = precompute_sbp_origin(geom, p, coeff)["collision_stiffness"]
+    fixed = precompute_sbp_origin(geom, p, coeff)["landau"]
     assert np.linalg.norm(fixed - base) > 0
     with pytest.raises(ValueError, match="background"):
         precompute_sbp_origin(geom, replace(p, coll_bg_tmp=[1., 1., -1.]), coeff)
     fixed_only = replace(p, coll_bg_mas=[4.], coll_bg_signz=[2.], coll_bg_tmp=[1.],
                          coll_bg_de=[.1], coll_bg_vthrat=[.5])
-    bath = precompute_sbp_origin(geom, fixed_only, coeff)["collision_stiffness"]
+    bath = precompute_sbp_origin(geom, fixed_only, coeff)["landau"]
     half = bath.shape[-1] // 2
     for target in (slice(half), slice(half, None)):
-        block = bath[:, target, target]
-        delta = (fixed - base)[:, target, target]
+        block = bath[..., target, target]
+        delta = (fixed - base)[..., target, target]
         np.testing.assert_allclose(delta / np.linalg.norm(delta), block / np.linalg.norm(block),
                                    rtol=2e-10, atol=1e-14)
-    np.testing.assert_array_equal(bath[:, :half, half:], 0)
-    np.testing.assert_array_equal(bath[:, half:, :half], 0)
+    np.testing.assert_array_equal(bath[..., :half, half:], 0)
+    np.testing.assert_array_equal(bath[..., half:, :half], 0)
     with pytest.raises(ValueError, match="nonreciprocal"):
         precompute_sbp_origin(geom, replace(fixed_only, coll_bg_mas=[1.], coll_bg_signz=[1.],
                                              coll_bg_de=[1.], coll_bg_vthrat=[1.]), coeff)
