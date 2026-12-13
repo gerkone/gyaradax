@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -343,7 +344,7 @@ struct V6State {
     }
 };
 
-static std::map<V6Key, V6State*> g_v6_cache;
+static std::map<V6Key, std::unique_ptr<V6State>> g_v6_cache;
 static std::mutex g_v6_mutex;
 static void (*g_warn)(const char*) = nullptr;
 
@@ -395,7 +396,8 @@ xla_ffi::Error BracketV6Impl(
 
     V6Key key = {device, b_df, b_pot, mrad, mphi, nkx, nky, em, fp64, fused};
     std::lock_guard<std::mutex> lock(g_v6_mutex);
-    V6State* s = g_v6_cache[key];
+    auto& cached = g_v6_cache[key];
+    V6State* s = cached.get();
 
     V6ColInfo h_col = {{(const double2*)df.typed_data(), (const double2*)phi.typed_data(),
                         kx.typed_data(), ky.typed_data(), inverse_jind.typed_data(),
@@ -404,8 +406,8 @@ xla_ffi::Error BracketV6Impl(
                            mrad, b_df, nkx, nky, ixzero, iyzero, fold, out_scale_re, out_scale_im};
 
     if (!s) {
-        s = new V6State();
-        g_v6_cache[key] = s;
+        auto pending = std::make_unique<V6State>();
+        s = pending.get();
         V6_CHECK_CUDA(cudaMalloc(&s->a, n_a * sizeof(Cplx)));
         V6_CHECK_CUDA(cudaMalloc(&s->preal, (size_t)mrad * b_pot * mphi * sizeof(Cplx)));
         V6_CHECK_CUDA(cudaMalloc(&s->b, (size_t)mrad * b_df * nky * sizeof(Cplx)));
@@ -451,6 +453,7 @@ xla_ffi::Error BracketV6Impl(
             if ((e = ends_finite((const Cplx*)s->a, n_a, &ok)).failure()) return e;
             if (!ok) {
                 V6_CHECK_CUFFT(cufftDestroy(s->plan_col));
+                s->plan_col = 0;
                 e = make_plan(&s->plan_col, col_stride, nullptr, nullptr, 0, V6Prec<T>::load_type, nullptr);
                 if (e.failure()) return e;
                 s->explicit_pack = true;
@@ -473,12 +476,14 @@ xla_ffi::Error BracketV6Impl(
             if ((e = ends_finite((const double2*)h_store.out_packed, n_out, &ok)).failure()) return e;
             if (!ok) {
                 V6_CHECK_CUFFT(cufftDestroy(s->plan_out));
+                s->plan_out = 0;
                 e = make_plan(&s->plan_out, out_stride, nullptr, nullptr, 0, V6Prec<T>::store_type, nullptr);
                 if (e.failure()) return e;
                 s->explicit_unpack = true;
                 if (g_warn) g_warn("bracket v6: cuFFT skipped the unpack callback, the explicit unpack kernel runs");
             }
         }
+        cached = std::move(pending);
     }
 
     V6_CHECK_CUFFT(cufftSetStream(s->plan_col, stream));

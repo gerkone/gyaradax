@@ -71,7 +71,7 @@ __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
     constexpr bool kTiled = (NS < 0);
     const int ns  = kDyn ? a.ns  : NS;
     const int nky = kDyn ? a.nky : NKY;
-    const int nv = a.nv, nmu = a.nmu, nkx = a.nkx, nsp = a.nsp;
+    const int nv = a.nv, nmu = a.nmu, nkx = a.nkx;
     const int nv_nmu = nv * nmu;
 
     const int ky_tile = kTiled ? a.ky_tile : nky;
