@@ -10,6 +10,8 @@ The [probe-free RK4 bound](derivations/sbp-timestep.md) derives a sufficient mod
 
 The [multispecies Landau prototype](derivations/landau.md) derives the coupled operator, its RK stage cost, and the theory benchmarks. Run `validation/landau_rates.py` for the discrete spectrum, initial exchange and isotropization, and steady parallel transport.
 
+The [speed and Legendre proposal](derivations/legendre-landau.md) considers changing the velocity representation of the constrained origin. It defines a comparison with the staggered cylindrical Landau operator on `feat/sbp-origin-landau`.
+
 ## Prototypes
 
 Dense numpy models that check the exact discrete identities (skewness, continuity, Maxwellian stationarity, constraint invariance, energy rates) to roundoff. Most take their geometry and grids from gyaradax. Run from this directory with `PYTHONPATH=<repo>:. JAX_PLATFORMS=cpu python <script>`. Each script writes its results (`.json`/`.jsonl`) next to itself; the committed results are from the runs quoted in the doc.
