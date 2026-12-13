@@ -141,10 +141,17 @@ one bracket operand for either the raw `complex64` spectrum or a scaled
 `complex128` cuFFT result. Only the latter can share storage with the
 outgoing stage. The SBP collision term has its own FP64 input.
 
+## Constrained origin collisions
+
+The CUDA backend uses the same [cylindrical Landau blocks](../../../docs/numerics/sbp-origin.md#assembly-and-application) as JAX. The origin stage packs the two velocity parities and, for symmetric field lines, two spatial cells per matrix. Each warp streams FP64 rows and reduces both components of the complex distribution together. With paired columns and a width divisible by eight the warp reuses those inputs across eight rows. Other widths use one row per warp with a partial final iteration. The weak rate passes through the current constraint before the volume kernel updates the origin.
+
+Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/unit/test_sbp_parallel.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
+
 ## Files
 - `CMakeLists.txt`: Build system configuration.
 - `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
+- `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
 - `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for both SBP closures, updates RK4 and accumulates outgoing velocity moments.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
 - `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.
