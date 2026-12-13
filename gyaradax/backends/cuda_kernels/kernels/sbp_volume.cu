@@ -4,8 +4,14 @@
 namespace {
 namespace ffi = xla::ffi;
 using Z = double2;
-constexpr int rows = 18, modes = 16;
-constexpr int nt = rows * modes;
+constexpr int modes = 16, halo_rows = 3, planes = 5;
+constexpr int max_moments = 4;
+constexpr int shared_rows = 48 * 1024 / (sizeof(Z) * modes);
+constexpr int rows = (shared_rows - 2 * halo_rows * planes) / (planes + max_moments);
+
+__host__ __device__ constexpr int ring_size(int tile) {
+    return (tile + 2 * halo_rows) * planes * modes;
+}
 
 // coeff packs maxwell, face scale, weighted inverse metric, drive and both drifts per (a,v,mu,s)
 // scalars contains parallel damping / 12 and the two rk weights
@@ -20,6 +26,10 @@ struct Volume {
     const int *links, *active, *wide, *slots;
     Z *out, *stage, *q, *t, *speed_q, *current;
     int nv, nm, ns, nk, width, count, nf, rank, na, reduced;
+
+    __host__ __device__ int moment_count() const {
+        return (q ? 2 : 0) + (speed_q != nullptr) + (current != nullptr);
+    }
 };
 
 __device__ Z axpy(Z a, double c, Z b) {
@@ -36,47 +46,46 @@ __device__ Z physical(const Volume &p, size_t i, int j) {
     return p.skin ? axpy(p.g[i], p.skin[i], p.apar[j]) : p.g[i];
 }
 
-// Four 288-thread blocks per Hopper SM give a budget of 56 registers per thread.
-// On GA10x and Ada the 48 KiB shared footprint already limits residency
-// to two blocks. Relax the register budget there to avoid local spills.
 #if __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890
 constexpr int resident_blocks = 2;
 #else
 constexpr int resident_blocks = 4;
 #endif
-__global__ __launch_bounds__(nt, resident_blocks) void sbp_volume(Volume p) {
-    __shared__ Z ring[5][nt + 6 * modes];
+__global__ __launch_bounds__(rows * modes, resident_blocks)
+void sbp_volume(Volume p) {
+    extern __shared__ Z smem[];
     int lane = threadIdx.x % modes, row = threadIdx.x / modes;
     int k = blockIdx.x * modes + lane;
-    // Balance the strips so the wide closure always fits at each end.
+    // balance the strips so the wide closure fits at both ends
     int tile = blockDim.x / modes;
     int padding = tile * gridDim.y - p.ns;
     int start = tile * blockIdx.y - padding * blockIdx.y / gridDim.y;
     int stop = tile * (blockIdx.y + 1) - padding * (blockIdx.y + 1) / gridDim.y;
     int s = start + row, a = blockIdx.z / p.nm, mu = blockIdx.z % p.nm;
-    // cell indexes (a,mu,s), u adds the Fourier point, c below includes velocity.
+    // cell indexes (a,mu,s), u adds the Fourier point, c below includes velocity
     int cell = blockIdx.z * p.ns + s, j = s * p.nk + k;
     size_t u = size_t(cell) * p.nk + k;
     bool live = s < stop && k < p.nk;
     size_t stride = size_t(p.nm) * p.ns * p.nk;
     size_t base = (size_t(a) * p.nv * p.nm + mu) * p.ns * p.nk;
-    __shared__ Z moments[4][nt];
-    int tid = threadIdx.x;
-#pragma unroll
-    for (int h = 0; h < 4; ++h)
-        moments[h][tid] = {};
+    // keep the velocity window of each spatial row contiguous
+    auto sample = [&](int r, int v) -> Z & {
+        return smem[((r + halo_rows) * planes + v) * modes + lane];
+    };
+    auto moment = [&](int h) -> Z & {
+        return smem[ring_size(tile) + h * blockDim.x + threadIdx.x];
+    };
+    int current_slot = 2 + (p.speed_q != nullptr);
+    for (int h = 0; h < p.moment_count(); ++h) moment(h) = {};
     int side = s >= p.ns / 2, dist = side ? p.ns - 1 - s : s;
     int link = live ? p.links[side * p.nk + k] : -1;
-    int pos = tid + 3 * modes;
-    // Rows 0..2 load the left halo, 3..5 the right. The five-row
-    // minimum of the 4-1 closure only needs two samples per side.
-    // Interior cuts use two rows. A physical link also carries the peer trace.
+    // each internal cut needs two rows, physical links also carry the peer trace
     int nrows = stop - start;
     int halo = -1;
-    bool right = row >= 3;
-    int depth = row % 3;
+    bool right = row >= halo_rows;
+    int depth = row % halo_rows;
     int target = right ? nrows + depth : -1 - depth;
-    if (k < p.nk && row < 6) {
+    if (k < p.nk && row < 2 * halo_rows) {
         int l = start + target;
         if (l >= 0 && l < p.ns) {
             if (depth < 2) halo = l * p.nk + k;
@@ -86,37 +95,37 @@ __global__ __launch_bounds__(nt, resident_blocks) void sbp_volume(Volume p) {
                 halo = (right ? depth : p.ns - 1 - depth) * p.nk + peer;
         }
     }
-    // Only the current plane is shared between threads. The slot we
-    // overwrite held v-3, last read at v-1 by this thread alone.
+    // only the current plane crosses threads, v-3 was last read locally at v-1
     if (live) {
-        ring[3][pos] = {};
-        ring[4][pos] = {};
-        ring[0][pos] = physical(p, base + j, j);
-        ring[1][pos] = p.nv > 1 ? physical(p, base + stride + j, j) : Z{};
+        sample(row, 3) = {};
+        sample(row, 4) = {};
+        sample(row, 0) = physical(p, base + j, j);
+        sample(row, 1) = p.nv > 1 ? physical(p, base + stride + j, j) : Z{};
     }
 #pragma unroll 1
     for (int v = 0; v < p.nv; ++v) {
         size_t off = base + v * stride, i = off + j;
         int av = a * p.nv + v, c = (av * p.nm + mu) * p.ns + s;
         float2 nl = p.spectrum && live ? __ldg(p.spectrum + i) : float2{};
-        if (live) ring[(v + 2) % 5][pos] = v + 2 < p.nv ? physical(p, i + 2 * stride, j) : Z{};
-        Z *plane = ring[v % 5];
-        if (row < 6)
-            plane[(3 + target) * modes + lane] = halo >= 0 ? physical(p, off + halo, halo) : Z{};
+        if (live)
+            sample(row, (v + 2) % planes) = v + 2 < p.nv ? physical(p, i + 2 * stride, j) : Z{};
+        int plane = v % planes;
+        if (row < 2 * halo_rows)
+            sample(target, plane) = halo >= 0 ? physical(p, off + halo, halo) : Z{};
         __syncthreads();
         if (live) {
-            Z f = plane[pos];
+            Z f = sample(row, plane);
             // Open and linked rows each pack six stencil weights, the field
             // lift and the outgoing adjoint moment weight.
             const double *sp = p.stream + 8 * ((link >= 0) * p.count + c);
             Z orbit = axpy({}, sp[0], f);
 #pragma unroll
             for (int d = 0; d < 4; ++d) {
-                Z other = plane[pos + (d < 2 ? d - 2 : d - 1) * modes];
+                Z other = sample(row + (d < 2 ? d - 2 : d - 1), plane);
                 orbit = axpy(orbit, sp[d + 1], diff(other, f));
             }
             if (p.wide[s] != s) {
-                orbit = axpy(orbit, sp[5], diff(plane[(3 + p.wide[s] - start) * modes + lane], f));
+                orbit = axpy(orbit, sp[5], diff(sample(p.wide[s] - start, plane), f));
             }
             double envelope = p.envelope[av];
             orbit = axpy(orbit, envelope, p.field[u + (envelope < 0) * p.reduced]);
@@ -125,8 +134,7 @@ __global__ __launch_bounds__(nt, resident_blocks) void sbp_volume(Volume p) {
                 if (link >= 0) {
                     for (int d = 0; d < p.width; ++d) {
                         int h = side ? nrows + d : -1 - d;
-                        orbit = axpy(orbit, p.peer[size_t(c) * p.width + d],
-                                     plane[(3 + h) * modes + lane]);
+                        orbit = axpy(orbit, p.peer[size_t(c) * p.width + d], sample(h, plane));
                     }
                 } else {
                     int slot = p.slots[side * p.nk + k];
@@ -142,11 +150,11 @@ __global__ __launch_bounds__(nt, resident_blocks) void sbp_volume(Volume p) {
                 }
             }
             const double *w = p.taps + 5 * c;
-            Z local = axpy({}, w[0], ring[(v + 3) % 5][pos]);
-            local = axpy(local, w[1], ring[(v + 4) % 5][pos]);
+            Z local = axpy({}, w[0], sample(row, (v + 3) % planes));
+            local = axpy(local, w[1], sample(row, (v + 4) % planes));
             local = axpy(local, w[2], f);
-            local = axpy(local, w[3], ring[(v + 1) % 5][pos]);
-            local = axpy(local, w[4], ring[(v + 2) % 5][pos]);
+            local = axpy(local, w[3], sample(row, (v + 1) % planes));
+            local = axpy(local, w[4], sample(row, (v + 2) % planes));
             Z psi = __ldg(p.psi + u);
             double lift = sp[6];
             Z parallel = axpy(axpy(orbit, 1, local), lift, psi);
@@ -188,19 +196,19 @@ __global__ __launch_bounds__(nt, resident_blocks) void sbp_volume(Volume p) {
                     next = axpy(p.prev[i], p.scalars[2], y);
                     p.stage[i] = next;
                 }
-                moments[0][tid] = axpy(moments[0][tid], p.weight[v], next);
-                moments[1][tid] = axpy(moments[1][tid], sp[7], next);
-                if (p.speed_q)
-                    moments[2][tid] = axpy(moments[2][tid], p.weight[v] * p.speed[v], next);
-                if (p.current) moments[3][tid] = axpy(moments[3][tid], p.ampere[i], next);
+                moment(0) = axpy(moment(0), p.weight[v], next);
+                moment(1) = axpy(moment(1), sp[7], next);
+                if (p.speed_q) moment(2) = axpy(moment(2), p.weight[v] * p.speed[v], next);
+                if (p.current)
+                    moment(current_slot) = axpy(moment(current_slot), p.ampere[i], next);
             }
         }
     }
     if (live && (p.acc || p.prev)) {
-        p.q[u] = moments[0][tid];
-        p.t[u] = moments[1][tid];
-        if (p.speed_q) p.speed_q[u] = moments[2][tid];
-        if (p.current) p.current[u] = moments[3][tid];
+        p.q[u] = moment(0);
+        p.t[u] = moment(1);
+        if (p.speed_q) p.speed_q[u] = moment(2);
+        if (p.current) p.current[u] = moment(current_slot);
     }
 }
 
@@ -311,8 +319,12 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
     p.current = output(current, rk && p.apar ? reduced : 0);
     if (!valid || (p.skin && !p.apar))
         return ffi::Error::InvalidArgument("inconsistent SBP volume buffers");
-    dim3 grid((nk + modes - 1) / modes, (ns + rows - 1) / rows, na * nm);
-    sbp_volume<<<grid, ((ns + grid.y - 1) / grid.y) * modes, 0, stream>>>(p);
+
+    int strips = (ns + rows - 1) / rows;
+    int tile = (ns + strips - 1) / strips;
+    dim3 grid((nk + modes - 1) / modes, strips, na * nm);
+    size_t bytes = (ring_size(tile) + p.moment_count() * tile * modes) * sizeof(Z);
+    sbp_volume<<<grid, tile * modes, bytes, stream>>>(p);
     auto status = cudaGetLastError();
     if (status != cudaSuccess) return ffi::Error::Internal(cudaGetErrorString(status));
     return ffi::Error::Success();
