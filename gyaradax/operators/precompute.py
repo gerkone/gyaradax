@@ -22,6 +22,7 @@ from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.bessel import j0
 from gyaradax.operators.collisions import precompute_collisions
 from gyaradax.operators.poisson import (
+    ADIABATIC_VP_FLOOR,
     geom_tensors,
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
@@ -390,9 +391,9 @@ def _compute_species_coeffs(
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
     abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))
 
-    term7_fac = -signz * ffun_b * vthrat * vp * fmax / tmp
-
-    return {
+    # Kinetic vmap requires a species axis even in a one-species run.
+    species_shape = () if ndim == 5 else (-1,)
+    coeffs = {
         "bessel": bessel,
         "fmaxwl": fmax,
         "dmaxwel_fm_ek": dmax_ek,
@@ -402,10 +403,12 @@ def _compute_species_coeffs(
         "utrap": utrap,
         "abs_dum2_par": abs_par,
         "abs_dum2_vp": abs_vp,
-        "term7_fac": term7_fac,
-        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).squeeze(),
-        "signz0": jnp.asarray(signz, dtype=jnp.float64).squeeze(),
+        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).reshape(species_shape),
+        "signz0": jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
     }
+    if params.parallel_closure == "native":
+        coeffs["term7_fac"] = -signz * ffun_b * vthrat * vp * fmax / tmp
+    return coeffs
 
 
 def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":
@@ -446,6 +449,15 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     out = _precompute_shared(
         geometry, params, kx, ky, ns, nkx, nky, vpgr, mugr, bn, ffun, gfun, dfun, efun
     )
+
+    # SBP applies the even field rows to a shared integral over v_parallel.
+    # Build only the remaining mu weights, including for the coupled B solve.
+    field_geom = geometry
+    if params.parallel_closure != "native":
+        vp = jnp.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)
+        floor = ADIABATIC_VP_FLOOR if params.adiabatic_electrons else EPS
+        out["field_vp"] = vp if params.nlbpar else jnp.where(abs(vp) < floor, 0, vp)
+        field_geom = {**geometry, "intvp": jnp.ones(1, dtype=vp.dtype)}
 
     if not params.adiabatic_electrons:
         mas_arr = jnp.asarray(params.mas, dtype=jnp.float64)
@@ -555,7 +567,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
         # ensure multi-species arrays present (compute_geometry_from_input may only
         # have single-species defaults)
-        geom_sp = dict(geometry)
+        geom_sp = dict(field_geom)
         geom_sp["mas"] = jnp.asarray(params.mas, dtype=jnp.float64).reshape(-1)
         geom_sp["signz"] = jnp.asarray(params.signz, dtype=jnp.float64).reshape(-1)
         geom_sp["tmp"] = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(-1)
@@ -661,7 +673,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         out["geom_tensors"] = geom_tensors(geometry, params=params)
 
         pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero = (
-            precompute_phi_adiabatic(geometry, params)
+            precompute_phi_adiabatic(field_geom, params)
         )
         out["phi_weight"] = pw
         out["phi_corr_weight"] = pcw
@@ -675,6 +687,11 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         out["phi_has_zonal"] = has_zonal
         out["phi_ixzero"] = ixzero
         out["phi_iyzero"] = iyzero
+
+    if params.parallel_closure != "native":
+        out["phi_mu_weight"] = out.pop("phi_weight")
+        if params.nlbpar:
+            out["bpar_mu_weight"] = out.pop("bpar_weight")
 
     if params.nlapar:
         out.update(apar_response(geometry, params, sp["bessel"], sp["fmaxwl"]))

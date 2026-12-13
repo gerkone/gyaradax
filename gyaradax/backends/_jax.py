@@ -24,8 +24,9 @@ from gyaradax.operators.collisions import (
     collision_term,
     collisions_on,
 )
+from gyaradax.operators.fields import sbp_stage_fields
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
-from gyaradax.operators.sbp_parallel import sbp_parallel_rhs
+from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 
 
 # budget for one full-batch real-space bracket intermediate before the bracket is looped
@@ -449,9 +450,7 @@ class JAXOps(SolverOps):
             else:
                 out_d1, out_d4 = vpar_d
             term_IV_trapping = pre["utrap"] * out_d1 / pre["dvp"]
-        else:
-            out_d4 = self._apply_vpar(df, stencils.VPAR_D4)
-        term_IV_vp_diss = params.disp_vp * pre["abs_dum2_vp"] * out_d4 / pre["dvp"]
+            term_IV_vp_diss = params.disp_vp * pre["abs_dum2_vp"] * out_d4 / pre["dvp"]
 
         kdotvd = pre["drift_x"] * pre["kx_b"] + pre["drift_y"] * pre["ky_b"]
 
@@ -517,7 +516,6 @@ class JAXOps(SolverOps):
         if not native:
             return {
                 "II_drift_df": term_II_drift_df,
-                "IV_vp_diss": term_IV_vp_diss,
                 "V_drive_chi": term_V_drive_chi,
                 "VIII_curv_phi": term_VIII_curv_phi,
                 "XI_curv_bpar": term_XI_curv_bpar,
@@ -564,6 +562,16 @@ class JAXOps(SolverOps):
             total = total + value
         return total
 
+    def linear_stage(self, dg, geometry, params, pre, *, moments=None):
+        if "sbp" not in pre:
+            return super().linear_stage(dg, geometry, params, pre)
+        q = None if moments is None else moments[0]
+        df, q, (phi, apar, bpar) = sbp_stage_fields(dg, geometry, params, pre, q)
+        if moments is None:
+            moments = sbp_moments(df, pre, q)
+        slope = self.linear_rhs(df, phi, geometry, params, pre, apar, bpar, moments=moments)
+        return slope, phi, apar, bpar
+
     def linear_rhs(
         self,
         df: jnp.ndarray,
@@ -573,6 +581,8 @@ class JAXOps(SolverOps):
         pre: GKPre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
+        *,
+        moments=None,
     ) -> jnp.ndarray:
         # stencils coupling velocity points run on the shards with halos (sharded runs only)
         extra: dict[str, Any] = {}
@@ -634,7 +644,9 @@ class JAXOps(SolverOps):
         else:
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         if params.parallel_closure != "native":
-            total += sbp_parallel_rhs(df, phi, apar, bpar, params, pre)
+            if moments is None:
+                moments = sbp_moments(df, pre)
+            total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
             total = jnp.where(pre["sbp"]["active"], total, 0)
         return total
 

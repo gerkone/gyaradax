@@ -81,6 +81,52 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
+### SBP volume terms in JAX
+
+Both closures use the same moment calculation. Let $f$ be the physical
+distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
+Maxwellian multiplier, $h=f+FJe$, and $W=NM$ the block norm times the
+kinetic metric. With $L=u_{trap}D_v$ and $G=-u_\parallel D_s F$, write
+$Z=(G-LF)J$. Here $LF$ applies the zero-exterior velocity stencil to the
+Maxwellian samples. The even fields of $h$ are $e=URh$, where $R$ is the
+local Woodbury solve and $U=I+\ell b^T$ restores the adiabatic zonal average.
+On other modes $U=I$.
+
+The skew part of the remainder $L+ZUR$ applied to $h$ is
+
+$$
+\tfrac12\left[(L-W^{-1}L^T W)h + Ze - W^{-1}R^T U^T Z^T W h\right].
+$$
+
+Setup folds the first term into a five-point stencil on $f$ and a local
+field contribution. The stencil shares its velocity samples with velocity
+dissipation. The transpose exchanges $\ell$ and $b$. For each species,
+magnetic moment, spatial cell and Fourier mode the stage uses
+
+$$
+q=\sum_v w_v f_v,\qquad t=\sum_v W_v(G_v-(LF)_v)f_v.
+$$
+
+The first moment uses the same quadrature mask as the field solve.
+The second supplies $Z^TWh$ after adding the precomputed response to $Je$
+and contracting over species and magnetic moment. Only the velocity-independent
+parts of the even field rows and the inverse rows are stored.
+
+For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
+weighted curvature and the inverse metric. Consequently the same spatial
+operator acts on $f$ for raw damping and on $q$ for its field correction.
+For `idisp=1` or `-1` the correction uses an additional integral with
+$|v|w_v$. The two-cell halo follows the reciprocal links. At an open end,
+zero the missing difference rows before applying the transpose. The
+endpoint still receives work from its adjacent interior row.
+
+Without $A_\parallel$, RK4 forms the next moments from each updated stage
+and carries them across steps inside the scan. Normalization refreshes
+them from the rescaled distribution. Each solve starts from its supplied
+distribution, so checkpoints need no additional data. With $A_\parallel$,
+the stage solves Ampère on $g$ first and forms the moments of $f$ after
+the skin correction. XLA determines which operations share a kernel.
+
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
@@ -98,6 +144,8 @@ $$
 x_f^*(D/2-\Sigma)x_f =
 -\tfrac12\big\||A|^{1/2}E^{-1/2}x_f\big\|_2^2\le0 .
 $$
+
+For each species and face, stack the $\mu$ profiles of both factors of $E-I$ at every parallel velocity into a matrix $M$. First scale each nonzero coupling vector to unit maximum amplitude within its species so that the rank is independent of the factor units. The right singular vectors of the scaled matrix give the coupled $\mu$ basis. The numerical rank counts singular values above $\epsilon_{64}\max(\operatorname{shape}(M))\sigma_{\max}$. The basis expands automatically for nonseparable profiles. Let $B$ lift these bases independently at each parallel velocity. The metric equals the identity on the orthogonal complement, and $D$ preserves both spaces because it is constant over $\mu$. The split on the complement is therefore $D_+$. With $\Sigma_r$ the characteristic split in the coupled coordinates, the full penalty is exactly $D_+ + B(\Sigma_r-B^T D_+ B)B^T$ up to roundoff. Only the bases and reduced corrections are stored. In the reduced metric eigensolve, a negative eigenvalue below $-\epsilon_{64}\|E_r\|_2$ is an error. A nonpositive eigenvalue within rounding error uses $\epsilon_{64}\|E_r\|_2$ for the square root and its inverse.
 
 ### SBP open faces with sampled geometry
 

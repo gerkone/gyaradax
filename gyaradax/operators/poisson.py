@@ -13,6 +13,7 @@ from gyaradax.operators.bessel import j0
 
 # The precomputed adiabatic surface solve replaces smaller diagonals by one.
 ADIABATIC_SURFACE_FLOOR = 1e-15
+ADIABATIC_VP_FLOOR = 1e-9
 
 
 def _gamma0_minus_one(b):
@@ -192,7 +193,7 @@ def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
 
 def _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn):
     weight = signz * de * intmu * intvp * bessel * bn
-    return jnp.where(jnp.abs(intvp) < 1e-9, 0.0, weight)
+    return jnp.where(jnp.abs(intvp) < ADIABATIC_VP_FLOOR, 0.0, weight)
 
 
 def _adiabatic_weights(geom):
@@ -427,6 +428,32 @@ def _phi_kinetic(
     return -_velocity_moment(phi_weight, df, keep_species=False) / phi_diag
 
 
+def parallel_moment(df, pre):
+    """Integrate physical f over v_parallel, keeping the singleton velocity axis."""
+    return jnp.sum(pre["field_vp"] * df, axis=-5, keepdims=True)
+
+
+def phi_from_moment(q, pre):
+    """Apply the even field solve to a parallel velocity integral."""
+    if "phi_corr_weight" in pre:
+        return calculate_phi_adiabatic(
+            q,
+            pre["phi_mu_weight"],
+            pre["phi_corr_weight"],
+            pre["phi_tmp"],
+            pre["phi_de"],
+            pre["phi_tmp_e"],
+            pre["phi_de_e"],
+            pre["phi_signz"],
+            pre["phi_gamma"],
+            pre["phi_ints"],
+            pre["phi_has_zonal"],
+            pre["phi_ixzero"],
+            pre["phi_iyzero"],
+        )
+    return -_velocity_moment(pre["phi_mu_weight"], q, keep_species=False) / pre["phi_diag"]
+
+
 def calculate_phi(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
@@ -449,6 +476,9 @@ def calculate_phi(
     # legacy entry: calculate_phi(geom_tensors_dict, df) detected via "bessel" key
     if "bessel" in geometry:
         return _phi_adiabatic(geometry, df)
+
+    if pre is not None and "field_vp" in pre:
+        return phi_from_moment(parallel_moment(df, pre), pre)
 
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:

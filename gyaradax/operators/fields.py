@@ -6,7 +6,13 @@ import jax.numpy as jnp
 
 from gyaradax.core.jax_config import enable_x64
 
-from gyaradax.operators.poisson import calculate_phi, calculate_phi_adiabatic
+from gyaradax.operators.ampere import calculate_apar
+from gyaradax.operators.poisson import (
+    calculate_phi,
+    calculate_phi_adiabatic,
+    parallel_moment,
+    phi_from_moment,
+)
 
 
 enable_x64()
@@ -88,6 +94,21 @@ def _compute_phi(df, geometry, params, pre):
         return calculate_phi(geometry, df, params=params, pre=pre)
 
 
+def sbp_stage_fields(dg, geometry, params, pre, q=None):
+    """Solve Ampère on g once, then share the even moment of f with SBP damping."""
+    apar = None
+    if params.nlapar:
+        apar = calculate_apar(geometry, dg[None] if dg.ndim == 5 else dg, params, pre)
+    df = g_to_f(dg, apar, params, pre)
+    if q is None:
+        q = parallel_moment(df, pre)
+    phi = phi_from_moment(q, pre)
+    bpar = None
+    if params.nlbpar:
+        bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
+    return df, q, (phi, apar, bpar)
+
+
 def _compute_fields(dg, geometry, params, pre):
     """Compute all field variables (phi, apar, bpar) from evolved mixed ``dg``.
 
@@ -101,6 +122,8 @@ def _compute_fields(dg, geometry, params, pre):
     are even, so its contribution cancels to roundoff.  This parity argument is
     not guaranteed for asymmetric grids or future non-Maxwellian/species models.
     """
+    if "field_vp" in pre:
+        return sbp_stage_fields(dg, geometry, params, pre)[2]
     if not params.nlapar and not params.nlbpar:
         phi = _compute_phi(dg, geometry, params, pre)
         return phi, None, None
