@@ -81,7 +81,7 @@ the parallel stencil runs across the blocks, and the numbers mark the stencil
 classes at the two open ends.
 ```
 
-### SBP volume terms in JAX
+### SBP volume terms
 
 Both closures use the same moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
@@ -124,10 +124,10 @@ Setup uses the discrete zero-exterior derivative of the sampled Maxwellian, incl
 The Maxwellian profile is common to all Fourier modes and each trace row touches only one face.
 Two tables, for open and linked rows, therefore cover every mode.
 On mirrored nodes with symmetric quadrature, $T$ is odd while the masked field weights are even.
-For each positive velocity the field moment uses $f_v+f_{-v}$ and the adjoint uses $f_v-f_{-v}$.
+For each positive velocity the JAX field moment uses $f_v+f_{-v}$ and the adjoint uses $f_v-f_{-v}$.
 A zero node contributes once to the even sum.
 Asymmetric grids use the full weights.
-JAX reduces real and imaginary parts separately.
+JAX reduces real and imaginary parts separately. During a CUDA RK update the kernel expands odd weights by reflection, uses zero adjoint weight at a central node and accumulates the outgoing contractions in increasing velocity order. This changes FP64 rounding.
 
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
@@ -164,7 +164,8 @@ The field sum has no parallel velocity axis.
 Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$.
 The projected damping applies $D$ to the even moment before the field solve.
 
-RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. XLA determines which operations share a kernel.
+RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
+The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
 ### SBP open faces
 
@@ -233,7 +234,7 @@ The fields are solved at every RK stage. Apart from the zonal correction, which 
   ({mod}`gyaradax.operators.ampere`).
 - **$B_\parallel$** (perpendicular Ampère) is coupled to quasineutrality through $\Gamma_0 - \Gamma_1$. The 2x2 system is solved in closed form at every point, with $\hat J_1 = 2J_1(x)/x$ for the gyro-average.
 
-The solver computes $J_0(x)$ and $2J_1(x)/x$ on the device during setup and reuses the tables in Runge–Kutta stages and flux diagnostics. Both functions are even and equal one at the origin. For kinetic electrons the field solve evaluates $\Gamma_0(b)-1$ by series at small $b$, and sums the equilibrium charge separately from the finite-wavelength correction to $\Gamma_0-\Gamma_1$. This retains the polarization and pressure coupling as $k_\perp$ tends to zero.
+The solver computes $J_0(x)$ and $2J_1(x)/x$ on the device during setup and reuses the tables in Runge–Kutta stages and flux diagnostics. Both functions are even and equal one at the origin. For kinetic electrons the field solve evaluates $\Gamma_0(b)-1$ by series at small $b$, and sums the equilibrium charge separately from the finite-wavelength correction to $\Gamma_0-\Gamma_1$. This retains the polarization and pressure coupling as $k_\perp$ tends to zero. The singular Fourier origin has a separate [constraint](sbp-origin.md).
 
 For $|x|<2$, the implementation uses the first 13 terms of the even power series. For $2\leq |x|<26$, it evaluates degree-26 Taylor polynomials centred at 4, 8, 12, 16, 20 and 24. For either order $n=0,1$, the normalized function $F_n=n!(2/x)^n J_n$ satisfies $x F_n''+(2n+1)F_n'+xF_n=0$. This gives the local coefficients from the value and slope at the centre. The tabulated $J_0$ and $J_1$ at each centre were evaluated at 256-bit precision and rounded to binary64.
 
@@ -313,3 +314,9 @@ Choices that differ:
 Limitation: kinetic species with `de` other than `dgrid` (for example impurities) get a Maxwellian scaled by their density at every $k$, in the drive, the field solves and the collision operators. Use unit densities. The interop layer refuses other densities; YAML and GKW input do not check this.
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
+
+```{toctree}
+:hidden:
+
+sbp-origin
+```

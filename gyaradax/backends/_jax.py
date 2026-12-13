@@ -26,6 +26,7 @@ from gyaradax.operators.collisions import (
 )
 from gyaradax.operators.fields import g_to_f, sbp_stage_fields
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
+from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 
 
@@ -458,7 +459,8 @@ class JAXOps(SolverOps):
         term_II_drift_df = -1j * kdotvd * df
 
         # term V: gradient drive on chi
-        term_V_drive_chi = 1j * params.drive_scale * pre["dmaxwel_fm_ek"] * gyro_chi
+        drive = pre["dmaxwel_fm_ek"] if native else pre["drive_per_ky"] * pre["ky_b"]
+        term_V_drive_chi = 1j * params.drive_scale * drive * gyro_chi
 
         # term VIII: curvature drift × F_M × phi (NOT chi -- verified vs GKW iphi_ga)
         # In the SBP energy the magnetic drift acts on h, even at zero gradient drive.
@@ -591,10 +593,11 @@ class JAXOps(SolverOps):
         if df.ndim == 5:
             total = self._linear_rhs_core(df, phi, params, pre, apar=apar, bpar=bpar, **extra)
         elif df.ndim == 6:
+            drive_key = "dmaxwel_fm_ek" if params.parallel_closure == "native" else "drive_per_ky"
             sp_arrays = {
                 "bessel": pre["bessel"],
                 "fmaxwl": pre["fmaxwl"],
-                "dmaxwel_fm_ek": pre["dmaxwel_fm_ek"],
+                drive_key: pre[drive_key],
                 "drift_x": pre["drift_x"],
                 "drift_y": pre["drift_y"],
                 "utrap": pre["utrap"],
@@ -645,7 +648,10 @@ class JAXOps(SolverOps):
             if moments is None:
                 moments = sbp_moments(df, pre)
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
-            total = jnp.where(pre["sbp"]["active"], total, 0)
+            origin = 0
+            if pre["sbp"].get("origin") is not None:
+                origin = origin_rate(df, params, pre["sbp"]["origin"])[..., None, None]
+            total = jnp.where(pre["sbp"]["active"], total, origin)
         return total
 
 

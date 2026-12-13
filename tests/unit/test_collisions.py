@@ -477,6 +477,8 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
     expected = collision_term(df, p_on, pre_on)
 
     assert float(jnp.max(jnp.abs(expected))) > 0
+    if closure != "native" and krhomax == 0.0:
+        expected = jnp.zeros_like(expected)
     np.testing.assert_allclose(np.asarray(rhs_on - rhs_off), np.asarray(expected), rtol=1e-12, atol=1e-13)
 
 

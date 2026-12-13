@@ -307,7 +307,10 @@ def get_integrals(
         gt = geom or (
             pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
         )
-        phi = _phi_adiabatic(gt, df)
+        if getattr(params, "sbp_origin", None) == "constrained":
+            phi = calculate_phi(geometry, df, params=params, pre=pre)
+        else:
+            phi = _phi_adiabatic(gt, df)
         fluxes = calculate_fluxes(gt, df, phi)
 
     return phi, fluxes

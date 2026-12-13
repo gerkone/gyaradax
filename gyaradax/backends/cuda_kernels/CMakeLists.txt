@@ -92,11 +92,15 @@ set(LTO_HEADERS
 
 # ── Shared library ────────────────────────────────────────────────
 add_library(gyaradax_cuda SHARED
+    kernels/bracket_plane.cu
     kernels/cufft_graph_bracket_fp64.cu
     kernels/cufft_graph_bracket_true_fp32.cu
     lto_callbacks/bracket_v5_lto_fatbins.cu
     kernels/linear_rhs_fused.cu
     kernels/linear_rhs_es.cu
+    kernels/sbp_volume.cu
+    kernels/sbp_faces.cu
+    kernels/sbp_fields.cu
     kernels/linear_rhs_ds.cu
     kernels/collision_rhs.cu
     kernels/field_moments.cu

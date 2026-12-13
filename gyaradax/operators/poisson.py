@@ -407,7 +407,7 @@ def charge_density(
     return _velocity_moment(phi_weight, df, keep_species=True)
 
 
-def _phi_kinetic(
+def calculate_phi_kinetic(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
     phi_weight: Optional[jnp.ndarray] = None,
@@ -420,7 +420,6 @@ def _phi_kinetic(
     the same contraction.
 
     df: (nsp, nvpar, nmu, ns, nkx, nky).
-    Internal: use calculate_phi() as the public interface.
     """
     if phi_weight is None or phi_diag is None:
         phi_weight, phi_diag = precompute_phi_kinetic(geometry)
@@ -463,10 +462,10 @@ def even_moment(df, pre, speed=None):
     return total
 
 
-def phi_from_moment(q, pre):
-    """Apply the even field solve to a parallel velocity integral."""
+def phi_from_moment(q, df, params, pre):
+    """Solve from the even moment, using the full distribution at a constrained origin."""
     if "phi_corr_weight" in pre:
-        return calculate_phi_adiabatic(
+        phi = calculate_phi_adiabatic(
             q,
             pre["phi_mu_weight"],
             pre["phi_corr_weight"],
@@ -481,7 +480,16 @@ def phi_from_moment(q, pre):
             pre["phi_ixzero"],
             pre["phi_iyzero"],
         )
-    return -_velocity_moment(pre["phi_mu_weight"], q, keep_species=False) / pre["phi_diag"]
+    else:
+        phi = -_velocity_moment(pre["phi_mu_weight"], q, keep_species=False) / pre["phi_diag"]
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        from gyaradax.operators.sbp_origin import reported_origin_phi
+
+        if params is None:
+            raise ValueError("A constrained SBP origin requires params to reconstruct phi")
+        phi = reported_origin_phi(phi, df, params, origin)
+    return phi
 
 
 def calculate_phi(
@@ -496,19 +504,22 @@ def calculate_phi(
         geometry: Geometry dict, or a :func:`geom_tensors` dict (adiabatic only).
         df: Distribution, (nvpar, nmu, ns, nkx, nky) for adiabatic electrons or
             (nsp, nvpar, nmu, ns, nkx, nky) for kinetic ones.
-        params: Run parameters; select the electron model. Without them the
-            model follows ``df.ndim``.
+        params: Run parameters, required for a constrained origin. Otherwise
+            the electron model defaults to the one implied by ``df.ndim``.
         pre: Precomputed coefficients, used when given.
 
     Returns:
         Potential, (ns, nkx, nky).
     """
-    # legacy entry: calculate_phi(geom_tensors_dict, df) detected via "bessel" key
+    if pre is None and getattr(params, "sbp_origin", None) == "constrained":
+        from gyaradax.operators.precompute import stage_coefficients
+
+        pre = stage_coefficients(geometry, params)
+    if pre is not None and "field_vp" in pre:
+        return phi_from_moment(even_moment(df, pre), df, params, pre)
+
     if "bessel" in geometry:
         return _phi_adiabatic(geometry, df)
-
-    if pre is not None and "field_vp" in pre:
-        return phi_from_moment(even_moment(df, pre), pre)
 
     adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
@@ -516,7 +527,4 @@ def calculate_phi(
         return _phi_adiabatic(gt, df)
     pw = pre.get("phi_weight") if pre is not None else None
     pd = pre.get("phi_diag") if pre is not None else None
-    return _phi_kinetic(geometry, df, pw, pd)
-
-
-calculate_phi_kinetic = _phi_kinetic
+    return calculate_phi_kinetic(geometry, df, pw, pd)

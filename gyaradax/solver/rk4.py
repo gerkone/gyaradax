@@ -26,9 +26,16 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState, Precompute
 from gyaradax.diagnostics.fluxes import get_integrals
-from gyaradax.operators.fields import _compute_fields, g_to_f, sbp_carry, sbp_stage_fields
+from gyaradax.operators.fields import (
+    _compute_fields,
+    g_to_f,
+    sbp_carry,
+    sbp_projected_carry,
+    sbp_stage_fields,
+)
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.sharding import build_mesh
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
 
@@ -108,6 +115,11 @@ def normalize_per_ky(
     chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.norm_eps))
     active_xy = chain_amp > jnp.sqrt(params.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
+    if params.sbp_origin == "constrained":
+        zonal = jnp.abs(geometry["krho"]) < 1e-10
+        origin = (geometry["kxrh"][:, None] == 0) & zonal
+        inv_xy = jnp.where(origin, 1, inv_xy)
+        inv = jnp.where(jnp.any(origin, axis=0), 1, inv)
     inv_shape = (1,) * (df.ndim - 2) + inv_xy.shape
     return df * jnp.reshape(inv_xy, inv_shape), inv, amp_per_ky
 
@@ -368,9 +380,9 @@ def gkstep_single(
 ]:
     """One RK4 step.
 
-    The four stages are summed in the order of the closed form, behind
-    ``optimization_barrier``, so each stage's RHS is freed before the next. A CUDA
-    ``fused_linear`` step runs each stage as one kernel. Nonlinear runs also return
+    The four stages use a running sum. CUDA SBP and native
+    ``fused_linear`` stages fuse the volume operator and update. The SBP
+    kernel also accumulates outgoing moments. Nonlinear runs also return
     the CFL estimate ``2 / m``, with ``m`` the largest over the four stages of
     ``max|grad phi|`` and ``2 vthrat_max vpar_max max|grad A_par|``. Linear runs
     renormalise at the end of every ``naverage`` window.
@@ -426,22 +438,26 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
     # rk4 as a running sum in the closed form's association
     dt6 = dt / 6.0
     dt3 = dt / 3.0
+    final_carry = None
     if getattr(ops, "supports_rk_fused", lambda *a: False)(prev_df, params, pre):
 
-        def _stage(dg, acc, c_acc, c_stage, want_stage):
-            phi_l, apar_l, bpar_l = ops.compute_fields(dg, geometry, params, pre)
-            nl = None
-            if params.non_linear:
-                nl = ops.nonlinear_term_iii(dg, phi_l, geometry, apar=apar_l, bpar=bpar_l)
-            acc, stage = ops.rk_stage(
-                dg, phi_l, params, pre, prev_df, acc, nl, c_acc, c_stage, want_stage
+        def _stage(dg, acc, sums, c_acc, c_stage, prev):
+            if sums is None:
+                moments, fields = None, ops.compute_fields(dg, geometry, params, pre)
+            else:
+                moments, fields = sbp_stage_fields(dg, params, pre, sums)
+            phi_l, apar_l, _ = fields
+            acc, stage, sums = ops.rk_stage(
+                dg, fields, params, pre, prev, acc, c_acc, c_stage, moments
             )
-            return acc, stage, phi_l, apar_l
+            return acc, stage, sums, phi_l, apar_l
 
-        acc, stage, phi1, apar1 = _stage(prev_df, prev_df, dt6, 0.5 * dt, True)
-        acc, stage, phi2, apar2 = _stage(stage, acc, dt3, 0.5 * dt, True)
-        acc, stage, phi3, apar3 = _stage(stage, acc, dt3, dt, True)
-        next_df_raw, _, phi4, apar4 = _stage(stage, acc, dt6, 0.0, False)
+        # CUDA SBP recovers the first increment from the half-step at stage two.
+        initial, weight = (None, None) if "sbp" in pre else (prev_df, dt6)
+        acc, stage, sums, phi1, apar1 = _stage(prev_df, initial, carry, weight, 0.5 * dt, prev_df)
+        acc, stage, sums, phi2, apar2 = _stage(stage, acc, sums, dt3, 0.5 * dt, prev_df)
+        acc, stage, sums, phi3, apar3 = _stage(stage, acc, sums, dt3, dt, prev_df)
+        next_df_raw, _, final_carry, phi4, apar4 = _stage(stage, acc, sums, dt6, 0.0, None)
     else:
 
         def update(acc, slope, c_acc, c_stage):
@@ -458,6 +474,11 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
         acc, stage, sums = update(acc, k3, dt3, dt)
         k4, phi4, apar4 = _rhs(stage, sums)
         next_df_raw = acc + dt6 * k4
+
+    if not params.adiabatic_electrons and pre.get("sbp", {}).get("origin") is not None:
+        next_df_raw = project_origin(next_df_raw, params, pre["sbp"]["origin"])
+        if final_carry is not None:
+            final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
 
     # inline NL CFL: max grad across all RK4 substages (GKW non_linear_terms.F90:1538)
     if params.non_linear:
@@ -522,8 +543,9 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     is_window_end = jnp.equal(jnp.mod(new_step, params.naverage), 0)
 
-    def final_fields(x):
-        sums = _stage_carry(x, params, pre)
+    def final_fields(x, sums=None):
+        if sums is None:
+            sums = _stage_carry(x, params, pre)
         if sums is None:
             phi, _, _ = ops.compute_fields(x, geometry, params, pre)
         else:
@@ -531,7 +553,7 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
         return phi, sums
 
     def unscaled(x):
-        phi, sums = final_fields(x)
+        phi, sums = final_fields(x, final_carry)
         amp = mode_amplitude(phi, geometry, params.norm_eps)
         return x, jnp.ones_like(state.accumulated_norm_factor), amp, phi, sums
 
@@ -588,6 +610,9 @@ def gksolve(
     """
     if pre is None:
         pre = linear_precompute(geometry, params)
+    origin = pre.get("sbp", {}).get("origin")
+    if origin is not None:
+        df = project_origin(df, params, origin)
     return _gksolve(
         df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=return_dt_info
     )

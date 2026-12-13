@@ -21,6 +21,7 @@ from jax.sharding import PartitionSpec
 
 import gyaradax.operators.stencils as stencils
 import gyaradax.sharding as sharding
+from gyaradax.backends import _sbp
 from gyaradax.backends.ops import SolverOps, warn_once
 from gyaradax.core.state import GKPre
 from gyaradax.operators.collisions import (
@@ -29,8 +30,9 @@ from gyaradax.operators.collisions import (
     collisions_on,
     conservation_correction,
 )
-from gyaradax.operators.fields import g_to_f
+from gyaradax.operators.fields import g_to_f, sbp_stage_fields
 from gyaradax.operators.precompute import build_jind, prime_factors_smallereq_than
+from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +41,6 @@ LIB_PATH = _CUDA_KERNELS_DIR / "libgyaradax_cuda.so"
 _ffi_registered = False
 # set when the library carries the cuFFTDx (v6) bracket; GYARADAX_BRACKET=v5 forces the v5 pipeline
 _has_bracket_v6 = False
-_has_linear_es = False
-_has_collision_rhs = False
-_has_linear_ds = False
-
 
 # kernel-side fallbacks (e.g. a cuFFT callback the plan-time probe found skipped) report here
 _WARN_HOOK = ctypes.CFUNCTYPE(None, ctypes.c_char_p)(lambda msg: warn_once(log, msg.decode()))
@@ -55,55 +53,43 @@ def _cuda_zero_mode_index(pre: GKPre, key: str, size: int) -> np.int32:
     return np.int32(idx)
 
 
-def _register_ffi():
-    global _ffi_registered, _has_bracket_v6, _has_linear_es, _has_collision_rhs, _has_linear_ds
+def _register_ffi() -> None:
+    global _ffi_registered, _has_bracket_v6
     if _ffi_registered:
-        return True
+        return
 
-    if not LIB_PATH.exists():
-        return False
-
-    try:
-        _lib = ctypes.cdll.LoadLibrary(str(LIB_PATH))
-    except (OSError, AttributeError) as exc:
-        log.warning("CUDA library failed to load: %s", exc)
-        return False
-
-    targets = {
-        # Nonlinear bracket kernels (production variants)
-        "cufft_graph_bracket_true_fp32_ffi": _lib.cufft_graph_bracket_true_fp32_ffi,
-        "cufft_graph_bracket_fp64_ffi": _lib.cufft_graph_bracket_fp64_ffi,
-        "linear_rhs_fused_ffi": _lib.linear_rhs_fused_ffi,
-        "field_moments_ffi": _lib.field_moments_ffi,
-    }
-
-    for name in ("cufft_bracket_v6_fp32_ffi", "cufft_bracket_v6_fp64_ffi"):
-        if hasattr(_lib, name):
-            targets[name] = getattr(_lib, name)
-    _has_bracket_v6 = "cufft_bracket_v6_fp32_ffi" in targets
-    for name in (
+    # CMake always builds these together. Resolve every symbol before registering
+    # any of them, since the plane bracket also changed the native RK signatures.
+    names = (
+        "cufft_graph_bracket_true_fp32_ffi",
+        "cufft_graph_bracket_fp64_ffi",
+        "bracket_plane_ffi",
+        "linear_rhs_fused_ffi",
+        "field_moments_ffi",
+        "sbp_volume_ffi",
+        "sbp_faces_ffi",
+        "sbp_fields_ffi",
         "linear_rhs_es_ffi",
         "linear_rhs_es_rk_ffi",
         "collision_rhs_ffi",
         "linear_rhs_ds_ffi",
         "linear_rhs_ds_rk_ffi",
-    ):
-        if hasattr(_lib, name):
-            targets[name] = getattr(_lib, name)
-    _has_linear_es = "linear_rhs_es_rk_ffi" in targets
-    _has_collision_rhs = "collision_rhs_ffi" in targets
-    _has_linear_ds = "linear_rhs_ds_rk_ffi" in targets
+    )
+    try:
+        lib = ctypes.cdll.LoadLibrary(str(LIB_PATH))
+        has_v6 = hasattr(lib, "cufft_bracket_v6_fp32_ffi")
+        if has_v6:
+            names += ("cufft_bracket_v6_fp32_ffi", "cufft_bracket_v6_fp64_ffi")
+        targets = {name: getattr(lib, name) for name in names}
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError(f"Cannot load CUDA kernels. Rebuild {LIB_PATH} ({exc})") from exc
 
     for name, symbol in targets.items():
-        try:
-            ffi.register_ffi_target(name, ffi.pycapsule(symbol), platform="CUDA")
-        except (AttributeError, RuntimeError):
-            pass
-    if hasattr(_lib, "gyaradax_set_warn_hook"):
-        _lib.gyaradax_set_warn_hook(_WARN_HOOK)
-
+        ffi.register_ffi_target(name, ffi.pycapsule(symbol), platform="CUDA")
+    if has_v6:
+        lib.gyaradax_set_warn_hook(_WARN_HOOK)
+    _has_bracket_v6 = has_v6
     _ffi_registered = True
-    return True
 
 
 def is_available():
@@ -148,7 +134,8 @@ def _assert_dead_taps_zero(pre: GKPre) -> None:
     """Raise if a parallel-stencil table is nonzero outside the taps the kernel sums."""
     dead = [i for i in range(9) if not PAR_TAP_LO <= i < PAR_TAP_HI]
     for key in _PAR_TABLES:
-        if key not in pre:
+        # AOT lowering rebuilds the ops pytree with metadata-only leaves.
+        if key not in pre or isinstance(pre[key], (jax.stages.ArgInfo, jax.ShapeDtypeStruct)):
             continue
         try:
             tab = np.asarray(pre[key])
@@ -172,7 +159,7 @@ def _bracket_mrad(native: int, nkx: int, ixzero: int, strides: Tuple[int, int], 
     Retained modes -kn..kp alias below m_min = max(2 kp + kn, 2 kn + kp) + 1, and every size from
     there up gives the same retained product. A plan that needs no workspace is a single kernel;
     larger prime factors get single but slow kernels. GYARADAX_BRACKET_MRAD=native|auto|N overrides
-    the choice; native is kept when no candidate up to it qualifies or the probe is missing.
+    the choice; native is kept when no candidate up to it qualifies.
     """
     kn, kp = ixzero, nkx - 1 - ixzero
     m_min = max(2 * kp + kn, 2 * kn + kp) + 1
@@ -188,9 +175,8 @@ def _bracket_mrad(native: int, nkx: int, ixzero: int, strides: Tuple[int, int], 
 
 
 def _probe(name: str, restype, argtypes):
-    fn = getattr(ctypes.cdll.LoadLibrary(str(LIB_PATH)), name, None)
-    if fn is not None:
-        fn.restype, fn.argtypes = restype, argtypes
+    fn = getattr(ctypes.cdll.LoadLibrary(str(LIB_PATH)), name)
+    fn.restype, fn.argtypes = restype, argtypes
     return fn
 
 
@@ -209,12 +195,37 @@ def v6_build(fp64: bool, sm: Optional[int] = None) -> Tuple[Tuple[int, ...], Tup
         ctypes.c_int,
         (ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int),
     )
-    if archs_fn is None or sizes_fn is None:
-        return (), ()
     buf = (ctypes.c_int * 4096)()
     archs = tuple(buf[: archs_fn(buf, len(buf))])
     sizes = tuple(buf[: sizes_fn(_device_sm() if sm is None else sm, int(fp64), buf, len(buf))])
     return archs, sizes
+
+
+@functools.lru_cache(maxsize=None)
+def plane_mrad(nkx: int) -> int:
+    """Return the padded X length, or zero when the plane does not fit this GPU/build."""
+    probe = _probe("gyaradax_bracket_plane_mrad", ctypes.c_int, (ctypes.c_int,))
+    return probe(nkx)
+
+
+def _plane_grid_mrad(
+    nkx: int, nky: int, ixzero: int, mphi: int, *, fp64: bool, separate_apar: bool
+) -> int:
+    """Check a forced plane request and return its padded X length."""
+    if fp64 or separate_apar or nkx not in (85, 191) or (nky, ixzero, mphi) != (32, nkx // 2, 96):
+        raise ValueError(
+            "GYARADAX_BRACKET=plane requires mixed precision, a single potential, "
+            "and 85 x 32 or 191 x 32 centered modes"
+        )
+    mrad = plane_mrad(nkx)
+    if not mrad:
+        raise RuntimeError(
+            f"GYARADAX_BRACKET=plane for {nkx} x {nky} requires a CUDA build for "
+            f"this GPU and {163 if nkx == 191 else 81.75} KiB of shared memory per block"
+        )
+    if os.environ.get("GYARADAX_BRACKET_MRAD", "auto") not in ("auto", str(mrad)):
+        raise ValueError(f"GYARADAX_BRACKET=plane requires GYARADAX_BRACKET_MRAD=auto or {mrad}")
+    return mrad
 
 
 @functools.lru_cache(maxsize=None)
@@ -228,8 +239,6 @@ def _v6_row_size(fp64: bool, mphi: int, nky: int, b_df: int, nsp: int, b_inner: 
         return None, "library built without cuFFTDx (pip install nvidia-mathdx, then rebuild)"
     sm = _device_sm()
     archs, sizes = v6_build(fp64, sm)
-    if not archs:
-        return None, "the CUDA library predates the v6 size list (rebuild it)"
     if sm not in archs:
         built = ", ".join(str(a // 10) for a in archs)
         return None, f"not built for SM {sm // 10} (built: {built}; extend GPU_ARCHITECTURES)"
@@ -240,7 +249,7 @@ def _v6_row_size(fp64: bool, mphi: int, nky: int, b_df: int, nsp: int, b_inner: 
             f"{max(sizes, default=0)}; rebuild with BRACKET_V6_NKY_MAX >= {nky})"
         )
     probe = _probe("gyaradax_bracket_v6_supported", ctypes.c_int, (ctypes.c_int,) * 6)
-    if probe is None or not probe(int(fp64), m, b_df, nky, nsp, b_inner):
+    if not probe(int(fp64), m, b_df, nky, nsp, b_inner):
         return None, f"{b_df} df planes per device, v6 needs an even number"
     if m != mphi:
         log.info("bracket: ky FFT size %d instead of %d (v6 row kernels)", m, mphi)
@@ -262,8 +271,6 @@ def _single_kernel_mrad(native: int, m_min: int, strides: Tuple[int, int], fp64:
     probe = _probe(
         "gyaradax_fft_workspace", ctypes.c_longlong, (ctypes.c_int, ctypes.c_longlong, ctypes.c_int)
     )
-    if probe is None:
-        return native
     for m in range(m_min, native + 1):
         if prime_factors_smallereq_than(m, 7) and all(probe(m, s, int(fp64)) == 0 for s in strides):
             if m != native:
@@ -276,9 +283,9 @@ def _single_kernel_mrad(native: int, m_min: int, strides: Tuple[int, int], fp64:
 class CUDAOps(SolverOps):
     """CUDA implementation of the solver operations, with fused FFI kernels.
 
-    The linear RHS, the field moments and the bracket (cuFFT and cuFFTDx) run as
-    custom kernels. The bracket is Z2Z only; ``use_z2z=True`` is ignored with a
-    warning. Not differentiable.
+    Custom kernels handle the linear RHS, field moments and nonlinear bracket.
+    The bracket uses cuFFT, cuFFTDx or the on-chip plane transforms. The JAX
+    ``use_z2z`` option has no effect here. Not differentiable.
     """
 
     def __init__(
@@ -289,14 +296,13 @@ class CUDAOps(SolverOps):
         mesh=None,
         fused_bracket: bool = False,
     ):
-        if "sbp" in pre:
-            raise NotImplementedError("SBP parallel closure requires the JAX backend")
         _register_ffi()
+        if "sbp" in pre and mesh is not None:
+            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
         if use_z2z:
-            log.warning("CUDA backend: use_z2z=True ignored (CUDA is Z2Z-only)")
+            log.warning("CUDA backend: use_z2z=True ignored (JAX option)")
 
         super().__init__(pre, use_z2z, mixed_precision, mesh)
-        # fp64 always uses callbacks and needs only one cached plan per grid
         self.fused_bracket = mixed_precision and fused_bracket
         _assert_dead_taps_zero(pre)
         if float(np.asarray(stencils.VPAR_D1)[2]) != 0.0:
@@ -493,7 +499,6 @@ class CUDAOps(SolverOps):
         axes = tuple(ax for _, ax in inputs.values())
         n_vp = self.mesh.shape["vp"] if self.mesh is not None else 1
         v_axis = 1 if kinetic else 0
-        _register_ffi()
 
         def kernel(*xs):
             halo = (dummy_c, dummy_r, dummy_r)
@@ -529,8 +534,6 @@ class CUDAOps(SolverOps):
 
     def _ds_unsupported(self, df, pre, has_em, has_dpc) -> Optional[str]:
         """Why the double-single kernel cannot run this call, or None if it can."""
-        if not _has_linear_ds:
-            return "the CUDA library has no linear_rhs_ds kernel (rebuild it)"
         if "ds_bessel" not in pre:
             return "linear_precompute ran without linear_arith='ds'"
         if has_em:
@@ -587,9 +590,7 @@ class CUDAOps(SolverOps):
         """Whether the fused electrostatic kernel can run this call; warns once when it cannot."""
         ns = df.shape[-3]
         reason = None
-        if not _has_linear_es:
-            reason = "the CUDA library has no linear_rhs_es kernel (rebuild it)"
-        elif has_em:
+        if has_em:
             reason = "electromagnetic runs are not supported"
         elif has_dpc:
             reason = "conservative parallel dissipation is not supported"
@@ -704,7 +705,6 @@ class CUDAOps(SolverOps):
         """
         kinetic = args[0].ndim == 6
         none = jnp.zeros((1,), jnp.complex128)
-        _register_ffi()
 
         def kernel(*xs):
             d = xs[0] if kinetic else xs[0][None]
@@ -775,17 +775,11 @@ class CUDAOps(SolverOps):
 
     def _collisions(self, f, params, pre):
         if params.fused_linear:
-            if _has_collision_rhs:
-                return self._collision_cuda(f, params, pre)
-            warn_once(
-                log,
-                "fused_linear collisions run the JAX operator: the CUDA library has no "
-                "collision_rhs kernel (rebuild it)",
-            )
+            return self._collision_cuda(f, params, pre)
         return collision_term(f, params, pre, self.mesh)
 
     def supports_rk_fused(self, dg, params, pre) -> bool:
-        """Whether this call can run the fused RK stage (``fused_linear``, electrostatic only).
+        """Whether this call uses SBP or the fused native electrostatic update.
 
         Args:
             dg: Distribution.
@@ -795,6 +789,8 @@ class CUDAOps(SolverOps):
         Returns:
             True when :meth:`rk_stage` applies; warns once when ``fused_linear`` falls back.
         """
+        if "sbp" in pre:
+            return True
         if not params.fused_linear or params.nlapar or params.nlbpar:
             return False
         has_dpc = "s_disp_par_tab" in pre
@@ -802,24 +798,20 @@ class CUDAOps(SolverOps):
             return self._use_ds(dg, params, pre, False, has_dpc)
         return self._es_ok(dg, pre, False, has_dpc)
 
-    def rk_stage(self, dg, phi, params, pre, prev, acc, extra, c_acc, c_stage, want_stage):
-        """One fused RK4 stage: ``(acc + c_acc k, prev + c_stage k)`` with k the RHS of ``dg``.
-
-        Args:
-            dg: Stage input.
-            phi: Potential of ``dg``.
-            params: Run parameters.
-            pre: Precomputed coefficients.
-            prev: Distribution at the start of the step.
-            acc: Running RK4 sum.
-            extra: Nonlinear term added to k, or None.
-            c_acc: Weight of k in the running sum.
-            c_stage: Weight of k in the next stage input.
-            want_stage: Also return the next stage input.
-
-        Returns:
-            ``(acc, stage)``; ``stage`` is None without ``want_stage``.
-        """
+    def rk_stage(self, dg, fields, params, pre, prev, acc, c_acc, c_stage, moments):
+        """Pass the selected bracket directly to the fused RK update."""
+        phi, apar, bpar = fields
+        nl, plane_scale = None, 0.0
+        if params.non_linear:
+            nl, plane_scale = self._bracket(dg, phi, apar=apar, bpar=bpar)
+        if "sbp" in pre:
+            return _sbp.volume(
+                dg, fields, moments, params, pre, mixed=True,
+                rk=(prev, acc, nl, plane_scale, c_acc, c_stage),
+            )
+        want_stage = prev is not None
+        # The native stencil can also receive a separate FP64 collision correction.
+        extra, plane = (None, nl) if plane_scale else (nl, None)
         fuse = self._fuse_collisions(params, pre)
         if collisions_on(params, pre) and not fuse:
             coll = self._collisions(dg, params, pre)
@@ -835,17 +827,25 @@ class CUDAOps(SolverOps):
             "linear_rhs_ds_rk_ffi" if ds else "linear_rhs_es_rk_ffi",
             args
             + (
-                prev.astype(jnp.complex128),
+                (prev if want_stage else dg).astype(jnp.complex128),
                 acc.astype(jnp.complex128),
                 jnp.zeros((1,), jnp.complex128) if extra is None else extra.astype(jnp.complex128),
+                jnp.zeros((1,), jnp.complex64) if plane is None else plane,
                 coef,
             ),
-            (vel,) + _ES_TABLE_AXES + (vel, vel, () if extra is None else vel, ()),
-            dict(attrs, has_extra=np.int32(extra is not None), has_stage=np.int32(want_stage)),
+            (vel,)
+            + _ES_TABLE_AXES
+            + (vel, vel, () if extra is None else vel, () if plane is None else vel, ()),
+            dict(
+                attrs,
+                has_extra=np.int32(extra is not None),
+                plane_scale=plane_scale,
+                has_stage=np.int32(want_stage),
+            ),
             (True, want_stage),
             fuse,
         )
-        return acc_out, (stage_out if want_stage else None)
+        return acc_out, (stage_out if want_stage else None), None
 
     def _field_moments(self, g, weights, g2f=None, apar=None):
         """Moments sum_{sp,v,mu} w * f per spatial point for each weight, f = g + g2f*apar if given."""
@@ -913,6 +913,8 @@ class CUDAOps(SolverOps):
         Returns:
             ``(phi, apar, bpar)``; the EM fields are None when they are off.
         """
+        if "sbp" in pre:
+            return sbp_stage_fields(dg, params, pre)[1]
         em = params.nlapar or params.nlbpar
         if (
             dg.ndim != 6
@@ -921,7 +923,6 @@ class CUDAOps(SolverOps):
             or not (em or params.fused_linear)
         ):
             return super().compute_fields(dg, geometry, params, pre)
-        _register_ffi()
         apar = None
         if params.nlapar:
             (apar_num,) = self._field_moments(dg, [pre["apar_weight"]])
@@ -944,7 +945,19 @@ class CUDAOps(SolverOps):
             m0, m1 = m0[None], m1[None]
         return m0, m1
 
+    def linear_stage(self, dg, geometry, params, pre, *, carry=None):
+        if "sbp" not in pre:
+            return super().linear_stage(dg, geometry, params, pre)
+        moments, fields = sbp_stage_fields(dg, params, pre, carry)
+        slope = _sbp.volume(dg, fields, moments, params, pre, mixed=True)
+        return slope, *fields
+
     def _linear_rhs(self, df, phi, params, pre, apar, bpar, df_is_g):
+        if "sbp" in pre:
+            moments = sbp_moments(df, pre)
+            if df_is_g:
+                moments = skin_moments(moments, apar, pre["sbp"])
+            return _sbp.volume(df, (phi, apar, bpar), moments, params, pre, mixed=df_is_g)
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
 
@@ -1016,12 +1029,11 @@ class CUDAOps(SolverOps):
         apar: Optional[jnp.ndarray] = None,
         bpar: Optional[jnp.ndarray] = None,
     ) -> jnp.ndarray:
-        """Nonlinear bracket via the cuFFT LTO-callback pipeline.
+        """Nonlinear bracket via the selected CUDA FFT pipeline.
 
-        Uses z2z 2-for-1 packing with the gyro-averaged potential at its natural
-        (nsp*nmu*ns) batch size; all species run in one cuFFT batch. Dispatches to
-        mixed precision (FP32 FFTs) or full precision (FP64) based on
-        self.mixed_precision.
+        The gyro-averaged potential has its natural (nsp*nmu*ns) batch size.
+        The experimental plane kernel keeps both FFT axes on chip for
+        centered 85 x 32 and 191 x 32 mixed-precision spectra.
 
         Electromagnetic chi = J0*phi + bpar_chi*bpar + vfac[sp, v]*J0*apar is
         separable in vpar: the potentials A = J0*phi + bpar_chi*bpar and
@@ -1044,6 +1056,37 @@ class CUDAOps(SolverOps):
         Returns:
             Nonlinear RHS term III
         """
+        out, plane_scale = self._bracket(
+            df,
+            phi,
+            efun_sign=efun_sign,
+            fft_prefactor=fft_prefactor,
+            exclude_zero_mode=exclude_zero_mode,
+            bessel=bessel,
+            chi_correction=chi_correction,
+            apar=apar,
+            bpar=bpar,
+        )
+        if plane_scale:
+            # XLA can fuse this conversion and scale with the JAX RHS addition.
+            scale = fft_prefactor * jnp.float64(plane_scale) * efun_sign
+            return scale * out.astype(jnp.complex128)
+        return out
+
+    def _bracket(
+        self,
+        df,
+        phi,
+        *,
+        efun_sign=1.0,
+        fft_prefactor=1.0 + 0.0j,
+        exclude_zero_mode=True,
+        bessel=None,
+        chi_correction=None,
+        apar=None,
+        bpar=None,
+    ) -> tuple[jax.Array, float]:
+        """Return the raw complex64 plane and its FFT size, or a scaled complex128 term and zero."""
         pre = self.pre
         mrad, mphi = pre["nl_mrad"], pre["nl_mphi"]
 
@@ -1061,7 +1104,6 @@ class CUDAOps(SolverOps):
         ky_vec = pre["nl_ky2d"][0, :]
         dum_s = pre["nl_dum_s"]
 
-        _register_ffi()
         ixzero_static = _cuda_zero_mode_index(pre, "ixzero", nkx)
         iyzero_static = _cuda_zero_mode_index(pre, "iyzero", nky)
 
@@ -1104,9 +1146,13 @@ class CUDAOps(SolverOps):
         b_df, b_inner = nsp * nv * nmu * ns, n_pot_v * nmu * ns
         vel = ("sp", "vp", "mu") if df.ndim == 6 else ("vp", "mu")
         n_dev = 1 if self.mesh is None else math.prod(self.mesh.shape[a] for a in vel)
-        m_row = _bracket_v6_row_size(fp64, mphi, nky, b_df // n_dev, nsp, b_inner)
+        plane = os.environ.get("GYARADAX_BRACKET") == "plane"
+        m_row = None if plane else _bracket_v6_row_size(fp64, mphi, nky, b_df // n_dev, nsp, b_inner)
         v6 = m_row is not None
-        if v6:
+        if plane:
+            mrad = _plane_grid_mrad(nkx, nky, ixzero, mphi, fp64=fp64, separate_apar=bool(em))
+            kernel_name = "bracket_plane_ffi"
+        elif v6:
             kernel_name = "cufft_bracket_v6_fp64_ffi" if fp64 else "cufft_bracket_v6_fp32_ffi"
             b_pot = nsp * b_inner * (1 + em)
             strides = ((b_df + b_pot) * (2 * nky - 1), b_df * nky)
@@ -1119,12 +1165,13 @@ class CUDAOps(SolverOps):
             kernel_name = (
                 "cufft_graph_bracket_fp64_ffi" if fp64 else "cufft_graph_bracket_true_fp32_ffi"
             )
-        inverse_jind = jnp.full((mrad,), -1, dtype=jnp.int32)
-        inverse_jind = inverse_jind.at[jind].set(jnp.arange(jind.shape[0], dtype=jnp.int32))
-        static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
+        if not plane:
+            inverse_jind = jnp.full((mrad,), -1, dtype=jnp.int32)
+            inverse_jind = inverse_jind.at[jind].set(jnp.arange(jind.shape[0], dtype=jnp.int32))
+            static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
 
         fold = False
-        v6_attrs = {}
+        attrs = {}
         if v6:
             # only static scales can be passed as ffi attributes
             scale = 1.0 + 0.0j
@@ -1132,7 +1179,7 @@ class CUDAOps(SolverOps):
                 scale = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
                 # the product of an fp32 value and a 29-bit integer is exact in fp64
                 fold = scale.imag == 0.0 and scale.real.is_integer() and abs(scale.real) < 2**29
-            v6_attrs = dict(
+            attrs = dict(
                 fold=np.int32(fold),
                 out_scale_re=scale.real,
                 out_scale_im=scale.imag,
@@ -1143,15 +1190,35 @@ class CUDAOps(SolverOps):
             nsp_l, nv_l, nmu_l = d.shape[:3] if d.ndim == 6 else (1,) + d.shape[:2]
             n_pot_v_l = a_pot.shape[1]
             a_pot = a_pot.reshape(-1, nkx, nky)
+            spec = jax.ShapeDtypeStruct(
+                (nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex64 if plane else jnp.complex128
+            )
+            packed = d.reshape(-1, nkx, nky).astype(jnp.complex128)
+            common = dict(
+                b_inner=np.int32(n_pot_v_l * nmu_l * ns),
+                ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
+                iyzero=iyzero_static,
+                **attrs,
+            )
+            if plane:
+                # XLA owns the per-call gradient buffer, including under graph capture.
+                out, _ = ffi.ffi_call(
+                    kernel_name,
+                    (spec, jax.ShapeDtypeStruct((a_pot.shape[0], mrad, mphi), jnp.complex64)),
+                    vmap_method="sequential",
+                )(
+                    packed, a_pot.astype(jnp.complex128), kx_vec, ky_vec, dum_s.reshape(-1), **common
+                )
+                return out.reshape(d.shape)
             if em:
                 # [A; B] stacked along the species axis
                 a_pot = jnp.concatenate([a_pot, b_pot.reshape(-1, nkx, nky)], axis=0)
             out = ffi.ffi_call(
                 kernel_name,
-                jax.ShapeDtypeStruct((nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex128),
+                spec,
                 vmap_method="sequential",
             )(
-                d.reshape(-1, nkx, nky).astype(jnp.complex128),
+                packed,
                 a_pot.astype(jnp.complex128),
                 *static,
                 vf.reshape(-1),
@@ -1161,14 +1228,10 @@ class CUDAOps(SolverOps):
                 nkx=np.int32(nkx),
                 nky=np.int32(nky),
                 nspec=np.int32(ns),
-                # the store callback zeroes (ixzero, iyzero); -1 disables the masking
-                ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
-                iyzero=iyzero_static,
                 nsp=np.int32(nsp_l),
                 nv=np.int32(nv_l),
-                b_inner=np.int32(n_pot_v_l * nmu_l * ns),
                 em=np.int32(em),
-                **v6_attrs,
+                **common,
             )
             return out.reshape(d.shape)
 
@@ -1180,7 +1243,8 @@ class CUDAOps(SolverOps):
             out = sharding.velocity_map(
                 bracket, self.mesh, args, (vel, pot_ax, pot_ax, ("sp", "vp")), PartitionSpec(*vel)
             )
-        if fold:
-            return out
-        # bracket is linear in df: efun_sign folds into the output scale
-        return fft_prefactor * nl_scale * efun_sign * out
+        if plane:
+            return out, float(mrad * mphi)
+        if not fold:
+            out = fft_prefactor * nl_scale * efun_sign * out
+        return out, 0.0

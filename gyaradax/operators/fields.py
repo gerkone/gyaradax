@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from gyaradax.core.jax_config import enable_x64
@@ -11,6 +12,7 @@ from gyaradax.operators.poisson import (
     calculate_phi_adiabatic,
     phi_from_moment,
 )
+from gyaradax.operators.sbp_origin import origin_bpar
 from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
 
 
@@ -102,6 +104,28 @@ def sbp_carry(dg, params, pre):
     return sbp_moments(dg, pre), current
 
 
+def sbp_projected_carry(dg, params, pre, carry):
+    """Refresh only the Fourier plane changed by the kinetic projection."""
+    sbp = pre["sbp"]
+    origin = sbp["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+
+    def plane(x):
+        return x[..., ix, iy, None, None]
+
+    local = dict(sbp, minus=plane(sbp["minus"]), plus=plane(sbp["plus"]))
+    coeff = {"sbp": local, "field_vp": pre["field_vp"]}
+    if params.nlapar:
+        coeff["apar_weight"] = plane(pre["apar_weight"])
+    updated = sbp_carry(plane(dg), params, coeff)
+
+    def update_plane(x, value):
+        value = jnp.where(origin["present"], value[..., 0, 0], x[..., ix, iy])
+        return x.at[..., ix, iy].set(value)
+
+    return jax.tree.map(update_plane, carry, updated)
+
+
 def sbp_stage_fields(dg, params, pre, carry=None):
     """Solve the stage fields from contractions of the evolved g.
 
@@ -124,10 +148,17 @@ def sbp_stage_fields(dg, params, pre, carry=None):
         apar = current / pre["apar_diag"]
         moments = skin_moments(moments, apar, pre["sbp"])
     q = moments[0]
-    phi = phi_from_moment(q, pre)
+    # The constrained origin has zero A_parallel, so g equals f there.
+    phi = phi_from_moment(q, dg, params, pre)
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
+        origin = pre["sbp"].get("origin")
+        if origin is not None:
+            # The cut-cell weights vary along v_parallel and cannot contract with q.
+            ix, iy = origin["ix"], origin["iy"]
+            value = origin_bpar(dg[..., ix, iy] / origin["fm"], origin)
+            bpar = bpar.at[:, ix, iy].set(jnp.where(origin["present"], value, bpar[:, ix, iy]))
     return moments, (phi, apar, bpar)
 
 

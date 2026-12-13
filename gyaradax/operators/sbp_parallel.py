@@ -99,10 +99,9 @@ def _lift(left, right, trace, ns):
     )
 
 
-def _face_jumps(sample, sbp, *, streaming):
-    """Lift linked jumps and incoming characteristic penalties from shared traces."""
-    trace = sbp["trace"]
-    left, right = _traces(sample, trace)
+def _face_jumps(traces, sbp, *, streaming):
+    """Return one jump per side, before lifting to the receiving rows."""
+    left, right = traces
     minus, plus = sbp["minus"], sbp["plus"]
     left, right = (jnp.broadcast_to(z, z.shape[:-2] + plus.shape) for z in (left, right))
     jump_left = jnp.where(minus >= 0, left - _linked(right, minus), 0) / 2
@@ -112,7 +111,7 @@ def _face_jumps(sample, sbp, *, streaming):
         penalty_left, penalty_right = _face_penalties(left, right, sbp)
         jump_left = velocity * jump_left - penalty_left
         jump_right = velocity * jump_right - penalty_right
-    return _lift(jump_left, jump_right, trace, len(sbp["norm"]))
+    return jump_left, jump_right
 
 
 def _derivative(x, sbp):
@@ -123,7 +122,8 @@ def _derivative(x, sbp):
 
     taps = zip(sbp["columns"], sbp["weights"])
     numerator = sum(c * sample(i) for i, c in taps)
-    return (numerator + _face_jumps(sample, sbp, streaming=False)) / sbp["norm"]
+    jumps = _face_jumps(_traces(sample, sbp["trace"]), sbp, streaming=False)
+    return (numerator + _lift(*jumps, sbp["trace"], len(sbp["norm"]))) / sbp["norm"]
 
 
 def _metric_factors(columns, rows, skin, current):
@@ -291,13 +291,16 @@ def _face_factors(faces, endpoints, velocity, nmu, paired):
             col, row = np.split(projected.reshape(count, size, -1), 2, axis=-1)
             energy = np.eye(size) + col @ row.mT
             if paired:
-                correction[batch] = _even_odd_incoming(energy, speed, hi, lo, centre)
-                continue
-            signed = (2 * faces[batch, :1] - 1) * diagonal
-            core = _incoming(energy, signed)
-            idx = np.arange(size)
-            core[:, idx, idx] -= np.maximum(signed, 0)
-            correction[batch] = core
+                core = _even_odd_incoming(energy, speed, hi, lo, centre)
+            else:
+                signed = (2 * faces[batch, :1] - 1) * diagonal
+                core = _incoming(energy, signed)
+                idx = np.arange(size)
+                core[:, idx, idx] -= np.maximum(signed, 0)
+            # The incoming energy form and the subtracted diagonal are
+            # symmetric. Remove only the roundoff skew so CUDA can read
+            # columns and JAX can reduce rows of the very same matrix.
+            correction[batch] = (core + core.mT) / 2
     return basis, correction
 
 
@@ -562,6 +565,9 @@ def precompute_sbp_parallel(geometry, params, pre):
 def slice_sbp_ky(sbp, iky):
     """Restrict the precomputed operator and its physical face penalties to one ky."""
     block = dict(sbp)
+    if sbp.get("origin") is not None:
+        origin = sbp["origin"]
+        block["origin"] = {**origin, "iy": 0, "present": origin["iy"] == iky}
     for key in (
         "minus",
         "plus",
@@ -688,7 +694,10 @@ def _streaming_taps(sbp, a, f0):
         # The 4-2 closure has at most one extra column per row.
         if np.any(wide.sum(axis=0) > 1):
             raise ValueError("SBP block has more than one wide tap in a row")
-        sbp["wide"] = jnp.asarray(np.where(wide, columns, 0).sum(axis=0), dtype=jnp.int32)
+        sbp["wide"] = jnp.asarray(
+            np.arange(columns.shape[1]) + np.where(wide, offsets, 0).sum(axis=0),
+            dtype=jnp.int32,
+        )
         masks.append(wide)
 
     def gather(x):
@@ -696,6 +705,9 @@ def _streaming_taps(sbp, a, f0):
 
     weights = sbp["weights"].reshape((len(columns),) + (1,) * (a.ndim - 3) + a.shape[-3:])
     stream = a * sbp["inv_mu"] * weights * gather(a)
+    # Velocity-independent factors for applying the same SAT to F psi.
+    sbp["sat_source"] = a * f0
+    sbp["sat_lift"] = a * sbp["inv_mu"]
     sbp["field_taps"] = stream * gather(f0)
     sbp["stream_sum"] = jnp.sum(stream, axis=0)
     sbp["stream_taps"] = jnp.stack(
@@ -717,7 +729,12 @@ def _project(q, pre):
     """Apply U R to a v-integrated argument and gyroaverage the even fields."""
     sbp = pre["sbp"]
     fields = jnp.sum(sbp["inverse_rows"] * q, axis=tuple(range(1, q.ndim - 2)))
-    fields = _surface(fields, sbp)
+    return _project_lift(fields, pre)
+
+
+def _project_lift(fields, pre):
+    """Apply the surface correction and lift the projected fields."""
+    fields = _surface(fields, pre["sbp"])
     return _gyro_field(fields[0], fields[1] if len(fields) == 2 else None, pre)
 
 
@@ -742,16 +759,21 @@ def skin_moments(moments, apar, sbp):
     return tuple(None if m is None else m + sbp[k] * apar for m, k in zip(moments, SKIN_KEYS))
 
 
-def _adjoint_lift(t, psi, pre):
-    """R^T U^T Z^T W h, evaluated through the second parallel velocity sum."""
+def _adjoint_response(t, psi, pre):
+    """Velocity-independent part of the adjoint lift."""
     sbp = pre["sbp"]
     t = t + sbp["z_response"] * psi
     axes = tuple(range(t.ndim - 3))
     fields = [jnp.sum(pre["bessel"] * t, axis=axes)]
     if "bpar_mu_weight" in pre:
         fields.append(jnp.sum(pre["bpar_chi_factor"] * t, axis=axes))
-    dual = _surface(jnp.stack(fields), sbp, transpose=True)
-    return pre["field_vp"] * sum(row * u for row, u in zip(sbp["inverse_rows"], dual))
+    return _adjoint_lift(jnp.stack(fields), sbp)
+
+
+def _adjoint_lift(fields, sbp):
+    """Apply the transposed surface correction and inverse rows."""
+    dual = _surface(fields, sbp, transpose=True)
+    return sum(row * u for row, u in zip(sbp["inverse_rows"], dual))
 
 
 def _even_odd_apply(blocks, x):
@@ -766,28 +788,35 @@ def _even_odd_apply(blocks, x):
     return jnp.concatenate((jnp.flip(even - odd, axis=2), centre, even + odd), axis=2)
 
 
+def _face_values(left, right, sbp):
+    """Gather the open traces with an explicit species axis."""
+    planes = jnp.moveaxis(jnp.stack((left, right)), (-2, -1), (1, 2))
+    side, ix, iy = sbp["faces"].T
+    nface, nsp, nmu, _ = sbp["mu_basis"].shape
+    return planes[side, ix, iy].reshape(nface, nsp, -1, nmu)
+
+
+def _face_correction(values, sbp):
+    """Project traces onto the magnetic moment basis and apply the characteristic core."""
+    reduced = jnp.einsum("fsmr,fsvm->fsvr", sbp["mu_basis"], values)
+    if "face_even_odd" in sbp:
+        return _even_odd_apply(sbp["face_even_odd"], reduced)
+    flat = reduced.reshape(len(values), -1)
+    return jnp.einsum("fij,fj->fi", sbp["face_correction"], flat).reshape(reduced.shape)
+
+
 def _face_penalties(left, right, sbp):
     """Apply characteristic penalties in trace space and return one plane per side."""
     if sbp["faces"].shape[0] == 0:
         return jnp.zeros_like(left), jnp.zeros_like(right)
-    traces = jnp.stack((left, right))
-    planes = jnp.moveaxis(traces, (-2, -1), (1, 2))
-    side, ix, iy = sbp["faces"].T
-    basis = sbp["mu_basis"]
-    nface, nsp, nmu, rank = basis.shape
-    values = planes[side, ix, iy].reshape(nface, nsp, -1, nmu)
+    values = _face_values(left, right, sbp)
+    side = sbp["faces"][:, 0]
     normal = (2 * side - 1)[:, None, None, None]
-    velocity = sbp["velocity"].reshape(nsp, -1, 1)
+    velocity = sbp["velocity"].reshape(values.shape[1], -1, 1)
     penalties = jnp.maximum(normal * velocity, 0) * values
-    if rank:
-        reduced = jnp.einsum("fsmr,fsvm->fsvr", basis, values)
-        if "face_even_odd" in sbp:
-            correction = _even_odd_apply(sbp["face_even_odd"], reduced)
-        else:
-            correction = jnp.einsum(
-                "fij,fj->fi", sbp["face_correction"], reduced.reshape(nface, -1)
-            ).reshape(reduced.shape)
-        penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, correction)
+    basis = sbp["mu_basis"]
+    if basis.shape[-1]:
+        penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, _face_correction(values, sbp))
     penalties = penalties.reshape((len(side),) + left.shape[:-2])
     slot = sbp["face_slot"]
     picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))
@@ -823,23 +852,40 @@ def _curvature_rate(f, sbp):
     return sum(c * (x - f) for c, x in taps) * sbp["inv_mu"]
 
 
-def _spatial_rate(f, psi, sbp, damping):
-    """Combine the block streaming and linked damping stencils on physical f."""
+def _streaming_traces(f, psi, sbp):
+    """Trace the scaled energy variable from the physical distribution."""
 
     def sample(i):
+        row = f[..., i, :, :]
         return sbp["amplitude"][..., i, :, :] * (
-            f[..., i, :, :] + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
+            row + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
         )
 
-    faces = _face_jumps(sample, sbp, streaming=True)
-    faces = sbp["face_scale"] * faces
-    field = sum(c * psi[..., j, :, :] for c, j in zip(sbp["field_taps"], sbp["columns"]))
+    return _traces(sample, sbp["trace"])
+
+
+def _streaming_field(psi, sbp):
+    return sum(c * psi[..., j, :, :] for c, j in zip(sbp["field_taps"], sbp["columns"]))
+
+
+def _spatial_taps(sbp, damping):
+    """Combine the four common streaming and curvature coefficients."""
+    d = damping * sbp.get("speed_v", 1.0) * sbp["inv_mu"]
+    return tuple(
+        sbp["velocity"] * s + d * c for s, c in zip(sbp["stream_taps"][:4], _curvature_taps(sbp))
+    )
+
+
+def _spatial_rate(f, psi, sbp, damping):
+    """Combine the block streaming and linked damping stencils on physical f."""
+    jumps = _face_jumps(_streaming_traces(f, psi, sbp), sbp, streaming=True)
+    faces = sbp["face_scale"] * _lift(*jumps, sbp["trace"], f.shape[-3])
+    field = _streaming_field(psi, sbp)
     v = sbp["velocity"]
     # Restore the row sum of streaming after writing both stencils in differences.
     rate = (v * sbp["stream_sum"]) * f
-    d = damping * sbp.get("speed_v", 1.0) * sbp["inv_mu"]
-    for s, c, neighbour in zip(sbp["stream_taps"][:4], _curvature_taps(sbp), _neighbours(f, sbp)):
-        rate += (v * s + d * c) * (neighbour - f)
+    for tap, neighbour in zip(_spatial_taps(sbp, damping), _neighbours(f, sbp)):
+        rate += tap * (neighbour - f)
     if "wide" in sbp:
         rate += v * sbp["stream_taps"][4] * (f[..., sbp["wide"], :, :] - f)
     return rate + sbp["velocity_envelope"] * field + faces
@@ -859,7 +905,8 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
         (k + c * diss) * u for k, c, u in zip(sbp["skew_taps"], VPAR_D4, _velocity_window(df))
     )
     lift = sbp["skew_lift"] + 0.5 * sbp["stream_v"] * sbp["stream_gradient"]
-    result = orbit + local + lift * psi - 0.5 * _adjoint_lift(t, psi, pre) * sbp["inv_metric"]
+    adjoint = pre["field_vp"] * _adjoint_response(t, psi, pre)
+    result = orbit + local + lift * psi - 0.5 * adjoint * sbp["inv_metric"]
     if isinstance(params.disp_par, (int, float)) and params.disp_par == 0:
         return result
 

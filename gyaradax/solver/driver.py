@@ -28,7 +28,8 @@ from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.solver.rk4 import (
     gksolve,
     init_f,
@@ -78,10 +79,24 @@ def _ensure_species_arrays(
     return geometry
 
 
+def _initial_state(df, geometry, params, pre, time=0.0):
+    origin = pre.get("sbp", {}).get("origin") if pre is not None else None
+    if origin is not None:
+        df = project_origin(jnp.asarray(df), params, origin)
+    phi = calculate_phi(geometry, df, params=params, pre=pre if params.sbp_origin == "constrained" else None)
+    state = dataclasses.replace(
+        default_state(nky=len(geometry["krho"])),
+        time=jnp.asarray(time, dtype=jnp.float64),
+        window_start_amp=mode_amplitude(phi, geometry, params.norm_eps),
+    )
+    return df, state
+
+
 def gk_init(
     geometry: Dict[str, jnp.ndarray],
     params: GKParams,
     n_species: int = 1,
+    pre: Optional[GKPre] = None,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray], GKState]:
     """Create the initial ``(df, geometry, state)``, without I/O.
 
@@ -93,6 +108,7 @@ def gk_init(
         geometry: Geometry dict.
         params: Run parameters; ``finit`` and ``amp_init`` set the initial condition.
         n_species: Number of species (taken from ``params`` for kinetic runs).
+        pre: Stage coefficients for this geometry, if already available.
 
     Returns:
         ``(df, geometry, state)``.
@@ -111,9 +127,9 @@ def gk_init(
         n_species=n_species,
         params=params,
     )
-    phi0 = calculate_phi(geometry, df, params=params)
-    amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
-    state = dataclasses.replace(default_state(nky=len(geometry["krho"])), window_start_amp=amp0)
+    if pre is None and params.sbp_origin == "constrained":
+        pre = stage_coefficients(geometry, params)
+    df, state = _initial_state(df, geometry, params, pre)
     return df, geometry, state
 
 
@@ -183,13 +199,7 @@ def gk_run_batched(
     """
 
     def _single(df, geom, par, st, pre):
-        if return_dt_info:
-            final_df, (phi, fluxes), final_state, dt_info = gksolve(
-                df, geom, par, st, n_steps=n_steps, pre=pre, return_dt_info=True
-            )
-            return final_df, phi, fluxes, final_state, dt_info
-        final_df, (phi, fluxes), final_state = gksolve(df, geom, par, st, n_steps=n_steps, pre=pre)
-        return final_df, phi, fluxes, final_state
+        return gk_run(df, geom, par, st, n_steps, pre=pre, return_dt_info=return_dt_info)
 
     return jax.vmap(_single)(df_batch, geometry_batch, params_batch, state_batch, pre_batch)
 
@@ -605,26 +615,15 @@ def gk_from_gkw_dir(
 
     res = tuple(len(geometry[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
     k_files = K_files(gkw_dir)
+    pre = linear_precompute(geometry, params)
     if k_files:
         k_path = os.path.join(gkw_dir, k_files[k_index])
         df = jnp.asarray(load_gkw_k_dump(k_path, res, n_species=n_species), dtype=jnp.complex128)
         dat_path = k_path + ".dat"
         t_start = read_gkw_dump_time(dat_path) if os.path.exists(dat_path) else 0.0
+        df, state = _initial_state(df, geometry, params, pre, t_start)
     else:
-        df, geometry, _ = gk_init(geometry, params, n_species=n_species)
-        t_start = 0.0
-
-    phi0 = calculate_phi(geometry, df, params=params)
-    amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
-    nky = len(geometry["krho"])
-    state = GKState(
-        time=jnp.array(t_start, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=amp0,
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
-    pre = linear_precompute(geometry, params)
+        df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
     return df, geometry, params, state, pre
 
 
@@ -658,7 +657,8 @@ def gk_from_config(
     if not params.adiabatic_electrons:
         n_species = int(jnp.asarray(params.mas).shape[0])
 
-    df, geometry, state = gk_init(geometry, params, n_species=n_species)
+    geometry = _ensure_species_arrays(geometry, params)
     pre = linear_precompute(geometry, params)
+    df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
 
     return df, geometry, params, state, pre

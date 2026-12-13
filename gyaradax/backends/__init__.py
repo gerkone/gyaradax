@@ -40,7 +40,7 @@ def create_ops(
         pre: Precomputed coefficients from :func:`~gyaradax.operators.precompute.linear_precompute`.
         backend: ``"auto"``, ``"jax"`` or ``"cuda"``. ``"auto"`` picks CUDA when a GPU
             and the compiled library are present and warns when it falls back to JAX on a GPU.
-        use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (the CUDA backend is Z2Z only).
+        use_z2z: Z2Z instead of R2C FFTs in the JAX bracket.
         mixed_precision: FP32 FFTs in the nonlinear bracket; ``False`` keeps FP64.
         mesh: Device mesh of a sharded run (:func:`gyaradax.sharding.build_mesh`); the
             bracket and the CUDA kernels then run on the local blocks.
@@ -49,11 +49,6 @@ def create_ops(
     Returns:
         A :class:`SolverOps` instance.
     """
-    if "sbp" in pre:
-        if backend == "cuda":
-            raise NotImplementedError("SBP parallel closure requires the JAX backend")
-        if backend == "auto":
-            backend = "jax"
     if backend == "jax":
         z2z_str = " (z2z)" if use_z2z else ""
         mp_str = " (mixed)" if mixed_precision else " (fp64)"
@@ -78,7 +73,7 @@ def create_ops(
             else:
                 if is_available():
                     mp_str = " (mixed)" if mixed_precision else " (fp64)"
-                    log.info("Backend: CUDA%s [Z2Z-only]", mp_str)
+                    log.info("Backend: CUDA%s", mp_str)
                     return CUDAOps(
                         pre,
                         use_z2z=use_z2z,

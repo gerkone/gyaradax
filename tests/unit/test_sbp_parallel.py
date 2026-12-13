@@ -8,39 +8,44 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from gyaradax.backends import create_ops
+from gyaradax.backends import _sbp, create_ops
+from gyaradax.backends._cuda import _register_ffi, is_available
 from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.ampere import calculate_apar
-from gyaradax.operators.fields import g_to_f, sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
 from gyaradax.operators.precompute import (
     _linear_coefficients,
     linear_precompute,
     stage_coefficients,
 )
+from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.sbp_parallel import (
     _curvature_rate,
     _derivative,
     _endpoint_response,
     _even_odd_incoming,
+    _face_correction,
     _face_factors,
     _face_penalties,
+    _face_values,
     _incoming,
     _lift,
     _project,
     _reflection,
     _sampled_face_geometry,
     _spatial_rate,
+    _streaming_traces,
     block_weights,
     precompute_sbp_parallel,
     sbp_moments,
     slice_sbp_ky,
 )
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
-from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.driver import gk_init
+from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 
 SCHEMES = ("sbp_4_1", "sbp_4_2")
@@ -324,6 +329,7 @@ def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
             lift[sp, vp, :, sp, vp] = basis[sp]
         lift = lift.reshape(len(velocity), -1)
         correction = _dense_correction(sbp, i, nvp)
+        np.testing.assert_array_equal(correction, correction.T)
         actual = np.diag(np.maximum(signed, 0)) + lift @ correction @ lift.T
         assert np.linalg.norm(actual - expected) <= 1e-12 * np.linalg.norm(expected)
 
@@ -499,8 +505,6 @@ def test_adiabatic_electron_temperature_work(scheme):
 def test_guards():
     with pytest.raises(ValueError, match="parallel_closure"):
         GKParams(parallel_closure="unknown")
-    with pytest.raises(NotImplementedError, match="JAX"):
-        GKParams(parallel_closure=SCHEMES[0], backend="cuda")
     for scheme, ns in zip(SCHEMES, (4, 7)):
         with pytest.raises(ValueError, match="ns >="):
             _case(scheme, "adiabatic", ns=ns, signB=-1.0)
@@ -509,9 +513,6 @@ def test_guards():
         linear_precompute(geom, replace(params, n_gpus_vp=2))
     with pytest.raises(NotImplementedError, match="multi-GPU"):
         JAXOps(pre, mesh=object())
-    with pytest.raises(NotImplementedError, match="JAX"):
-        create_ops(pre, "cuda")
-    assert isinstance(create_ops(pre, "auto"), JAXOps)
 
 
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])
@@ -800,7 +801,7 @@ def _direct_stage(g, geom, params, pre, ops):
         apar = calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
     f = g_to_f(g, apar, params, pre)
     q = parallel_moment(f, pre["field_vp"])
-    phi = phi_from_moment(q, pre)
+    phi = phi_from_moment(q, f, params, pre)
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
@@ -832,7 +833,7 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
     ops = create_ops(pre, "jax", mixed_precision=False)
     sbp = pre["sbp"]
     g = _state(pre)
-    moments, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
+    moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
     np.testing.assert_array_equal(
         apar, calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
     )
@@ -923,3 +924,209 @@ def test_sbp_scan_moments(scheme, model, nonlinear):
     np.testing.assert_allclose(phi, restarted_phi, rtol=2e-12, atol=2e-13)
     np.testing.assert_allclose(final.last_growth_rate, state.last_growth_rate, atol=1e-10)
     np.testing.assert_allclose(final.accumulated_norm_factor, state.accumulated_norm_factor)
+
+
+@pytest.mark.parametrize("model,idisp", [("kinetic", 2), ("compressive", 1)])
+def test_sbp_projected_carry(model, idisp):
+    """Projecting the origin changes just one column of the carried contractions."""
+    geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
+    params = replace(params, sbp_origin="constrained", idisp=idisp)
+    pre = stage_coefficients(geom, params)
+    origin = pre["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
+    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
+    carry = sbp_carry(g, params, pre)
+    projected = project_origin(g, params, origin)
+    expected = sbp_carry(projected, params, pre)
+    assert not np.array_equal(expected[0][0], carry[0][0])
+    updated = jax.jit(sbp_projected_carry)(projected, params, pre, carry)
+    assert jax.tree.structure(updated) == jax.tree.structure(expected)
+    for actual, ref, old in zip(*map(jax.tree.leaves, (updated, expected, carry))):
+        _assert_close(actual[..., ix, iy], ref[..., ix, iy], 5e-14)
+        np.testing.assert_array_equal(actual.at[..., ix, iy].set(old[..., ix, iy]), old)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize(
+    "scheme,model,ns,nv,idisp,quadrature",
+    [
+        ("sbp_4_1", "adiabatic", 5, 8, 2, None),
+        ("sbp_4_2", "kinetic", 18, 12, 1, None),
+        ("sbp_4_2", "kinetic", 19, 9, 2, None),
+        ("sbp_4_1", "adiabatic", 24, 8, 2, None),
+        ("sbp_4_2", "kinetic", 37, 8, 1, None),
+        ("sbp_4_2", "compressive", 21, 8, 2, None),
+        ("sbp_4_2", "compressive", 18, 8, 1, None),
+        ("sbp_4_1", "em", 11, 9, -1, "balanced"),
+        ("sbp_4_2", "compressive", 9, 9, 2, None),
+    ],
+)
+def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
+    """Check physical and mixed inputs, both RK outputs and every carried contraction."""
+    geom, params, _, _ = _grid_case(scheme, model, nv, quadrature, ns=ns)
+    params = replace(params, backend="cuda", disp_vp=0.1, drive_scale=1.0, idisp=idisp)
+    pre = stage_coefficients(geom, params)
+    g = _state(pre)
+    ops = create_ops(pre, "cuda", mixed_precision=False)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    assert ops.supports_rk_fused(g, params, pre)
+    moments, fields = sbp_stage_fields(g, params, pre)
+    phi, apar, bpar = fields
+    f = g_to_f(g, apar, params, pre)
+    rhs = ref.linear_stage(g, geom, params, pre)[0]
+    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+    if params.non_linear:
+        rhs = rhs + ref.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+    # Recover the first sum from mixed g2. Using the skin-corrected f2
+    # instead would contaminate the second sum with an A_parallel term.
+    empty, half, carry = ops.rk_stage(g, fields, params, pre, g, None, None, 0.03, moments)
+    assert empty is None
+    _assert_close(half, g + 0.03 * rhs, 5e-14)
+    second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
+    second = ref.linear_stage(half, geom, params, pre)[0]
+    if params.non_linear:
+        phi2, apar2, bpar2 = second_fields
+        second += ref.nonlinear_term_iii(half, phi2, geom, apar=apar2, bpar=bpar2)
+    total, _, _ = ops.rk_stage(
+        half, second_fields, params, pre, g, None, 0.02, 0.03, second_moments
+    )
+    _assert_close(total, g + 0.01 * rhs + 0.02 * second, 5e-14)
+    for prev in (g, None):
+        acc, stage, sums = ops.rk_stage(g, fields, params, pre, prev, 2 * g, 0.01, 0.03, moments)
+        _assert_close(acc, 2 * g + 0.01 * rhs, 5e-14)
+        if prev is None:
+            assert stage is None
+        else:
+            _assert_close(stage, g + 0.03 * rhs, 5e-14)
+        expected = sbp_carry(acc if prev is None else stage, params, pre)
+        assert jax.tree.structure(sums) == jax.tree.structure(expected)
+        for actual, reference in zip(jax.tree.leaves(sums), jax.tree.leaves(expected)):
+            _assert_close(actual, reference, 5e-14)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("paired", [True, False])
+def test_cuda_sbp_face_tiles(paired):
+    """Exercise a partial second tile, rank > 2 and a nontrivial reciprocal link."""
+    _register_ffi()
+    rng = np.random.default_rng(42)
+    nv, nm, ns = 45, 3, 8
+    shape = (2, nv, nm, ns, 3, 1)
+    g = jnp.asarray(rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    psi = g[:, :1]
+    minus = jnp.array([[2], [-1], [-1]], dtype=jnp.int32)
+    plus = jnp.array([[-1], [-1], [0]], dtype=jnp.int32)
+    links = jnp.stack((minus, plus))
+    data = {
+        "faces": jnp.argwhere(links < 0),
+        "face_slot": jnp.array([[[-1], [0], [1]], [[2], [3], [-1]]], dtype=jnp.int32),
+        "trace": jnp.array([15.0, -10.0, 3.0]) / 8,
+        "amplitude": jnp.ones_like(g[..., :1, :].real),
+        "maxwell": jnp.ones_like(g[..., :1, :].real),
+        "mu_basis": jnp.asarray(rng.normal(size=(4, 2, nm, nm))),
+    }
+    dim = 2 * (nv // 2 if paired else nv) * nm
+    core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
+    key = "face_even_odd" if paired else "face_correction"
+    data[key] = jnp.asarray(core + core.mT)
+    traces = _streaming_traces(g, psi, data)
+    expected = _face_correction(_face_values(*traces, data), data)
+    # A single-ky slice can have fewer open faces than its padded core.
+    for name in (key, "mu_basis"):
+        data[name] = jnp.concatenate((data[name], data[name][:1]))
+    actual = jnp.moveaxis(_sbp._face_response(g, psi, None, None, data), -1, 0)
+    _assert_close(actual[:-1], expected, 5e-14)
+    np.testing.assert_array_equal(actual[-1], 0)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+def test_cuda_sbp_periodic_volume():
+    """Linked jumps still contribute with no characteristic solve and uneven strips."""
+    geom, params, _, _ = _case("sbp_4_2", "adiabatic_em", ns=37, nvpar=11)
+    nx, ny = geom["ixminus"].shape
+    geom["ixminus"] = geom["ixplus"] = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
+    pre = stage_coefficients(geom, params)
+    assert pre["sbp"]["faces"].shape[0] == 0
+    g = _state(pre)
+    cuda = create_ops(pre, "cuda", mixed_precision=False)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    rhs = cuda.linear_stage(g, geom, params, pre)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("nonlinear", [False, True])
+def test_cuda_sbp_scan(nonlinear):
+    """Exercise the one-ky CFL path, normalized restart and adaptive nonlinear scan."""
+    geom, params, _, _ = _case("sbp_4_2", "em", compute=stage_coefficients)
+    params = replace(
+        params,
+        backend="cuda",
+        drive_scale=1.0,
+        non_linear=nonlinear,
+        adaptive_dt=nonlinear,
+        naverage=2,
+    )
+    _, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    g = _state(pre)
+    out, (phi, _), _, info = gksolve(g, geom, params, state, 3, pre, return_dt_info=True)
+    ref_params = replace(params, backend="jax")
+    ref, (expected_phi, _), _, ref_info = gksolve(
+        g, geom, ref_params, state, 3, pre, return_dt_info=True
+    )
+    _assert_close(out, ref, 2e-12)
+    _assert_close(phi, expected_phi, 2e-12)
+    np.testing.assert_allclose(info["dt_used"], ref_info["dt_used"], rtol=2e-12)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+def test_cuda_sbp_collisions_and_mask():
+    """The collision contribution shares the linear mask, including at a partial tile."""
+    from conftest import noisy_case
+
+    g, geom, params, _ = noisy_case(
+        "kinetic/nonlinear/benchmark.yaml",
+        {"nvpar": 12, "nmu": 4, "ns": 13, "nkx": 7, "nky": 5},
+        {"parallel_closure": "sbp_4_2", "collisions": True, "coll_freq": 1e-3},
+        backend="cuda",
+        mixed_precision=False,
+    )
+    pre = stage_coefficients(geom, params)
+    ops = create_ops(pre, "auto", mixed_precision=False)
+    assert ops.supports_rk_fused(g, params, pre)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    rhs = ops.linear_stage(g, geom, params, pre)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+    np.testing.assert_array_equal(rhs[..., pre["ixzero"], pre["iyzero"]], 0)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
+def test_cuda_constrained_origin(model):
+    """Compare the origin slope and a two-step fused scan with the JAX evolution."""
+    ns = 19 if model == "kinetic" else 9
+    geom, params, _, _ = _case("sbp_4_2", model, ns=ns, nvpar=8, compute=stage_coefficients)
+    params = replace(
+        params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0
+    )
+    _, geom, state = gk_init(geom, params)
+    pre = linear_precompute(geom, params)
+    origin = pre["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
+    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
+    cuda = create_ops(pre, "cuda", mixed_precision=False)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    expected = ref.linear_stage(g, geom, params, pre)[0]
+    assert np.any(expected[..., ix, iy])
+    actual = cuda.linear_stage(g, geom, params, pre)[0]
+    _assert_close(actual[..., ix, iy], expected[..., ix, iy], 5e-14)
+    out, (phi, _), _ = gksolve(g, geom, params, state, 2, pre)
+    reference, (potential, _), _ = gksolve(g, geom, replace(params, backend="jax"), state, 2, pre)
+    _assert_close(out[..., ix, iy], reference[..., ix, iy], 2e-12)
+    _assert_close(out, reference, 2e-12)
+    _assert_close(phi, potential, 2e-12)

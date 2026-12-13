@@ -16,6 +16,7 @@ solver:
   adaptive_dt: false       # CFL-adaptive dt (nonlinear runs)
   finit: cosine2           # initial condition
   amp_init: 1.0e-4
+  sbp_origin: frozen       # Fourier origin evolution
   disp_par: 1.0            # dissipation
   disp_vp: 0.2
   disp_x: 0.1
@@ -57,6 +58,8 @@ grid:
 #   telemetry: true
 ```
 
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. When collisions are enabled, the origin requires a uniform cell-centred perpendicular speed grid and supports pitch scattering alone or pitch scattering with energy diffusion and friction. The origin closes the velocity flux for either setting of `mass_conserve`. Each enabled momentum or energy conservation flag projects out its self-collision moment. Pitch scattering alone always conserves energy in every pair. Fixed-background pairs conserve density, with nonpositive free-energy rate guaranteed for unit equilibrium ratio.
+
 ## `run`
 
 | Key | Default | Meaning |
@@ -85,6 +88,8 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 | `fac_dtim_nl` | 0.95 | safety factor of the nonlinear CFL estimate |
 
 ### Parallel closure
+
+Set `solver.parallel_closure` to `native` (default), `sbp_4_1` or `sbp_4_2`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
 
 Both SBP closures split incoming and outgoing characteristics using the field response
 at the open block endpoint. Analytic geometries supply endpoint values directly.
@@ -128,9 +133,18 @@ See {doc}`../performance/index` for when to use them.
 | `backend` | `jax` | `jax`, `cuda`, or `auto` (CUDA when available) |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
 | `use_z2z` | false | Z2Z FFTs in the JAX bracket |
-| `fused_linear` | false | CUDA: one fused kernel per RK4 stage (electrostatic) |
+| `fused_linear` | false | Fuse the native electrostatic CUDA update with RK4 |
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
+
+For electrostatic CUDA runs with `mixed_precision: true`, set
+`GYARADAX_BRACKET=plane` before starting the process to use the on-chip
+FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with both
+SBP closures and the native stencil. Leave `GYARADAX_BRACKET_MRAD` at
+`auto` or set it to the matching padded length (128 or 288, respectively).
+The plane kernel ignores `fused_bracket`. Check device support with
+`GYARADAX_BRACKET=plane gyaradax info`. Leave the variable unset for
+full-precision FFTs, other grids or separate $A_\parallel$ gradients.
 
 ## `physics`
 
@@ -207,3 +221,5 @@ The section switches collisions on (`enabled: true` by default once present). Th
 |---|---|
 | `telemetry` | write `telemetry.jsonl` |
 | `profile` | trace one block with the JAX profiler |
+
+The reported constrained adiabatic origin potential uses the cut-cell charge with its flux-surface average removed.

@@ -27,6 +27,7 @@ from gyaradax.operators.poisson import (
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
 )
+from gyaradax.operators.sbp_origin import precompute_sbp_origin
 from gyaradax.operators.sbp_parallel import precompute_sbp_parallel
 
 enable_x64()
@@ -340,7 +341,7 @@ def _compute_species_coeffs(
     up_drive = 0.0
     if hfun is not None and bt_frac is not None and rfun is not None:
         up_drive = (2.0 * d_shape(bt_frac * rfun) * uprim * vp / vthrat)
-    dmax_ek = (rln + rlt * et + up_drive) * fmax * (efun_b * ky_b)
+    gradient = (rln + rlt * et + up_drive) * fmax
 
     # drifts: GKW drift() scales by tgrid(is) = tmp(is) (linear_terms.f90:4154-4156).
     ed = vp2 + bn_b * mu
@@ -396,7 +397,6 @@ def _compute_species_coeffs(
     coeffs = {
         "bessel": bessel,
         "fmaxwl": fmax,
-        "dmaxwel_fm_ek": dmax_ek,
         "drift_x": drift_x,
         "drift_y": drift_y,
         "upar": upar,
@@ -407,7 +407,10 @@ def _compute_species_coeffs(
         "signz0": jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
     }
     if params.parallel_closure == "native":
+        coeffs["dmaxwel_fm_ek"] = gradient * (efun_b * ky_b)
         coeffs["term7_fac"] = -signz * ffun_b * vthrat * vp * fmax / tmp
+    else:
+        coeffs["drive_per_ky"] = gradient * efun_b
     return coeffs
 
 
@@ -719,6 +722,8 @@ def stage_coefficients(geometry, params) -> GKPre:
         pre = _linear_coefficients(geometry, params)
         if params.parallel_closure != "native":
             sbp = precompute_sbp_parallel(geometry, params, pre)
+            if params.sbp_origin == "constrained":
+                sbp["origin"] = precompute_sbp_origin(geometry, params, pre)
             return GKPre({**dict(pre.items()), "sbp": sbp})
         return pre
     return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
