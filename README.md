@@ -23,9 +23,16 @@ gyaradax info                                         # devices and backends
 
 ```python
 import gyaradax as gyx
+from gyaradax.geometry import compute_geometry_from_config
 
-df, geometry, params, state, pre = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
-df, phi, fluxes, state = gyx.gk_run(df, geometry, params, state, 400, pre=pre)
+cfg = gyx.load_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
+params = gyx.gkparams_from_config(cfg)
+solver = gyx.prepare_solver(compute_geometry_from_config(cfg), params)
+print(solver.plan)
+
+state = solver.initialize(seed=42)
+result = solver.run(state, steps=400)
+pflux, eflux, vflux = result.fluxes
 ```
 
 The optional CUDA kernels are built from `gyaradax/backends/cuda_kernels/` with CMake; see the installation page of the docs.

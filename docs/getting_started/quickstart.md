@@ -33,22 +33,30 @@ Kinetic electrons, electromagnetic fields and collisions are switched on in the 
 
 ## From Python
 
-The same run, step by step:
+Prepare the grid and coefficients once. Inspect the chosen backend, RK stage and nonlinear bracket before allocating the initial distribution.
 
 ```python
 import gyaradax as gyx
+from gyaradax.geometry import compute_geometry_from_config
 
-df, geometry, params, state, pre = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
-df, phi, fluxes, state = gyx.gk_run(df, geometry, params, state, 400, pre=pre)
-pflux, eflux, vflux = fluxes
+cfg = gyx.load_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
+params = gyx.gkparams_from_config(cfg)
+solver = gyx.prepare_solver(compute_geometry_from_config(cfg), params)
+print(solver.plan)
+
+state = solver.initialize(seed=42)
+result = solver.run(state, steps=400)
+pflux, eflux, vflux = result.fluxes
 ```
 
-{func}`~gyaradax.solver.driver.gk_run` does no I/O.
-{func}`~gyaradax.solver.driver.gksimulate` adds the run directory, the diagnostics and snapshots:
+Each call to `solver.run` advances the supplied state without writing files.
+Pass `result.state` to the next call to keep the distribution, simulation time
+and growth-rate history together. To continue for another 4000 steps and write
+diagnostics and snapshots, use {func}`~gyaradax.solver.driver.gksimulate`.
 
 ```python
 df, phi, fluxes, state = gyx.gksimulate(
-    df, geometry, params, state, 4000, pre=pre,
+    solver, result.state, 4000,
     output_dir="outputs", checkpoint_interval=400,
 )
 ```
