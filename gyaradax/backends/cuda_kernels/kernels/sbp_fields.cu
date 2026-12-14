@@ -1,27 +1,9 @@
 #include "sbp.cuh"
+#include <gyaradax/ops/sbp/fields.cuh>
 
 namespace {
 using namespace sbp;
-
-struct FieldsCfg {
-    bool curvature, magnetic;
-};
-
-struct Curvature {
-    const Z *q;
-    const double *inverse, *weights;
-    const int *links;
-    Z *projected;
-};
-
-template <FieldsCfg Cfg> struct Fields {
-    const Z *t, *psi;
-    const double *response, *gyro;
-    [[no_unique_address]] OptionalField<Cfg.magnetic, const double *> magnetic;
-    [[no_unique_address]] OptionalField<Cfg.curvature, Curvature> cur;
-    Z *dual;
-    int ns, nk, nm;
-};
+using namespace stencil;
 
 template <FieldsCfg Cfg> __global__ void sbp_fields(Fields<Cfg> p) {
     int j = blockIdx.x * blockDim.x + threadIdx.x, stride = p.ns * p.nk;
@@ -40,34 +22,12 @@ template <FieldsCfg Cfg> __global__ void sbp_fields(Fields<Cfg> p) {
             neighbour.value[d] = pos < 0 ? j : pos;
         }
     }
-    Z a{};
-    OptionalField<Cfg.magnetic, Z> b{};
-    OptionalField<Cfg.curvature, Z> c{};
-    OptionalField<Cfg.curvature && Cfg.magnetic, Z> e{};
-    for (int m = 0; m < p.nm; ++m) {
-        int off = m * stride, i = off + j;
-        Z z = axpy(p.t[i], p.response[i], p.psi[i]);
-        a = axpy(a, p.gyro[i], z);
-        if constexpr (Cfg.magnetic) b.value = axpy(b.value, p.magnetic.value[i], z);
-        if constexpr (Cfg.curvature) {
-            auto &cur = p.cur.value;
-            Z x = cur.q[i], rate{};
-            const double *w = cur.weights + 4 * ((size_t(link.value >= 0) * p.nm + m) * p.ns + s);
-#pragma unroll
-            for (int d = 0; d < 4; ++d) {
-                Z y = cur.q[off + neighbour.value[d]];
-                rate = axpy(rate, w[d], {y.x - x.x, y.y - x.y});
-            }
-            c.value = axpy(c.value, cur.inverse[i], rate);
-            if constexpr (Cfg.magnetic)
-                e.value = axpy(e.value, cur.inverse[size_t(p.nm) * stride + i], rate);
-        }
-    }
-    p.dual[j] = a;
-    if constexpr (Cfg.magnetic) p.dual[stride + j] = b.value;
+    auto sum = contract_fields(p, field_index{j}, s, stride, neighbour, link);
+    p.dual[j] = sum.dual;
+    if constexpr (Cfg.magnetic) p.dual[stride + j] = sum.magnetic.value;
     if constexpr (Cfg.curvature) {
-        p.cur.value.projected[j] = c.value;
-        if constexpr (Cfg.magnetic) p.cur.value.projected[stride + j] = e.value;
+        p.cur.value.projected[j] = sum.projected.value;
+        if constexpr (Cfg.magnetic) p.cur.value.projected[stride + j] = sum.magnetic_projected.value;
     }
 }
 
@@ -88,7 +48,7 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
         return ffi::Error::InvalidArgument("inconsistent SBP field buffers");
     dim3 grid((ns * nk + 127) / 128);
     auto run = [&]<FieldsCfg Cfg>() {
-        Fields<Cfg> p{complex_data(t), complex_data(psi), response.typed_data(), gyro.typed_data(),
+        Fields<Cfg> p{{complex_data(t)}, {complex_data(psi)}, {response.typed_data()}, {gyro.typed_data()},
                       {}, {}, complex_data(*dual), int(ns), int(nk), int(n / (ns * nk))};
         if constexpr (Cfg.magnetic) p.magnetic.value = magnetic.typed_data();
         if constexpr (Cfg.curvature)
@@ -106,21 +66,8 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
         dispatch.template operator()<true>();
     else
         dispatch.template operator()<false>();
-    return cuda_status(cudaGetLastError());
+    return launch_status(cudaGetLastError());
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_fields_ffi, fields,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Index>()
-                                  .Ret<Complex>()
-                                  .Ret<Complex>());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_fields_ffi, fields);

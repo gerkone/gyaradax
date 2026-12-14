@@ -1,7 +1,11 @@
 #include "sbp.cuh"
+#include <gyaradax/execution/sbp/projection.cuh>
+#include <gyaradax/execution/sbp/upwind.cuh>
+#include <gyaradax/ops/sbp/projection.cuh>
 
 namespace {
 using namespace sbp;
+using namespace stencil;
 
 template <bool HasSkin> struct Projection {
     Chain chain;
@@ -13,14 +17,8 @@ template <bool HasSkin> struct Projection {
     int nm, nv, na;
 };
 
-constexpr int proj_modes = 16, proj_max_rows = 18;
-
-template <int Rank, bool HasSkin> consteval int proj_blocks() {
-    return (Rank == 2 && HasSkin && resident_blocks > 2) ? 3 : resident_blocks;
-}
-
 template <int Rank, bool HasSkin>
-__global__ __launch_bounds__(proj_modes * proj_max_rows, proj_blocks<Rank, HasSkin>())
+__global__ __launch_bounds__(ProjectTile::threads, ProjectTile::blocks<Rank, HasSkin>())
 void sbp_upwind_project(Projection<HasSkin> p) {
     extern __shared__ Z proj_smem[];
     int lane = threadIdx.x, row = threadIdx.y;
@@ -30,7 +28,7 @@ void sbp_upwind_project(Projection<HasSkin> p) {
     int nstrips = gridDim.z / p.na;
     int a = blockIdx.z / nstrips, strip = blockIdx.z - a * nstrips;
     int av = a * p.nv + v;
-    int k = kb * proj_modes + lane;
+    int k = kb * ProjectTile::modes + lane;
     auto chain = p.chain;
     auto [start, stop] = strip_bounds(tile, strip, nstrips, chain.ns);
     int nrows = stop - start;
@@ -39,14 +37,16 @@ void sbp_upwind_project(Projection<HasSkin> p) {
     bool live = k < chain.nk && row < nrows;
     bool valid = live && chain.complete(s, k);
     int next = live ? chain.cell(s + 1, k) : -1;
-    int plane_stride = (tile + 3) * proj_modes;
+    int plane_stride = ProjectTile::plane_stride(tile);
     auto win = [&](int buf, int r) -> Z & {
-        return proj_smem[buf * plane_stride + r * proj_modes + lane];
+        return proj_smem[buf * plane_stride + r * ProjectTile::modes + lane];
     };
 
     int halo_pos = -1, halo_s = 0, halo_dst = 0;
-    if (k < chain.nk && row < 3) {
-        int hs = start + (row == 0 ? -1 : nrows + row - 1);
+    if (k < chain.nk && row < ProjectTile::halos) {
+        static_assert(ProjectTile::left == 1);
+        int hs = start + (row == 0 ? ProjectTile::Support::lower
+                                   : nrows + row - ProjectTile::left);
         halo_dst = row == 0 ? 0 : nrows + row;
         halo_pos = chain.cell(hs, k, halo_s);
     }
@@ -55,17 +55,21 @@ void sbp_upwind_project(Projection<HasSkin> p) {
         if (pos < 0) return Z{};
         int c = (av * p.nm + m) * chain.ns + row_s;
         size_t i = size_t(av * p.nm + m) * stride + pos;
-        Z f = p.g[i];
-        if constexpr (HasSkin) f = axpy(f, p.skin.value[i], __ldg(p.apar.value + pos));
-        return axpy({}, __ldg(p.amplitude + c),
-                    axpy(f, __ldg(p.maxwell + c), __ldg(p.psi + (a * p.nm + m) * stride + pos)));
+        Physical f;
+        if constexpr (HasSkin)
+            f = load_physical(p.g, phase_index<size_t>{i}, p.skin.value, p.apar.value,
+                              field_index{pos});
+        else
+            f = load_physical(p.g, phase_index<size_t>{i});
+        return accumulate_response({}, __ldg(p.amplitude + c), f, __ldg(p.maxwell + c),
+                                   __ldg(p.psi + (a * p.nm + m) * stride + pos));
     };
 
     Z left[Rank]{}, right[Rank]{};
     // software-pipeline the m+1 global load across the mu stencil reduction
     if (live) [[likely]]
-        win(0, row + 1) = sample(0, j, s);
-    if (row < 3) win(0, halo_dst) = sample(0, halo_pos, halo_s);
+        win(0, row + ProjectTile::left) = sample(0, j, s);
+    if (row < ProjectTile::halos) win(0, halo_dst) = sample(0, halo_pos, halo_s);
     __syncthreads();
     for (int m = 0; m < p.nm; ++m) {
         int buf = m & 1;
@@ -73,11 +77,10 @@ void sbp_upwind_project(Projection<HasSkin> p) {
         if (m + 1 < p.nm) [[likely]] {
             if (live) [[likely]]
                 next_val = sample(m + 1, j, s);
-            if (row < 3) next_halo = sample(m + 1, halo_pos, halo_s);
+            if (row < ProjectTile::halos) next_halo = sample(m + 1, halo_pos, halo_s);
         }
         if (valid) [[likely]] {
-            Z d = axpy(win(buf, row + 3), -1, win(buf, row));
-            d = axpy(d, 3, axpy(win(buf, row + 1), -1, win(buf, row + 2)));
+            Z d = third_difference(ProjectWindow{&win(buf, row)});
 #pragma unroll
             for (int r = 0; r < Rank; ++r) {
                 size_t b = size_t((a * p.nm + m) * Rank + r) * stride;
@@ -87,8 +90,8 @@ void sbp_upwind_project(Projection<HasSkin> p) {
         }
         if (m + 1 < p.nm) [[likely]] {
             if (live) [[likely]]
-                win(buf ^ 1, row + 1) = next_val;
-            if (row < 3) win(buf ^ 1, halo_dst) = next_halo;
+                win(buf ^ 1, row + ProjectTile::left) = next_val;
+            if (row < ProjectTile::halos) win(buf ^ 1, halo_dst) = next_halo;
             __syncthreads();
         }
     }
@@ -174,7 +177,7 @@ __device__ void invert_adj(const T (&a)[N][N], T (&adj)[N][N], T &inv, double sc
     }
 }
 
-using sbp::axpy;
+using stencil::axpy;
 __device__ Scalar axpy(Scalar a, Scalar c, Scalar b) { return a + c * b; }
 
 template <int N, class T, class V>
@@ -435,20 +438,17 @@ __device__ __forceinline__ void store_channels(const Poles &p, PoleWindow window
     store(p.on, window.right, x.right_even, x.right_odd);
 }
 
-constexpr int zolo_lanes = 8, zolo_rows = 16;
-
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 __device__ __forceinline__ void dm16n8k16(double &d0, double &d1, double &d2, double &d3,
                                           double a0, double a1, double a2, double a3,
                                           double a4, double a5, double a6, double a7,
                                           double b0, double b1, double b2, double b3) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f64.f64.f64.f64 "
                  "{%0, %1, %2, %3}, {%4, %5, %6, %7, %8, %9, %10, %11}, {%12, %13, %14, %15}, "
                  "{%0, %1, %2, %3};"
                  : "+d"(d0), "+d"(d1), "+d"(d2), "+d"(d3)
                  : "d"(a0), "d"(a1), "d"(a2), "d"(a3), "d"(a4), "d"(a5), "d"(a6), "d"(a7),
                    "d"(b0), "d"(b1), "d"(b2), "d"(b3));
-#endif
 }
 
 __device__ inline void store_quad(double *row, Channels x) {
@@ -462,18 +462,21 @@ __device__ inline void store_quad(double *row, Channels x) {
     row[25] = x.right_odd.y;
 }
 
+#endif
+
 // four contiguous cells and both incident bases per warp
 template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     static_assert(!RegOut || Cfg.rank == 1);
     constexpr int n = Cfg.order(), rank = Cfg.rank;
-    constexpr int in_stride = rank * 32 + 4;
-    constexpr int s_stride = n * 32 + 4;
+    using Layout = DmmaScratch<n, rank>;
+    constexpr int in_stride = Layout::velocity_stride;
+    constexpr int s_stride = Layout::pole_stride;
     extern __shared__ double dmma_smem[];
 
     int lane = threadIdx.x;
     int g = lane >> 2, t = lane & 3;
-    int j = int(blockIdx.x) * 4 + t;
+    int j = int(blockIdx.x) * Layout::cells + t;
     int stride = p.chain.ns * p.chain.nk;
     const PoleWindow window = prepare_window<Cfg, 8>(p, j, g);
     const bool active = window.active();
@@ -494,14 +497,14 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
     }
 
     double *s_buf = dmma_smem;
-    double *in_buf = s_buf + 16 * s_stride;
-    double *out_buf = RegOut ? nullptr : (in_buf + size_t(total_u) * in_stride);
+    double *in_buf = s_buf + Layout::pole_words;
+    double *out_buf = RegOut ? nullptr : (in_buf + Layout::velocity_words(total_u));
 
     for (int u = g; u < total_u; u += 8) {
         int a = u / m, v = u - a * m;
 #pragma unroll
         for (int r = 0; r < rank; ++r) {
-            int off = u * in_stride + r * 32 + 2 * t;
+            int off = u * in_stride + r * Layout::column_words + 2 * t;
             store_quad(in_buf + off, load_channels<Cfg>(p, window, j, a, v, r));
             if constexpr (!RegOut) store_quad(out_buf + off, {});
         }
@@ -570,7 +573,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
         }
     };
 
-    for (int base = 0; base < p.count; base += 16) {
+    for (int base = 0; base < p.count; base += Layout::rows) {
         Z el_lo[n]{}, ol_lo[n]{}, er_lo[n]{}, or_lo[n]{};
         Z el_hi[n]{}, ol_hi[n]{}, er_hi[n]{}, or_hi[n]{};
 
@@ -591,7 +594,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                     load_phi_an(tab, a, base, v0, a0, a1, a2, a3, a4, a5, a6, a7);
 #pragma unroll
                     for (int r = 0; r < rank; ++r) {
-                        int off = r * 32;
+                        int off = r * Layout::column_words;
                         dm16n8k16(al[r][0], al[r][1], al[r][2], al[r][3], a0, a1, a2, a3, a4, a5,
                                   a6, a7, ok0 ? r0[off + ch_l] : 0.0, ok1 ? r1[off + ch_l] : 0.0,
                                   ok2 ? r2[off + ch_l] : 0.0, ok3 ? r3[off + ch_l] : 0.0);
@@ -639,7 +642,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
             double *s_row = s_buf + (half * 8 + g) * s_stride;
 #pragma unroll
             for (int i = 0; i < n; ++i) {
-                int off = i * 32 + 2 * t;
+                int off = i * Layout::column_words + 2 * t;
                 store_quad(s_row + off, p_ok ? Channels{el[i], ol[i], er[i], or_[i]} : Channels{});
             }
         }
@@ -647,7 +650,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
             double *s_row = s_buf + (8 + g) * s_stride;
 #pragma unroll
             for (int i = 0; i < n; ++i) {
-                int off = i * 32 + 2 * t;
+                int off = i * Layout::column_words + 2 * t;
                 store_quad(s_row + off, {});
             }
         }
@@ -667,7 +670,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                     load_phi_sy(tab, a, base, 0, a0, a1, a2, a3, a4, a5, a6, a7);
                     for (int i = i_begin; i < i_end; ++i) {
                         double yl[4]{}, yr[4]{};
-                        int off = i * 32;
+                        int off = i * Layout::column_words;
                         dm16n8k16(yl[0], yl[1], yl[2], yl[3], a0, a1, a2, a3, a4, a5, a6, a7,
                                   sr0[off + ch_l], sr1[off + ch_l], sr2[off + ch_l],
                                   sr3[off + ch_l]);
@@ -701,7 +704,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                         auto run_mode = [&](int i, double a0, double a1, double a2, double a3,
                                             double a4, double a5, double a6, double a7) {
                             double yl[4]{}, yr[4]{};
-                            int off = i * 32;
+                            int off = i * Layout::column_words;
                             dm16n8k16(yl[0], yl[1], yl[2], yl[3], a0, a1, a2, a3, a4, a5, a6, a7,
                                       sr0[off + ch_l], sr1[off + ch_l], sr2[off + ch_l],
                                       sr3[off + ch_l]);
@@ -737,7 +740,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                             double *base_row = out_buf + (a * m + v_idx) * in_stride + 2 * t;
 #pragma unroll
                             for (int r = 0; r < rank; ++r) {
-                                double *row = base_row + r * 32;
+                                double *row = base_row + r * Layout::column_words;
                                 row[ch_l + 0] += acc_l[r][h];
                                 row[ch_l + 1] += acc_l[r][h + 1];
                                 row[ch_r + 0] += acc_r[r][h];
@@ -776,7 +779,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
             const double *row = out_buf + u * in_stride;
 #pragma unroll
             for (int r = 0; r < rank; ++r) {
-                int off = r * 32 + 2 * t;
+                int off = r * Layout::column_words + 2 * t;
                 store_channels<Cfg>(p, window, a, v, r,
                                     {{row[off], row[off + 1]}, {row[off + 8], row[off + 9]},
                                      {row[off + 16], row[off + 17]}, {row[off + 24], row[off + 25]}});
@@ -788,9 +791,11 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
 
 // one-pass kernel using 128-bit Z shared staging across pole batches
 template <UpwindCfg Cfg, bool Cached>
-__global__ __launch_bounds__(zolo_lanes * zolo_rows,
+__global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                              Cached ? Cfg.min_blocks() : 3) void sbp_upwind_zolotarev(Poles p) {
-    constexpr int n = Cfg.order(), rank = Cfg.rank, B = zolo_lanes, W = zolo_rows;
+    constexpr int n = Cfg.order(), rank = Cfg.rank;
+    using Layout = PoleScratch<n, rank>;
+    constexpr int B = Layout::lanes, W = Layout::rows;
     extern __shared__ Z zolo_smem[];
     int lane = threadIdx.x, ty = threadIdx.y;
     int j = blockIdx.x * B + lane;
@@ -815,19 +820,17 @@ __global__ __launch_bounds__(zolo_lanes * zolo_rows,
 
     Z *s_buf = zolo_smem;
     auto s_at = [&](int t, int i, int c) -> Z & {
-        return s_buf[((t * n + i) * 4 + c) * B + lane];
+        return s_buf[((t * n + i) * Layout::channels + c) * B + lane];
     };
 
     if constexpr (Cached) {
-        size_t s_words = size_t(W) * n * 4 * B;
-        size_t u_words = size_t(total_u) * rank * 4 * B;
-        Z *in_buf = zolo_smem + s_words;
-        Z *out_buf = in_buf + u_words;
+        Z *in_buf = zolo_smem + Layout::pole_words;
+        Z *out_buf = in_buf + Layout::velocity_words(total_u);
         auto in_at = [&](int u, int r, int c) -> Z & {
-            return in_buf[((u * rank + r) * 4 + c) * B + lane];
+            return in_buf[((u * rank + r) * Layout::channels + c) * B + lane];
         };
         auto out_at = [&](int u, int r, int c) -> Z & {
-            return out_buf[((u * rank + r) * 4 + c) * B + lane];
+            return out_buf[((u * rank + r) * Layout::channels + c) * B + lane];
         };
 
         if (active) {
@@ -865,7 +868,7 @@ __global__ __launch_bounds__(zolo_lanes * zolo_rows,
                         for (int r = 0; r < rank; ++r)
                             co[r] = coef(Cfg.ke, a, r);
                     }
-                    const Z *in_p = in_buf + a * m * rank * 4 * B + lane;
+                    const Z *in_p = in_buf + a * m * Layout::velocity_stride + lane;
                     for (int v = 0; v < m; ++v) {
                         double pe0 = __ldg(pe0_p + v);
                         double pe1 = __ldg(pe0_p + table_stride + v);
@@ -892,7 +895,7 @@ __global__ __launch_bounds__(zolo_lanes * zolo_rows,
                                 oo_r = axpy(oo_r, q1, x3);
                             }
                         }
-                        in_p += rank * 4 * B;
+                        in_p += Layout::velocity_stride;
                     }
 #pragma unroll
                     for (int i = 0; i < Cfg.ke; ++i) {
@@ -950,7 +953,7 @@ __global__ __launch_bounds__(zolo_lanes * zolo_rows,
                             yr_o[i] = axpy(yr_o[i], po1, sp[(i * 4 + 3) * B]);
                         }
                         pe0_p += m;
-                        sp += n * 4 * B;
+                        sp += Layout::pole_stride;
                     }
 #pragma unroll
                     for (int r = 0; r < rank; ++r) {
@@ -1104,12 +1107,12 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
         hl->element_count() != na * nv * rank * stride ||
         hr->element_count() != hl->element_count())
         return ffi::Error::InvalidArgument("inconsistent SBP projection buffers");
-    int strips = 1 + (ns - 1) / proj_max_rows;
+    int strips = 1 + (ns - 1) / ProjectTile::max_rows;
     int tile = 1 + (ns - 1) / strips;
-    int nk_blocks = (nk + proj_modes - 1) / proj_modes;
+    int nk_blocks = (nk + ProjectTile::modes - 1) / ProjectTile::modes;
     if (nk_blocks > 65535 || size_t(na) * strips > 65535)
         return ffi::Error::InvalidArgument("unsupported SBP projection grid");
-    size_t smem_bytes = size_t(2) * (tile + 3) * proj_modes * sizeof(Z);
+    size_t smem_bytes = ProjectTile::bytes(tile);
     auto run = [&]<int Rank, bool HasSkin>() {
         Projection<HasSkin> p{{links.typed_data(), ns, int(nk)},
                               complex_data(g),
@@ -1129,7 +1132,7 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
             p.skin.value = skin.typed_data();
         }
         dim3 grid(nv, nk_blocks, na * strips);
-        sbp_upwind_project<Rank><<<grid, dim3(proj_modes, tile), smem_bytes, stream>>>(p);
+        sbp_upwind_project<Rank><<<grid, dim3(ProjectTile::modes, tile), smem_bytes, stream>>>(p);
     };
     auto dispatch = [&]<int Rank>() {
         if (skin.element_count())
@@ -1141,12 +1144,14 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
         dispatch.template operator()<1>();
     else
         dispatch.template operator()<2>();
-    return cuda_status(cudaGetLastError());
+    return launch_status(cudaGetLastError());
 }
 
-ffi::Error zolotarev(cudaStream_t stream, int32_t paired, Complex hl, Complex hr, Real coef, Real lambda,
+ffi::Error zolotarev(cudaStream_t stream, I32<attr::paired> paired_arg, Complex hl, Complex hr,
+                     Real coef, Real lambda,
                      Real one_plus, Real omega, Real phi, Real gram, Index links,
                      ffi::Result<Complex> ol, ffi::Result<Complex> on) {
+    const int32_t paired = *paired_arg;
     auto shape = hl.dimensions();
     if (shape.size() != 6 || coef.dimensions().size() != 6 || phi.dimensions().size() != 4 ||
         gram.dimensions().size() != 3)
@@ -1182,50 +1187,51 @@ ffi::Error zolotarev(cudaStream_t stream, int32_t paired, Complex hl, Complex hr
             na,
             nv,
             int(count)};
-    size_t s_bytes = size_t(zolo_rows) * n * 4 * zolo_lanes * sizeof(Z);
-    size_t cached_bytes = s_bytes + size_t(2) * na * m * rank * 4 * zolo_lanes * sizeof(Z);
-    const size_t pole_bytes = 16 * (n * 32 + 4) * sizeof(double);
-    const size_t velocity_bytes = size_t(na) * m * (rank * 32 + 4) * sizeof(double);
-
     int device, max_optin;
     auto err = cudaGetDevice(&device);
-    if (err != cudaSuccess) return cuda_status(err);
+    if (err != cudaSuccess) return launch_status(err);
     err = cudaDeviceGetAttribute(&max_optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, device);
-    if (err != cudaSuccess) return cuda_status(err);
+    if (err != cudaSuccess) return launch_status(err);
 
     auto launch = [&]<UpwindCfg Cfg>() -> cudaError_t {
+        using Dmma = DmmaScratch<Cfg.order(), Cfg.rank>;
+        using ScalarTile = PoleScratch<Cfg.order(), Cfg.rank>;
+        const int velocities = na * m;
         // check the compiled PTX target for the DMMA body
         cudaFuncAttributes attr{};
         auto status = cudaFuncGetAttributes(&attr, sbp_upwind_zolotarev_dmma<Cfg, false>);
         if (status != cudaSuccess) return status;
         if (attr.ptxVersion >= 90) {
-            const int blocks = (stride + 3) / 4;
+            const int blocks = (stride + Dmma::cells - 1) / Dmma::cells;
             if constexpr (Cfg.rank == 1) {
                 // two register tiles, one per species
-                if (na <= 2 && m <= 16) {
+                if (na <= 2 && m <= Dmma::rows) {
+                    const size_t bytes = Dmma::template bytes<true>(velocities);
                     sbp_upwind_zolotarev_dmma<Cfg, true>
-                        <<<blocks, 32, pole_bytes + velocity_bytes, stream>>>(p);
+                        <<<blocks, Dmma::threads, bytes, stream>>>(p);
                     return cudaGetLastError();
                 }
             }
-            const size_t bytes = pole_bytes + 2 * velocity_bytes;
+            const size_t bytes = Dmma::template bytes<false>(velocities);
             if (bytes <= size_t(max_optin)) {
                 auto kernel = sbp_upwind_zolotarev_dmma<Cfg, false>;
                 status = configure_shared(kernel, bytes, max_optin);
                 if (status != cudaSuccess) return status;
-                kernel<<<blocks, 32, bytes, stream>>>(p);
+                kernel<<<blocks, Dmma::threads, bytes, stream>>>(p);
                 return cudaGetLastError();
             }
         }
 
-        dim3 grid((stride + zolo_lanes - 1) / zolo_lanes);
-        dim3 block(zolo_lanes, zolo_rows);
+        dim3 grid((stride + ScalarTile::lanes - 1) / ScalarTile::lanes);
+        dim3 block(ScalarTile::lanes, ScalarTile::rows);
+        const size_t cached_bytes = ScalarTile::template bytes<true>(velocities);
         if (cached_bytes <= size_t(max_optin)) {
             auto kernel = sbp_upwind_zolotarev<Cfg, true>;
             status = configure_shared(kernel, cached_bytes, max_optin);
             if (status != cudaSuccess) return status;
             kernel<<<grid, block, cached_bytes, stream>>>(p);
         } else {
+            const size_t s_bytes = ScalarTile::template bytes<false>(velocities);
             sbp_upwind_zolotarev<Cfg, false><<<grid, block, s_bytes, stream>>>(p);
         }
         return cudaGetLastError();
@@ -1239,35 +1245,9 @@ ffi::Error zolotarev(cudaStream_t stream, int32_t paired, Complex hl, Complex hr
         if (rank == 1) return run.template operator()<2, Ko, 1>();
         return run.template operator()<2, Ko, 2>();
     };
-    return cuda_status(ko ? dispatch.template operator()<1>() : dispatch.template operator()<0>());
+    return launch_status(ko ? dispatch.template operator()<1>() : dispatch.template operator()<0>());
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_project_ffi, project,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Index>()
-                                  .Ret<Complex>()
-                                  .Ret<Complex>());
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_zolotarev_ffi, zolotarev,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
-                                  .Attr<int32_t>("paired")
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Index>()
-                                  .Ret<Complex>()
-                                  .Ret<Complex>());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_project_ffi, project);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_zolotarev_ffi, zolotarev);

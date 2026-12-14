@@ -1,8 +1,12 @@
 #include <algorithm>
 #include "sbp.cuh"
+#include <gyaradax/ops/sbp/projection.cuh>
 
 namespace {
 using namespace sbp;
+using namespace stencil;
+
+constexpr int face_threads = 128;
 
 struct FacesCfg {
     int width;
@@ -58,11 +62,14 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
             int c = (av * p.nm + m) * p.ns + s;
             size_t i = size_t(c) * p.nk + k;
             int u = ((a * p.nm + m) * p.ns + s) * p.nk + k;
-            Z physical = p.g[i];
+            Physical f;
             if constexpr (Cfg.has_skin)
-                physical = axpy(physical, p.skin.value[i], __ldg(p.apar.value + s * p.nk + k));
-            value = axpy(value, __ldg(p.trace + t) * __ldg(p.amplitude + c),
-                         axpy(physical, __ldg(p.maxwell + c), __ldg(p.psi + u)));
+                f = load_physical(p.g, phase_index<size_t>{i}, p.skin.value,
+                                  p.apar.value + s * p.nk, field_index{k});
+            else
+                f = load_physical(p.g, phase_index<size_t>{i});
+            value = accumulate_response(value, __ldg(p.trace + t) * __ldg(p.amplitude + c),
+                                        f, __ldg(p.maxwell + c), __ldg(p.psi + u));
         }
         if constexpr (Cfg.rank > 0) {
 #pragma unroll
@@ -100,8 +107,8 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
             }
         }
     }
-    __shared__ Z even[128];
-    __shared__ OptionalField<Paired, Z[128]> odd;
+    __shared__ Z even[face_threads];
+    __shared__ OptionalField<Paired, Z[face_threads]> odd;
     for (int base = 0; base < p.dim; base += blockDim.x) {
         int row = base + lane;
         Z u{};
@@ -171,9 +178,9 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
     // clear unused slots on padded single-ky slices
     if (shape[5] == 1) {
         auto status = cudaMemsetAsync(complex_data(*x), 0, x->element_count() * sizeof(Z), stream);
-        if (status != cudaSuccess) return cuda_status(status);
+        if (status != cudaSuccess) return launch_status(status);
     }
-    int nk_blocks = (nk + 127) / 128;
+    int nk_blocks = (nk + face_threads - 1) / face_threads;
     auto run = [&]<FacesCfg Cfg>() {
         Trace<Cfg> p{complex_data(g),
                      complex_data(psi),
@@ -196,7 +203,7 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
             p.skin.value = skin.typed_data();
         }
         dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
-        sbp_trace<Cfg><<<grid, 128, 0, stream>>>(p);
+        sbp_trace<Cfg><<<grid, face_threads, 0, stream>>>(p);
     };
     auto dispatch_rank = [&]<int Width, int Rank>() {
         if (skin.element_count())
@@ -224,27 +231,13 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
         break;
     }
     Characteristics p{complex_data(*x), core.typed_data(), complex_data(*y), na, nv, rank, int(dim), int(nf)};
-    int threads = std::clamp((p.dim + 31) / 32 * 32, 32, 128);
+    int threads = std::clamp((p.dim + 31) / 32 * 32, 32, face_threads);
     if (paired)
         sbp_characteristics<true><<<nf, threads, 0, stream>>>(p);
     else
         sbp_characteristics<false><<<nf, threads, 0, stream>>>(p);
-    return cuda_status(cudaGetLastError());
+    return launch_status(cudaGetLastError());
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_faces_ffi, faces,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Complex>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Real>()
-                                  .Arg<Index>()
-                                  .Ret<Complex>()
-                                  .Ret<Complex>());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_faces_ffi, faces);

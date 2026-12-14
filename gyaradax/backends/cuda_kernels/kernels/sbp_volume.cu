@@ -2,6 +2,7 @@
 
 namespace {
 using namespace sbp;
+using namespace stencil;
 constexpr int modes = 16, planes = 5;
 constexpr int large_tile = 18, small_tile = 14;
 
@@ -85,7 +86,6 @@ __device__ __forceinline__ double2 load2(const double *ptr) {
 }
 
 __device__ Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
-__device__ Z diff(Z a, Z b) { return {a.x - b.x, a.y - b.y}; }
 
 template <VolumeCfg Cfg> __device__ Z physical(const Volume<Cfg> &p, size_t i, int j) {
     if constexpr (Cfg.has_apar) {
@@ -556,7 +556,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
         if constexpr (Cfg.upwind()) {
             cudaFuncAttributes attr{};
             auto status = cudaFuncGetAttributes(&attr, sbp_volume<Cfg>);
-            if (status != cudaSuccess) return cuda_status(status);
+            if (status != cudaSuccess) return launch_status(status);
             // use the tile size allowed by the compiled launch bound
             if (attr.maxThreadsPerBlock >= large_tile * modes) max_rows = large_tile;
         }
@@ -572,9 +572,9 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
         constexpr int max_shared_bytes =
             (ring_size<Cfg>(large_tile) + (3 * large_tile + 2 * (large_tile + 3)) * modes) * sizeof(Z);
         auto status = configure_shared(sbp_volume<Cfg>, bytes, max_shared_bytes);
-        if (status != cudaSuccess) return cuda_status(status);
+        if (status != cudaSuccess) return launch_status(status);
         sbp_volume<Cfg><<<grid, tile * modes, bytes, stream>>>(p);
-        return cuda_status(cudaGetLastError());
+        return launch_status(cudaGetLastError());
     };
     auto launch_rk = [&]<int Halo, int Rank, bool HasApar>() {
         if (is_rk)
@@ -595,8 +595,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
 } // namespace
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi, launch,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
+                              bind_stream()
                                   .Attr<double>("plane_scale")
                                   .RemainingArgs()
                                   .Ret<Complex>()
