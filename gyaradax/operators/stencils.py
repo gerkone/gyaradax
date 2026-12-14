@@ -76,3 +76,13 @@ VPAR_D1 = np.asarray([1.0, -8.0, 0.0, 8.0, -1.0], dtype=np.float64) / 12.0
 
 # VPAR_D4: Central fourth derivative in parallel velocity space
 VPAR_D4 = np.asarray([-1.0, 4.0, -6.0, 4.0, -1.0], dtype=np.float64) / 12.0
+
+# Only visit taps used by at least one upwind stencil class.
+PARALLEL_TAPS = tuple(
+    int(i) for i in np.flatnonzero(
+        np.any(
+            (D1_IPW_POS, D1_IPW_NEG, D4_IPW_POS, D4_IPW_NEG),
+            axis=(0, 1),
+        )
+    )
+)
