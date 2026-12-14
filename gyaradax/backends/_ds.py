@@ -1,4 +1,4 @@
-"""Double-single tables for the linear_rhs_ds CUDA kernel (``linear_arith="ds"``).
+"""Double-single tables for the electrostatic CUDA stencil (``linear_arith="ds"``).
 
 Every real coefficient table of the electrostatic linear RHS is stored as
 interleaved float32 (hi, lo) pairs with hi + lo equal to the float64 value to

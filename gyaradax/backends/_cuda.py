@@ -680,8 +680,9 @@ class CUDAOps(SolverOps):
     def _shard_halos(self, f, with_mu):
         """Inside ``velocity_map``: (vpar halo, mu halo) of a 6D block, None for an unsharded axis.
 
-        Layouts as in kernels/shard_halo.cuh: the two planes past each vpar edge, and the plane past
-        each mu edge over the vpar range extended by one plane per side (the stencil corners).
+        See include/gyaradax/execution/native/shard_halo.cuh for the layouts. Each vpar
+        edge has two halo planes. Each mu edge has one, extended by one vpar plane on
+        either side for stencil corners.
         """
         n_vp, n_mu = self.mesh.shape["vp"], self.mesh.shape["mu"]
         vp_halo = sharding.halo_planes(f, 1, "vp", n_vp) if n_vp > 1 else None

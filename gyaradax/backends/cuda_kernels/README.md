@@ -165,7 +165,7 @@ Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/
 - `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves.
 - `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for all SBP closures, updates RK4 and accumulates outgoing velocity moments.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
-- `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.
+- `kernels/native/linear_rhs_es.cuh` implements the shared FP64 and double-single sweep. `kernels/linear_rhs_es.cu` dispatches both sets of JAX calls.
 - `kernels/collision_rhs.cu` evaluates the separate native collision stencil.
 - `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).

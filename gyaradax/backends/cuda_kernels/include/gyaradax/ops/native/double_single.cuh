@@ -1,10 +1,11 @@
 #pragma once
 #include <cuda_runtime.h>
-#include <stdint.h>
 
 // double-single arithmetic: a value is hi + lo, two fp32 words (~48 significant bits)
 
 #define DSI __device__ __forceinline__
+
+namespace electrostatic {
 
 struct ds { float hi, lo; };
 struct cds { ds x, y; };
@@ -61,7 +62,6 @@ DSI ds ds_ldg(const ds* p) {
 // lazy accumulator: value s + t, t gathers the rounding errors until renorm
 struct DsAcc {
     float s, t;
-    DSI void init() { s = 0.0f; t = 0.0f; }
     DSI void fma(ds a, ds b) {
         float p, e, r;
         two_prod(a.hi, b.hi, p, e);
@@ -116,3 +116,7 @@ DSI cds cds_load(const double2* p, int i) {
     const double2 v = __ldg(&p[i]);
     return {ds_from_d(v.x), ds_from_d(v.y)};
 }
+
+} // namespace electrostatic
+
+#undef DSI
