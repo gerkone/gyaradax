@@ -26,7 +26,7 @@ cmake --install _build
   compute capability 8.0 or newer. The cuFFT LTO callbacks use their own
   `LTO_ARCHITECTURES` list (default `80;90;100`).
 - The default install places `libgyaradax_cuda.so` beside this file, where
-  `_cuda.py` loads it. Use `cmake --install _build --prefix /path/to/staging`
+  `cuda/library.py` loads it. Use `cmake --install _build --prefix /path/to/staging`
   to install elsewhere. For an existing build tree with a cached prefix, set
   `-DCMAKE_INSTALL_PREFIX="$PWD"` during configuration to install here.
 - Rebuild after switching to a checkout with different FFI signatures. The
@@ -229,3 +229,21 @@ or multi-device communication.
 - `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
 - `lto_callbacks/`: cuFFT LTO load/store callbacks and the shared pack routines.
 - `kernels/bracket_plane.cu` implements both optional plane sizes.
+
+### Comparing Python solver changes
+
+Run from the candidate repository root on an idle GPU. The reference tree needs
+its own `gyaradax/`, `configs/` and `tests/conftest.py`. Put the same binary at
+`gyaradax/backends/cuda_kernels/libgyaradax_cuda.so` in both trees.
+
+```bash
+PYTHONPATH=.:tests python gyaradax/backends/cuda_kernels/tests/compare_setup.py /path/to/reference --pairs 120
+```
+
+The two workers compile independently and alternate the order of timed batches.
+The comparison checks the RK outputs bitwise before reporting paired timing
+changes. Use `--reverse` to start the candidate worker first or `--cases es ds
+collisions curvature upwind nonlinear` to select cases. Timing excludes geometry,
+coefficient setup and compilation. The instruction signature summarizes compiled
+opcodes and shapes. Custom calls, fusions and XLA buffer sizes help explain
+changes. Use a profiler for actual GPU launches and peak device memory.

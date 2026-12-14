@@ -15,8 +15,9 @@ import jax
 from jax import ffi
 import numpy as np
 
-from conftest import noisy_case
-from gyaradax.backends import _cuda, create_ops
+from gyaradax.backends import create_ops
+from gyaradax.backends.cuda import library
+from gyaradax.backends.planning import RKStrategy
 from gyaradax.operators.fields import sbp_stage_fields
 from gyaradax.operators.precompute import stage_coefficients
 
@@ -54,6 +55,7 @@ def measure(label, functions, inputs, pairs):
             raise AssertionError(f"{label} output {i} differs")
 
     def elapsed(f, count):
+        out = None
         start = perf_counter_ns()
         for _ in range(count):
             out = f(*inputs)
@@ -76,23 +78,13 @@ def measure(label, functions, inputs, pairs):
 
 def compare(case, libraries, pairs, isolated):
     sbp = case in ("curvature", "upwind")
-    grid = dict(nvpar=16, nmu=8, ns=18, nkx=43, nky=16) if sbp else dict(
-        nvpar=32, nmu=8, ns=16, nkx=85, nky=32
-    )
-    opts = dict(non_linear=False, adaptive_dt=False, fused_linear=True, disp_par_conserve=0)
-    if sbp:
-        opts.update(parallel_closure="sbp_4_2_linked", sbp_damping=case, nlapar=True,
-                    nlbpar=True, beta=0.01, disp_par_conserve=2)
-    if case == "ds":
-        opts.update(linear_arith="ds")
-    if case == "collisions":
-        opts.update(collisions=True, coll_freq=1e-3)
-    g, geom, params, _ = noisy_case(
-        "kinetic/nonlinear/benchmark.yaml", grid, opts, backend="cuda", mixed_precision=False
-    )
+    from solver_cases import benchmark_case
+
+    g, geom, params, _ = benchmark_case(case)
     pre = stage_coefficients(geom, params)
-    ops = create_ops(pre, "cuda", mixed_precision=False)
-    if not ops.supports_rk_fused(g, params, pre):
+    ops = create_ops(pre, params)
+    plan = ops.plan(g, params, pre)
+    if plan.rk is RKStrategy.EXPLICIT:
         raise RuntimeError(f"Fused RK unavailable for {case}")
 
     def stage(x, acc, coefficients):
@@ -100,7 +92,7 @@ def compare(case, libraries, pairs, isolated):
             moments, fields = sbp_stage_fields(x, params, coefficients)
         else:
             moments, fields = None, ops.compute_fields(x, geom, params, coefficients)
-        return ops.rk_stage(x, fields, params, coefficients, x, acc, 0.01, 0.03, moments)
+        return ops.rk_stage(x, fields, params, coefficients, x, acc, 0.01, 0.03, moments, plan=plan)
 
     inputs = (g, 2 * g, pre)
     measure(case + " RK", [lib.compile(stage, inputs) for lib in libraries], inputs, pairs)
@@ -133,8 +125,8 @@ def main():
     args = parser.parse_args()
     if args.pairs < 2:
         parser.error("use at least two pairs to exercise both orders")
-    _cuda.LIB_PATH = args.candidate.resolve()
-    _cuda._register_ffi()
+    library.LIB_PATH = args.candidate.resolve()
+    library.register_ffi()
     print(jax.devices("cuda")[0], args.pairs, "pairs", flush=True)
     libraries = [Library(args.baseline, "baseline_"), Library(args.candidate, "candidate_")]
     for case in args.cases:
