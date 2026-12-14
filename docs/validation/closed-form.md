@@ -13,13 +13,13 @@ Zero targets and weak damping remain visible. The reports have no universal
 pass threshold. The regression tests below enforce specific numerical identities.
 
 ```sh
-python -m scripts.validation.orbit_scan suite /tmp/orbits
-python -m scripts.validation.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
-python -m scripts.validation.theory score P4 /tmp/p4.npz
-python -m scripts.validation.theory slab --ns 36 --strength 0.1
-python -m scripts.validation.theory wave K1 --ns 32 --nvpar 128 --nmu 16 --save /tmp/k1.npz
-python -m scripts.validation.theory wave E1 --kperp 1 --strength 0.1 --save /tmp/e1.npz
-python -m scripts.validation.theory score E1 /tmp/e1.npz
+python -m verification.orbit_scan suite /tmp/orbits
+python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
+python -m verification.theory score P4 /tmp/p4.npz
+python -m verification.theory slab --ns 36 --strength 0.1
+python -m verification.theory wave K1 --ns 32 --nvpar 128 --nmu 16 --save /tmp/k1.npz
+python -m verification.theory wave E1 --kperp 1 --strength 0.1 --save /tmp/e1.npz
+python -m verification.theory score E1 /tmp/e1.npz
 ```
 
 See [collisionless orbit verification](orbits.md) for all 12 orbit experiments, the fixed-step refinement driver and trace definitions.
@@ -53,8 +53,9 @@ linearized Landau operator. Test its invariants and drag separately.
 
 ```sh
 python -m pytest -q tests/unit/test_orbit_validation.py
-python -m pytest -q tests/unit/test_theory_validation.py tests/unit/test_wave_validation.py tests/unit/test_sbp_slab.py
-python -m pytest -q tests/unit/test_sbp_parallel.py tests/unit/test_sbp_origin.py tests/unit/test_collisions.py
+python -m pytest -q tests/unit/test_theory_validation.py tests/unit/test_wave_validation.py tests/regression/test_sbp_slab.py
+python -m pytest -q tests/unit/test_sbp_parallel.py tests/unit/test_sbp_origin.py tests/unit/test_landau_operator.py tests/unit/test_collisions.py
+python -m pytest -q tests/integration/test_sbp_solver.py
 python -m pytest -q tests/unit/test_bessel.py tests/unit/test_em.py::TestAmpereCandyMoment
 ```
 
@@ -69,7 +70,7 @@ python -m pytest -q tests/unit/test_bessel.py tests/unit/test_em.py::TestAmpereC
 
 The [two slab tests](../numerics/sbp-upwind.md#two-analytic-slab-checks) use **two parallel velocities and four magnetic moments per species**. Their exact solutions have continuous space and time with that fixed velocity rule. The numerical speeds depend on its nodes, weights and field conventions. A code using a different velocity rule cannot use the quoted speeds or return time unchanged. The recurrence also assumes untruncated radial harmonics. Compare complex amplitudes as well as energies, since the latter discard phase.
 
-The slab driver is `scripts/validation/sbp_slab.py`, with regression tests in `tests/unit/test_sbp_slab.py`. S2 has a gyaradax driver in `scripts/validation/collisions.py`. The native pitch checks are in `tests/unit/test_collisions.py`. The separate Landau checks are in `tests/unit/test_sbp_origin.py` (`test_landau_invariants` and `test_landau_drag_refinement`). These are existing gyaradax checks. Running them in other codes requires matching the initial states and operators.
+The slab driver is `verification/sbp_slab.py`, with regression tests in `tests/regression/test_sbp_slab.py`. S2 has a gyaradax driver in `verification/collisions.py`. The native pitch checks are in `tests/unit/test_collisions.py`. The separate Landau checks are in `tests/unit/test_landau_operator.py` (`test_landau_invariants` and `test_landau_drag_refinement`). These are existing gyaradax checks. Running them in other codes requires matching the initial states and operators.
 
 ### Collisionless orbits
 
@@ -85,7 +86,7 @@ The slab driver is `scripts/validation/sbp_slab.py`, with regression tests in `t
 
 These formulas give the reference directly from the inputs. The value is exact for the stated formula, but the formula may describe only a physical limit. Section A lists the cases with exact model solutions.
 
-The numbers below are rounded evaluations of existing reference functions in `scripts/validation/`, in the units of {doc}`analytical`. They illustrate individual scan points. A discrepancy includes the error of the limiting model.
+The numbers below are rounded evaluations of existing reference functions in `verification/`, in the units of {doc}`analytical`. They illustrate individual scan points. A discrepancy includes the error of the limiting model.
 
 | Case and reference function | Example target | What the comparison can establish |
 |---|---|---|
@@ -99,7 +100,7 @@ The numbers below are rounded evaluations of existing reference functions in `sc
 
 The [archived campaign](analytical.md) has gyaradax, GKW, CGYRO and GENE results for the zonal and C1 scans. S1 has gyaradax and GKW results. The current repository provides gyaradax and GKW drivers for those scans. The raw archived traces are unavailable here.
 
-The zonal and collision notebooks also plot Hinton–Rosenbluth limits. Keep the formula name with each result. In particular, the single zonal test in `tests/unit/test_gk_cases.py` uses a leading coefficient of 1.6 and a late-time RMS amplitude. The Z1 function above uses 1.635 and the scan fits the flux-surface-averaged potential. Their scores are not interchangeable.
+The zonal and collision notebooks also plot Hinton–Rosenbluth limits. Keep the formula name with each result. In particular, the single zonal test in `tests/regression/test_gk_cases.py` uses a leading coefficient of 1.6 and a late-time RMS amplitude. The Z1 function above uses 1.635 and the scan fits the flux-surface-averaged potential. Their scores are not interchangeable.
 
 ### B.2 Numerically evaluated theory
 
@@ -127,8 +128,8 @@ These isolate errors within a solver. Only codes implementing the same discrete 
 | Existing check | Target and scope |
 |---|---|
 | Scalar SBP pair and coupled wave | One constant stationary direction per closed scalar chain for nonzero speed and positive upwinding. For the slab harmonic, the initial fractional energy loss per transit is $2\epsilon n\sin^6(\pi m/n)$, or $9.87015\times10^{-5}$ at $n=18$, $m=1$, $\epsilon=0.1$. The finite-transit loss depends on the evolving profile. |
-| SBP work and constraints | Polynomial exactness through degree two at the boundary, skewness on closed lines, open-face and volume work, zero net bracket work, and charge preservation at the [constrained origin](../numerics/sbp-origin.md). See `test_sbp_parallel.py` and `test_sbp_origin.py`. |
-| Geometry and links | Recovery of prescribed face metrics from sampled profiles and agreement of per-mode and full open-face lifts. See `test_sbp_parallel.py`. |
+| SBP work and constraints | Polynomial exactness through degree two at the boundary, skewness on closed lines, open-face and volume work, zero net bracket work, and charge preservation at the [constrained origin](../numerics/sbp-origin.md). See `test_sbp_parallel.py` and `test_sbp_origin.py` for operator identities, and `tests/integration/test_sbp_solver.py` for sampled geometry, face and full-box work. |
+| Geometry and links | Recovery of prescribed face metrics from sampled profiles and agreement of per-mode and full open-face lifts. See `tests/integration/test_sbp_solver.py`. |
 | Gyroaveraging and field conversion | $J_0$, $2J_1(x)/x$, their limits at zero, and convergence of the numerical Ampère moment to $e^{-b}I_0(b)$ with velocity refinement. The mixed-variable solve uses the discrete moment on a finite grid. See `test_bessel.py` and `test_em.py`. |
 | Collision identities | The closed pitch operator has exactly two independent stationary states $F_M$ and $E F_M$ before momentum restoration. Tests check the weighted spectrum, restored moments, and the S1 first-moment balance. S1 evaluates the balance on the evolving distribution, so it checks consistency without prescribing the trace. See `test_collisions.py` and the collisions notebook. |
 

@@ -138,23 +138,23 @@ independently. Use a separate output directory for each turbulence model.
 ~~~bash
 export PYTHONPATH=. OPENBLAS_NUM_THREADS=1
 OUT=/path/to/results
-JAX_PLATFORMS=cpu python -m scripts.validation.minimum "$OUT/slab1024.json" --nv 1024 --mu 256
-JAX_PLATFORMS=cpu python -m scripts.validation.minimum "$OUT/check.json" --ns 12 24 36 --nv 128 --mu 32 --rk4
+JAX_PLATFORMS=cpu python -m verification.minimum "$OUT/slab1024.json" --nv 1024 --mu 256
+JAX_PLATFORMS=cpu python -m verification.minimum "$OUT/check.json" --ns 12 24 36 --nv 128 --mu 32 --rk4
 for n in 12 18 24 36 48 72
 do
     for wave in K4 E2-high E4
     do
-        python -m scripts.validation.calibrate waves "$OUT/waves" --ns "$n" --wave "$wave"
+        python -m verification.calibrate waves "$OUT/waves" --ns "$n" --wave "$wave"
     done
 done
 for n in 12 18 24 36 48
 do
-    python -m scripts.validation.transport "$OUT/cbc" --ns "$n"
+    python -m verification.transport "$OUT/cbc" --ns "$n"
 done
-python -m scripts.validation.transport "$OUT/cbc" --ns 96 --strengths 0.3
-python -m scripts.validation.transport "$OUT/cbc" --ns 72 --strengths 0.1 0.3 0.6
-python -m scripts.validation.calibrate select "$OUT" "$OUT/slab1024.json"
-python -m scripts.validation.calibrate select "$OUT" "$OUT/slab1024.json" --ref-n 72 --grids 12 18 24 36 --name ref72
+python -m verification.transport "$OUT/cbc" --ns 96 --strengths 0.3
+python -m verification.transport "$OUT/cbc" --ns 72 --strengths 0.1 0.3 0.6
+python -m verification.calibrate select "$OUT" "$OUT/slab1024.json"
+python -m verification.calibrate select "$OUT" "$OUT/slab1024.json" --ref-n 72 --grids 12 18 24 36 --name ref72
 ~~~
 
 The follow-up scan resolves the gap between 0.05 and 0.1 at 24, 36 and
@@ -166,13 +166,13 @@ for n in 18 24 36 48
 do
     e=0.075
     if [ "$n" = 18 ]; then e=0.125; fi
-    python -m scripts.validation.transport "$OUT/cbc" --ns "$n" --strengths "$e"
+    python -m verification.transport "$OUT/cbc" --ns "$n" --strengths "$e"
     for wave in K4 E2-high E4
     do
-        python -m scripts.validation.calibrate waves "$OUT/waves" --ns "$n" --wave "$wave" --strengths "$e"
+        python -m verification.calibrate waves "$OUT/waves" --ns "$n" --wave "$wave" --strengths "$e"
     done
 done
-python -m scripts.validation.calibrate select "$OUT" "$OUT/slab1024.json" --extra 18 .125 --extra 24 .075 --extra 36 .075 --extra 48 .075 --name refined
+python -m verification.calibrate select "$OUT" "$OUT/slab1024.json" --extra 18 .125 --extra 24 .075 --extra 36 .075 --extra 48 .075 --name refined
 ~~~
 
 Each nonlinear NPZ includes the frequency coordinates, time-dependent
@@ -200,11 +200,11 @@ intermediate snapshots atomically. Partial runs cannot enter the comparison.
 ~~~bash
 for nv in 32 48
 do
-    python -m scripts.validation.transport "$OUT/x63-y32-v${nv}-m16-dt0.01" \
+    python -m verification.transport "$OUT/x63-y32-v${nv}-m16-dt0.01" \
         --ns 24 --grid 63 32 "$nv" 16 --strengths 0.1 --seeds 11 23 37 \
         --dt 0.01 --stride 50 --samples 960
 done
-python -m scripts.validation.refinement \
+python -m verification.refinement \
     "$OUT/x63-y32-v32-m16-dt0.01" "$OUT/x63-y32-v48-m16-dt0.01" "$OUT/velocity.json"
 ~~~
 

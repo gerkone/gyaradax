@@ -1,6 +1,6 @@
 # Collisionless orbit verification
 
-These experiments compare the evolution of a complex Fourier coefficient with characteristics in continuous space and time. They use the production JAX field solve and RK4 stages with fixed time steps and no chain renormalization. The references in `scripts/validation/orbit_theory.py` use NumPy and SciPy independently of the solver.
+These experiments compare the evolution of a complex Fourier coefficient with characteristics in continuous space and time. They use the production JAX field solve and RK4 stages with fixed time steps and no chain renormalization. The references in `verification/orbit_theory.py` use NumPy and SciPy independently of the solver.
 
 ## Running and scoring
 
@@ -8,25 +8,25 @@ Run all 12 benchmarks with both closures and write the comparison to
 `/tmp/orbits/suite/comparison.md`.
 
 ~~~sh
-python -m scripts.validation.orbit_scan suite /tmp/orbits
+python -m verification.orbit_scan suite /tmp/orbits
 ~~~
 
 The suite uses 23 configurations per closure in FP64. Each pair shares its physical inputs, grid, RK4 step and diagnostic times. The additional runs cover reverse transmission, a slow electromagnetic wave, finer velocity quadrature, three more equilibrium profiles, 100 harmonic bounces, a smooth perturbation spanning the separatrix, velocity box changes at fixed spacing and Miller geometry. The suite leaves volume damping off. Each closure directory contains the NPZ traces, JSON scores and an `errors.csv` table.
 
-To split the run across devices, run the suite once with `--closure native` and once with `--closure sbp_4_2_linked` in the same output directory. Then run `python -m scripts.validation.orbit_scan report /tmp/orbits`. The report checks for matched inputs and references, labels unresolved returns and flags loss of passive cancellation at the regression threshold. Inspect the distribution error even if the fitted period is accurate.
+To split the run across devices, run the suite once with `--closure native` and once with `--closure sbp_4_2_linked` in the same output directory. Then run `python -m verification.orbit_scan report /tmp/orbits`. The report checks for matched inputs and references, labels unresolved returns and flags loss of passive cancellation at the regression threshold. Inspect the distribution error even if the fitted period is accurate.
 
 Run individual experiments or refinement scans as follows.
 
 ~~~sh
-python -m scripts.validation.theory orbit P2 --direction -1 --shear -1 --iy 2 --blocks 4
-python -m scripts.validation.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
-python -m scripts.validation.theory orbit P4 --branch slow --ns 64 --samples-per-block 256 --substeps 12
-python -m scripts.validation.theory score P4 /tmp/p4.npz
-python -m scripts.validation.theory orbit D1 --drift gradB --charge -2 --temperature 1.5
-python -m scripts.validation.theory orbit M2 --ns 64 --nvpar 128 --bounces 10
-python -m scripts.validation.theory orbit M3 --ns 128 --nvpar 256 --substeps 48
-python -m scripts.validation.theory orbit T1 --geometry miller --ns 128 --nvpar 256
-python -m scripts.validation.orbit_scan M4 /tmp/orbits --substeps 160
+python -m verification.theory orbit P2 --direction -1 --shear -1 --iy 2 --blocks 4
+python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
+python -m verification.theory orbit P4 --branch slow --ns 64 --samples-per-block 256 --substeps 12
+python -m verification.theory score P4 /tmp/p4.npz
+python -m verification.theory orbit D1 --drift gradB --charge -2 --temperature 1.5
+python -m verification.theory orbit M2 --ns 64 --nvpar 128 --bounces 10
+python -m verification.theory orbit M3 --ns 128 --nvpar 256 --substeps 48
+python -m verification.theory orbit T1 --geometry miller --ns 128 --nvpar 256
+python -m verification.orbit_scan M4 /tmp/orbits --substeps 160
 python -m pytest -q tests/unit/test_orbit_validation.py
 ~~~
 
@@ -149,12 +149,12 @@ The suite and single-case M3 driver default to the smooth M3d perturbation. Run 
 `/tmp/orbits/separatrix/comparison.md`.
 
 ~~~sh
-python -m scripts.validation.orbit_scan separatrix /tmp/orbits
-python -m scripts.validation.orbit_scan report /tmp/orbits --campaign separatrix
-python -m scripts.validation.theory orbit M3 --variant M3a --ns 128 --nvpar 256
-python -m scripts.validation.theory orbit M3 --variant M3b --pitch 0.9 --ns 384 --nvpar 1024 --vpmax 1.5
-python -m scripts.validation.theory orbit M3 --variant M3c --pitch 1.05 --ns 192 --nvpar 512 --vpmax 1.5
-python -m scripts.validation.theory orbit M3 --variant M3d --ns 128 --nvpar 256
+python -m verification.orbit_scan separatrix /tmp/orbits
+python -m verification.orbit_scan report /tmp/orbits --campaign separatrix
+python -m verification.theory orbit M3 --variant M3a --ns 128 --nvpar 256
+python -m verification.theory orbit M3 --variant M3b --pitch 0.9 --ns 384 --nvpar 1024 --vpmax 1.5
+python -m verification.theory orbit M3 --variant M3c --pitch 1.05 --ns 192 --nvpar 512 --vpmax 1.5
+python -m verification.theory orbit M3 --variant M3d --ns 128 --nvpar 256
 ~~~
 
 Define $m=v_\parallel^2+\sin^2(\pi s)$ and

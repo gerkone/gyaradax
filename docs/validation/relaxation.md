@@ -137,17 +137,17 @@ velocity block and needs substantial memory.
 ```bash
 export PYTHONPATH=.
 OUT=$(mktemp -d /tmp/gyaradax-relaxation.XXXXXXXX)
-python -m scripts.validation.landau_run prepare "$OUT"
-python -m scripts.validation.landau_run reference "$OUT"
-python -m scripts.validation.landau_run reference "$OUT" --orders 30 34 --mass 0.04 0.00027245
-python -m scripts.validation.radial_relaxation "$OUT"
-python -m scripts.validation.landau_run relax "$OUT"
-python -m scripts.validation.landau_run wave "$OUT"
-python -m scripts.validation.landau_run wave "$OUT" --grids 1 --ns 17 65
-python -m scripts.validation.landau_run stage "$OUT" --grids 0 1 --ns 17 --mass 0.25 0.00027245
-python -m scripts.validation.acoustic_replay "$OUT"
-python -m scripts.validation.acoustic_modes "$OUT" --grids 0 1 2 3 4 5 6 7 8 9 10
-python -m scripts.validation.streaming_reference "$OUT"
-python -m scripts.validation.streaming_reference "$OUT" --orders 30 34 --mass 0.04 0.00027245
-python -m scripts.validation.drag_budget
+python -m verification.landau_run prepare "$OUT"
+python -m verification.landau_run reference "$OUT"
+python -m verification.landau_run reference "$OUT" --orders 30 34 --mass 0.04 0.00027245
+python -m verification.radial_relaxation "$OUT"
+python -m verification.landau_run relax "$OUT"
+python -m verification.landau_run wave "$OUT"
+python -m verification.landau_run wave "$OUT" --grids 1 --ns 17 65
+python -m verification.landau_run stage "$OUT" --grids 0 1 --ns 17 --mass 0.25 0.00027245
+python -m verification.acoustic_replay "$OUT"
+python -m verification.acoustic_modes "$OUT" --grids 0 1 2 3 4 5 6 7 8 9 10
+python -m verification.streaming_reference "$OUT"
+python -m verification.streaming_reference "$OUT" --orders 30 34 --mass 0.04 0.00027245
+python -m verification.drag_budget
 ```

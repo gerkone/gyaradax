@@ -1,15 +1,15 @@
 # Wave experiments
 
 The live driver runs the production JAX field solve, SBP 4–2 parallel operator
-and RK4 stages in FP64. The references in `scripts/validation/wave_theory.py`
+and RK4 stages in FP64. The references in `verification/wave_theory.py`
 use only the specified model and SciPy. All measurements are initial-value
 experiments. No theoretical frequency or eigenvector enters the linear launch.
 
 ```sh
-python -m scripts.validation.theory wave K4 --threshold --ns 16 --nvpar 64 --nmu 32 --save /tmp/itg.npz
-python -m scripts.validation.theory score K4 /tmp/itg.npz
-python -m scripts.validation.theory wave E2 --beta 10 --ns 16 --nvpar 96 --nmu 24 --strength 0.1
-python -m scripts.validation.theory wave N1 --ns 12 --nvpar 24 --nmu 8
+python -m verification.theory wave K4 --threshold --ns 16 --nvpar 64 --nmu 32 --save /tmp/itg.npz
+python -m verification.theory score K4 /tmp/itg.npz
+python -m verification.theory wave E2 --beta 10 --ns 16 --nvpar 96 --nmu 24 --strength 0.1
+python -m verification.theory wave N1 --ns 12 --nvpar 24 --nmu 8
 ```
 
 ## Choosing a case
@@ -57,7 +57,7 @@ Upwind storage is quadratic in the reduced velocity dimension. Budget memory
 before a physical-mass scan. A reference alone is inexpensive, for example
 
 ```python
-from scripts.validation.wave_theory import ME, frequency, model
+from verification.wave_theory import ME, frequency, model
 for te in (1, 5, 10, 20):
     print(te, frequency(model("K2", me=ME, te=te)))
 ```
@@ -196,8 +196,8 @@ and higher-order terms all contribute to the difference.
 Run the complete experiment and then rebuild the reports from the saved traces.
 
 ```sh
-python -m scripts.validation.campaign results
-python -m scripts.validation.campaign results --summarize
+python -m verification.campaign results
+python -m verification.campaign results --summarize
 ```
 
 For parallel jobs, use the same output directory and pass each worker a distinct

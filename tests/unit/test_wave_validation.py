@@ -1,4 +1,4 @@
-"""Wave theory, branch selection, complex diagnostics and SBP initial-value probes."""
+"""Wave theory, branch selection, complex diagnostics and matched controls."""
 
 from dataclasses import asdict
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from scipy.special import i0e
 
-from scripts.validation import theory as th
-from scripts.validation import wave_theory as wt
+from verification import theory as th
+from verification import wave_theory as wt
 
 
 def test_slab_marginal_point_and_signed_shift():
@@ -121,22 +121,10 @@ def test_alfven_collision_harmonics():
 
 
 def test_recurrence_guard():
-    from scripts.validation.wave_run import window
+    from verification.wave_run import window
 
     with pytest.raises(ValueError, match="recurrence"):
         window(wt.model("K2", me=wt.ME), dict(nvpar=128, vpmax=4.0))
-
-
-@pytest.mark.slow
-def test_sbp_itg_initial_value():
-    from scripts.validation.wave_run import run
-
-    d = run(wt.model("K4"), dict(ns=12, nvpar=56, nmu=16, vpmax=4.0))
-    rows = list(th.score("K4", d))
-    assert rows[0]["absolute_error"] < 0.02
-    assert rows[1]["absolute_error"] < 0.01
-    assert rows[-1]["observable"] == "relative_L2_0"
-    assert rows[-1]["measured"] < 0.2
 
 
 def test_scan_and_collision_scoring():
@@ -172,8 +160,8 @@ def test_compressive_branch_rejects_nearer_oscillatory_pole():
 
 
 def test_campaign_plan():
-    from scripts.validation.campaign import plan
-    from scripts.validation.wave_run import window
+    from verification.campaign import plan
+    from verification.wave_run import window
 
     runs = list(plan())
     assert len({name for name, _, _ in runs}) == len(runs)
@@ -208,7 +196,8 @@ def test_campaign_plan():
 def test_campaign_rejects_mismatched_timestep():
     import json
 
-    from scripts.validation.campaign import plan, verify
+    from verification.campaign import plan, verify
+    from verification.wave_run import window
 
     _, args, n = next(plan())
     meta = {
@@ -221,7 +210,9 @@ def test_campaign_rejects_mismatched_timestep():
         "disp_par": args.strength,
         "precision": "fp64",
     }
-    data = {"meta": meta, "t": np.array([0, 0.1])}
+    start, end, rec = window(wt.model(args.case, beta=args.beta), meta["grid"])
+    meta.update(fit_start=start, t_rec=rec, dt=end / 240 / n)
+    data = {"meta": meta, "t": np.linspace(0, end, 241)}
     verify(data, args, n)
     meta["dt"] *= 2
     with pytest.raises(ValueError, match="campaign plan"):

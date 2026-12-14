@@ -166,8 +166,8 @@ A free-energy sign alone provides no turbulent closure calibration.
 
 ## Two analytic slab checks
 
-Run `PYTHONPATH=. python scripts/validation/sbp_slab.py` from the checkout.
-The tests in `tests/unit/test_sbp_slab.py` exercise the `sbp_4_2_linked` closure and the nonlinear
+Run `PYTHONPATH=. python -m verification.sbp_slab` from the checkout.
+The tests in `tests/regression/test_sbp_slab.py` exercise the `sbp_4_2_linked` closure and the nonlinear
 RK4 path. These benchmarks solve the **discrete-velocity** equations exactly
 in continuous space, with two parallel velocities and four magnetic moments.
 They isolate parallel discretization error. The velocity quadrature is

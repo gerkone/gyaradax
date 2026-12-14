@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from scripts.validation import calibrate as c
-from scripts.validation import minimum as m
-from scripts.validation import refinement, transport
+from verification import calibrate as c
+from verification import minimum as m
+from verification import refinement, transport
 
 
 def test_periodic_gain_and_kernel():
@@ -40,15 +40,6 @@ def test_marginal_tracks_both_reflections():
         m.marginal(15, kinetic)
     with pytest.raises(ValueError, match="drive"):
         m.marginal(24, m.characteristics(64, 16, 1.2))
-
-
-@pytest.mark.slow
-def test_rk4_neutral_crossing():
-    kinetic = m.characteristics(128, 32, 2.4)
-    rows = m.check_rk4(m.marginal(12, kinetic), kinetic)
-    assert len(rows) == 6
-    for row in rows:
-        assert row["predicted"] == pytest.approx(row["measured"], abs=1e-8)
 
 
 def test_open_chain_projection():
@@ -123,28 +114,6 @@ def test_selection_rejects_empty_set_and_separates_uncertainty():
     assert result["candidates"] == [0.1, 0.3]
     assert result["minimum_supported"] == 0.3
     assert c.select(rows, c.Tolerances(wave=0.01))["minimum"] is None
-
-
-@pytest.mark.slow
-def test_turbulence_budget_on_actual_stage():
-    import jax.numpy as jnp
-
-    # Use one short RK4 step to compare the directional derivative of W_H
-    # against the independent sum of linear, nonlinear and upwind contributions.
-    dt = 1e-6
-    f, advance, _, _ = transport.experiment(12, 5, 3, 8, 4, 6.9, dt, 1)
-    eps = jnp.array(0.3)
-    f, before = advance(f, eps)
-    _, after = advance(f, eps)
-
-    def rate(d):
-        return d["linear_high"] + d["nonlinear_high"] - eps * d["sink_high"]
-
-    np.testing.assert_allclose(
-        (after["high"] - before["high"]) / dt, (rate(before) + rate(after)) / 2, rtol=1e-7
-    )
-    assert before["sink"] > 0
-    np.testing.assert_allclose(before["spectrum"].sum(), before["nonzonal"], rtol=1e-12)
 
 
 def test_detect_accumulation():

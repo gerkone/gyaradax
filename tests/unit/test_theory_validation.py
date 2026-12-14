@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from scripts.validation import theory as th
+from verification import theory as th
 
 
 def scored(case, **data):
@@ -107,3 +107,102 @@ def test_invalid_reference_and_trace():
     y[0, 100] = np.nan
     with pytest.raises(ValueError, match="invalid samples"):
         scored("K1", t=np.arange(200), y=y, meta={"q": 1}, kx=[0.1])
+
+
+def test_registered_limits_and_decisions():
+    from verification.decision import decide
+    from verification.study import CASES, selection
+
+    limits = {
+        "P1": 0.015,
+        "P2": 0.07,
+        "P3": 0.12,
+        "P4": 0.06,
+        "P4-slow": 0.06,
+        "D1": 1e-8,
+        "D2": 1e-7,
+        "D3": 0.02,
+        "M1": 0.01,
+        "M2": 0.16,
+        "M4": 0.16,
+        "M3a": 0.06,
+        "M3b": 1.5,
+        "M3d": 0.8,
+        "T1": 0.68,
+    }
+    assert {k: v.limits["max_relative_l2"] for k, v in CASES.items() if k != "K4"} == limits
+    assert CASES["K4"].limits == dict(omega=0.02, gamma=0.01, relative_L2_0=0.2)
+    assert CASES["M3d"].limits["refined_moment_error"] == 0.005
+    for case in CASES.values():
+        rows = [dict(observable=k, absolute_error=0.0) for k in case.limits]
+        if case.name == "M3b":
+            rows += [
+                dict(observable=k, absolute_error=0.2)
+                for k in ("first_sample_leakage", "separatrix_leakage")
+            ]
+            assert decide(case, rows)["status"] == "pass"
+            rows[-2]["absolute_error"] = 0.0
+            assert decide(case, rows)["status"] == "fail"
+            rows[-2]["absolute_error"] = 0.2
+        if case.name == "T1":
+            rows.append(dict(observable="return_peak_resolved", absolute_error=1))
+            assert decide(case, rows)["status"] == "missing"
+            rows[-1]["absolute_error"] = 0
+        assert decide(case, rows)["status"] == "pass"
+        rows[0]["absolute_error"] = case.limits[rows[0]["observable"]]
+        assert decide(case, rows)["status"] == "fail"
+    for family, name in (
+        ("suite", "native/P1"),
+        ("separatrix", "sbp_4_2_linked/M3a_s64"),
+        ("wave", "K4/s24-upwind0.1"),
+    ):
+        assert decide(selection(family)[name], rows)["status"] == "diagnostic"
+
+
+def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
+    from verification import study, study_io
+    from verification.orbit_run import configuration
+
+    case = study.CASES["D1"]
+    version = {"commit": "abc"}
+    monkeypatch.setattr(study_io, "revision", lambda: version)
+    args = [str(tmp_path), "--case", case.name]
+    with pytest.raises(SystemExit, match="1"):
+        study.main(["summary", *args])
+    assert "D1 missing" in capsys.readouterr().out
+
+    meta = configuration(case.model, **{k: v for k, v in case.options.items() if k != "substeps"})
+    t = np.linspace(0, th.ot.duration(meta), 17)
+    meta.update(precision="fp64", substeps=6, samples=16, dt=t[1] / 6)
+    d = dict(meta=meta, t=t, y=th.ot.exact(meta, t).copy(), leakage=np.zeros((len(t), 3)))
+    study_io.save(tmp_path, case, d, version)
+    study.main(["re-score", *args])
+    path = tmp_path / "D1.json"
+    assert json.loads(path.read_text())["status"] == "pass"
+    d["y"][-1] *= 2
+    study_io.save(tmp_path, case, d, version)
+    with pytest.raises(SystemExit, match="1"):
+        study.main(["summary", *args])
+    assert "D1 fail" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="1"):
+        study.main(["re-score", *args])
+    record = json.loads(path.read_text())
+    assert record["status"] == "fail" and record["results"]
+    with pytest.raises(ValueError, match="stale"):
+        study_io.load(tmp_path, case, {"commit": "def"})
+    manifest = tmp_path / "D1.run.json"
+    original = manifest.read_text()
+    changed = json.loads(original)
+    changed["resolved"]["dt"] *= 2
+    manifest.write_text(json.dumps(changed))
+    with pytest.raises(ValueError, match="resolved inputs"):
+        study_io.load(tmp_path, case, version)
+    manifest.write_text(original)
+    trace = tmp_path / "D1.npz"
+    trace.write_bytes(trace.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="checksum"):
+        study_io.load(tmp_path, case, version)
+    trace.unlink()
+    with pytest.raises(SystemExit, match="1"):
+        study.main(["summary", *args])
+    assert "D1 missing" in capsys.readouterr().out

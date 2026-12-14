@@ -1,4 +1,4 @@
-"""Independent orbit identities, trace integrity, and production RK4 regressions."""
+"""Independent orbit identities, planned controls and synthetic trace integrity."""
 
 import json
 
@@ -6,26 +6,15 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
-from scripts.validation import common, theory
-from scripts.validation import orbit_theory as ot
-from scripts.validation.orbit_run import configuration, run, setup
+from verification import orbit_theory as ot
+from verification import theory
+from verification.orbit_run import configuration, run
 
 
 def errors(case, data):
     rows = list(theory.score(case, data))
     json.dumps(rows, allow_nan=False)
     return {row["observable"]: row["absolute_error"] for row in rows}
-
-
-@pytest.mark.parametrize("model", ["circ", "miller"])
-def test_torus(model):
-    m = configuration("T1", geometry=model)
-    g, _, _ = setup(m)
-    b, f, db, drift = ot.torus(model)(np.asarray(g["sgrid"]))
-    np.testing.assert_allclose(g["bn"], b, atol=1e-7)
-    np.testing.assert_allclose(g["ffun"], f, atol=1e-7)
-    np.testing.assert_allclose(g["gfun"], f * db / b, atol=4e-7)
-    np.testing.assert_allclose(g["dfun"][:, 1] * g["krho"][1], drift, atol=5e-7)
 
 
 @pytest.mark.parametrize("case", ["T1", "M3"])
@@ -91,6 +80,8 @@ def test_exact_trace(case):
     if case == "P4":
         assert err["opposite_wave_norm"] < 1e-12
         assert err["residual_energy_fraction"] == 0
+    with pytest.raises(ValueError, match="inconsistent"):
+        errors(case, dict(d, t=np.zeros_like(t)))
     d["y"] = np.zeros_like(y)
     with pytest.raises(ValueError, match="initial distribution"):
         errors(case, d)
@@ -146,70 +137,8 @@ def test_options():
             run(case, samples_per_block=samples)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    "case,options,limit",
-    [
-        ("P1", {"nvpar": 12, "nmu": 4, "substeps": 30}, 0.015),
-        ("P2", {"direction": -1, "iy": 2, "shear": -1, "substeps": 12}, 0.07),
-        ("P3", {"field_sign": -1, "closure": "native", "substeps": 12}, 0.12),
-        ("P4", {"direction": -1, "substeps": 12}, 0.06),
-        ("P4", {"branch": "slow", "samples_per_block": 32, "substeps": 32}, 0.06),
-        ("D1", {"drift": "gradB", "charge": -2, "temperature": 1.5, "substeps": 6}, 1e-8),
-        ("D2", {"substeps": 60}, 1e-7),
-        ("D3", {"substeps": 14}, 0.02),
-        ("M1", {"profile": "temperature", "substeps": 32}, 0.01),
-        ("M2", {"substeps": 48}, 0.16),
-        ("M4", {"substeps": 48}, 0.16),
-        ("M3", {"variant": "M3a", "ns": 64, "nvpar": 128, "substeps": 32}, 0.06),
-        ("M3", {"variant": "M3b", "ns": 192, "nvpar": 512, "substeps": 128}, 1.5),
-        ("M3", {"variant": "M3d", "ns": 128, "nvpar": 256, "substeps": 48}, 0.8),
-        ("T1", {"ns": 64, "nvpar": 128, "geometry": "miller", "substeps": 54}, 0.68),
-    ],
-)
-def test_orbit_rk(case, options, limit, tmp_path):
-    d = run(case, **options)
-    path = tmp_path / "test.npz"
-    common.save_npz(path, **d)
-    trace = common.load_npz(path)
-    err = errors(case, trace)
-    assert err["max_relative_l2"] < limit
-    if case == "P4":
-        assert err["opposite_wave_norm"] < 1e-10
-        assert err["residual_energy_fraction"] < 1e-4
-        assert err["net_outflow_fraction"] < 5e-4
-        assert err["energy_balance_defect"] < 5e-4
-    else:
-        assert max(err[k] for k in ("phi_max", "electron_max", "ion_sum_max")) < 1e-10
-    if case == "P3":
-        assert err["net_outflow_fraction"] < 0.01
-        assert err["energy_balance_defect"] < 0.01
-    if case in ("P3", "P4"):
-        assert err["interior_balance_defect"] < 5e-4
-    if options.get("variant") in ("M3a", "M3d"):
-        assert max(err["trapped_power_error"], err["passing_power_error"]) < 0.05
-    elif options.get("variant") == "M3b":
-        assert 0 < err["first_sample_leakage"] <= err["separatrix_leakage"]
-    elif case == "T1":
-        assert err["separatrix_leakage"] < 0.015
-        assert err["bounce_period"] < 0.02 * ot.orbit(d["meta"])[2]
-    if options.get("variant") == "M3d":
-        # resolve the final velocity integral independently of the filament on the run grid
-        m = trace["meta"]
-        ref = ot.exact(dict(m, nvpar=1024), trace["t"][[0, -1]]).mean(axis=1)
-        moment = trace["y"][-1].mean(axis=0)
-        assert np.linalg.norm(moment - ref[1]) / np.linalg.norm(ref[0]) < 0.005
-    if case == "D2":
-        assert err["density_max_error"] < 0.01
-    if case == "D1":
-        assert max(err["curvature"], err["grad_B"]) < 1e-6
-    trace["t"][1] *= 2
-    with pytest.raises(ValueError, match="inconsistent"):
-        errors(case, trace)
-
-
 def test_refinement_axes():
-    from scripts.validation.orbit_scan import plan
+    from verification.orbit_scan import plan
 
     for case in ot.CASES:
         for closure in ("native", "sbp_4_2_linked"):
@@ -223,7 +152,7 @@ def test_refinement_axes():
 
 
 def test_suite_plan():
-    from scripts.validation.orbit_scan import suite
+    from verification.orbit_scan import suite
 
     points = list(suite())
     assert [c for c, name, _ in points if c == name] == list(ot.CASES)
@@ -239,14 +168,17 @@ def test_suite_plan():
     assert configuration("M3")["variant"] == "M3d"
 
 
-def test_matched_report(tmp_path):
-    from scripts.validation import orbit_scan
+def test_matched_report(tmp_path, monkeypatch):
+    from verification import orbit_scan
 
     def campaign():
         yield "M3", "M3", dict(variant="M3c")
 
+    reports = {}
+    monkeypatch.setattr(
+        orbit_scan.study_io, "execute", lambda root, job, *a, **kw: reports[job.name]
+    )
     for closure in orbit_scan.CLOSURES:
-        (tmp_path / closure).mkdir()
         row = dict(reference=0.0, measured=0.1)
         data = dict(
             meta=configuration("M3", variant="M3c", closure=closure) | dict(dt=0.01),
@@ -259,14 +191,12 @@ def test_matched_report(tmp_path):
                 dict(observable="electron_max", reference=0, measured=0),
             ],
         )
-        path = tmp_path / closure / "M3.json"
-        path.write_text(json.dumps(data))
+        reports[f"{closure}/M3"] = data
     orbit_scan.comparison(tmp_path, campaign)
     report = (tmp_path / "comparison.md").read_text()
     assert "unresolved | unresolved" in report
     assert "M3 (native)" in report and "M3 (sbp_4_2_linked)" not in report
     data["meta"]["dt"] *= 2
-    path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Unmatched runs"):
         orbit_scan.comparison(tmp_path, campaign)
 
@@ -285,7 +215,7 @@ def test_reject_underresolved_packet(variant, pitch):
 
 
 def test_separatrix_plan():
-    from scripts.validation.orbit_scan import separatrix
+    from verification.orbit_scan import separatrix
 
     points = list(separatrix())
     assert len({name for _, name, _ in points}) == len(points) == 16
@@ -324,9 +254,12 @@ def test_two_sided_mirror(variant):
         assert (invariant < 1) == (i == 32)
         # Independent scalar pendulum in angular coordinates, integrated backwards.
         sol = solve_ivp(
-            lambda _, z: [z[1], -np.pi**2 * np.sin(z[0])],
-            (0, -t[-1]), [2 * np.pi * x, 2 * np.pi * u], t_eval=-t,
-            rtol=1e-11, atol=1e-12,
+            lambda _, z: [z[1], -(np.pi**2) * np.sin(z[0])],
+            (0, -t[-1]),
+            [2 * np.pi * x, 2 * np.pi * u],
+            t_eval=-t,
+            rtol=1e-11,
+            atol=1e-12,
         )
         envelope = np.exp(1 - 1 / (1 - ((invariant - 1) / 0.55) ** 2))
         expected = envelope if variant == "M3a" else envelope * np.cos(sol.y[0])

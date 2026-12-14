@@ -3,9 +3,9 @@
 Run all three FP64 suites from the repository root. The tests print the measured errors with `-s` and enforce a separate tolerance for each observable.
 
 ```sh
-python -m pytest -q -s tests/unit/test_transport_validation.py
-python -m pytest -q -s tests/unit/test_interaction_validation.py
-python -m pytest -q -s tests/unit/test_rotation_validation.py tests/unit/test_time_validation.py
+python -m pytest -q -s tests/regression/test_transport_fluxes.py
+python -m pytest -q -s tests/regression/test_nonlinear_interactions.py
+python -m pytest -q -s tests/regression/test_rotation.py tests/regression/test_time_integration.py
 ```
 
 These are controlled JAX tests with SBP 4–2 and zero numerical dissipation. They use small discrete velocity models where an exact solution exists, and refine velocity space separately for the continuum flux integrals. The examples below give CPU measurements. On GPU, leave the CPU backend available for JAX callbacks (for example, `JAX_PLATFORMS=cuda,cpu`).
@@ -32,7 +32,7 @@ On $24\times12$, $48\times24$ and $96\times48$ velocity grids extending to five 
 
 **N2.** For $\mathbf p=(0.6,0)$ and $\mathbf q=(0,0.4)$ the coefficient at $\mathbf p+\mathbf q$ is $0.24(\chi_p g_q-\chi_q g_p)$. The conjugate pump gives the other sideband. Check every retained coefficient for both Fourier implementations, with each field acting separately. The maximum absolute residual was $1.5\times10^{-17}$.
 
-**N3.** Retain $|i_x|\le2$, $|i_y|\le1$. The two nonzonal modes $(1,\pm1)$ and zonal $(2,0)$ form a closed triad with their conjugates. Distinct species and different perpendicular velocity profiles give a nonzero zonal response. The direct convolution in `scripts/validation/coupling.py` uses independent Bessel functions and the finite-grid charge integral divided by $\sum_s Z_s^2(1-\Gamma_{0s})/T_s$ at unit densities. It predicts $\dot\phi_{2,0}=0.20602099-0.21889730i$. Check the initial complex derivative, then integrate the triad with DOP853 to the **actual** endpoint of each adaptive run. Halving the nonlinear CFL factor from 0.15 twice gave distribution errors $2.19\times10^{-7}$, $1.35\times10^{-8}$ and $8.42\times10^{-10}$ in the Euclidean norm relative to the launch.
+**N3.** Retain $|i_x|\le2$, $|i_y|\le1$. The two nonzonal modes $(1,\pm1)$ and zonal $(2,0)$ form a closed triad with their conjugates. Distinct species and different perpendicular velocity profiles give a nonzero zonal response. The direct convolution in `verification/coupling.py` uses independent Bessel functions and the finite-grid charge integral divided by $\sum_s Z_s^2(1-\Gamma_{0s})/T_s$ at unit densities. It predicts $\dot\phi_{2,0}=0.20602099-0.21889730i$. Check the initial complex derivative, then integrate the triad with DOP853 to the **actual** endpoint of each adaptive run. Halving the nonlinear CFL factor from 0.15 twice gave distribution errors $2.19\times10^{-7}$, $1.35\times10^{-8}$ and $8.42\times10^{-10}$ in the Euclidean norm relative to the launch.
 
 **N4.** Equal masses and opposite charges allow a stationary cosine potential and a common passive perturbation. For the initial unit carrier, $\exp(i z\sin x)$ gives complex sidebands $J_m(z)$ at $z=1.35$. Comparing the entire state also checks that the pump stays fixed. Ten sidebands on each side and 96 steps gave maximum absolute error $1.40\times10^{-10}$.
 
