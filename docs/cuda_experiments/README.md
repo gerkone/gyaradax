@@ -68,8 +68,11 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j$(nproc)
 ```
 
-CMake auto-detects the active Python executable, `jaxlib` version, and JAX FFI
-include directory using `python3`, matching the production CUDA build style.
+The example uses a C ABI and builds without Python or JAX. Its C++20 and CUDA
+settings match the production kernels. Set `-DGPU_ARCHITECTURES=90` for an
+SM90 build on a host without a GPU. If an experiment needs XLA FFI, include
+`../../gyaradax/backends/cuda_kernels/cmake/JaxFFI.cmake` and link
+`JAX::FFI` to the experiment target.
 
 The shared library is written to:
 
