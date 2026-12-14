@@ -23,9 +23,7 @@ from gyaradax.operators.precompute import (
 )
 from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.sbp_parallel import (
-    _characteristic_factors,
     _characteristic_form,
-    _correction,
     _curvature_rate,
     _derivative,
     _endpoint_response,
@@ -35,6 +33,7 @@ from gyaradax.operators.sbp_parallel import (
     _face_penalties,
     _face_values,
     _lift,
+    _mode_response,
     _parallel_stencil,
     _project,
     _reflection,
@@ -43,6 +42,8 @@ from gyaradax.operators.sbp_parallel import (
     _streaming_traces,
     _third,
     _third_transpose,
+    _upwind_flux,
+    _zolotarev_inv_sqrt,
     block_weights,
     precompute_sbp_parallel,
     sbp_moments,
@@ -1226,46 +1227,80 @@ def test_periodic_link_spectrum():
     assert radius == pytest.approx(1.409940775, abs=1e-9)
 
 
-@pytest.mark.parametrize("rank", [1, 2, 3])
-def test_volume_penalty_matches_dense_characteristics(rank):
-    rng = np.random.default_rng(42)
-    speeds = np.linspace(-1, 1, 8)
-    nmu = 12
-    columns = rng.normal(size=(len(speeds) * nmu, rank)) / 5
-    columns[:nmu] = 0  # one rank-deficient group
-    energy = np.eye(len(columns)) + columns @ columns.T
-    v = rng.normal(size=(2, len(columns))) + 1j * rng.normal(size=(2, len(columns)))
-    basis, correction = _characteristic_factors(columns[None], columns[None], speeds)
-    diagonal = np.repeat(speeds, nmu)
-    q = basis[0, ..., None, None, None]
-    left, right = v[..., None, None, None]
-    update = _correction(left, right, q, correction[:, None, None])
-    actual = abs(diagonal) * v + np.stack(update)[..., 0, 0, 0]
-    expected = _characteristic_form(energy[None], diagonal[None], absolute=True)[0] @ v.T
-    np.testing.assert_allclose(actual, expected.T, atol=3e-14, rtol=3e-14)
+@pytest.mark.parametrize("kappa", [1.0, 1e3, 1e6, 1e10])
+def test_zolotarev_inv_sqrt_accuracy(kappa):
+    """Zolotarev rational poles approximate x^(-1/2) uniformly to machine precision."""
+    sigma, omega = _zolotarev_inv_sqrt(1.0, kappa)
+    xs = np.geomspace(1.0, max(kappa, 1.0), 400)
+    approx = np.sum(omega[:, None] / (xs[None, :] + sigma[:, None] ** 2), axis=0)
+    np.testing.assert_allclose(approx * np.sqrt(xs), 1.0, atol=2e-14, rtol=0)
 
 
-@pytest.mark.parametrize("groups,rank", [(32, 1), (64, 1), (64, 3)])
-def test_volume_contraction(groups, rank):
-    """Compare both incident differences against independent per-cell matrix products."""
-    rng = np.random.default_rng(42)
-    nmu, ns = 12, 3
-    width = groups * rank
-    basis = rng.normal(size=(groups, nmu, rank, ns, 1, 1))
-    core = rng.normal(size=(ns, 1, 1, width, width)) / width
-    shape = (groups, nmu, ns, 1, 1)
-    pair = rng.normal(size=(2,) + shape)
-    if rank != 1 or groups != 32:
-        pair = pair + 1j * rng.normal(size=pair.shape)
-    for x, actual in zip(pair, _correction(*pair, basis, core)):
+@pytest.mark.parametrize(
+    "model,nvpar,quadrature",
+    [
+        ("adiabatic", 4, None),
+        ("adiabatic_em", 9, None),
+        ("kinetic", 4, None),
+        ("em", 9, None),
+        ("bpar_only", 4, None),
+        ("compressive", 9, None),
+        ("kinetic", 9, "one-sided"),
+        ("em", 9, "balanced"),
+        ("compressive", 9, "balanced"),
+    ],
+)
+def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
+    """Compare matrix-free Zolotarev-Woodbury upwinding with dense cell characteristics."""
+    geom, params, pre, ops = _grid_case(
+        "sbp_4_2_linked", model, nvpar, quadrature, nmu=4, damping="upwind"
+    )
+    sbp = pre["sbp"]
+    assert ("xee_tab" in sbp["volume_upwind"]) == (quadrature is not None)
+    assert sbp["volume_basis"].shape[2] == (2 if params.nlbpar else 1)
+    d = _third(_state(pre), sbp)
+    actual = np.asarray(jax.jit(_upwind_flux)(d, sbp))
+    cells = _mode_response(pre, params, sbp["mass"], sbp["maxwell"])
+    ns, nx, ny = d.shape[-3:]
+    nvel = int(np.prod(d.shape[:-3]))
+    speed = np.broadcast_to(np.asarray(sbp["velocity"]), d.shape)[..., 0, 0, 0].ravel()
+    b_dense = np.zeros((ns, nx, ny, nvel, nvel))
+    for ix, iy in np.ndindex(nx, ny):
+        if not sbp["active"][ix, iy]:
+            continue
+        _, _, col, row = cells(ix, iy)
+        energy = np.eye(nvel) + col @ row.swapaxes(1, 2)
+        b_dense[:, ix, iy] = _characteristic_form(energy, speed[None], absolute=True)
+    d_flat = np.asarray(d).reshape(nvel, ns, nx, ny)
+    expected = np.zeros_like(d_flat)
+    plus = np.asarray(sbp["plus"])
+    for ix, iy in np.argwhere(np.asarray(sbp["active"])):
         for i in range(ns):
-            q = basis[..., i, 0, 0]
-            p = q.mT @ x[:, :, i, 0, 0, None]
-            update = core[i, 0, 0] @ p.ravel()
-            expected = q @ update.reshape(groups, rank, 1)
-            np.testing.assert_allclose(
-                actual[:, :, i, 0, 0], expected[..., 0], atol=2e-14, rtol=2e-14
-            )
+            nxt = (i + 1) % ns
+            jx = ix if i < ns - 1 else int(plus[ix, iy])
+            if jx < 0:
+                continue
+            avg = 0.5 * (b_dense[i, ix, iy] + b_dense[nxt, jx, iy])
+            expected[:, i, ix, iy] = avg @ d_flat[:, i, ix, iy]
+    mask = np.broadcast_to(
+        ((np.arange(ns)[:, None, None] > 0) | (np.asarray(sbp["minus"]) >= 0))
+        & ((np.arange(ns)[:, None, None] < ns - 2) | (plus >= 0))
+        & np.asarray(sbp["active"]),
+        d.shape,
+    )
+    _assert_close(actual[mask], expected.reshape(d.shape)[mask], 2e-13)
+
+    # verify reverse-mode differentiation through the upwind stage
+    g = _state(pre)
+    direction = jnp.roll(g, 1, axis=-3) * (0.25 + 0.75j)
+
+    def stage(u):
+        return ops.linear_stage(u, geom, params, pre)[0]
+
+    grad = jax.jit(jax.grad(lambda u: jnp.vdot(g, stage(u)).real))(g)
+    np.testing.assert_allclose(
+        jnp.sum(grad * direction).real, jnp.vdot(g, stage(direction)).real, rtol=2e-12, atol=2e-13
+    )
 
 
 @pytest.mark.parametrize("ns", [8, 19])

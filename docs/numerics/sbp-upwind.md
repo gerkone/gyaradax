@@ -108,19 +108,33 @@ The origin retains its separate [constrained damping](sbp-origin.md) or stays fr
 
 ## Implementation and limits
 
-Precompute one QR basis for each magnetic-moment block at fixed
-(species, parallel velocity). Its span contains the columns of the
-low-rank $C-I$ update. The orthogonal complement sees the identity field
-map and is invariant under streaming. The code stores only a correction
-to $|V|$ on the direct sum of those bases. With $G$ velocity groups,
-$m_\mu$ magnetic moments and $r=\min(m_\mu,1+n_{\rm magnetic\ fields})$,
-the two FP64 arrays require $8[G m_\mu r+(Gr)^2]$ bytes per spatial cell.
-The reduced eigensolves occur once on the host. The basis keeps $(s,k_x,k_y)$
-last, as in the state. Only the projected vectors move to the spatial-first
-layout of the reduced matrices. At each cell JAX packs the real and
-imaginary parts of the two incident differences into four columns so
-they share a single real matrix product. The CFL search slices the same
-factors by $k_y$.
+At each spatial cell, $C_i-I$ is a low-rank symmetric update whose
+magnetic-moment profiles depend only on the gyroaverage factors and not
+on $v_\parallel$. The code builds one orthonormal per-species $\mu$ basis
+$Q$ of rank $r=1$ (electrostatic and $A_\parallel$) or $r=\min(m_\mu,2)$
+(compressive $B_\parallel$) with $(s,k_x,k_y)$ last, as in the state.
+For the characteristic correction $B_i-|V|$, writing
+$|T_i|=T_i(T_i^2)^{-1/2}T_i$ and expanding $z^{-1/2}=\sum_{p=1}^K
+\omega_p/(z+\sigma_p^2)$ with Zolotarev rational poles on the global
+nonzero spectral interval of $T_i^2$ eliminates $C_i^{1/2}$:
+
+$$
+B_i-|V|=\sum_{p=1}^K \omega_p V\left[(VC_iV+\sigma_p^2 C_i^{-1})^{-1}-(V^2+\sigma_p^2 I)^{-1}\right]V .
+$$
+
+Because $C_i-I$ has rank at most three and separates into common
+$v_\parallel$ envelopes times per-cell $\mu$ modes, Woodbury reduces each
+pole to a scalar division (electrostatic), a $2\times 2$ solve ($A_\parallel$
+or $B_\parallel$) or a $3\times 3$ solve (compressive), using even/odd
+velocity symmetry on paired grids and the full-velocity form on unpaired
+grids. The $v_\parallel$ pole contractions use tiny cell-independent
+matrices, avoiding per-cell eigensolves at setup and multi-gigabyte
+correction matrices in memory. To average $(B_i+B_{i+1})/2$ without
+shifting the full state, JAX shifts the compact basis $Q$ forward,
+projects each third difference once against $Q$ and its shifted partner,
+applies the Zolotarev core to both incident differences as four real
+columns, and shifts only the reduced output back before lifting. The CFL
+search slices the spatial factors along the trailing $k_y$ axis.
 
 The spatial update uses $Q=ND$ directly. First apply the ordinary block
 rows, including the open closures. For each reciprocal link, gather the
