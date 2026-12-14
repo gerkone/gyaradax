@@ -1316,6 +1316,8 @@ def test_upwind_selection(tmp_path):
     assert gkparams_from_config(load_config(path), backend="jax").sbp_damping == "upwind"
     p = gkparams_from_runtime(dict(parallel_closure="sbp_4_2", sbp_damping="upwind"))
     assert p.sbp_damping == "upwind"
+    assert replace(p, backend="auto").backend == "jax"
+    assert GKParams(parallel_closure="sbp_4_2_linked", backend="auto").backend == "jax"
     assert GKParams().sbp_damping == "curvature"
     _, _, pre, _ = _case(
         "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients

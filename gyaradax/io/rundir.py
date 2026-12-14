@@ -226,8 +226,12 @@ def print_params(params, grid_shape=None):
         "finit",
         "adiabatic_electrons",
         "mixed_precision",
+        "parallel_closure",
     ]
     dissipation_keys = ["disp_par", "disp_vp", "disp_x", "disp_y", "idisp"]
+    if d.get("parallel_closure") != "native":
+        solver_keys.append("sbp_origin")
+        dissipation_keys.insert(0, "sbp_damping")
     species_keys = ["rlt", "rln", "mas", "tmp", "de", "signz", "vthrat"]
     geometry_keys = ["shat", "q", "eps", "kthnorm", "Rref", "d2X", "signB"]
     grid_keys = ["dvp", "sgr_dist", "kxmax", "kymax", "dgrid", "tgrid"]

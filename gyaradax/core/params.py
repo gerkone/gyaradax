@@ -213,10 +213,11 @@ class GKParams:
             raise ValueError(f"Unknown sbp_damping {self.sbp_damping!r}")
         if self.sbp_damping == "upwind" and self.parallel_closure not in ("sbp_4_2", "sbp_4_2_linked"):
             raise ValueError("sbp_damping='upwind' requires a 4-2 SBP closure")
-        if self.backend == "cuda" and (
-            self.sbp_damping == "upwind" or self.parallel_closure == "sbp_4_2_linked"
-        ):
-            raise NotImplementedError("SBP upwinding and optimized links require the JAX backend")
+        if self.sbp_requires_jax:
+            if self.backend == "cuda":
+                raise NotImplementedError("SBP upwinding and optimized links require the JAX backend")
+            if self.backend == "auto":
+                object.__setattr__(self, "backend", "jax")
         if self.sbp_origin not in ("frozen", "constrained"):
             raise ValueError(f"Unknown sbp_origin {self.sbp_origin!r}")
         if self.sbp_origin == "constrained":
@@ -230,6 +231,10 @@ class GKParams:
             raise ValueError(f"Unknown parallel_closure {self.parallel_closure!r}")
         if self.parallel_closure != "native" and self.n_gpus_sp * self.n_gpus_vp * self.n_gpus_mu > 1:
             raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
+
+    @property
+    def sbp_requires_jax(self):
+        return self.sbp_damping == "upwind" or self.parallel_closure == "sbp_4_2_linked"
 
     def validate_origin_grid(self, ns):
         if self.sbp_origin == "constrained" and not self.adiabatic_electrons and not self.nlapar and ns % 2 == 0:

@@ -632,7 +632,7 @@ def _describe(setup: RunSetup, config_path: str) -> None:
     print("=" * 88)
     print_params(params, grid_shape=setup["df"].shape)
     print(f"  backend={params.backend}  mixed_precision={params.mixed_precision}")
-    if params.backend == "jax" and _cuda_available():
+    if params.backend == "jax" and not params.sbp_requires_jax and _cuda_available():
         print("  note: the CUDA backend is built; --backend cuda runs ~3x faster per step")
     if mesh is not None:
         shape = setup["df"].shape
