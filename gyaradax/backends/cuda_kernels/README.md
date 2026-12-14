@@ -156,18 +156,47 @@ The CUDA backend uses the same [cylindrical Landau blocks](../../../docs/numeric
 
 Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/unit/test_sbp_parallel.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
 
-## Files
-- `CMakeLists.txt`: Build system configuration.
-- `kernels/sbp.cuh` defines the shared SBP buffer types, launch helpers and linked-cell indexing.
+## Stencil design
+
+Native and SBP are peers. The headers under `include/gyaradax/` use CUDA and
+C++20 and can be included independently of XLA. The handwritten sweeps in
+`kernels/native/linear_rhs_es.cuh` and `kernels/sbp/volume.cuh` own thread
+mapping, prefetches, barriers, buffer reuse and fused outputs. Their
+corresponding `.cu` files validate JAX operands and select specializations.
+
+- `types/windows.cuh` checks the axis, signed interval and each sample type.
+  A projection uses spatial offsets −1 through +2. Its transpose needs −2
+  through +1. A window that supplies just one cannot serve the other.
+- `types/views.cuh` separates phase, gyro and field offsets. Preserve the
+  index width of the layout when caching a partial address.
+- `memory/ring.cuh` represents plane-major and row-major shared storage.
+  A sweep publishes the current plane to other threads at a block barrier.
+  Velocity neighbours are private to the lane. All padded lanes must still
+  reach the barriers.
+- `ops/velocity.cuh` applies five coefficients in increasing offset order.
+  Native FP64 and double-single continue the parallel sum with staged
+  register values. SBP starts a separate sum from a shared-memory window.
+  The general native RHS evaluates D1 and D4 independently before scaling,
+  since combining their coefficients would change rounding.
+- `ops/distribution.cuh` distinguishes physical and mixed distributions.
+  Reconstruct only when the input includes a skin correction. An A_parallel
+  drive can also be present on an already physical input.
+- `ops/sbp/` contains the numerical contractions and lifts. The caller
+  decides where to store the results. `execution/native/` and
+  `execution/sbp/` define geometry and scratch sizes shared by host and
+  device. Keep tuning decisions there and keep barriers out of numerical
+  helpers.
+
+## Kernel files
+
+- `kernels/stencil_ffi.cuh` defines XLA buffer and attribute types. `kernels/sbp.cuh` holds SBP launch and buffer helpers.
 - `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
 - `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves.
-- `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for all SBP closures, updates RK4 and accumulates outgoing velocity moments.
-- `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
-- `kernels/native/linear_rhs_es.cuh` implements the shared FP64 and double-single sweep. `kernels/linear_rhs_es.cu` dispatches both sets of JAX calls.
-- `kernels/collision_rhs.cu` evaluates the separate native collision stencil.
-- `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).
+- `kernels/linear_rhs_fused.cu` runs the general native RHS with optional A_parallel, B_parallel and conservative parallel dissipation.
+- `kernels/collision_rhs.cu` evaluates the separate native collision stencil. It shares the tap ordering in `ops/native/tables.cuh` and halo layout in `execution/native/shard_halo.cuh` with the native sweep.
+- `kernels/field_moments.cu` computes velocity moments for the kinetic EM field solve.
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).
 - `kernels/cufft_bracket_v6.cu`: v6 Poisson bracket (needs cuFFTDx, see above).
 - `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
