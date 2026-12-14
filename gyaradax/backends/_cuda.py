@@ -67,6 +67,8 @@ def _register_ffi() -> None:
         "linear_rhs_fused_ffi",
         "field_moments_ffi",
         "sbp_volume_ffi",
+        "sbp_upwind_project_ffi",
+        "sbp_upwind_zolotarev_ffi",
         "sbp_faces_ffi",
         "sbp_fields_ffi",
         "sbp_landau_ffi",

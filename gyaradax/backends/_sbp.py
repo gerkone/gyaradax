@@ -107,6 +107,62 @@ def _result(dims, enabled=True):
     return jax.ShapeDtypeStruct(dims if enabled else (0,), jnp.complex128)
 
 
+def _links(data):
+    ny = data["plus"].shape[-1]
+    links = jnp.stack([data["minus"], data["plus"]]).astype(jnp.int32)
+    return jnp.where(links < 0, -1, links * ny + jnp.arange(ny, dtype=jnp.int32))
+
+
+def _upwind_project(g, psi, apar, skin, data, links):
+    """Project complete third differences onto the two incident cell bases."""
+    basis = data["volume_basis"]
+    out = _result((*g.shape[:2], basis.shape[2], *g.shape[-3:]))
+    call = ffi.ffi_call("sbp_upwind_project_ffi", (out, out), vmap_method="sequential")
+    return call(
+        _complex(g),
+        _complex(psi),
+        _complex(apar),
+        _real(skin),
+        data["amplitude"],
+        data["maxwell"],
+        basis,
+        links,
+    )
+
+
+def _upwind_zolotarev(hl, hr, up, links):
+    """Apply the pole sum and align both masked corrections with their windows."""
+    odd = "coef_o" in up
+    paired = "xee_tab" not in up
+    # compact order matches Gram and UpwindCfg.phi_table in sbp_upwind.cu
+    phi = ("phi_e_d2", "phi_e_sd")
+    gram = ("ge_tab", "gbe_tab")
+    if odd:
+        phi += ("phi_o_d2", "phi_o_sd")
+        gram += ("go_tab", "gbo_tab", "xeo_tab")
+    if not paired:
+        gram += ("xee_tab", "geo_tab", "xoo_tab") if odd else ("xee_tab",)
+
+    def modes(name):
+        even = up[name + "_e"]
+        return jnp.concatenate((even, up[name + "_o"])) if odd else even
+
+    out = _result(hl.shape)
+    call = ffi.ffi_call("sbp_upwind_zolotarev_ffi", (out, out), vmap_method="sequential")
+    return call(
+        hl,
+        hr,
+        modes("coef"),
+        modes("lam"),
+        modes("one_plus"),
+        up["omega"],
+        jnp.stack([up[key] for key in phi]),
+        jnp.stack([up[key] for key in gram]),
+        links,
+        paired=np.int32(paired),
+    )
+
+
 def _field_lifts(q, t, psi, pre, curvature, links):
     """Contract both local responses before applying the common surface maps."""
     data = pre["sbp"]
@@ -198,8 +254,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         ],
         axis=-1,
     )
-    links = jnp.stack([data["minus"], data["plus"]]).astype(jnp.int32)
-    links = jnp.where(links < 0, -1, links * ny + jnp.arange(ny, dtype=jnp.int32))
+    links = _links(data)
     wide = data.get("wide", jnp.arange(ns)).astype(jnp.int32)
     prev = acc = extra = None
     plane_scale = c_acc = c_stage = 0.0

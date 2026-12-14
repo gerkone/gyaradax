@@ -14,11 +14,7 @@ This directory holds the CUDA kernels of the linear RHS, the EM field moments an
 
 ## Building the Library
 
-CMake builds the native and SBP operators, collision and field kernels, and
-the v5 and plane brackets into `libgyaradax_cuda.so`. Only the v6 bracket
-depends on cuFFTDx. Rebuild the library when switching to a checkout with
-different FFI signatures. The backend checks for required kernel symbols
-before registering them with JAX.
+CMake uses C++20 for the host and CUDA sources. It builds the native and SBP operators, collision and field kernels, and the v5 and plane brackets into `libgyaradax_cuda.so`. Only the v6 bracket depends on cuFFTDx. Rebuild the library when switching to a checkout with different FFI signatures. The backend checks for required kernel symbols before registering them with JAX.
 
 ### One-liner to Build
 From this directory:
@@ -114,7 +110,7 @@ registers, then the half warp transposes in the signed ky buffer. For 128
 points the two interleaved 8 × 8 transposes leave one butterfly across
 adjacent lanes. For 288 points a 16 × 16 transpose gives each lane a
 complete 16-point FFT. The remaining two 16-point FFTs use XOR shuffles.
-C++17 `constexpr` generates both axes' twiddle tables in FFT register
+C++ `constexpr` generates both axes' twiddle tables in FFT register
 order. Threads copy them from read-only device data into shared memory
 once per block. The X table uses 1 KiB or 2.25 KiB per block.
 
@@ -149,9 +145,11 @@ Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/
 
 ## Files
 - `CMakeLists.txt`: Build system configuration.
+- `kernels/sbp.cuh` defines the shared SBP buffer types, launch helpers and linked-cell indexing.
 - `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
+- `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves.
 - `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for both SBP closures, updates RK4 and accumulates outgoing velocity moments.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
 - `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.

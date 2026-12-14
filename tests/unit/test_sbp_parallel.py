@@ -13,6 +13,7 @@ from gyaradax.backends._cuda import _register_ffi, is_available
 from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
+from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.ampere import calculate_apar
 from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
@@ -960,6 +961,49 @@ def test_sbp_projected_carry(model, idisp):
     for actual, ref, old in zip(*map(jax.tree.leaves, (updated, expected, carry))):
         _assert_close(actual[..., ix, iy], ref[..., ix, iy], 5e-14)
         np.testing.assert_array_equal(actual.at[..., ix, iy].set(old[..., ix, iy]), old)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize(
+    "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
+)
+@pytest.mark.parametrize("nv,quadrature", [(8, None), (9, None), (9, "balanced")])
+def test_cuda_upwind_factors(model, nv, quadrature):
+    """Check both incident projections and both masked pole sums on full and sliced grids."""
+    _register_ffi()
+    _, params, pre, _ = _grid_case("sbp_4_2_linked", model, nv, quadrature, nmu=3, damping="upwind")
+    g = _state(pre)
+    _, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
+    psi = sbp._gyro_field(phi, bpar, pre)
+    skin = pre.get("g2f_factor") if apar is not None else None
+    data = pre["sbp"]
+    f = g_to_f(g, apar, params, pre)
+    d = _third(data["amplitude"] * (f + data["maxwell"] * psi), data)
+    if g.ndim == 5:
+        g, d = g[None], d[None]
+    basis = data["volume_basis"]
+
+    def project(q):
+        return jnp.sum(q[:, None] * d[:, :, :, None], axis=2)
+
+    hl = project(basis)
+    hr = sbp._backward(project(sbp._forward(basis, data["plus"])), data["minus"])
+    solve = sbp._zolotarev_paired if quadrature is None else sbp._zolotarev_general
+    ol, right = jax.jit(solve)(hl, hr, data["volume_upwind"])
+    valid = sbp._complete_windows(g.shape[-3], data)
+    expected = (
+        hl,
+        hr,
+        jnp.where(valid, ol, 0),
+        jnp.where(valid, sbp._forward(right, data["plus"]), 0),
+    )
+    for block, ky in ((data, slice(None)), (slice_sbp_ky(data, 1), slice(1, 2))):
+        links = _sbp._links(block)
+        inputs = [x[..., ky] if x is not None else None for x in (g, psi, apar, skin)]
+        projected = _sbp._upwind_project(*inputs, block, links)
+        lifted = _sbp._upwind_zolotarev(*projected, block["volume_upwind"], links)
+        for actual, ref in zip((*projected, *lifted), expected):
+            _assert_close(actual, ref[..., ky], 5e-14)
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")

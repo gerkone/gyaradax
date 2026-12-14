@@ -3,9 +3,9 @@ cmake_minimum_required(VERSION 3.26)
 project(gyaradax_cuda LANGUAGES CUDA CXX)
 
 # ── Standards ───────────────────────────────────────────────────────
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD 20)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -99,6 +99,7 @@ add_library(gyaradax_cuda SHARED
     kernels/linear_rhs_fused.cu
     kernels/linear_rhs_es.cu
     kernels/sbp_volume.cu
+    kernels/sbp_upwind.cu
     kernels/sbp_faces.cu
     kernels/sbp_fields.cu
     kernels/sbp_landau.cu
