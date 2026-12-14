@@ -277,14 +277,15 @@ static cudaError_t launch_ds_vch(const LinearRhsDsArgs& a, cudaStream_t stream) 
 
 static xla_ffi::Error run_ds(LinearRhsDsArgs& a, int nsp, int nv, int nmu, int ns, int nkx, int nky,
                              int n_class, int has_coll, cudaStream_t stream) {
-    if (ns > MAX_THREADS)
-        return xla_ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT, "linear_rhs_ds: needs ns <= 576");
+    if (ns <= 0 || nky <= 0 || ns > MAX_THREADS)
+        return xla_ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT, "linear_rhs_ds: needs 0 < ns <= 576 and nky > 0");
     if ((long long)nsp * nv * nmu * ns * nkx * nky >= (1LL << 31))
         return xla_ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT,
                               "linear_rhs_ds: grid too large for 32-bit indices");
     a.nsp = nsp; a.nv = nv; a.nmu = nmu; a.ns = ns; a.nkx = nkx; a.nky = nky; a.n_class = n_class;
-    // fewest ky tiles that fit the block, split evenly
-    const int n_tiles = (ns * nky + MAX_THREADS - 1) / MAX_THREADS;
+    // Each ky column needs all ns lanes in the same block.
+    const int capacity = MAX_THREADS / ns;
+    const int n_tiles = (nky + capacity - 1) / capacity;
     a.ky_tile = (nky + n_tiles - 1) / n_tiles;
     const bool halo = a.vp_halo != nullptr || a.mu_halo != nullptr;
     const cudaError_t err = has_coll ? (halo ? launch_ds_vch<true, true>(a, stream) : launch_ds_vch<true, false>(a, stream))

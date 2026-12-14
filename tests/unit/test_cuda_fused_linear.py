@@ -60,8 +60,10 @@ def test_fused_linear_matches_default(name):
         {**GRID, "nky": 64},
         {**GRID, "nky": 37},
         {**GRID, "nvpar": 36},
+        # Only four whole ky columns fit per block even though 128 * 9 == 2 * 576.
+        dict(nvpar=8, nmu=2, ns=128, nkx=11, nky=9),
     ],
-    ids=["two_ky_tiles", "partial_ky_tile", "vpar_tail"],
+    ids=["two_ky_tiles", "partial_ky_tile", "vpar_tail", "whole_ky_columns"],
 )
 def test_fused_linear_any_grid(grid):
     (rhs_ref, out_ref), (rhs, out) = _run("kinetic_collisions", False, grid), _run("kinetic_collisions", True, grid)
