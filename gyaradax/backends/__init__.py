@@ -49,6 +49,13 @@ def create_ops(
     Returns:
         A :class:`SolverOps` instance.
     """
+    sbp = pre.get("sbp", {})
+    if "volume_basis" in sbp or "linked_rows" in sbp:
+        if backend == "cuda":
+            raise NotImplementedError("SBP upwinding and optimized links require the JAX backend")
+        if backend == "auto":
+            backend = "jax"
+
     if backend == "jax":
         z2z_str = " (z2z)" if use_z2z else ""
         mp_str = " (mixed)" if mixed_precision else " (fp64)"

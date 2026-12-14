@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
-from gyaradax.operators.sbp_parallel import _block_stencil, _boundary_rows, _derivative, block_weights
+from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
 
 def _energy_box(v, mu, bn, dv, intvp):
@@ -102,12 +102,8 @@ def precompute_sbp_origin(geometry, params, coeff):
     if not np.isfinite(params.disp_vp) or params.disp_vp < 0:
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
     norm = float(geometry["sgr_dist"]) * block_weights(params.parallel_closure, ns)
-    rows, trace = _boundary_rows(params.parallel_closure)
-    columns, weights = _block_stencil(rows, ns)
     link = np.zeros((1, 1), dtype=np.int32)
-    periodic = dict(
-        columns=columns, weights=weights, trace=trace, minus=link, plus=link, norm=norm[:, None, None]
-    )
+    periodic = _parallel_stencil(params.parallel_closure, norm, link, link)
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
     theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
     species_shape = () if params.adiabatic_electrons else (len(params.mas),)

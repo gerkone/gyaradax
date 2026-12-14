@@ -1,4 +1,4 @@
-"""Common-norm SBP-SAT parallel transport and field-coupled curvature damping.
+"""Common-norm SBP-SAT parallel transport and field-coupled volume damping.
 
 The last three axes are always (s, kx, ky). Every Fourier plane shares the
 same block norm. Only physical ends carry field-coupled characteristic penalties.
@@ -29,7 +29,7 @@ def block_weights(scheme, ns):
     """Dimensionless diagonal norm of one cell-centred block."""
     if scheme == "sbp_4_1":
         end, minimum = np.array([25, 23]) / 24, 5
-    elif scheme == "sbp_4_2":
+    elif scheme in ("sbp_4_2", "sbp_4_2_linked"):
         end, minimum = np.array([433, 285, 451, 367]) / 384, 8
     else:
         raise ValueError(f"Unknown SBP scheme {scheme!r}")
@@ -52,6 +52,48 @@ def _boundary_rows(scheme):
     rows = (skew - skew.T)[:width]
     rows[:, :width] -= np.outer(trace, trace) / 2
     return rows, np.trim_zeros(trace, "b")
+
+
+def _linked_rows():
+    """Construct the left four rows of the skew link in dimensionless Q coordinates.
+
+    Start with centred FD4. In norm coordinates, exactness through degree two
+    fixes the first three columns of the skew correction in a polynomial QR
+    basis. Fit the free part of the cubic column and set the remaining free
+    entries to zero for minimum Frobenius distance from FD4.
+    """
+    x = np.arange(8) - 3.5
+    w = np.roll(block_weights("sbp_4_2_linked", 8), 4)
+    root = np.sqrt(w)
+    powers = np.vander(x, 4, increasing=True)
+    slopes = np.column_stack((np.zeros(8), np.ones(8), 2 * x, 3 * x**2))
+    basis, r = np.linalg.qr(root[:, None] * powers, mode="complete")
+    target = ((w - 1) / root)[:, None] * slopes
+    columns = np.linalg.solve(r[:4].T, (basis.T @ target).T).T
+    lower = np.zeros((8, 8))
+    lower[:, :4] = np.tril(columns, -1)
+    scaled = root[:, None] * basis
+    delta = scaled @ (lower - lower.T) @ scaled.T
+    # enforce reflection and skew symmetry to roundoff before sharing the two orientations
+    delta = (delta - delta[::-1, ::-1]) / 2
+    delta = (delta - delta.T) / 2
+    rows = np.zeros((4, 10))
+    for j in range(4):
+        rows[j, j + 2 : j + 7] = VPAR_D1
+    rows[:, :8] += delta[4:]
+    return rows
+
+
+def _parallel_stencil(scheme, norm, minus, plus):
+    """Assemble the derivative used by streaming, the orbit adjoint and the origin."""
+    rows, trace = _boundary_rows(scheme)
+    stencil = dict(norm=norm[:, None, None], minus=minus, plus=plus, trace=trace)
+    if scheme == "sbp_4_2_linked":
+        stencil.update(boundary_rows=rows, linked_rows=_linked_rows())
+    else:
+        columns, weights = _block_stencil(rows, len(norm))
+        stencil.update(columns=columns, weights=weights)
+    return stencil
 
 
 def _linked(plane, links):
@@ -114,8 +156,32 @@ def _face_jumps(traces, sbp, *, streaming):
     return jump_left, jump_right
 
 
+def _linked_derivative(x, sbp):
+    """Apply the linked SBP derivative, leaving only physical ends open."""
+    rows, linked = sbp["boundary_rows"], sbp["linked_rows"]
+    width, support = rows.shape
+    x = jnp.broadcast_to(x, x.shape[:-2] + sbp["plus"].shape)
+
+    def left_end(values, links):
+        local = values[..., :support, :, :]
+        neighbour = _linked(values[..., -width:, :, :], links)
+        window = jnp.concatenate((jnp.where(links >= 0, neighbour, 0), local), axis=-3)
+        opened = jnp.pad(rows, ((0, 0), (width, 0)))
+        weights = jnp.where(links >= 0, linked[..., None, None], opened[..., None, None])
+        return jnp.einsum("ijxy,...jxy->...ixy", weights, window)
+
+    left = left_end(x, sbp["minus"])
+    right = -left_end(x[..., ::-1, :, :], sbp["plus"])[..., ::-1, :, :]
+    mid = (x[..., 2:-6, :, :] - x[..., 6:-2, :, :]) / 12 + (
+        x[..., 5:-3, :, :] - x[..., 3:-5, :, :]
+    ) * (2 / 3)
+    return jnp.concatenate((left, mid, right), axis=-3) / sbp["norm"]
+
+
 def _derivative(x, sbp):
-    """Linked derivative for the Maxwellian gradient at setup."""
+    """Apply the SBP derivative including reciprocal links."""
+    if "linked_rows" in sbp:
+        return _linked_derivative(x, sbp)
 
     def sample(i):
         return x[..., i, :, :]
@@ -150,19 +216,20 @@ def _validate_cells(columns, rows):
         raise ValueError("Cell field energy must be positive definite")
 
 
-def _incoming(energy, velocity):
-    """Split a batch of reduced face characteristics in scaled trace coordinates."""
+def _characteristic_form(energy, velocity, *, absolute=False):
+    """Split reduced face or volume characteristics in scaled trace coordinates."""
     if not np.allclose(energy, energy.mT, rtol=1e-10, atol=2e-13):
-        raise ValueError("Nonreciprocal face energy")
+        raise ValueError("Nonreciprocal characteristic energy")
     eig, basis = np.linalg.eigh(energy)
     rounding = np.finfo(np.float64).eps * np.max(abs(eig), axis=-1, keepdims=True)
     if np.any(eig[:, :1] < -rounding) or np.any(rounding == 0):
-        raise ValueError("Face energy must be positive definite")
+        raise ValueError("Characteristic energy must be positive definite")
     root_eig = np.sqrt(np.where(eig > 0, eig, rounding))
     root = (basis * root_eig[:, None, :]) @ basis.mT
     speed, modes = np.linalg.eigh((root * velocity[:, None, :]) @ root)
     characteristic = ((modes.mT @ basis) / root_eig[:, None, :]) @ basis.mT
-    return characteristic.mT @ (np.maximum(speed, 0)[:, :, None] * characteristic)
+    weights = np.abs(speed) if absolute else np.maximum(speed, 0)
+    return characteristic.mT @ (weights[:, :, None] * characteristic)
 
 
 def _reflection(nsp, nvp, rank):
@@ -294,7 +361,7 @@ def _face_factors(faces, endpoints, velocity, nmu, paired):
                 core = _even_odd_incoming(energy, speed, hi, lo, centre)
             else:
                 signed = (2 * faces[batch, :1] - 1) * diagonal
-                core = _incoming(energy, signed)
+                core = _characteristic_form(energy, signed)
                 idx = np.arange(size)
                 core[:, idx, idx] -= np.maximum(signed, 0)
             # The incoming energy form and the subtracted diagonal are
@@ -302,6 +369,78 @@ def _face_factors(faces, endpoints, velocity, nmu, paired):
             # columns and JAX can reduce rows of the very same matrix.
             correction[batch] = (core + core.mT) / 2
     return basis, correction
+
+
+def _forward(x, plus):
+    face = _linked(x[..., 0, :, :], plus)
+    return jnp.concatenate((x[..., 1:, :, :], face[..., None, :, :]), axis=-3)
+
+
+def _third(x, sbp):
+    """Undivided third differences with all four cells on the chain."""
+    plus = sbp["plus"]
+    ok = jnp.ones(x.shape[-3:], dtype=bool)
+    ok = ok.at[0].set(sbp["minus"] >= 0).at[-1].set(plus >= 0)
+    valid = ok & _forward(ok, plus)
+    _, left, right, _ = _neighbours(x, sbp)
+    d = left - 2 * x + right
+    return jnp.where(valid, _forward(d, plus) - d, 0)
+
+
+def _characteristic_factors(columns, rows, speeds):
+    """Split off the field-free subspace at each (species, v_parallel).
+
+    The symmetric update C R^T to the identity has range in C and annihilates
+    its orthogonal complement. Taking a separate basis Q for each mu block
+    makes the direct sum of those ranges invariant under streaming too.
+    Outside Q the penalty is simply the corresponding scalar speed weight.
+    Store the correction to this diagonal on Q, including for deficient C.
+    """
+    ns, _, rank = columns.shape
+    c = columns.reshape(ns, len(speeds), -1, rank)
+    q, r = np.linalg.qr(c, mode="reduced")
+    left = r.reshape(ns, -1, rank)
+    right = (q.mT @ rows.reshape(c.shape)).reshape(left.shape)
+    projected = np.repeat(speeds, q.shape[-1])
+    energy = np.eye(len(projected)) + left @ right.mT
+    correction = _characteristic_form(energy, projected[None], absolute=True)
+    correction -= np.diag(abs(projected))
+    return q, correction
+
+
+def _correction(values, basis, correction):
+    """Apply the reduced characteristic correction over arbitrary spatial batches."""
+    grouped = values.reshape(basis.shape[:-1])
+    projected = jnp.einsum("...gmr,...gm->...gr", basis, grouped)
+    flat = projected.reshape(projected.shape[:-2] + (-1,))
+    update = jnp.einsum("...ij,...j->...i", correction, flat)
+    lifted = jnp.einsum("...gmr,...gr->...gm", basis, update.reshape(projected.shape))
+    return lifted.reshape(values.shape)
+
+
+def _upwind_flux(d, sbp):
+    """Average the two central cells' absolute forms on each third difference."""
+
+    def correct(v):
+        planes = jnp.moveaxis(v, (-3, -2, -1), (0, 1, 2))
+        shift = _correction(planes, sbp["volume_basis"], sbp["volume_correction"])
+        return jnp.moveaxis(shift, (0, 1, 2), (-3, -2, -1))
+
+    # apply the right cell metric in its own block, then return it to the row
+    previous = _forward(d[..., ::-1, :, :], sbp["minus"])[..., ::-1, :, :]
+    right = _forward(correct(previous), sbp["plus"])
+    return jnp.abs(sbp["velocity"]) * d + (correct(d) + right) / 2
+
+
+def _upwind_rate(x, sbp):
+    """Unit-strength characteristic upwind contribution to dg/dt for x = A h."""
+
+    def difference(u):
+        return _third(u, sbp)
+
+    flux = _upwind_flux(difference(x), sbp)
+    force = jax.linear_transpose(difference, x)(flux)[0]
+    return -sbp["face_scale"] * force / 64
 
 
 def _kinetic_metric(geometry, params, fmax):
@@ -457,6 +596,12 @@ def _field_data(geometry, pre, params, sbp, paired):
         sbp["average"] = average[:, None, None]
         sbp["zonal_lift"] = np.zeros((ns, nx, ny))
 
+    speeds = velocity.ravel()
+    groups = len(speeds)
+    rank = min(nmu, 1 + int(params.nlbpar) + int(params.nlapar))
+    if params.sbp_damping == "upwind":
+        sbp["volume_basis"] = np.zeros((ns, nx, ny, groups, nmu, rank))
+        sbp["volume_correction"] = np.zeros((ns, nx, ny, groups * rank, groups * rank))
     rows = np.zeros((1 + int(params.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))
     geometry_ky = np.asarray(pre["ky_b"]).ravel()
     for ix, iy in np.ndindex(nx, ny):
@@ -464,6 +609,10 @@ def _field_data(geometry, pre, params, sbp, paired):
             continue
         matrix, mu_rows, c, r = cells(ix, iy)
         _validate_cells(c, r)
+        if params.sbp_damping == "upwind":
+            basis, correction = _characteristic_factors(c, r, speeds)
+            sbp["volume_basis"][:, ix, iy] = basis
+            sbp["volume_correction"][:, ix, iy] = correction
         rows[..., ix, iy] = np.moveaxis(np.linalg.solve(matrix, mu_rows), 0, -1)
         if params.adiabatic_electrons and abs(geometry_ky[iy]) < 1e-10:
             # (ell + RX) phi - eta <phi> = R d. The local rows give
@@ -506,8 +655,7 @@ def precompute_sbp_parallel(geometry, params, pre):
     ns = len(geometry["ints"])
     paired = _paired_velocity(geometry)
     ds = pre["sgr_dist"]
-    norm = ds * block_weights(params.parallel_closure, ns)[:, None, None]
-    rows, trace = _boundary_rows(params.parallel_closure)
+    norm = ds * block_weights(params.parallel_closure, ns)
     minus, plus = (np.asarray(geometry[key]) for key in ("ixminus", "ixplus"))
     ix, iy = np.indices(plus.shape)
     for link, reverse in ((plus, minus), (minus, plus)):
@@ -526,16 +674,10 @@ def precompute_sbp_parallel(geometry, params, pre):
     if not np.allclose(speed, scale * velocity, rtol=2e-13, atol=0):
         raise ValueError("SBP requires a separable streaming speed of fixed orientation")
     if not np.isfinite(params.disp_par) or params.disp_par < 0:
-        raise ValueError("SBP curvature damping requires nonnegative disp_par")
+        raise ValueError("SBP damping requires nonnegative disp_par")
 
-    columns, weights = _block_stencil(rows, ns)
     sbp = {
-        "norm": norm,
-        "columns": columns,
-        "weights": weights,
-        "trace": trace,
-        "minus": minus,
-        "plus": plus,
+        **_parallel_stencil(params.parallel_closure, norm, minus, plus),
         "active": np.asarray(active),
         "mass": mass,
         "maxwell": fz,
@@ -580,6 +722,9 @@ def slice_sbp_ky(sbp, iky):
     ):
         if key in block:
             block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=-1)
+    for key in ("volume_basis", "volume_correction"):
+        if key in sbp:
+            block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=2)
     slots = block.pop("ky_face_indices")[iky]
     indices = jnp.maximum(slots, 0)
     block["faces"] = sbp["faces"][indices].at[:, 2].set(0)
@@ -648,8 +793,6 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     sbp["z_response"] = jnp.sum(metric * fz * sbp["stream_v"], axis=-5, keepdims=True) * sbp[
         "stream_gradient"
     ] - jnp.sum(metric * fz * lf, axis=-5, keepdims=True)
-    vp_mass = np.asarray(geometry["intvp"]).reshape(v.shape) / envelope
-    mass0 = factor(sbp["mass"], vp_mass)
     # A shared profile sees only the presence of a link on its side of the block.
     # Preserve the full contraction on asymmetric imported velocity grids.
     if paired:
@@ -659,6 +802,13 @@ def _volume_factors(geometry, params, pre, sbp, paired):
         g = _derivative(f0, dict(sbp, minus=links, plus=links))
         t = metric * (sbp["stream_v"] * g - lf)
         sbp[key] = t[..., (len(v) + 1) // 2 :, :, :, :, :] if paired else t
+    sbp["inv_metric"] = 1 / metric
+    sbp["face_scale"] = sbp["amplitude"] * sbp["inv_metric"]
+
+    if params.sbp_damping == "upwind":
+        return
+    vp_mass = np.asarray(geometry["intvp"]).reshape(v.shape) / envelope
+    mass0 = factor(sbp["mass"], vp_mass)
     speed = np.asarray(pre["abs_dum2_par"])
     if abs(params.idisp) == 1:
         # Use the largest speed, including on grids with a zero node.
@@ -675,8 +825,8 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     c = jnp.concatenate((c[..., -1:, :, :], c, c[..., :1, :, :]), axis=-3)
     sbp["curvature_rows"] = c
     sbp["inv_mu"] = 1 / (mass0 * sbp["norm"])
-    sbp["inv_metric"] = 1 / metric
-    sbp["face_scale"] = sbp["amplitude"] * sbp["inv_metric"]
+    if "linked_rows" in sbp:
+        return
 
     # Cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric.
     a = factor(sbp["amplitude"], np.sqrt(vp_mass))
@@ -896,7 +1046,17 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
     sbp = pre["sbp"]
     q, t, speed_q = moments
     psi = _gyro_field(phi, bpar, pre)
-    orbit = _spatial_rate(df, psi, sbp, params.disp_par / 12)
+    if params.sbp_damping == "upwind" or "linked_rows" in sbp:
+        x = sbp["amplitude"] * (df + sbp["maxwell"] * psi)
+        traces = _traces(lambda i: x[..., i, :, :], sbp["trace"])
+        penalty = _lift(*_face_penalties(*traces, sbp), sbp["trace"], x.shape[-3])
+        orbit = sbp["face_scale"] * (sbp["velocity"] * sbp["norm"] * _derivative(x, sbp) - penalty)
+        if params.sbp_damping == "upwind":
+            orbit += params.disp_par * _upwind_rate(x, sbp)
+        else:
+            orbit += (params.disp_par / 12) * sbp.get("speed_v", 1.0) * _curvature_rate(df, sbp)
+    else:
+        orbit = _spatial_rate(df, psi, sbp, params.disp_par / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
@@ -907,7 +1067,9 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
     lift = sbp["skew_lift"] + 0.5 * sbp["stream_v"] * sbp["stream_gradient"]
     adjoint = pre["field_vp"] * _adjoint_response(t, psi, pre)
     result = orbit + local + lift * psi - 0.5 * adjoint * sbp["inv_metric"]
-    if isinstance(params.disp_par, (int, float)) and params.disp_par == 0:
+    if params.sbp_damping == "upwind" or (
+        isinstance(params.disp_par, (int, float)) and params.disp_par == 0
+    ):
         return result
 
     # The spatial operator commutes with the v sum, but not with the mu sum,

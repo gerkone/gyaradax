@@ -11,7 +11,7 @@ import pytest
 from gyaradax.backends import _sbp, create_ops
 from gyaradax.backends._cuda import _register_ffi, is_available
 from gyaradax.backends._jax import JAXOps
-from gyaradax.core.params import GKParams
+from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.ampere import calculate_apar
 from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
@@ -23,6 +23,9 @@ from gyaradax.operators.precompute import (
 )
 from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.sbp_parallel import (
+    _characteristic_factors,
+    _characteristic_form,
+    _correction,
     _curvature_rate,
     _derivative,
     _endpoint_response,
@@ -31,13 +34,14 @@ from gyaradax.operators.sbp_parallel import (
     _face_factors,
     _face_penalties,
     _face_values,
-    _incoming,
     _lift,
+    _parallel_stencil,
     _project,
     _reflection,
     _sampled_face_geometry,
     _spatial_rate,
     _streaming_traces,
+    _third,
     block_weights,
     precompute_sbp_parallel,
     sbp_moments,
@@ -61,11 +65,13 @@ def _case(
     nmu=2,
     nvpar=4,
     compute=linear_precompute,
+    damping="curvature",
     **geometry,
 ):
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
         parallel_closure=scheme,
+        sbp_damping=damping,
         adiabatic_electrons=adiabatic,
         nlapar=model in ("em", "compressive", "adiabatic_em"),
         nlbpar=model in ("compressive", "bpar_only"),
@@ -244,7 +250,7 @@ def test_nonseparable_face_factors():
         _, _, col, row = endpoints(ix, iy)
         energy = np.eye(6) + col[side] @ row[side].T
         signed = (2 * side - 1) * np.repeat(velocity, 3)
-        expected = _incoming(energy[None], signed[None])[0]
+        expected = _characteristic_form(energy[None], signed[None])[0]
         np.testing.assert_allclose(
             np.diag(np.maximum(signed, 0)) + basis @ corrections[i] @ basis.T,
             expected,
@@ -256,9 +262,9 @@ def test_face_metric_positivity():
     """Accept roundoff in a positive metric and reject a resolved negative mode."""
     signed = np.array([[-1.0, 1.0]])
     tiny = np.diag([-3.8e-17, 1.0])[None]
-    assert np.isfinite(_incoming(tiny, signed)).all()
+    assert np.isfinite(_characteristic_form(tiny, signed)).all()
     with pytest.raises(ValueError, match="positive definite"):
-        _incoming(np.diag([-1e-8, 1.0])[None], signed)
+        _characteristic_form(np.diag([-1e-8, 1.0])[None], signed)
 
 
 def test_even_odd_face_guards():
@@ -268,7 +274,7 @@ def test_even_odd_face_guards():
     even, odd = _even_odd_incoming(energy, np.array([0.7]), hi, lo, centre)[0]
     for normal in (-1, 1):
         signed = normal * np.array([-0.7, 0.0, 0.7])
-        expected = _incoming(energy, signed[None])[0] - np.diag(np.maximum(signed, 0))
+        expected = _characteristic_form(energy, signed[None])[0] - np.diag(np.maximum(signed, 0))
         actual = np.zeros((3, 3))
         actual[np.ix_(hi, hi)] = actual[np.ix_(lo, lo)] = (even + odd) / 2
         actual[np.ix_(hi, lo)] = actual[np.ix_(lo, hi)] = (even - odd) / 2
@@ -631,8 +637,12 @@ def test_zonal_inverse_with_guarded_surface_diagonal():
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
 
 
-def test_gksolve_rollout():
-    geom, params, pre, ops = _case("sbp_4_2", "compressive")
+@pytest.mark.parametrize(
+    "scheme,damping",
+    [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind"), ("sbp_4_2_linked", "curvature")],
+)
+def test_gksolve_rollout(scheme, damping):
+    geom, params, pre, ops = _case(scheme, "compressive", damping=damping)
     _, geom, state = gk_init(geom, params)
     g = _state(pre)
     out, (phi, _), final = gksolve(g, geom, params, state, n_steps=3, pre=pre)
@@ -883,9 +893,10 @@ def test_em_rk_step_on_physical_f(non_linear):
 
 
 @pytest.mark.parametrize("model", ["em", "compressive"])
-def test_em_ky_slice_stage(model):
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_em_ky_slice_stage(model, damping):
     """The per-ky CFL blocks slice the precomputed skin moments with the operator."""
-    geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients)
+    geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients, damping=damping)
     g = _state(pre)
     full = ops.linear_stage(g, geom, params, pre)[0]
     for iky in range(g.shape[-1]):
@@ -1152,3 +1163,185 @@ def test_cuda_constrained_origin(model, collisions):
     _assert_close(out[..., ix, iy], reference[..., ix, iy], 2e-12)
     _assert_close(out, reference, 2e-12)
     _assert_close(phi, potential, 2e-12)
+
+
+@pytest.mark.parametrize("ns", [8, 13])
+def test_linked_polynomials_and_open_work(ns):
+    """Unfold a nontrivial kx permutation into a chain with two physical ends."""
+    order = np.array([2, 0, 1])
+    minus = np.array([[2], [0], [-1]])
+    plus = np.array([[1], [-1], [0]])
+    weights = block_weights("sbp_4_2_linked", ns)
+    sbp = _parallel_stencil("sbp_4_2_linked", weights, minus, plus)
+    n = len(order) * ns
+    eye = np.eye(n).reshape(n, len(order), ns)
+    probes = eye[:, np.argsort(order)].transpose(0, 2, 1)[..., None]
+    out = np.asarray(_derivative(jnp.asarray(probes), sbp))
+    d = out[:, :, order, 0].transpose(0, 2, 1).reshape(n, n).T
+    q = np.tile(weights, len(order))[:, None] * d
+    trace = np.zeros(n)
+    trace[:3] = np.array([15, -10, 3]) / 8
+    face = np.outer(trace, trace)
+    np.testing.assert_allclose(q + q.T, face[::-1, ::-1] - face, atol=1e-14)
+    for cut in (ns, 2 * ns):
+        x = np.arange(n) + 0.5 - cut
+        for k in range(3):
+            slope = k * x ** max(0, k - 1)
+            np.testing.assert_allclose(d @ x**k, slope, atol=3e-13)
+        seam = slice(cut - 4, cut + 4)
+        residual = (d @ x**3 - 3 * x**2)[seam]
+        expected = np.array([105, 15, -45, -75, -75, -45, 15, 105]) / 221
+        np.testing.assert_allclose(residual, expected, atol=5e-14)
+
+
+def test_periodic_link_spectrum():
+    ns = 128
+    weights = block_weights("sbp_4_2_linked", ns)
+    link = np.zeros((1, 1), dtype=int)
+    sbp = _parallel_stencil("sbp_4_2_linked", weights, link, link)
+    eye = jnp.eye(ns)[:, :, None, None]
+    d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
+    skew = np.sqrt(weights[:, None] / weights) * d
+    np.testing.assert_allclose(skew + skew.T, 0, atol=1e-14)
+    radius = np.max(abs(np.linalg.eigvalsh(1j * skew)))
+    assert radius == pytest.approx(1.409940775, abs=1e-9)
+
+
+@pytest.mark.parametrize("rank", [1, 2, 3])
+def test_volume_penalty_matches_dense_characteristics(rank):
+    rng = np.random.default_rng(42)
+    speeds = np.linspace(-1, 1, 8)
+    nmu = 12
+    columns = rng.normal(size=(len(speeds) * nmu, rank)) / 5
+    columns[:nmu] = 0  # one rank-deficient group
+    energy = np.eye(len(columns)) + columns @ columns.T
+    v = rng.normal(size=(2, len(columns))) + 1j * rng.normal(size=(2, len(columns)))
+    basis, correction = _characteristic_factors(columns[None], columns[None], speeds)
+    diagonal = np.repeat(speeds, nmu)
+    actual = abs(diagonal) * v + _correction(v, np.repeat(basis, 2, axis=0), correction)
+    expected = _characteristic_form(energy[None], diagonal[None], absolute=True)[0] @ v.T
+    np.testing.assert_allclose(actual, expected.T, atol=3e-14, rtol=3e-14)
+
+
+def test_upwind_pair():
+    ns = 18
+    weights = block_weights("sbp_4_2_linked", ns)
+    norm = np.diag(weights / ns)
+    link = jnp.zeros((1, 1), dtype=int)
+    sbp = _parallel_stencil("sbp_4_2_linked", weights / ns, link, link)
+    eye = jnp.eye(ns)[:, :, None, None]
+    d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
+    l3 = np.asarray(_third(eye, sbp))[:, :, 0, 0].T
+    r = np.linalg.solve(norm, l3.T @ l3 / 64)
+    np.testing.assert_allclose(norm @ (d - r) + (d + r).T @ norm, 0, atol=1e-14)
+    assert np.linalg.matrix_rank(d) == ns - 2
+    for sign in (-1, 1):
+        upwind = sign * d - 0.1 * r
+        assert np.linalg.matrix_rank(upwind) == ns - 1
+        np.testing.assert_allclose(upwind @ np.ones(ns), 0, atol=1e-13)
+    for k in (0, 1, ns // 2):
+        v = np.exp(2j * np.pi * k * np.arange(ns) / ns)
+        np.testing.assert_allclose(norm @ r @ v, np.sin(np.pi * k / ns) ** 6 * v, atol=1e-14)
+
+
+@pytest.mark.parametrize("model", ["kinetic", "compressive"])
+@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
+def test_upwind_dense_work(model, scheme):
+    """Probe the actual cell field maps and enumerate complete windows independently."""
+    geo, p, base, ops = _case(scheme, model, signB=-1.0, compute=stage_coefficients)
+    p = replace(p, sbp_damping="upwind")
+    pre = stage_coefficients(geo, p)
+    s = pre["sbp"]
+    g = _state(pre)
+    _, h, _ = _stage(g, geo, p, pre, ops)
+    nv = int(np.prod(g.shape[:-3]))
+    ns, nx, ny = g.shape[-3:]
+    root = jnp.sqrt(s["mass"])
+    eye = jnp.eye(nv).reshape((nv,) + g.shape[:-3] + (1, 1, 1))
+    probes = jnp.broadcast_to(eye, (nv,) + g.shape) / root
+    maps = jax.vmap(lambda u: root * _stage(u, geo, p, pre, ops)[1])(probes)
+    energy = np.asarray(maps).reshape(nv, nv, ns, nx, ny).transpose(2, 3, 4, 1, 0)
+    speed = np.broadcast_to(s["velocity"], g.shape)[..., 0, 0, 0].ravel()
+    x = np.asarray(s["amplitude"] * h).reshape(nv, ns, nx, ny)
+    loss = 0.0
+    for ix, iy in np.argwhere(s["active"]):
+        for i in range(ns):
+            cells = []
+            for j in range(i - 1, i + 3):
+                k = ix
+                if j < 0 or j >= ns:
+                    k = int(geo["ixminus" if j < 0 else "ixplus"][ix, iy])
+                if k < 0:
+                    break
+                cells.append((j % ns, k, iy))
+            if len(cells) != 4:
+                continue
+            delta = sum(a * x[(slice(None),) + cell] for a, cell in zip((-1, 3, -3, 1), cells))
+            for cell in cells[1:3]:
+                eig, basis = np.linalg.eigh(energy[cell])
+                assert eig.min() > 0
+                half = (basis * np.sqrt(eig)) @ basis.T
+                lam, modes = np.linalg.eigh(half @ np.diag(speed) @ half)
+                z = modes.T @ np.linalg.solve(half, delta)
+                loss += np.dot(abs(lam), abs(z) ** 2) / 128
+    assert loss > 0
+    up = create_ops(pre, "jax", mixed_precision=False)
+    rhs = up.linear_stage(g, geo, p, pre)[0]
+    zero = replace(p, sbp_damping="curvature", disp_par=0.0)
+    undamped = ops.linear_stage(g, geo, zero, base)[0]
+    work = np.vdot(h * s["mass"] * s["norm"], rhs - undamped).real
+    np.testing.assert_allclose(work, -p.disp_par * loss, rtol=2e-12)
+
+
+def test_upwind_guards():
+    with pytest.raises(ValueError, match="sbp_damping"):
+        GKParams(sbp_damping="upwind")
+    with pytest.raises(ValueError, match="sbp_damping"):
+        GKParams(parallel_closure="sbp_4_2", sbp_damping="unknown")
+
+    with pytest.raises(ValueError, match="sbp_damping"):
+        GKParams(parallel_closure="sbp_4_1", sbp_damping="upwind")
+    with pytest.raises(NotImplementedError, match="JAX"):
+        GKParams(parallel_closure="sbp_4_2", sbp_damping="upwind", backend="cuda")
+
+
+def test_upwind_selection(tmp_path):
+    cfg = Path(__file__).resolve().parents[2] / "configs/adiabatic/linear/itg_flat_density.yaml"
+    path = tmp_path / "upwind.yaml"
+    path.write_text(
+        cfg.read_text().replace(
+            "solver:\n", "solver:\n  parallel_closure: sbp_4_2_linked\n  sbp_damping: upwind\n", 1
+        )
+    )
+    assert gkparams_from_config(load_config(path), backend="jax").sbp_damping == "upwind"
+    p = gkparams_from_runtime(dict(parallel_closure="sbp_4_2", sbp_damping="upwind"))
+    assert p.sbp_damping == "upwind"
+    assert GKParams().sbp_damping == "curvature"
+    _, _, pre, _ = _case(
+        "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients
+    )
+    assert "curvature_rows" not in pre["sbp"]
+    assert isinstance(create_ops(pre, "auto"), JAXOps)
+    with pytest.raises(NotImplementedError, match="JAX"):
+        create_ops(pre, "cuda")
+
+@pytest.mark.parametrize("model", ["kinetic", "compressive"])
+def test_upwind_constrained_landau(model):
+    """Changing the volume stabilizer leaves the projected collisional origin unchanged."""
+    geom, params, _, _ = _case("sbp_4_2_linked", model, ns=9, nvpar=8, compute=stage_coefficients)
+    params = replace(
+        params, sbp_origin="constrained", collisions=True, coll_freq_override=True, coll_freq=0.002
+    )
+    base = stage_coefficients(geom, params)
+    origin = base["sbp"]["origin"]
+    ix, iy = origin["ix"], origin["iy"]
+    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
+    state = _state(base).at[..., ix, iy].set(origin["fm"] * noise)
+    g = project_origin(state, params, origin)
+    ref = create_ops(base, "jax").linear_stage(g, geom, params, base)[0]
+    upwind = replace(params, sbp_damping="upwind")
+    pre = stage_coefficients(geom, upwind)
+    rhs = create_ops(pre, "jax").linear_stage(g, geom, upwind, pre)[0]
+    assert np.any(ref[..., ix, iy])
+    np.testing.assert_array_equal(rhs[..., ix, iy], ref[..., ix, iy])
+    assert np.linalg.norm(rhs - ref) > 0

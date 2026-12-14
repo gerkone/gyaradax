@@ -16,6 +16,7 @@ solver:
   adaptive_dt: false       # CFL-adaptive dt (nonlinear runs)
   finit: cosine2           # initial condition
   amp_init: 1.0e-4
+  sbp_damping: curvature   # volume damping on nonzero SBP modes
   sbp_origin: frozen       # Fourier origin evolution
   disp_par: 1.0            # dissipation
   disp_vp: 0.2
@@ -58,7 +59,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires an SBP closure. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
 The Landau operator matches evolved species to collision backgrounds by mass, charge, temperature and density. Additional backgrounds have fixed Maxwellians with zero perturbation. Fixed-only backgrounds act on each target independently. A list that includes evolved backgrounds must include all evolved species for reciprocal pair collisions.
 
@@ -91,7 +92,19 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Set `solver.parallel_closure` to `native` (default), `sbp_4_1` or `sbp_4_2`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+Set `solver.parallel_closure` to `native` (default), `sbp_4_1`, `sbp_4_2` or `sbp_4_2_linked`. The two original SBP closures with curvature damping support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+
+For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Select `sbp_4_2` to keep the central trace links. Both 4-2 closures require at least eight parallel cells.
+
+```yaml
+solver:
+  backend: jax
+  parallel_closure: sbp_4_2_linked
+  sbp_damping: upwind
+  disp_par: 0.1
+```
+
+The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. Upwinding and optimized links require JAX. The `auto` backend selects JAX for either option and an explicit CUDA request raises an error.
 
 Both SBP closures split incoming and outgoing characteristics using the field response
 at the open block endpoint. Analytic geometries supply endpoint values directly.
