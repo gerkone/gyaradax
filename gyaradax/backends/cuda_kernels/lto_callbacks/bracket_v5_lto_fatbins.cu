@@ -1,5 +1,5 @@
 // Single translation unit that owns the v5 LTO callback fatbin definitions.
-// Both cufft_graph_bracket.cu and cufft_graph_bracket_fp64.cu reference these
+// The v5 and v6 brackets reference these
 // via extern declarations in bracket_v5_lto_fatbins_decl.h.
 
 #include "bracket_v5_z2z_load_cb_fatbin.h"

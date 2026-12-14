@@ -2,74 +2,64 @@
 
 This directory holds the CUDA kernels of the linear RHS, the EM field moments and the Poisson bracket, used via JAX FFI.
 
-## Prerequisites
-- **CUDA Toolkit**: NVCC and cuFFT. Tested for cudatoolkit >=13.1
-
-- **Python**: An environment with `jaxlib` installed (for FFI headers). The base `gyaradax` install depends on CPU-compatible `jax`; install the CUDA extra when building or using these kernels:
-  ```bash
-  pip install -e ".[cuda13]"
-  ```
-  Make sure the installed JAX/JAXLIB CUDA version is compatible with your local CUDA toolkit. See https://docs.jax.dev/en/latest/installation.html#pip-installation-nvidia-gpu-cuda-installed-locally-harder
-  The default install of JAX does not use your system's cudatoolkit, but rather installs its own. This can lead to version mismatches.
-
 ## Building the Library
 
-CMake uses C++20 for the host and CUDA sources. It builds the native and SBP operators, collision and field kernels, and the v5 and plane brackets into `libgyaradax_cuda.so`. Only the v6 bracket depends on cuFFTDx. Rebuild the library when switching to a checkout with different FFI signatures. The backend checks for required kernel symbols before registering them with JAX.
+Use CMake 3.26 or newer, the CUDA toolkit (NVCC, cuFFT and `bin2c`, tested
+with CUDA 13.1 or newer), and a C++20 host compiler. The CUDA backend needs
+a Python environment with `jaxlib` for its XLA FFI headers. Install the CUDA
+extra from the repository root with `pip install -e ".[cuda13]"`.
 
-### One-liner to Build
-From this directory:
+Run these commands from this directory with the intended environment active.
+
 ```bash
-mkdir -p _build && cd _build && cmake .. -DCMAKE_BUILD_TYPE=Release && cmake --build . -j$(nproc) && cmake --install . && cd ..
+cmake -S . -B _build -DPython3_EXECUTABLE="$(command -v python)"
+cmake --build _build --parallel
+ctest --test-dir _build --output-on-failure
+cmake --install _build
 ```
 
-### Manual Steps
-1. **Create Build Directory**:
-   ```bash
-   mkdir -p _build && cd _build
-   ```
+- Single-configuration builds default to Release. CMake reports the selected Python
+  interpreter, JAX include directory, CUDA toolkit and GPU architectures.
+- `GPU_ARCHITECTURES=native` targets the build machine's visible GPUs. For a CPU
+  build node or a checkout shared across GPU generations, add e.g.
+  `-DGPU_ARCHITECTURES="86;90;103"` to the configure command. The kernels require
+  compute capability 8.0 or newer. The cuFFT LTO callbacks use their own
+  `LTO_ARCHITECTURES` list (default `80;90;100`).
+- The default install places `libgyaradax_cuda.so` beside this file, where
+  `_cuda.py` loads it. Use `cmake --install _build --prefix /path/to/staging`
+  to install elsewhere. For an existing build tree with a cached prefix, set
+  `-DCMAKE_INSTALL_PREFIX="$PWD"` during configuration to install here.
+- Rebuild after switching to a checkout with different FFI signatures. The
+  backend checks for required symbols before registering them with JAX.
 
-2. **Configure with CMake**:
-   Make sure your target Python environment is active so CMake can find the correct JAX headers.
-   ```bash
-   cmake .. -DCMAKE_BUILD_TYPE=Release
-   ```
-   By default (`GPU_ARCHITECTURES=native`) the kernels are compiled for the GPU of the build
-   machine only: building on an H100 node gives sm_90, on a B300 node sm_103, with no flags. For a
-   library that runs on several GPU types (a checkout shared by H100 and B300 nodes), or when the
-   build node has no GPU, list the architectures:
-   ```bash
-   cmake .. -DCMAKE_BUILD_TYPE=Release -DGPU_ARCHITECTURES="90;103"
-   ```
-   The cuFFT LTO callbacks use `LTO_ARCHITECTURES` (default `80;90;100`, enough for A100, H100 and
-   Blackwell); the cuFFTDx row kernels follow `GPU_ARCHITECTURES`.
-   Need compute capability >= 80.
-   cmake prints the detected compute capability, jaxlib version, and cudatoolkit. Check that these are correct before proceeding.
-   Kernels were tuned on sm_90 (H100) and sm_103 (B300).
+The `gyaradax_stencil` interface target supplies the headers and C++20
+requirements to both `gyaradax_cuda` and `stencil_contracts`. The latter runs
+on the CPU and needs a CUDA compiler. To check the headers without Python,
+JAX or a GPU, use a separate build directory.
 
-3. **Build**:
-   ```bash
-   cmake --build . -j$(nproc)
-   ```
+```bash
+cmake -S . -B build/contracts -DBUILD_CUDA_BACKEND=OFF
+cmake --build build/contracts
+ctest --test-dir build/contracts --output-on-failure
+```
 
-4. **Install**:
-   This command copies the library into the parent directory, where it is found by `_cuda.py`.
-   ```bash
-   cmake --install .
-   ```
+Set `-DBUILD_TESTING=OFF` for a library-only build.
 
-## Optional: cuFFTDx (v6 Poisson bracket)
-With the header-only `nvidia-mathdx` package installed (`pip install nvidia-mathdx`), CMake
-also builds the v6 Poisson bracket (`kernels/cufft_bracket_v6.cu`): cuFFT column passes on the
-retained ky columns plus cuFFTDx row kernels that fuse the inverse row FFT, the bracket and the
-forward row FFT. CMake prints the cuFFTDx path and the v6 architectures and row FFT sizes; point it
-at the headers with `-DCUFFTDX_INCLUDE_DIR=<.../nvidia/mathdx/include>` if Python cannot import
-`nvidia.mathdx`. The row kernels cover every nky up to `-DBRACKET_V6_NKY_MAX` (default 192): the
-sizes are `linear_precompute`'s dealiased ky lengths for those nky and a power of two all of them
-can pad to, less the ones cuFFTDx runs only with a global workspace (a grid with such a length runs
-at the next built one). `gyaradax info`
-lists what was built. Without cuFFTDx, or for grids v6 has no kernel for, the v5 pipeline runs
-with a one-time warning. Set `GYARADAX_BRACKET=v5` to force the v5 pipeline (bitwise reproduction
-of earlier runs).
+## Optional cuFFTDx bracket
+
+When CMake finds the headers from `nvidia-mathdx`, it builds the v6 Poisson
+bracket in addition to the v5 and plane brackets. The v6 kernel combines
+cuFFT column passes on the retained ky columns with cuFFTDx row kernels that
+fuse the inverse row FFT, bracket and forward row FFT. To supply the headers
+directly, set `-DCUFFTDX_INCLUDE_DIR=/path/to/nvidia/mathdx/include`. An
+explicit directory must contain `cufftdx.hpp`.
+
+`BRACKET_V6_NKY_MAX` defaults to 192. CMake generates candidate row lengths
+from the same dealiased grid calculation as the solver and adds a power of
+two that fits every requested grid. A length requiring global workspace
+uses the next suitable built length. Run `gyaradax info` to see the compiled
+sizes. If v6 is unavailable or cannot cover a grid, the backend warns once
+and runs v5. Set `GYARADAX_BRACKET=v5` to select v5 explicitly.
 
 ## Experimental plane bracket
 
