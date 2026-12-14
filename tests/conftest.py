@@ -4,6 +4,7 @@ import pytest
 
 from gyaradax import load_geometry
 from gyaradax.core.jax_config import enable_x64
+from tests.support.inventory import Inventory
 from tests.support.references import (
     KINETIC_CASES,
     LINEAR_CASES,
@@ -17,6 +18,21 @@ enable_x64()
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--expect-plan",
+        metavar="PATH",
+        help="Require the exact case IDs saved by --collect-only --inventory",
+    )
+    parser.addoption(
+        "--inventory",
+        metavar="PATH",
+        help="Write selected case IDs, requirements and outcomes as JSON",
+    )
+    parser.addoption(
+        "--require-complete",
+        action="store_true",
+        help="Fail if any selected case is missing or skipped",
+    )
+    parser.addoption(
         "--download-test-data",
         action="store_true",
         help=f"download missing GKW reference cases from {REPO_ID} into $GYARADAX_TEST_DATA",
@@ -27,6 +43,13 @@ def pytest_addoption(parser):
         default=False,
         help="download missing GKW reference cases, as --download-test-data",
     )
+
+
+def pytest_configure(config):
+    if any(
+        config.getoption(name) for name in ("--inventory", "--require-complete", "--expect-plan")
+    ):
+        config.pluginmanager.register(Inventory(config))
 
 
 @pytest.hookimpl(tryfirst=True)
