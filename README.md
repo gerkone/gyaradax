@@ -43,7 +43,9 @@ The optional CUDA kernels are built from `gyaradax/backends/cuda_kernels/` with 
 python -m pytest tests/ -x -q
 ```
 
-Most tests compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)) and skip unless downloaded: `pip install -e ".[test]"`, then add `--download-test-data`. The files go to `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, how to show that a change keeps long runs unchanged, and the open work.
+The [suite guide](tests/README.md) explains test scope, generated cases and how to require every planned case to pass. Use the [verification guide](verification/README.md) to reproduce numerical studies and score saved traces.
+
+External dump regressions compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)) and skip unless downloaded: `pip install -e ".[test]"`, then add `--download-test-data`. The files go to `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, how to show that a change keeps long runs unchanged, and the open work.
 
 ## Development
 
