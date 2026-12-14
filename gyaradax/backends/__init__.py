@@ -50,7 +50,7 @@ def create_ops(
         A :class:`SolverOps` instance.
     """
     sbp = pre.get("sbp", {})
-    if "volume_basis" in sbp or "linked_rows" in sbp:
+    if "volume_basis" in sbp or "link_matrix" in sbp:
         if backend == "cuda":
             raise NotImplementedError("SBP upwinding and optimized links require the JAX backend")
         if backend == "auto":

@@ -42,6 +42,7 @@ from gyaradax.operators.sbp_parallel import (
     _spatial_rate,
     _streaming_traces,
     _third,
+    _third_transpose,
     block_weights,
     precompute_sbp_parallel,
     sbp_moments,
@@ -349,9 +350,10 @@ def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
         ("em", 9, "balanced"),
     ],
 )
-def test_ky_slice_streaming(model, nvpar, quadrature):
+@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
+def test_ky_slice_streaming(scheme, model, nvpar, quadrature):
     """Each per-ky slice applies the same streaming and SATs as the full operator."""
-    _, _, pre, _ = _grid_case("sbp_4_2", model, nvpar, quadrature, nmu=4)
+    _, _, pre, _ = _grid_case(scheme, model, nvpar, quadrature, nmu=4)
     sbp = pre["sbp"]
     counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
     assert counts.min() < counts.max()
@@ -365,7 +367,8 @@ def test_ky_slice_streaming(model, nvpar, quadrature):
 
 
 @pytest.mark.parametrize(
-    "scheme,model,ns", [("sbp_4_1", "adiabatic", 16), ("sbp_4_2", "kinetic", 18)]
+    "scheme,model,ns",
+    [("sbp_4_1", "adiabatic", 16), ("sbp_4_2", "kinetic", 18), ("sbp_4_2_linked", "kinetic", 18)],
 )
 def test_direct_stencil_and_stage_transpose(scheme, model, ns):
     """Check interior taps and the reverse derivative of the complete linear stage."""
@@ -781,7 +784,7 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
     np.testing.assert_allclose(ops.linear_stage(g, geom, params, pre)[0], standalone, rtol=2e-13)
 
 
-@pytest.mark.parametrize("scheme", SCHEMES)
+@pytest.mark.parametrize("scheme", (*SCHEMES, "sbp_4_2_linked"))
 @pytest.mark.parametrize("idisp", [1, 2])
 def test_combined_spatial_rate(scheme, idisp):
     """Compare every row with independent streaming, face and damping applications."""
@@ -1183,6 +1186,22 @@ def test_linked_polynomials_and_open_work(ns):
     trace[:3] = np.array([15, -10, 3]) / 8
     face = np.outer(trace, trace)
     np.testing.assert_allclose(q + q.T, face[::-1, ::-1] - face, atol=1e-14)
+
+    # Check both components of the fused boundary stencil and its reverse-mode
+    # action against the real operator on the unfolded chain.
+    rng = np.random.default_rng(42)
+    z = rng.normal(size=n) + 1j * rng.normal(size=n)
+    x = jnp.asarray(z.reshape(len(order), ns)[np.argsort(order)].T[..., None])
+
+    def apply(u):
+        return _derivative(u, sbp)
+
+    y = jax.jit(apply)(x)
+    adjoint = jax.linear_transpose(apply, x)(x)[0]
+    for result, matrix in ((y, d), (adjoint, d.T)):
+        unfolded = np.asarray(result)[:, order, 0].T.ravel()
+        np.testing.assert_allclose(unfolded, matrix @ z, rtol=2e-14, atol=2e-14)
+
     for cut in (ns, 2 * ns):
         x = np.arange(n) + 0.5 - cut
         for k in range(3):
@@ -1218,9 +1237,49 @@ def test_volume_penalty_matches_dense_characteristics(rank):
     v = rng.normal(size=(2, len(columns))) + 1j * rng.normal(size=(2, len(columns)))
     basis, correction = _characteristic_factors(columns[None], columns[None], speeds)
     diagonal = np.repeat(speeds, nmu)
-    actual = abs(diagonal) * v + _correction(v, np.repeat(basis, 2, axis=0), correction)
+    q = basis[0, ..., None, None, None]
+    left, right = v[..., None, None, None]
+    update = _correction(left, right, q, correction[:, None, None])
+    actual = abs(diagonal) * v + np.stack(update)[..., 0, 0, 0]
     expected = _characteristic_form(energy[None], diagonal[None], absolute=True)[0] @ v.T
     np.testing.assert_allclose(actual, expected.T, atol=3e-14, rtol=3e-14)
+
+
+@pytest.mark.parametrize("groups,rank", [(32, 1), (64, 1), (64, 3)])
+def test_volume_contraction(groups, rank):
+    """Compare both incident differences against independent per-cell matrix products."""
+    rng = np.random.default_rng(42)
+    nmu, ns = 12, 3
+    width = groups * rank
+    basis = rng.normal(size=(groups, nmu, rank, ns, 1, 1))
+    core = rng.normal(size=(ns, 1, 1, width, width)) / width
+    shape = (groups, nmu, ns, 1, 1)
+    pair = rng.normal(size=(2,) + shape)
+    if rank != 1 or groups != 32:
+        pair = pair + 1j * rng.normal(size=pair.shape)
+    for x, actual in zip(pair, _correction(*pair, basis, core)):
+        for i in range(ns):
+            q = basis[..., i, 0, 0]
+            p = q.mT @ x[:, :, i, 0, 0, None]
+            update = core[i, 0, 0] @ p.ravel()
+            expected = q @ update.reshape(groups, rank, 1)
+            np.testing.assert_allclose(
+                actual[:, :, i, 0, 0], expected[..., 0], atol=2e-14, rtol=2e-14
+            )
+
+
+@pytest.mark.parametrize("ns", [8, 19])
+def test_third_transpose_across_links(ns):
+    """Include a closed chain, open ends and a twisted link with arbitrary flux."""
+    sbp = {
+        "minus": jnp.array([[0, -1], [1, 0], [2, 1]]),
+        "plus": jnp.array([[0, 1], [1, 2], [2, -1]]),
+    }
+    rng = np.random.default_rng(42)
+    shape = (2, ns, 3, 2)
+    y = jnp.asarray(rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    expected = jax.linear_transpose(lambda x: _third(x, sbp), y)(y)[0]
+    np.testing.assert_allclose(jax.jit(_third_transpose)(y, sbp), expected, atol=1e-14)
 
 
 def test_upwind_pair():
@@ -1314,7 +1373,7 @@ def test_upwind_selection(tmp_path):
         )
     )
     assert gkparams_from_config(load_config(path), backend="jax").sbp_damping == "upwind"
-    p = gkparams_from_runtime(dict(parallel_closure="sbp_4_2", sbp_damping="upwind"))
+    p = gkparams_from_runtime({"parallel_closure": "sbp_4_2", "sbp_damping": "upwind"})
     assert p.sbp_damping == "upwind"
     assert replace(p, backend="auto").backend == "jax"
     assert GKParams(parallel_closure="sbp_4_2_linked", backend="auto").backend == "jax"
@@ -1326,6 +1385,7 @@ def test_upwind_selection(tmp_path):
     assert isinstance(create_ops(pre, "auto"), JAXOps)
     with pytest.raises(NotImplementedError, match="JAX"):
         create_ops(pre, "cuda")
+
 
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
 def test_upwind_constrained_landau(model):

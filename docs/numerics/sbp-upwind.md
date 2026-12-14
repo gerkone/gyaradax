@@ -115,9 +115,32 @@ map and is invariant under streaming. The code stores only a correction
 to $|V|$ on the direct sum of those bases. With $G$ velocity groups,
 $m_\mu$ magnetic moments and $r=\min(m_\mu,1+n_{\rm magnetic\ fields})$,
 the two FP64 arrays require $8[G m_\mu r+(Gr)^2]$ bytes per spatial cell.
-The reduced eigensolves occur once on the host. JAX applies both central
-cell corrections and the real stencil transpose inside each stage.
-The CFL search slices the same factors by $k_y$.
+The reduced eigensolves occur once on the host. The basis keeps $(s,k_x,k_y)$
+last, as in the state. Only the projected vectors move to the spatial-first
+layout of the reduced matrices. At each cell JAX packs the real and
+imaginary parts of the two incident differences into four columns so
+they share a single real matrix product. The CFL search slices the same
+factors by $k_y$.
+
+The spatial update uses $Q=ND$ directly. First apply the ordinary block
+rows, including the open closures. For each reciprocal link, gather the
+four cells on either side once and apply the $8\times8$ difference between
+the linked and open matrices. The two outer taps on each side cancel in
+this difference. Physical open ends keep their original rows and SATs.
+
+This split lets XLA fuse the block derivative into the spatial update.
+Only the corrections at connected faces need separate storage. Curvature
+damping shares the local streaming taps. The split changes the order of
+floating-point operations while preserving the SBP identity and power
+balance in exact arithmetic.
+
+To apply $L^*$, first zero the flux on incomplete windows. If $S$ shifts
+one cell forward with zero exterior values, then $S^*$ shifts backward
+along the reciprocal links. With $P$ the complete-window mask,
+$L=P(S-I)(S^*-2I+S)$. The transpose therefore gathers
+$(S^*-2I+S)(S^*-I)P$. With $y$ the masked flux, its four taps give
+$y_{i-2}-y_{i+1}+3(y_i-y_{i-1})$. Gathering them directly avoids storing
+an intermediate first difference. Missing neighbours contribute zero.
 
 Set $\epsilon=$ `disp_par` explicitly for comparisons. It must be finite
 and nonnegative. At zero the volume contribution vanishes. The open-face
