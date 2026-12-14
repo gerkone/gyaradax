@@ -16,6 +16,7 @@ import pytest
 from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-found]
 
 from gyaradax.backends import create_ops
+from gyaradax.backends.ops import em_chi_correction
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.rk4 import gksolve, gkstep_single
@@ -301,10 +302,17 @@ def test_v6_96_point_rows(monkeypatch, name, fused):
 
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize(
-    "config,nkx,mrad",
-    [("adiabatic/nonlinear/itg_high_shear.yaml", 85, 128), ("kinetic/nonlinear/benchmark.yaml", 191, 288)],
+    "config,nkx,mrad,apar_on,bpar_on",
+    [
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, 128, False, False),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, 128, True, False),
+        ("kinetic/nonlinear/benchmark.yaml", 191, 288, False, False),
+        ("kinetic/nonlinear/benchmark.yaml", 191, 288, True, False),
+        ("kinetic/nonlinear/benchmark.yaml", 191, 288, False, True),
+        ("kinetic/nonlinear/benchmark.yaml", 191, 288, True, True),
+    ],
 )
-def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad):
+def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar_on, bpar_on):
     """Keep the perpendicular production grid and reduce the velocity batch."""
     from gyaradax.backends import _cuda
 
@@ -314,32 +322,53 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad):
     assert _cuda.plane_mrad(nkx) == mrad
     monkeypatch.setenv("GYARADAX_BRACKET", "plane")
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
-    df, geometry, params, _ = noisy_case(config, dict(nvpar=8, nmu=2), seed=3, mixed_precision=True)
+    opts = dict(nlapar=apar_on, nlbpar=bpar_on, beta=0.01 if apar_on or bpar_on else 0.0)
+    df, geometry, params, _ = noisy_case(
+        config, dict(nvpar=8, nmu=2), opts, seed=3, mixed_precision=True
+    )
     assert df.shape[-2:] == (nkx, 32)
     pre = linear_precompute(geometry, params)
-    phi, _, _ = _fields(df, geometry, params, pre)
+    phi, apar, bpar = _fields(df, geometry, params, pre)
 
     def bracket(backend):
         ops = create_ops(pre, backend=backend, mixed_precision=backend == "cuda")
 
         @jax.jit
-        def apply(d, p, scale):
+        def apply(d, p, a, b, scale):
             return ops.nonlinear_term_iii(
-                d, p, geometry, fft_prefactor=scale if dynamic else 1.0, exclude_zero_mode=not dynamic
+                d, p, geometry, apar=a, bpar=b,
+                fft_prefactor=scale if dynamic else 1.0,
+                exclude_zero_mode=not dynamic,
             )
 
-        args = (df, phi, 0.25 + 0.5j)
+        args = (df, phi, apar, bpar, 0.25 + 0.5j)
         if backend == "cuda":
             hlo = apply.lower(*args).as_text()
-            call = next(line for line in hlo.splitlines() if "@bracket_plane_ffi" in line)
-            assert "xcomplex<f32>" in call.split(" -> ")[-1].split(",")[0]
+            call = next(line for line in hlo.splitlines() if "@bracket_plane_fp32_ffi" in line)
+            results = call.split(" -> ")[-1]
+            assert "xcomplex<f32>" in results.split(",")[0]
+            # One gradient plane per (species, mu, s) and potential, shared by all velocities.
+            nsp = df.shape[0] if df.ndim == 6 else 1
+            planes = nsp * df.shape[-4] * df.shape[-3] * (1 + apar_on)
+            assert f"tensor<{planes}x{mrad}x96xcomplex<f32>>" in results
         return apply(*args)
 
     actual = bracket("cuda")
     assert actual.dtype == jnp.complex128
-    assert rel_l2(actual, bracket("jax")) < 1e-5
+    expected = bracket("jax")
+    assert rel_l2(actual, expected) < 1e-5
     if not dynamic:
         assert np.all(np.asarray(actual[..., pre["ixzero"], pre["iyzero"]]) == 0)
+        if apar_on:
+            ops = create_ops(pre, backend="cuda", mixed_precision=True)
+            zero = ops.nonlinear_term_iii(df, phi, geometry, apar=jnp.zeros_like(apar), bpar=bpar)
+            single = ops.nonlinear_term_iii(df, phi, geometry, bpar=bpar)
+            np.testing.assert_array_equal(zero, single)
+            if bpar_on:
+                # With a distinct potential per velocity, grid.x has just one block.
+                chi = em_chi_correction(df.ndim, pre, apar, bpar)
+                explicit = ops.nonlinear_term_iii(df, phi, geometry, chi_correction=chi)
+                assert rel_l2(explicit, expected) < 1e-5
 
 
 @pytest.mark.parametrize(
@@ -350,6 +379,7 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad):
         ("kinetic/nonlinear/benchmark.yaml", 191, "ds", False, "native"),
         ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False, "sbp_4_1"),
         ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", False, "sbp_4_2"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", False, "sbp_4_2_linked"),
     ],
 )
 def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, conserve, closure):
@@ -365,6 +395,8 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
     )
     if conserve:
         opts.update(collisions=True, coll_mom_conservation=True, **_OLD_COLL)
+    if closure == "sbp_4_2_linked":
+        opts.update(sbp_damping="upwind", nlapar=True, beta=0.01)
     df, geometry, params, state = noisy_case(
         config, dict(nvpar=8, nmu=2), opts, seed=3, backend="cuda", mixed_precision=True
     )

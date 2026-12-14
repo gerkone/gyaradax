@@ -190,13 +190,21 @@ The v5 and v6 brackets.
 
 ### Experimental plane bracket
 
-Set `GYARADAX_BRACKET=plane` to try the mixed-precision, single-potential
+Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM
 bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes
 it independently of cuFFTDx. Each block keeps one padded plane on chip
 through both FFT axes and the pointwise product. Potential gradients are
 prepared once and reused across velocity planes. Both fields share the FFTs’
 internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB
 and 163 KiB of shared memory per block, respectively.
+
+With $A_\parallel$ enabled, the first kernel transforms two potential
+gradients per species, magnetic moment and parallel position. The first
+includes the $B_\parallel$ correction when present. The second comes from
+$J_0 A_\parallel$. The distribution kernel combines them with the signed
+parallel velocity coefficient in real space. On the kinetic grid this
+uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB)
+for a potential evaluated at every parallel velocity.
 
 The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX
 update widens it to `complex128` and applies the FFT scale in the RHS

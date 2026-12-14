@@ -63,7 +63,7 @@ def _register_ffi() -> None:
     names = (
         "cufft_graph_bracket_true_fp32_ffi",
         "cufft_graph_bracket_fp64_ffi",
-        "bracket_plane_ffi",
+        "bracket_plane_fp32_ffi",
         "linear_rhs_fused_ffi",
         "field_moments_ffi",
         "sbp_volume_ffi",
@@ -212,12 +212,12 @@ def plane_mrad(nkx: int) -> int:
 
 
 def _plane_grid_mrad(
-    nkx: int, nky: int, ixzero: int, mphi: int, *, fp64: bool, separate_apar: bool
+    nkx: int, nky: int, ixzero: int, mphi: int, *, fp64: bool
 ) -> int:
     """Check a forced plane request and return its padded X length."""
-    if fp64 or separate_apar or nkx not in (85, 191) or (nky, ixzero, mphi) != (32, nkx // 2, 96):
+    if fp64 or nkx not in (85, 191) or (nky, ixzero, mphi) != (32, nkx // 2, 96):
         raise ValueError(
-            "GYARADAX_BRACKET=plane requires mixed precision, a single potential, "
+            "GYARADAX_BRACKET=plane requires mixed precision "
             "and 85 x 32 or 191 x 32 centered modes"
         )
     mrad = plane_mrad(nkx)
@@ -1121,31 +1121,30 @@ class CUDAOps(SolverOps):
         pot = bes * phi
         if bpar is not None and "bpar_chi_factor" in pre:
             pot = pot + to6(pre["bpar_chi_factor"]) * bpar
-        vfac = jnp.zeros((1,), dtype=jnp.float64)
-        em = 0
+        # separate potential batch for the separable A_parallel term
+        pot_apar = None
         if chi_correction is not None:
             pot = pot + to6(chi_correction)
         elif apar is not None and "apar_chi_factor" in pre:
             if pot.shape[1] == 1 and "apar_chi_vfac" in pre:
-                pot = jnp.broadcast_to(pot, (nsp, 1, nmu, ns, nkx, nky))
-                pot_apar = jnp.broadcast_to(bes * apar, pot.shape)
-                vfac = jnp.broadcast_to(to6(pre["apar_chi_vfac"]), (nsp, nv, 1, 1, 1, 1)).reshape(
-                    -1
-                )
-                em = 1
+                pot_apar = bes * apar
             else:
                 why = "bessel has a vpar axis" if pot.shape[1] != 1 else "pre has no apar_chi_vfac"
                 warn_once(log, f"EM bracket transforms chi per vpar plane (slow): {why}")
                 pot = pot + to6(pre["apar_chi_factor"]) * apar
         n_pot_v = pot.shape[1]
         pot = jnp.broadcast_to(pot, (nsp, n_pot_v, nmu, ns, nkx, nky))
-        if em:
-            vfac = vfac.reshape(nsp, nv)
+        has_apar_batch = pot_apar is not None
+        if has_apar_batch:
+            pot_apar = jnp.broadcast_to(pot_apar, pot.shape)
+            factors = to6(pre["apar_chi_vfac"])
+            vfac = jnp.broadcast_to(factors, (nsp, nv, 1, 1, 1, 1)).reshape(nsp, nv)
         else:
             pot_apar = jnp.zeros((1,), dtype=jnp.complex128)
+            vfac = jnp.zeros((1,), dtype=jnp.float64)
 
         jind, nl_scale = pre["nl_jind"], pre["nl_fft_scale"]
-        fp64, ixzero = not self.mixed_precision, int(pre["ixzero"])
+        fp64, ixzero = not self.mixed_precision, int(ixzero_static)
         b_df, b_inner = nsp * nv * nmu * ns, n_pot_v * nmu * ns
         vel = ("sp", "vp", "mu") if df.ndim == 6 else ("vp", "mu")
         n_dev = 1 if self.mesh is None else math.prod(self.mesh.shape[a] for a in vel)
@@ -1153,11 +1152,11 @@ class CUDAOps(SolverOps):
         m_row = None if plane else _bracket_v6_row_size(fp64, mphi, nky, b_df // n_dev, nsp, b_inner)
         v6 = m_row is not None
         if plane:
-            mrad = _plane_grid_mrad(nkx, nky, ixzero, mphi, fp64=fp64, separate_apar=bool(em))
-            kernel_name = "bracket_plane_ffi"
+            mrad = _plane_grid_mrad(nkx, nky, ixzero, mphi, fp64=fp64)
+            kernel_name = "bracket_plane_fp32_ffi"
         elif v6:
             kernel_name = "cufft_bracket_v6_fp64_ffi" if fp64 else "cufft_bracket_v6_fp32_ffi"
-            b_pot = nsp * b_inner * (1 + em)
+            b_pot = nsp * b_inner * (1 + has_apar_batch)
             strides = ((b_df + b_pot) * (2 * nky - 1), b_df * nky)
             m = _bracket_mrad(mrad, nkx, ixzero, strides, fp64)
             if (m, m_row) != (mrad, mphi):
@@ -1168,7 +1167,9 @@ class CUDAOps(SolverOps):
             kernel_name = (
                 "cufft_graph_bracket_fp64_ffi" if fp64 else "cufft_graph_bracket_true_fp32_ffi"
             )
-        if not plane:
+        if plane:
+            static = (kx_vec, ky_vec, dum_s.reshape(-1))
+        else:
             inverse_jind = jnp.full((mrad,), -1, dtype=jnp.int32)
             inverse_jind = inverse_jind.at[jind].set(jnp.arange(jind.shape[0], dtype=jnp.int32))
             static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
@@ -1193,49 +1194,40 @@ class CUDAOps(SolverOps):
             nsp_l, nv_l, nmu_l = d.shape[:3] if d.ndim == 6 else (1,) + d.shape[:2]
             n_pot_v_l = a_pot.shape[1]
             a_pot = a_pot.reshape(-1, nkx, nky)
+            if has_apar_batch:
+                # stack the local batches after velocity sharding
+                a_pot = jnp.concatenate([a_pot, b_pot.reshape(-1, nkx, nky)], axis=0)
             spec = jax.ShapeDtypeStruct(
                 (nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex64 if plane else jnp.complex128
             )
             packed = d.reshape(-1, nkx, nky).astype(jnp.complex128)
+            operands = (packed, a_pot.astype(jnp.complex128), *static, vf.reshape(-1))
             common = dict(
                 b_inner=np.int32(n_pot_v_l * nmu_l * ns),
                 ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
                 iyzero=iyzero_static,
+                em=np.int32(has_apar_batch),
                 **attrs,
             )
             if plane:
                 # XLA owns the per-call gradient buffer, including under graph capture.
-                out, _ = ffi.ffi_call(
-                    kernel_name,
-                    (spec, jax.ShapeDtypeStruct((a_pot.shape[0], mrad, mphi), jnp.complex64)),
-                    vmap_method="sequential",
-                )(
-                    packed, a_pot.astype(jnp.complex128), kx_vec, ky_vec, dum_s.reshape(-1), **common
+                scratch = jax.ShapeDtypeStruct((a_pot.shape[0], mrad, mphi), jnp.complex64)
+                call = ffi.ffi_call(kernel_name, (spec, scratch), vmap_method="sequential")
+                out, _ = call(*operands, **common)
+            else:
+                call = ffi.ffi_call(kernel_name, spec, vmap_method="sequential")
+                out = call(
+                    *operands,
+                    batch=np.int32(nsp_l * nv_l * nmu_l),
+                    mrad=np.int32(mrad),
+                    mphi=np.int32(mphi),
+                    nkx=np.int32(nkx),
+                    nky=np.int32(nky),
+                    nspec=np.int32(ns),
+                    nsp=np.int32(nsp_l),
+                    nv=np.int32(nv_l),
+                    **common,
                 )
-                return out.reshape(d.shape)
-            if em:
-                # [A; B] stacked along the species axis
-                a_pot = jnp.concatenate([a_pot, b_pot.reshape(-1, nkx, nky)], axis=0)
-            out = ffi.ffi_call(
-                kernel_name,
-                spec,
-                vmap_method="sequential",
-            )(
-                packed,
-                a_pot.astype(jnp.complex128),
-                *static,
-                vf.reshape(-1),
-                batch=np.int32(nsp_l * nv_l * nmu_l),
-                mrad=np.int32(mrad),
-                mphi=np.int32(mphi),
-                nkx=np.int32(nkx),
-                nky=np.int32(nky),
-                nspec=np.int32(ns),
-                nsp=np.int32(nsp_l),
-                nv=np.int32(nv_l),
-                em=np.int32(em),
-                **common,
-            )
             return out.reshape(d.shape)
 
         args = (df, pot, pot_apar, vfac)

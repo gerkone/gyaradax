@@ -78,9 +78,8 @@ The plane kernel implements both FFT axes directly in CUDA. It builds with or wi
 Set `GYARADAX_BRACKET=plane` before JAX traces the mixed-precision bracket.
 With `GYARADAX_BRACKET_MRAD=auto`, the retained spectrum selects the padded grid.
 An explicit override must match its X length. Both grids require centered kx
-modes and one potential field, including corrections already combined into it.
-Separate A_parallel gradients are unsupported. Incompatible requests raise an
-error. The v6 `fused_bracket` callback setting has no effect on this path.
+modes. Incompatible requests raise an error. The v6 `fused_bracket` callback
+setting has no effect on this path.
 
 | Retained modes | Padded grid | Shared memory per block | Y rows per warp |
 |---|---|---:|---:|
@@ -126,7 +125,22 @@ The Y stage uses 16 KiB for warp-local transposes and 768 bytes for shared
 twiddle factors. Compare outputs with a mixed-precision tolerance because
 the FFT factorization differs from v6.
 
-`bracket_plane_ffi` returns the masked spectrum and gradient scratch as
+For EM runs, the potential launch transforms two contiguous batches in
+local (species, mu, s) order. The first holds `J0 * phi` plus the optional
+B_parallel correction. The second holds `J0 * A_parallel`. The distribution
+launch groups adjacent parallel velocities for L2 reuse and combines the
+packed gradients with `apar_chi_vfac[species, v]` before the determinant.
+The distribution kernel loads gradients ahead of the inverse Y transform.
+On the 288 × 96 grid each lane transfers two consecutive samples of one
+field in a single 128-bit access. On the 128 × 96 grid it uses 64-bit
+loads to avoid register spills at two blocks per SM on Hopper. Both
+layouts keep the fields separate and store one complex FP32 value per field and padded grid point.
+
+The single-batch specialization handles ES, B_parallel alone and explicit
+velocity-dependent corrections. Such corrections require one potential
+plane per distribution plane.
+
+`bracket_plane_fp32_ffi` returns the masked spectrum and gradient scratch as
 `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96.
 The public nonlinear operator widens it to `complex128` before applying
 the scale, so JAX can fuse both operations into the RK4 update.

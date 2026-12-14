@@ -148,14 +148,14 @@ See {doc}`../performance/index` for when to use them.
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 
-For electrostatic CUDA runs with `mixed_precision: true`, set
+For electrostatic or electromagnetic CUDA runs with `mixed_precision: true`, set
 `GYARADAX_BRACKET=plane` before starting the process to use the on-chip
-FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with both
+FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with all
 SBP closures and the native stencil. Leave `GYARADAX_BRACKET_MRAD` at
 `auto` or set it to the matching padded length (128 or 288, respectively).
 The plane kernel ignores `fused_bracket`. Check device support with
 `GYARADAX_BRACKET=plane gyaradax info`. Leave the variable unset for
-full-precision FFTs, other grids or separate $A_\parallel$ gradients.
+full-precision FFTs or other grids.
 
 ## `physics`
 

@@ -25,7 +25,7 @@ def plane_device(monkeypatch):
     [
         ({}, 42, "auto", "plane (128 x 96)"),
         ({"mixed_precision": False}, 42, "auto", "plane unavailable"),
-        ({"nlapar": True}, 42, "auto", "plane unavailable"),
+        ({"nlapar": True}, 42, "auto", "plane (128 x 96)"),
         ({}, 41, "auto", "plane unavailable"),
         ({}, 42, "288", "plane unavailable"),
     ],
@@ -49,4 +49,4 @@ def test_plane_info_filters_forced_padding(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "plane (288 x 96)" in output
     assert "128 x 96" not in output
-    assert "mixed precision and a single potential" in output
+    assert "requires mixed precision, supports ES and EM" in output

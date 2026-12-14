@@ -595,7 +595,7 @@ def _bracket_name(params: Any, shape: Sequence[int], pre: Any) -> str | None:
         try:
             nx = _cuda._plane_grid_mrad(
                 shape[-2], shape[-1], pre["ixzero"], pre["nl_mphi"],
-                fp64=not params.mixed_precision, separate_apar=params.nlapar,
+                fp64=not params.mixed_precision,
             )
         except (ValueError, RuntimeError) as exc:
             return f"plane unavailable ({exc})"
@@ -1007,14 +1007,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             sizes_xy = []
             for nkx in (85, 191):
                 try:
-                    nx = _cuda._plane_grid_mrad(
-                        nkx, 32, nkx // 2, 96, fp64=False, separate_apar=False
-                    )
+                    nx = _cuda._plane_grid_mrad(nkx, 32, nkx // 2, 96, fp64=False)
                 except (ValueError, RuntimeError):
                     continue
                 sizes_xy.append(f"{nx} x 96")
             bracket = f"plane ({', '.join(sizes_xy)})" if sizes_xy else "plane unavailable"
-            bracket += " (requires mixed precision and a single potential)"
+            bracket += " (requires mixed precision, supports ES and EM)"
         print(f"bracket     : {bracket}{f'; GYARADAX_BRACKET={forced}' if forced else ''}")
         if _cuda._has_bracket_v6:
             cover = f"nky <= {(max(sizes) + 2) // 3}" if sizes else "none on this GPU"
