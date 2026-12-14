@@ -39,7 +39,7 @@ def _run(name, fused, grid=GRID):
         seed=7, mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)
-    ops = create_ops(pre, backend="cuda", mixed_precision=False)
+    ops = create_ops(pre, params)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
     rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params, pre))(df)
     out, _, _, _ = jax.jit(lambda d, s: gk_run(d, geometry, params, s, 20, pre=pre))(df, state)
@@ -79,7 +79,7 @@ def test_vmap_matches_single_calls(fused):
         seed=7, mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)
-    ops = create_ops(pre, backend="cuda", mixed_precision=False)
+    ops = create_ops(pre, params)
     dfs = jax.numpy.stack([df, 0.5 * df[..., ::-1] + 0.1 * df])
     phis = dfs[:, 0, 0, 0] * 0.1
 

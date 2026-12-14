@@ -16,6 +16,7 @@ _early, _ = _p.parse_known_args()
 configure_runtime_env(device=_early.device)
 
 import jax
+from dataclasses import replace
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
@@ -45,7 +46,6 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
     field = df
-    pre_gk = pre
     baseline = BASELINES_DIR / "apply_parallel.npz"
 
     from gyaradax.backends import create_ops
@@ -55,12 +55,12 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     # cuda runs these stencils inside linear_rhs_fused (bench_linear_rhs.py)
     for b in ["jax"]:
         try:
-            ops = create_ops(pre_gk, backend=b, mixed_precision=mixed_precision)
+            ops = create_ops(pre, replace(params, backend=b, mixed_precision=mixed_precision))
             backends.append((b, ops))
         except Exception as e:
             print(f"  [SKIP] {b} backend not available: {e}")
 
-    coeffs_raw = full_stencil(pre, "s_upar_tab")  # (9, nv, 1, ns, nkx, nky)
+    coeffs_raw = full_stencil(pre, pre.native.streaming.s_upar_tab)  # (9, nv, 1, ns, nkx, nky)
     target_coeffs_shape = (9, *field.shape)
     coeffs_broadcasted = jnp.broadcast_to(coeffs_raw, target_coeffs_shape)
 
@@ -103,8 +103,8 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     # Setup inputs for dual stencil
     key = jax.random.PRNGKey(42)
     gyro_phi = jax.random.normal(key, df.shape).astype(df.dtype)
-    coeffs1 = full_stencil(pre, "s_upar_tab")
-    coeffs2 = full_stencil(pre, "s_t7_tab")
+    coeffs1 = full_stencil(pre, pre.native.streaming.s_upar_tab)
+    coeffs2 = full_stencil(pre, pre.native.streaming.s_t7_tab)
 
     dual_times = {}
     for bname, ops in backends:
@@ -120,7 +120,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
         def ref_two_calls(f1, f2, c1, c2):
             from gyaradax.backends import create_ops
 
-            ops_ref = create_ops(pre_gk, backend="jax", mixed_precision=mixed_precision)
+            ops_ref = create_ops(
+                pre, replace(params, backend="jax", mixed_precision=mixed_precision)
+            )
             return ops_ref._apply_parallel(f1, c1), ops_ref._apply_parallel(f2, c2)
 
         o_ref1, o_ref2 = ref_two_calls(df, gyro_phi, coeffs1, coeffs2)
@@ -147,7 +149,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true")
     args = parser.parse_args()
     run(args.config, args.mp)

@@ -268,7 +268,7 @@ def _linear_harvest(
         )
         eflux_kxy = flux_kxy_sp[0, 1]
     else:
-        _p, eflux_kxy, _v = calculate_fluxes(pre["geom_tensors"], diag_df, phi, reduce=False)
+        _p, eflux_kxy, _v = calculate_fluxes(pre.geom_tensors, diag_df, phi, reduce=False)
     if params.nlapar or params.nlbpar:
         flutter = calculate_em_fluxes(
             geom, diag_df, apar, params=params, bpar=bpar, pre=pre, reduce=False
@@ -360,7 +360,7 @@ def nl_at_point(
 
             f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n, pre=pre)
             return jnp.stack([f[0, 1], f[1, 1], f[1, 0]])
-        _pf, ef, _vf = calculate_fluxes(pre["geom_tensors"], df_n, phi_n, reduce=True)
+        _pf, ef, _vf = calculate_fluxes(pre.geom_tensors, df_n, phi_n, reduce=True)
         return jnp.stack([ef, ef, jnp.zeros_like(ef)])
 
     burn = int(n_steps) - int(tail_blocks) * int(block)

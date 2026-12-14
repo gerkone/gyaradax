@@ -16,14 +16,14 @@ from gyaradax.diagnostics.diag import term_iii_fft_pack_roundtrip, term_iii_rhs
 from gyaradax.io.gkw import load_runtime_params
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_nl_timestep, estimate_timestep
 from gyaradax.operators.precompute import linear_precompute
+from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import (
-    init_f,
     gksolve,
     default_state,
 )
 from gyaradax.core.state import GKState
 from gyaradax.core.params import gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_k_dump
+from gyaradax.io.gkw import load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi, calculate_phi_kinetic, geom_tensors
 
 
@@ -66,7 +66,7 @@ def test_init_f_trajectory_parity(
     state = default_state(nky=nky)
     pred_df, _, _ = gksolve(df_init, nonlin_geom, params, state, steps)
 
-    ref_df = load_gkw_k_dump(f"{nonlin_dir}/{first}", nonlin_shape)
+    ref_df, _ = load_gkw_dump(f"{nonlin_dir}/{first}", nonlin_shape)
 
     error = rel_l2(np.array(pred_df), np.array(ref_df))
     assert error < 1e-2
@@ -100,7 +100,7 @@ def test_init_f_kinetic_parity(
         expected_amp
     ), f"params.amp_init={params.amp_init} != input.dat amp_init={expected_amp}"
 
-    df_init, geom_out, state = gk_init(kinetic_geom, params, n_species=n_species)
+    df_init, geom_out, state = gk_init(kinetic_geom, params)
     assert df_init.ndim == 6
     assert df_init.shape[0] == n_species
 
@@ -184,7 +184,7 @@ def test_cfl_timestep_estimate(nonlin_dir, nonlin_geom, nonlin_shape):
     the estimate should be finite, positive, and comparable to the reference dt
     for a typical nonlinear state.
     """
-    df = load_gkw_k_dump(f"{nonlin_dir}/{reference_pair(nonlin_dir, 'mid')[0]}", nonlin_shape)
+    df, _ = load_gkw_dump(f"{nonlin_dir}/{reference_pair(nonlin_dir, 'mid')[0]}", nonlin_shape)
     params = gkparams_from_input_dat(f"{nonlin_dir}/input.dat", non_linear=True)
     pre = linear_precompute(nonlin_geom, params)
 
@@ -268,7 +268,7 @@ def test_combined_cfl_tighter_than_nl_alone(kinetic_dir, kinetic_geom, kinetic_s
     if len(ks) == 0:
         pytest.skip(f"no K files in {kinetic_dir}")
 
-    df = load_gkw_k_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
+    df, _ = load_gkw_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
     params = gkparams_from_input_dat(
         os.path.join(kinetic_dir, "input.dat"),
         non_linear=True,
@@ -310,7 +310,7 @@ def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_geom, kinetic
 
     gkw_dtim = read_dump_dtim(dat_path)
 
-    df = load_gkw_k_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
+    df, _ = load_gkw_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
     params = gkparams_from_input_dat(
         os.path.join(kinetic_dir, "input.dat"),
         non_linear=True,
@@ -345,7 +345,7 @@ def test_adaptive_dt_kinetic_no_nan(
         pytest.skip(f"no K files in {kinetic_dir}")
 
     n_species = 2
-    df = load_gkw_k_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=n_species)
+    df, _ = load_gkw_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=n_species)
 
     dat_path = os.path.join(kinetic_dir, f"{ks[0]}.dat")
     t_start = read_dump_time(dat_path) if os.path.exists(dat_path) else 0.0

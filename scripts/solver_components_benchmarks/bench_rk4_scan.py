@@ -58,7 +58,7 @@ DEFAULT_NSTEPS = 50  # default scan length
 # ---------------------------------------------------------------------------
 
 
-def _build_scan_fn(geom, params, pre_gk, ops):
+def _build_scan_fn(geom, params, pre, ops):
     """Return a jitted function that runs N RK4 steps under lax.scan.
 
     The scan carries (df, state) and discards per-step diagnostics to
@@ -74,7 +74,7 @@ def _build_scan_fn(geom, params, pre_gk, ops):
             geom,
             params,
             state,
-            pre_gk,
+            pre,
             ops=ops,
         )
         # Carry forward only what the next step needs.
@@ -96,12 +96,12 @@ def _build_scan_fn(geom, params, pre_gk, ops):
     return scan_fn
 
 
-def _build_single_fn(geom, params, pre_gk, ops):
+def _build_single_fn(geom, params, pre, ops):
     """Single-step jitted reference (for fusion speedup comparison)."""
 
     @functools.partial(jax.jit, static_argnames=("ops",))
     def fn(df, state, ops):
-        return gkstep_single(df, geom, params, state, pre_gk, ops=ops)
+        return gkstep_single(df, geom, params, state, pre, ops=ops)
 
     return fn
 
@@ -114,7 +114,7 @@ def _bench_scan_phase(
     geom,
     params,
     state,
-    pre_gk,
+    pre,
     baseline_path: Path,
     baseline_key_df: str,
     baseline_key_phi: str,
@@ -137,9 +137,9 @@ def _bench_scan_phase(
     for z2z in z2z_values:
         z2z_label = "Z2Z" if z2z else "R2C"
         if len(z2z_values) > 1:
-            print(f"\n  {'#'*50}")
+            print(f"\n  {'#' * 50}")
             print(f"  #  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"  {'#'*50}")
+            print(f"  {'#' * 50}")
 
         for bname in ["jax", "cuda"]:
             if backend_forced and bname != backend_forced:
@@ -149,9 +149,7 @@ def _bench_scan_phase(
 
             # --- backend ops --------------------------------------------------
             try:
-                ops = create_ops(
-                    pre_gk, backend=bname, use_z2z=z2z, mixed_precision=params.mixed_precision
-                )
+                ops = create_ops(pre, replace(params, backend=bname, use_z2z=z2z))
             except Exception as e:
                 print(f"     [SKIP] {bname} not available: {e}")
                 continue
@@ -161,7 +159,7 @@ def _bench_scan_phase(
             # ==================================================================
             print("\n     [A] Single-step reference")
 
-            single_fn = _build_single_fn(geom, params, pre_gk, ops)
+            single_fn = _build_single_fn(geom, params, pre, ops)
 
             for _ in range(N_WARMUP):
                 jax.block_until_ready(single_fn(df, state, ops))
@@ -181,7 +179,7 @@ def _bench_scan_phase(
             # ==================================================================
             print(f"\n     [B] Scan-fused  ({nsteps} steps)")
 
-            scan_fn = _build_scan_fn(geom, params, pre_gk, ops)
+            scan_fn = _build_scan_fn(geom, params, pre, ops)
 
             # Warmup
             print(f"         compiling scan HLO ({nsteps} steps)...")
@@ -229,7 +227,7 @@ def _bench_scan_phase(
             if speedup > 1.0:
                 print(
                     f"         XLA saved       : {naive_total_ms - scan_mean_ms:.3f} ms "
-                    f"({(1 - 1/speedup)*100:.1f}% reduction)"
+                    f"({(1 - 1 / speedup) * 100:.1f}% reduction)"
                 )
             else:
                 print(
@@ -267,7 +265,7 @@ def _sweep_nsteps(
     geom,
     params,
     state,
-    pre_gk,
+    pre,
     backend_forced: str | None,
     test_z2z: bool = False,
 ):
@@ -286,25 +284,23 @@ def _sweep_nsteps(
     for z2z in z2z_values:
         z2z_label = "Z2Z" if z2z else "R2C"
         if len(z2z_values) > 1:
-            print(f"\n  {'#'*50}")
+            print(f"\n  {'#' * 50}")
             print(f"  #  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"  {'#'*50}")
+            print(f"  {'#' * 50}")
 
         for bname in ["jax", "cuda"]:
             if backend_forced and bname != backend_forced:
                 continue
 
             try:
-                ops = create_ops(
-                    pre_gk, backend=bname, use_z2z=z2z, mixed_precision=params.mixed_precision
-                )
+                ops = create_ops(pre, replace(params, backend=bname, use_z2z=z2z))
             except Exception:
                 continue
 
             print(f"\n  Backend: {bname.upper()} ({z2z_label})")
 
             # Single-step baseline
-            single_fn = _build_single_fn(geom, params, pre_gk, ops)
+            single_fn = _build_single_fn(geom, params, pre, ops)
             for _ in range(N_WARMUP):
                 jax.block_until_ready(single_fn(df, state, ops))
             timer = BenchTimer(lambda: jax.block_until_ready(single_fn(df, state, ops)))
@@ -315,9 +311,9 @@ def _sweep_nsteps(
                 f"\n  {'N':>6}  {'total_ms':>10}  {'per_step_ms':>12}  "
                 f"{'naive_ms':>10}  {'speedup':>8}  {'finite':>6}"
             )
-            print(f"  {'─'*6}  {'─'*10}  {'─'*12}  {'─'*10}  {'─'*8}  {'─'*6}")
+            print(f"  {'─' * 6}  {'─' * 10}  {'─' * 12}  {'─' * 10}  {'─' * 8}  {'─' * 6}")
 
-            scan_fn = _build_scan_fn(geom, params, pre_gk, ops)
+            scan_fn = _build_scan_fn(geom, params, pre, ops)
 
             for n in nsteps_list:
                 for _ in range(N_WARMUP):
@@ -367,7 +363,6 @@ def run(
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
     state = default_state(nky=df.shape[-1])
-    pre_gk = pre
 
     baseline = BASELINES_DIR / "rk4_step.npz"
     if not baseline.exists():
@@ -399,7 +394,7 @@ def run(
             geom=geom,
             params=p_var,
             state=state,
-            pre_gk=pre_gk,
+            pre=pre,
             baseline_path=baseline,
             baseline_key_df=key_df,
             baseline_key_phi=key_phi,
@@ -416,7 +411,7 @@ def run(
                 geom=geom,
                 params=p_var,
                 state=state,
-                pre_gk=pre_gk,
+                pre=pre,
                 backend_forced=backend_forced,
                 test_z2z=test_z2z,
             )
@@ -428,7 +423,9 @@ if __name__ == "__main__":
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--device", type=int, default=1, help="CUDA device index")
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true", help="Enable mixed-precision mode")
     parser.add_argument(
         "--backend",

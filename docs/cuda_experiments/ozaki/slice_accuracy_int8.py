@@ -14,7 +14,7 @@ sys.path.insert(0, "/system/user/galletti/git/gyaradax-perf")
 import jax
 import jax.numpy as jnp
 from tests.perf.cases import SMALL, build, case_specs
-from gyaradax.solver import default_state, gksolve
+from gyaradax.solver.rk4 import default_state, gksolve
 
 spec = next(s for s in case_specs(SMALL) if s["name"] == "kinetic")
 c = build(spec); geom, p, pre = c["geom"], c["params"], c["pre"]
@@ -22,9 +22,9 @@ sh = c["shape"]
 
 def taps(field):
     """The five neighbour fields and coefficients of the parallel stencil."""
-    tab = np.asarray(pre["s_upar_tab"]); cls = np.asarray(pre["par_stencil_class"])
-    s_sh = np.asarray(pre["s_shift"]); kx_sh = np.asarray(pre["kx_shift"])
-    val = np.asarray(pre["valid_shift"])
+    tab = np.asarray(pre.native.streaming.s_upar_tab); cls = np.asarray(pre.native.par_stencil_class)
+    s_sh = np.asarray(pre.native.s_shift); kx_sh = np.asarray(pre.native.kx_shift)
+    val = np.asarray(pre.native.valid_shift)
     nsp, nv, nmu, ns, nkx, nky = field.shape
     ky_i = np.arange(nky).reshape(1, 1, -1); s_i = np.arange(ns)[:, None, None]
     F, C = [], []

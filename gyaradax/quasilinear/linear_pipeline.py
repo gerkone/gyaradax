@@ -52,17 +52,17 @@ def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=No
         calculate_fluxes_kinetic,
     )
     from gyaradax.operators.poisson import geom_tensors
-    from gyaradax.solver.driver import _ensure_species_arrays
+    from gyaradax.operators.prepare.species import species_geometry
 
     is_kinetic = df.ndim == 6
 
     if is_kinetic:
         # calculate_fluxes_kinetic needs raw geometry with per-species arrays
-        geometry_sp = _ensure_species_arrays(geometry, params) if params is not None else geometry
+        geometry_sp = species_geometry(geometry, params) if params is not None else geometry
         fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False, pre=pre)
     else:
         fluxes_sp = None
-        gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry)
+        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry)
         pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(gt, df, phi, reduce=False)
 
     # em flutter contributions; kinetic returns a stacked (nsp, 3, nkx, nky) array
@@ -144,13 +144,13 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     """
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.operators.precompute import stage_coefficients
-    from gyaradax.io.gkw import load_gkw_k_dump
+    from gyaradax.io.gkw import load_gkw_dump
 
     geometry, params = _setup_params(gkw_dir, disable_per_ky_norm=True)
     n_species = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
 
     res = tuple(int(len(geometry[k])) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-    df_raw = load_gkw_k_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
+    df_raw, _ = load_gkw_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
     df = jnp.asarray(df_raw, dtype=jnp.complex128)
 
     pre = stage_coefficients(geometry, params)

@@ -246,12 +246,7 @@ def eigensolve_linear(
         build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
         pre = build(geometry, replace(params, backend=backend))
 
-    ops = create_ops(
-        pre,
-        backend=backend,
-        use_z2z=getattr(params, "use_z2z", False),
-        mixed_precision=getattr(params, "mixed_precision", False),
-    )
+    ops = create_ops(pre, replace(params, backend=backend))
 
     rhs_matvec = _build_rhs_matvec(geometry, params, pre, ops)
     if mode == "rhs":
@@ -283,7 +278,7 @@ def eigensolve_linear(
         v0 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex128)
     else:
         v0 = np.asarray(v0, dtype=np.complex128).reshape(-1)
-    origin = pre.get("sbp", {}).get("origin")
+    origin = pre.origin
     if origin is not None:
         v0 = np.asarray(project_origin(jnp.asarray(v0).reshape(df_shape), params, origin)).reshape(-1)
         if not np.any(v0):
@@ -482,12 +477,7 @@ def eigensolve_linear_jax(
     if pre is None:
         build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
         pre = build(geometry, replace(params, backend=backend))
-    ops = create_ops(
-        pre,
-        backend=backend,
-        use_z2z=getattr(params, "use_z2z", False),
-        mixed_precision=getattr(params, "mixed_precision", False),
-    )
+    ops = create_ops(pre, replace(params, backend=backend))
 
     rhs_mv = _build_rhs_matvec(geometry, params, pre, ops)
     if mode == "rhs":
@@ -511,7 +501,7 @@ def eigensolve_linear_jax(
              + 1j * jax.random.normal(k2, (n,), dtype=jnp.float64))
     else:
         v = jnp.asarray(v0, dtype=jnp.complex128).reshape(-1)
-    origin = pre.get("sbp", {}).get("origin")
+    origin = pre.origin
     if origin is not None:
         v = jnp.asarray(project_origin(jnp.asarray(v).reshape(df_shape), params, origin)).reshape(-1)
         if not jnp.any(v):

@@ -13,7 +13,7 @@ from gyaradax.operators.poisson import (
     calculate_phi,
     calculate_phi_kinetic,
 )
-from gyaradax.io.gkw import load_gkw_k_dump, load_gkw_dump, K_files
+from gyaradax.io.gkw import load_gkw_dump, K_files
 
 
 def test_flux_integral_shapes(adiabatic_geom, adiabatic_shape):
@@ -39,7 +39,7 @@ def test_flux_integral_real_data_parity(adiabatic_dir, adiabatic_geom, adiabatic
 
 
     k_file, _ = reference_pair(adiabatic_dir, phase)
-    df = load_gkw_k_dump(os.path.join(adiabatic_dir, k_file), adiabatic_shape)
+    df, _ = load_gkw_dump(os.path.join(adiabatic_dir, k_file), adiabatic_shape)
     phi_pred, (pflux_pred, eflux_pred, vflux_pred) = get_integrals(df, geom)
 
     k_dat_path = os.path.join(adiabatic_dir, f"{k_file}.dat")
@@ -72,8 +72,8 @@ def test_kinetic_geom_tensors_per_species(kinetic_geom):
         for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
             sp_geom[k] = geom[k][isp : isp + 1]
         gt = geom_tensors(sp_geom)
-        bessel_list.append(gt["bessel"])
-        gamma_list.append(gt["gamma"])
+        bessel_list.append(gt.bessel)
+        gamma_list.append(gt.gamma)
 
     assert not jnp.allclose(bessel_list[0], bessel_list[1], atol=1e-6)
 
@@ -146,7 +146,7 @@ def test_kinetic_flux_species_differ(kinetic_dir, kinetic_geom, kinetic_shape):
     if len(ks) == 0:
         pytest.skip(f"no K files in {kinetic_dir}")
 
-    df_full = load_gkw_k_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
+    df_full, _ = load_gkw_dump(os.path.join(kinetic_dir, ks[0]), kinetic_shape, n_species=2)
 
     sp0_geom = dict(kinetic_geom)
     for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
@@ -170,7 +170,7 @@ def test_kinetic_flux_integral_per_species_parity(kinetic_dir, kinetic_geom, kin
     """per-species eflux matches gkw reference using kinetic quasineutrality."""
 
     k_file, _ = reference_pair(kinetic_dir, phase)
-    df_full = load_gkw_k_dump(os.path.join(kinetic_dir, k_file), kinetic_shape, n_species=2)
+    df_full, _ = load_gkw_dump(os.path.join(kinetic_dir, k_file), kinetic_shape, n_species=2)
 
     k_dat_path = os.path.join(kinetic_dir, f"{k_file}.dat")
     if not os.path.exists(k_dat_path):
@@ -233,7 +233,7 @@ def test_spectrum_parity_with_gkw(adiabatic_dir, adiabatic_geom, adiabatic_shape
     if not np.isclose(orig_times[ts_idx], time_val, rtol=1e-4):
         pytest.skip(f"time mismatch: {orig_times[ts_idx]} vs {time_val}")
 
-    df = load_gkw_k_dump(os.path.join(adiabatic_dir, k_file), adiabatic_shape)
+    df, _ = load_gkw_dump(os.path.join(adiabatic_dir, k_file), adiabatic_shape)
     phi = calculate_phi(geom_tensors(geom), df)
 
     ds = float(jnp.asarray(geom["ints"])[0])

@@ -84,7 +84,14 @@ def test_debug_writes_telemetry_and_profile(tmp_path, tiny_config):
     assert [r["event"] for r in records] == ["start", "compile", "block", "block", "end"]
     assert [r["profiled"] for r in records if r["event"] == "block"] == [True, False]
     with open(os.path.join(out, "profile_summary.json")) as fh:
-        assert json.load(fh)["kernels"]
+        import jax
+
+        summary = json.load(fh)
+        assert summary["n_steps"] == 2
+        if jax.default_backend() == "gpu":
+            assert summary["kernels"]
+        else:
+            assert summary["kernels"] == [] and summary["gpu_ms_per_step"] == 0
     assert os.path.isdir(os.path.join(out, "profile"))
 
 

@@ -28,7 +28,7 @@ def _rhs(name, linear_arith, grid=GRID):
         seed=5, mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)
-    ops = create_ops(pre, backend="cuda", mixed_precision=False)
+    ops = create_ops(pre, params)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
     return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params, pre))(df))
 

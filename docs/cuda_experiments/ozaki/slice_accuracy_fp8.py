@@ -8,7 +8,7 @@ import ml_dtypes
 sys.path.insert(0, "/system/user/galletti/git/gyaradax-perf")
 import jax, jax.numpy as jnp
 from tests.perf.cases import SMALL, build, case_specs
-from gyaradax.solver import default_state, gksolve
+from gyaradax.solver.rk4 import default_state, gksolve
 exec(open("/tmp/ozaki/stage1.py").read().split("def split_int8")[0].split("spec = next")[0])
 spec = next(s for s in case_specs(SMALL) if s["name"] == "kinetic")
 c = build(spec); geom, p, pre = c["geom"], c["params"], c["pre"]; sh = c["shape"]

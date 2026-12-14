@@ -36,7 +36,6 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
 
-    pre_gk = pre
     baseline = BASELINES_DIR / "phi_solve.npz"
 
     # Define the timed function with production code
@@ -44,13 +43,13 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     def fn(d, pr):
         return _compute_phi(d, geom, params, pr)
 
-    out = fn(df, pre_gk)
+    out = fn(df, pre)
     rel_l2 = check_accuracy(out, baseline, "output")
 
     print("  [XLA] Analyzing cost...")
-    flops, bytes_rw = analyze_cost(fn, df, pre_gk)
+    flops, bytes_rw = analyze_cost(fn, df, pre)
 
-    mean_ms, std_ms = BenchTimer(lambda d=df, pr=pre_gk: fn(d, pr).block_until_ready()).run()
+    mean_ms, std_ms = BenchTimer(lambda d=df, pr=pre: fn(d, pr).block_until_ready()).run()
     print(f"  timing: {mean_ms:.3f} ± {std_ms:.3f} ms")
     roofline_report("_compute_phi", mean_ms, flops, bytes_rw)
 
@@ -60,7 +59,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true")
     args = parser.parse_args()
     run(args.config, args.mp)

@@ -14,6 +14,7 @@ these baselines using both JAX and CUDA backends.
 """
 
 import argparse
+from dataclasses import replace
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -48,7 +49,9 @@ def save(name: str, **arrays: Any) -> None:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     args = parser.parse_args()
 
     print(f"Device: {jax.devices()[0]}")
@@ -64,20 +67,15 @@ def main():
     # ── C1: _apply_parallel ────────────────────────────────────────────────
     print("\nC1: _apply_parallel")
 
-    # replicate closure logic from solver/rk4.py
-    pre["s_shift"]
-    pre["kx_shift"]
-    pre["valid_shift"]
-
     from gyaradax.backends import create_ops
 
-    ops = create_ops(pre, backend="jax", mixed_precision=params.mixed_precision)
+    ops = create_ops(pre, replace(params, backend="jax"))
 
     @jax.jit
     def _apply_parallel(field, coeffs):
         return ops._apply_parallel(field, coeffs)
 
-    s_upar = full_stencil(pre, "s_upar_tab")
+    s_upar = full_stencil(pre, pre.native.streaming.s_upar_tab)
     out_c1 = _apply_parallel(field5d, s_upar)
     save("apply_parallel", field=field5d, coeffs=s_upar, output=out_c1)
 
@@ -114,10 +112,8 @@ def main():
     print("\nC4: nonlinear_term_iii")
 
     # Create two ops objects for MP and FP64 benchmarks
-    ops_mp = create_ops(pre, backend=params.backend, use_z2z=params.use_z2z, mixed_precision=True)
-    ops_fp64 = create_ops(
-        pre, backend=params.backend, use_z2z=params.use_z2z, mixed_precision=False
-    )
+    ops_mp = create_ops(pre, replace(params, backend="jax", mixed_precision=True))
+    ops_fp64 = create_ops(pre, replace(params, backend="jax", mixed_precision=False))
 
     @jax.jit
     def _nl_mp():
@@ -146,10 +142,9 @@ def main():
     print("\nC6: pack/unpack_half_spectrum")
     from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
 
-    jind = pre["nl_jind"]
-    mrad = int(pre["nl_mrad"])
-    int(pre["nl_mphi"])
-    mphiw3 = int(pre["nl_mphiw3"])
+    jind = pre.spectral.jind
+    mrad = int(pre.spectral.mrad)
+    mphiw3 = int(pre.spectral.mphiw3)
     _nkx, nky = field5d.shape[-2], field5d.shape[-1]
 
     # use a (nv, nmu, nkx, nky) spectral slice as input (one s-slice of field)
@@ -177,18 +172,16 @@ def main():
     # ── C7: gkstep_single (full RK4 step) ───────────────────────────────────
     print("\nC7: gkstep_single")
     from gyaradax.solver.rk4 import gkstep_single, default_state
-    from dataclasses import replace
 
     state = default_state(nky=df.shape[-1])
-    pre_gk = pre
 
     @jax.jit
     def _rk4_linear(d, s):
-        return gkstep_single(d, geom, replace(params, non_linear=False), s, pre_gk, ops=ops)
+        return gkstep_single(d, geom, replace(params, non_linear=False), s, pre, ops=ops)
 
     @jax.jit
     def _rk4_nonlinear(d, s):
-        return gkstep_single(d, geom, replace(params, non_linear=True), s, pre_gk, ops=ops)
+        return gkstep_single(d, geom, replace(params, non_linear=True), s, pre, ops=ops)
 
     out_df_lin, (out_phi_lin, _), _ = _rk4_linear(df, state)
     out_df_nl, (out_phi_nl, _), _ = _rk4_nonlinear(df, state)

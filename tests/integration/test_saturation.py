@@ -2,14 +2,7 @@ import os
 import shutil
 import pytest
 import numpy as np
-import jax.numpy as jnp
-
-from gyaradax import load_config
-from gyaradax.operators.poisson import calculate_phi
-from gyaradax.solver.driver import gk_from_config, gksimulate
-from gyaradax.core.state import GKState
-from gyaradax.solver.rk4 import mode_amplitude
-from gyaradax.io.gkw import load_gkw_k_dump, read_gkw_dump_time
+from gyaradax import load_config, load_geometry, gksimulate, gkparams_from_config, prepare_solver
 
 
 @pytest.mark.skip(
@@ -40,42 +33,11 @@ def test_simulation_saturation():
 
     start_k_file = os.path.join(data_dir, str(start_dump))
 
-    # Load config and geometry
-    df, geometry, params, state, pre = gk_from_config(config_path)
-
-    # Resume from K-file
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
-    res = (
-        len(geometry["intvp"]),
-        len(geometry["intmu"]),
-        len(geometry["ints"]),
-        len(geometry["kxrh"]),
-        len(geometry["krho"]),
-    )
-    df_k = load_gkw_k_dump(start_k_file, res, n_species=n_species)
-    nky = len(geometry["krho"])
-    dat_path = start_k_file + ".dat"
-    t_start = read_gkw_dump_time(dat_path) if os.path.exists(dat_path) else 0.0
-    phi0 = calculate_phi(geometry, df_k, params=params)
-    amp0 = mode_amplitude(phi0, geometry, params.norm_eps)
-    state_k = GKState(
-        time=jnp.array(t_start, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=amp0,
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
-
-    # Run the simulation
+    solver = prepare_solver(load_geometry(data_dir), gkparams_from_config(cfg))
     gksimulate(
-        df_k,
-        geometry,
-        params,
-        state_k,
+        solver,
+        solver.load_gkw(start_k_file),
         n_steps,
-        pre=pre,
         output_dir=output_dir,
         checkpoint_interval=dump_interval,
         save_snapshots=False,

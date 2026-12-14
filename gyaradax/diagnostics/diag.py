@@ -78,13 +78,7 @@ def term_iii_rhs(
     from gyaradax.operators.poisson import calculate_phi
 
     phi = calculate_phi(geometry, df, params=params, pre=pre)
-    ops = create_ops(
-        pre,
-        backend=params.backend,
-        use_z2z=params.use_z2z,
-        mixed_precision=params.mixed_precision,
-        fused_bracket=params.fused_bracket,
-    )
+    ops = create_ops(pre, params)
     return ops.nonlinear_term_iii(
         df,
         phi,

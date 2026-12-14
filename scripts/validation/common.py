@@ -223,7 +223,7 @@ def gyaradax_setup(case, **overrides):
     from gyaradax.geometry.geom import compute_geometry_from_config
     from gyaradax.interop import config_from_case
     from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.solver.driver import _ensure_species_arrays
+    from gyaradax.operators.prepare.species import species_geometry
 
     config = config_from_case(case)
     config["geometry"].update(Rref=1.0, kxmax=case.kxmax, kymax=0.0)
@@ -233,7 +233,7 @@ def gyaradax_setup(case, **overrides):
     options.update(overrides)
     params = gkparams_from_config(cfg, **options)
     params = replace(params, n_gpus_sp=1, n_gpus_vp=1, n_gpus_mu=1)
-    geometry = _ensure_species_arrays(compute_geometry_from_config(cfg), params)
+    geometry = species_geometry(compute_geometry_from_config(cfg), params)
     return params, geometry, linear_precompute(geometry, params)
 
 

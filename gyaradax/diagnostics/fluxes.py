@@ -8,14 +8,14 @@ import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
 
-from gyaradax.core.state import Precompute
+from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import _phi_adiabatic, calculate_phi, geom_tensors
 
 
 @partial(jax.jit, static_argnames=("reduce",))
 def calculate_fluxes(
-    geom: Dict[str, jnp.ndarray],
+    geom: GeometryTensors,
     df: jnp.ndarray,
     phi: jnp.ndarray,
     reduce: bool = True,
@@ -23,7 +23,7 @@ def calculate_fluxes(
     """Particle, heat and momentum flux of one species.
 
     Args:
-        geom: :func:`~gyaradax.operators.poisson.geom_tensors` dict of the species.
+        geom: :func:`~gyaradax.operators.poisson.geom_tensors` result of the species.
         df: Distribution, (nvpar, nmu, ns, nkx, nky).
         phi: Potential, (ns, nkx, nky).
         reduce: Sum over (kx, ky). With False the per-mode flux fields are returned,
@@ -32,11 +32,11 @@ def calculate_fluxes(
     Returns:
         ``(pflux, eflux, vflux)``, scalars or (nkx, nky) fields.
     """
-    bn, bt_frac, parseval = geom["bn"], geom["bt_frac"], geom["parseval"]
-    rfun, efun, d2X, signB = geom["rfun"], geom["efun"], geom["d2X"], geom["signB"]
-    ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
-    vpgr, mugr, krho = geom["vpgr"], geom["mugr"], geom["krho"]
-    bessel = geom["bessel"]
+    bn, bt_frac, parseval = geom.bn, geom.bt_frac, geom.parseval
+    rfun, efun, d2X, signB = geom.rfun, geom.efun, geom.d2X, geom.signB
+    ints, intvp, intmu = geom.ints, geom.intvp, geom.intmu
+    vpgr, mugr, krho = geom.vpgr, geom.mugr, geom.krho
+    bessel = geom.bessel
 
     phi_expanded = rearrange(phi, "s x y -> 1 1 1 s x y")
     phi_gyro = bessel * phi_expanded
@@ -74,7 +74,7 @@ def calculate_fluxes_kinetic(
     phi: jnp.ndarray,
     reduce: bool = True,
     *,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
 ) -> jnp.ndarray:
     """Particle, heat and momentum flux of every species.
 
@@ -95,7 +95,7 @@ def calculate_fluxes_kinetic(
         for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
             if k in geometry and jnp.asarray(geometry[k]).ndim > 0:
                 sp_geom[k] = jnp.asarray(geometry[k])[isp : isp + 1]
-        bessel = pre["bessel"][isp : isp + 1] if pre is not None else None
+        bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
         gt = geom_tensors(sp_geom, bessel=bessel)
         pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce)
         return jnp.stack([pflux, eflux, vflux])  # (3,) or (3, nkx, nky)
@@ -109,7 +109,7 @@ def calculate_em_fluxes(
     apar: Optional[jnp.ndarray],
     params: Any = None,
     bpar: Optional[jnp.ndarray] = None,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
     reduce: bool = True,
 ) -> Any:
     """Electromagnetic (flutter) fluxes of A_par and B_par.
@@ -159,10 +159,10 @@ def calculate_em_fluxes(
         signB = jnp.asarray(geometry["signB"], dtype=jnp.float64)
         d2X = jnp.asarray(geometry.get("d2X", 1.0), dtype=jnp.float64)
 
-        if pre is not None and "bessel" in pre:
-            bessel = jnp.asarray(pre["bessel"], dtype=jnp.float64)
+        if pre is not None:
+            bessel = jnp.asarray(pre.species.bessel, dtype=jnp.float64)
         else:
-            bessel = jnp.asarray(geom_tensors(geometry, params=params)["bessel"], dtype=jnp.float64)
+            bessel = jnp.asarray(geom_tensors(geometry, params=params).bessel, dtype=jnp.float64)
 
         vthrat_val = jnp.asarray(getattr(params, "vthrat", 1.0), dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
@@ -219,27 +219,27 @@ def calculate_em_fluxes(
                 idx = isp if vals.shape[0] == nsp else 0
                 sp_geom[k] = vals[idx : idx + 1]
             vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]
-            bessel = pre["bessel"][isp : isp + 1] if pre is not None and "bessel" in pre else None
+            bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
             gt = geom_tensors(sp_geom, bessel=bessel)
 
-            parseval = gt["parseval"]
-            vpgr_6 = gt["vpgr"]
-            mugr_6 = gt["mugr"]
-            bn_6 = gt["bn"]
-            ints_6 = gt["ints"]
-            efun_6 = gt["efun"]
-            krho_6 = gt["krho"]
-            intvp_6 = gt["intvp"]
-            intmu_6 = gt["intmu"]
-            d2X_6 = gt["d2X"]
-            bessel_6 = gt["bessel"]
+            parseval = gt.parseval
+            vpgr_6 = gt.vpgr
+            mugr_6 = gt.mugr
+            bn_6 = gt.bn
+            ints_6 = gt.ints
+            efun_6 = gt.efun
+            krho_6 = gt.krho
+            intvp_6 = gt.intvp
+            intmu_6 = gt.intmu
+            d2X_6 = gt.d2X
+            bessel_6 = gt.bessel
 
             d3v = d2X_6 * intmu_6 * bn_6 * intvp_6
             dum = parseval * ints_6 * (efun_6 * krho_6) * df[isp]
 
-            rfun_6 = gt["rfun"]
-            bt_frac_6 = gt["bt_frac"]
-            signB_6 = gt["signB"]
+            rfun_6 = gt.rfun
+            bt_frac_6 = gt.bt_frac
+            signB_6 = gt.signB
 
             # gt tensors are 6D (1, vpar, mu, s, kx, ky); df[isp] broadcasts to 6D too.
             # reduce=True: sum every axis -> scalar. reduce=False: keep (kx, ky) -> sum (0,1,2,3).
@@ -259,9 +259,9 @@ def calculate_em_fluxes(
                     d3v * (jnp.imag(dum_a) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
                     axis=sum_axes_6,
                 )
-            if bpar is not None and pre is not None and "bpar_chi_factor" in pre:
+            if bpar is not None and pre is not None and pre.fields.bpar_chi_factor is not None:
                 bpar_b = bpar.reshape(1, 1, *bpar.shape)
-                bpar_chi = pre["bpar_chi_factor"][isp]
+                bpar_chi = pre.fields.bpar_chi_factor[isp]
                 dum_b = dum * bpar_chi * jnp.conj(bpar_b)
                 sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_b), axis=sum_axes_6)
                 sp_ef = sp_ef + jnp.sum(
@@ -282,9 +282,9 @@ def get_integrals(
     df: jnp.ndarray,
     geometry: Dict[str, jnp.ndarray],
     params: Any = None,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
     adiabatic_electrons: bool = True,
-    geom: Optional[Dict[str, jnp.ndarray]] = None,
+    geom: GeometryTensors | None = None,
 ) -> Tuple[jnp.ndarray, Any]:
     """Potential and fluxes of a distribution.
 
@@ -294,7 +294,7 @@ def get_integrals(
         params: Run parameters.
         pre: Precomputed coefficients, or None.
         adiabatic_electrons: Electron model; with False and 6D ``df`` the kinetic path.
-        geom: :func:`~gyaradax.operators.poisson.geom_tensors` dict to use, or None.
+        geom: :func:`~gyaradax.operators.poisson.geom_tensors` result to use, or None.
 
     Returns:
         ``(phi, fluxes)``: fluxes are ``(pflux, eflux, vflux)`` for adiabatic
@@ -305,7 +305,7 @@ def get_integrals(
         fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
         gt = geom or (
-            pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
+            pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
         )
         if getattr(params, "sbp_origin", None) == "constrained":
             phi = calculate_phi(geometry, df, params=params, pre=pre)

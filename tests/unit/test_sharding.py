@@ -1,12 +1,5 @@
-"""Multi-GPU grid parallelism tests.
+"""Numerical parity and communication checks on CPU or GPU meshes."""
 
-Tests gate on device count: single-device tests always run; multi-device
-tests are skipped when insufficient GPUs are visible. The goal is to
-ensure `gyaradax/sharding.py` is a true no-op on single device and that
-sharded runs match single-device outputs within FP64 round-off.
-"""
-
-import os
 from dataclasses import replace
 
 import jax
@@ -14,60 +7,49 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-found]
+from conftest import HAS_CUDA, config_path, noisy_case, rel_l2  # type: ignore[import-not-found]
 
 from gyaradax import sharding
-from gyaradax.geometry import compute_geometry
+from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_init, gk_run
+from gyaradax import gk_init, gk_run
 from gyaradax import load_config
 
 
-CONFIG_ADIABATIC = os.path.join(
-    os.path.dirname(__file__), "..", "..", "configs", "adiabatic", "nonlinear", "itg_high_shear.yaml"
-)
+_GRID = dict(nvpar=8, nmu=4, ns=8, nkx=9, nky=3)
+_BACKENDS = [
+    "jax",
+    pytest.param("cuda", marks=pytest.mark.skipif(not HAS_CUDA, reason="needs CUDA")),
+]
 
 
-def _build(params_overrides=None):
-    cfg = load_config(CONFIG_ADIABATIC)
-    overrides = {"non_linear": True, "adaptive_dt": False, "dt": 0.005, "mixed_precision": False}
-    if params_overrides:
-        overrides.update(params_overrides)
-    params = gkparams_from_config(cfg, **overrides)
-    grid = cfg.grid
-    geometry = compute_geometry(
-        q=params.q,
-        shat=params.shat,
-        eps=params.eps,
-        ns=grid.ns,
-        nkx=grid.nkx,
-        nky=grid.nky,
-        nvpar=grid.nvpar,
-        nmu=grid.nmu,
-        vpar_max=grid.vpar_max,
-        nperiod=grid.nperiod,
-        krhomax=grid.krhomax,
-        ikxspace=grid.ikxspace,
-        adiabatic_electrons=True,
-        geom_type=getattr(cfg.geometry, "geometry_model", "circ"),
-        signB=params.signB,
+def _build(kinetic=False, **overrides):
+    path = "em/nl_em_apar.yaml" if kinetic else "adiabatic/nonlinear/itg_high_shear.yaml"
+    cfg = load_config(config_path(path))
+    cfg.grid.update(_GRID)
+    params = gkparams_from_config(
+        cfg,
+        non_linear=True,
+        adaptive_dt=False,
+        dt=0.002 if kinetic else 0.005,
+        mixed_precision=False,
+        **overrides,
     )
-    pre = linear_precompute(geometry, params)
-    df, geometry, state = gk_init(geometry, params, n_species=1)
-    return df, geometry, params, state, pre
+    df, geometry, state = gk_init(compute_geometry_from_config(cfg), params)
+    return df, geometry, params, state
 
 
 def test_build_mesh_single_device():
     """With all n_gpus_*==1, build_mesh returns None (no-op path)."""
     p = GKParams()
     assert sharding.build_mesh(p) is None
-    assert not sharding.is_active(None)
 
 
 def test_shard_helpers_identity_on_single_device():
     """shard_df / shard_pre pass through unchanged when mesh is None."""
-    df, _, params, _, pre = _build()
+    df, geometry, params, _ = _build()
+    pre = linear_precompute(geometry, params)
     mesh = sharding.build_mesh(params)
     assert mesh is None
     # Helpers return the same object (identity) when mesh is None.
@@ -79,7 +61,7 @@ def test_shard_helpers_identity_on_single_device():
 
 def test_grid_shape_inference():
     """grid_shape_from infers axis lengths from geometry / params."""
-    df, geometry, params, _, _ = _build()
+    df, geometry, params, _ = _build()
     grid = sharding.grid_shape_from(params, geometry)
     assert grid.nvpar == df.shape[0]
     assert grid.nmu == df.shape[1]
@@ -89,126 +71,50 @@ def test_grid_shape_inference():
     assert grid.nsp == 1  # adiabatic
 
 
-def test_spec_classification():
-    """_spec_for_shape returns the right PartitionSpec per shape kind."""
-    from jax.sharding import PartitionSpec
+@pytest.mark.skipif(jax.device_count() < 2, reason="requires two devices")
+def test_distribution_shape_validation():
+    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2))
+    grid = sharding.GridShape(1, 8, 4, 8, 9, 3)
+    for shape in (grid[1:], tuple(grid)):
+        df = sharding.shard_df(jnp.zeros(shape), mesh, grid)
+        assert df.addressable_shards[0].data.shape[-5] == 4
+    for shape in (grid[2:], (2, *grid[1:]), (8, 4, 8, 3, 9)):
+        with pytest.raises(ValueError, match="distribution shape"):
+            sharding.shard_df(jnp.zeros(shape), mesh, grid)
 
-    grid = sharding.GridShape(nsp=1, nvpar=16, nmu=8, ns=16, nkx=9, nky=5)
 
-    # df (5D velocity-sharded)
-    assert sharding._spec_for_shape((16, 8, 16, 9, 5), grid) == PartitionSpec(
-        "vp", "mu", None, None, None
+@pytest.mark.parametrize(
+    "kinetic,mesh_axes",
+    [
+        (False, dict(n_gpus_vp=2)),
+        (False, dict(n_gpus_vp=2, n_gpus_mu=2)),
+        (True, dict(n_gpus_sp=2)),
+    ],
+)
+def test_sharded_run_matches_single_device(kinetic, mesh_axes):
+    """Check existing coefficient placement over 50 kinetic or 100 adiabatic steps."""
+    if jax.device_count() < np.prod(list(mesh_axes.values())):
+        pytest.skip("insufficient devices for mesh")
+    df, geometry, params, state = _build(kinetic)
+    pre = linear_precompute(geometry, params)
+    steps = 50 if kinetic else 100
+    df_ref, phi_ref, flux_ref, _ = gk_run(df, geometry, params, state, n_steps=steps, pre=pre)
+
+    distributed = replace(params, **mesh_axes)
+    mesh = sharding.build_mesh(distributed.execution)
+    grid = sharding.grid_shape_from(distributed, geometry)
+    df_sh, phi_sh, flux_sh, _ = gk_run(
+        sharding.shard_df(df, mesh, grid),
+        geometry,
+        distributed,
+        state,
+        n_steps=steps,
+        pre=sharding.shard_pre(pre, mesh, grid),
     )
-    # field (3D replicated)
-    assert sharding._spec_for_shape((16, 9, 5), grid) == PartitionSpec()
-    # collision stencil (5D adiabatic)
-    assert sharding._spec_for_shape((9, 16, 8, 16), grid) == PartitionSpec(None, "vp", "mu", None)
-    # unmatched shape (e.g. kx_b broadcast) → replicated
-    assert sharding._spec_for_shape((1, 1, 1, 9, 1), grid) == PartitionSpec()
-
-
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
-def test_equivalence_2gpu_vp():
-    """100-step adiabatic run with (vp=2) vs single-device.
-
-    Compares (df_final, phi, fluxes) — relative L2 should be within
-    FP64 round-off accumulation (target < 1e-10).
-    """
-    # baseline
-    df0, geom0, p0, st0, pre0 = _build()
-    df_ref, phi_ref, flx_ref, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
-
-    # sharded (vp=2)
-    df1, geom1, p1, st1, pre1 = _build({"n_gpus_vp": 2})
-    mesh = sharding.build_mesh(p1)
-    assert mesh is not None
-    grid = sharding.grid_shape_from(p1, geom1)
-    df1 = sharding.shard_df(df1, mesh, grid)
-    pre1 = sharding.shard_pre(pre1, mesh, grid)
-    df_sh, phi_sh, flx_sh, _ = gk_run(df1, geom1, p1, st1, n_steps=100, pre=pre1)
-
-    # bring back to host for comparison
-    df_ref_np = np.asarray(df_ref)
-    df_sh_np = np.asarray(df_sh)
-    phi_ref_np = np.asarray(phi_ref)
-    phi_sh_np = np.asarray(phi_sh)
-
-
-    # threshold: ~1e-8 accounts for FP64 reduction-order differences
-    # accumulating over 100 RK4 steps on ndim=5 arrays.
-    assert rel_l2(df_sh_np, df_ref_np) < 1e-8, f"df rel L2 = {rel_l2(df_sh_np, df_ref_np):.3e}"
-    assert rel_l2(phi_sh_np, phi_ref_np) < 1e-8
-    # fluxes: allow abs-or-rel ≤ 1e-8 (pflux is ~1e-20 noise at t=0 adiabatic)
-    for i, name in enumerate(("pflux", "eflux", "vflux")):
-        a, b = float(flx_ref[i]), float(flx_sh[i])
-        err = abs(a - b) / max(abs(a), 1e-10)
-        assert err < 1e-8, f"{name} rel err {err:.3e} (ref={a:.3e}, sh={b:.3e})"
-
-
-@pytest.mark.skipif(len(jax.devices()) < 4, reason="requires ≥4 GPUs")
-def test_equivalence_4gpu_vpmu():
-    """100-step adiabatic with (vp=2, mu=2) vs single-device. Same targets."""
-    df0, geom0, p0, st0, pre0 = _build()
-    df_ref, phi_ref, _, _ = gk_run(df0, geom0, p0, st0, n_steps=100, pre=pre0)
-
-    df1, geom1, p1, st1, pre1 = _build({"n_gpus_vp": 2, "n_gpus_mu": 2})
-    mesh = sharding.build_mesh(p1)
-    grid = sharding.grid_shape_from(p1, geom1)
-    df1 = sharding.shard_df(df1, mesh, grid)
-    pre1 = sharding.shard_pre(pre1, mesh, grid)
-    df_sh, phi_sh, _, _ = gk_run(df1, geom1, p1, st1, n_steps=100, pre=pre1)
-
-
     assert rel_l2(df_sh, df_ref) < 1e-8
     assert rel_l2(phi_sh, phi_ref) < 1e-8
-
-
-CONFIG_KINETIC = os.path.join(os.path.dirname(__file__), "..", "..", "configs", "em", "nl_em_apar.yaml")
-
-
-def _build_kinetic(params_overrides=None):
-    from gyaradax.geometry import compute_geometry_from_config
-
-    cfg = load_config(CONFIG_KINETIC)
-    overrides = {"non_linear": True, "adaptive_dt": False, "dt": 0.002, "mixed_precision": False}
-    if params_overrides:
-        overrides.update(params_overrides)
-    params = gkparams_from_config(cfg, **overrides)
-    geometry = compute_geometry_from_config(cfg)
-    for k in ("mas", "signz", "tmp", "de", "vthrat"):
-        geometry[k] = jnp.atleast_1d(jnp.asarray(getattr(params, k), dtype=jnp.float64))
-    pre = linear_precompute(geometry, params)
-    df, geometry, state = gk_init(geometry, params, n_species=2)
-    return df, geometry, params, state, pre
-
-
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
-def test_equivalence_2gpu_sp_kinetic():
-    """50-step kinetic with (sp=2) vs single-device. Trivial species split."""
-    df0, geom0, p0, st0, pre0 = _build_kinetic()
-    df_ref, phi_ref, _, _ = gk_run(df0, geom0, p0, st0, n_steps=50, pre=pre0)
-
-    df1, geom1, p1, st1, pre1 = _build_kinetic({"n_gpus_sp": 2})
-    mesh = sharding.build_mesh(p1)
-    assert mesh is not None
-    grid = sharding.grid_shape_from(p1, geom1)
-    df1 = sharding.shard_df(df1, mesh, grid)
-    pre1 = sharding.shard_pre(pre1, mesh, grid)
-    df_sh, phi_sh, _, _ = gk_run(df1, geom1, p1, st1, n_steps=50, pre=pre1)
-
-
-    assert rel_l2(df_sh, df_ref) < 1e-8, (
-        f"df rel L2 = {rel_l2(df_sh, df_ref):.3e}"
-    )
-    assert rel_l2(phi_sh, phi_ref) < 1e-8
-
-
-def _em_case(backend, mesh_axes=None):
-    grid = dict(nvpar=16, nmu=4, ns=16, nkx=21, nky=5)
-    overrides = dict(nlbpar=True, adaptive_dt=False, **(mesh_axes or {}))
-    return noisy_case(
-        "em/nl_em_waltz_b01.yaml", grid, overrides, seed=7, backend=backend, mixed_precision=False
-    )
+    if not kinetic:
+        np.testing.assert_allclose(flux_sh, flux_ref, rtol=1e-8, atol=1e-18)
 
 
 def _all_gather_bytes(compiled_text):
@@ -224,7 +130,7 @@ def _all_gather_bytes(compiled_text):
     return total
 
 
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
+@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires two devices")
 def test_vpar_halo_matches_unsharded_stencil():
     from jax.sharding import NamedSharding, PartitionSpec
 
@@ -261,8 +167,6 @@ def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
     """3 steps on the 2-device mesh of ``sharded_params`` match one device and never gather df."""
     from gyaradax.solver.rk4 import gksolve
 
-    if params.backend == "cuda" and not HAS_CUDA:
-        pytest.skip("CUDA not available")
     ref = gksolve(df, geometry, params, state, n_steps=3, pre=linear_precompute(geometry, params))
     mesh = sharding.build_mesh(sharded_params)
     grid = sharding.grid_shape_from(sharded_params, geometry)
@@ -276,16 +180,23 @@ def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
     assert rel_l2(out[1][0], ref[1][0]) < 1e-12
 
 
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
-@pytest.mark.parametrize("backend", ["cuda", "jax"])
+@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires two devices")
+@pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_vp", "n_gpus_mu"])
 def test_em_sharded_matches_single_device(backend, axis):
-    df, geometry, params, state = _em_case(backend)
+    df, geometry, params, state = noisy_case(
+        "em/nl_em_waltz_b01.yaml",
+        _GRID,
+        dict(nlbpar=True, adaptive_dt=False),
+        seed=7,
+        backend=backend,
+        mixed_precision=False,
+    )
     _assert_sharded_matches_single(df, geometry, params, state, replace(params, **{axis: 2}))
 
 
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
-@pytest.mark.parametrize("backend", ["cuda", "jax"])
+@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires two devices")
+@pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("axis", ["n_gpus_vp", "n_gpus_mu"])
 @pytest.mark.parametrize("conserve", [False, True])
 def test_collisions_sharded_matches_single_device(backend, axis, conserve):
@@ -298,24 +209,28 @@ def test_collisions_sharded_matches_single_device(backend, axis, conserve):
         "coll_mom_conservation": conserve,
         "coll_ene_conservation": conserve,
     }
-    df, geometry, params, state, _ = _build(coll)
+    df, geometry, params, state = _build(**coll)
     _assert_sharded_matches_single(df, geometry, params, state, replace(params, **{axis: 2}))
 
 
-@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires ≥2 GPUs")
+@pytest.mark.skipif(len(jax.devices()) < 2, reason="requires two devices")
 @pytest.mark.parametrize("arith", ["fp64", "ds"])
 @pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_vp", "n_gpus_mu"])
 def test_fused_linear_sharded_matches_single_device(arith, axis):
     """Fused RK stage with in-kernel collisions: bitwise on the device blocks, round-off over 3 steps."""
     from gyaradax.backends import create_ops
+    from gyaradax.backends.planning import RKStrategy
 
     if not HAS_CUDA:
         pytest.skip("CUDA not available")
     coll = dict(collisions=True, coll_freq=0.05, coll_freq_override=True, coll_mass_conserve=True)
     df, geometry, params, state = noisy_case(
-        "kinetic/nonlinear/benchmark.yaml", dict(nvpar=16, nmu=4, ns=16, nkx=21, nky=5),
+        "kinetic/nonlinear/benchmark.yaml",
+        _GRID,
         dict(non_linear=False, adaptive_dt=False, fused_linear=True, linear_arith=arith, **coll),
-        seed=7, backend="cuda", mixed_precision=False,
+        seed=7,
+        backend="cuda",
+        mixed_precision=False,
     )
     sharded = replace(params, **{axis: 2})
     mesh = sharding.build_mesh(sharded)
@@ -323,14 +238,15 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     pre = linear_precompute(geometry, params)
     phi = df[0, 0, 0] * 0.1
 
-    def stage(ops, d):
+    def stage(ops, d, p):
+        plan = ops.plan(d, p, ops.pre)
+        assert plan.rk is RKStrategy.NATIVE
         fields = (phi, None, None)
-        return ops.rk_stage(d, fields, params, ops.pre, 0.5 * d, d, 0.1, 0.05, None)[:2]
+        return ops.rk_stage(d, fields, p, ops.pre, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
 
-    ref = jax.jit(lambda d: stage(create_ops(pre, backend="cuda"), d))(df)
-    ops = create_ops(sharding.shard_pre(pre, mesh, grid), backend="cuda", mesh=mesh)
-    assert ops.supports_rk_fused(df, sharded, ops.pre)
-    out = jax.jit(lambda d: stage(ops, d))(sharding.shard_df(df, mesh, grid))
+    ref = jax.jit(lambda d: stage(create_ops(pre, params), d, params))(df)
+    ops = create_ops(sharding.shard_pre(pre, mesh, grid), sharded)
+    out = jax.jit(lambda d: stage(ops, d, sharded))(sharding.shard_df(df, mesh, grid))
     for a, b in zip(out, ref):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     _assert_sharded_matches_single(df, geometry, params, state, sharded)

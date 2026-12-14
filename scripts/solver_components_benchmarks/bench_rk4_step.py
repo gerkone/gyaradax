@@ -4,8 +4,6 @@
 Benchmarks CUDA vs JAX ops backends with proper warmup, full
 synchronisation, statistical reporting, and roofline analysis.
 
-Architecture: solver/rk4.py delegates linear_rhs and nonlinear_term_iii to backend.
-Backend handles all shape dispatch (5D adiabatic / 6D kinetic electrons).
 """
 
 import argparse
@@ -57,7 +55,7 @@ def _bench_phase(
     geom,
     params,
     state,
-    pre_gk,
+    pre,
     baseline_path: Path,
     baseline_key_df: str,
     baseline_key_phi: str,
@@ -80,9 +78,9 @@ def _bench_phase(
     for z2z in z2z_values:
         z2z_label = "Z2Z" if z2z else "R2C"
         if len(z2z_values) > 1:
-            print(f"\n  {'#'*50}")
+            print(f"\n  {'#' * 50}")
             print(f"  #  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"  {'#'*50}")
+            print(f"  {'#' * 50}")
 
         for bname in ["jax", "cuda"]:
             if backend_forced and bname != backend_forced:
@@ -93,7 +91,8 @@ def _bench_phase(
             # --- create backend ops -------------------------------------------
             try:
                 ops = create_ops(
-                    pre_gk, backend=bname, use_z2z=z2z, mixed_precision=mixed_precision
+                    pre,
+                    replace(params, backend=bname, use_z2z=z2z, mixed_precision=mixed_precision),
                 )
             except Exception as e:
                 print(f"     [SKIP] {bname} not available: {e}")
@@ -102,7 +101,7 @@ def _bench_phase(
             # --- build jitted function ----------------------------------------
             @jax.jit
             def fn(d, s):
-                return gkstep_single(d, geom, params, s, pre_gk, ops=ops)
+                return gkstep_single(d, geom, params, s, pre, ops=ops)
 
             # --- warmup -------------------------------------------------------
             for _ in range(N_WARMUP):
@@ -126,9 +125,9 @@ def _bench_phase(
 
     # Print comparison if both modes were tested
     if len(z2z_values) > 1 and not backend_forced:
-        print(f"\n  {'='*50}")
+        print(f"\n  {'=' * 50}")
         print("  FFT Mode Comparison (Z2Z vs R2C)")
-        print(f"  {'='*50}")
+        print(f"  {'=' * 50}")
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +151,6 @@ def run(
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
     state = default_state(nky=df.shape[-1])
-    pre_gk = pre
 
     baseline = BASELINES_DIR / "rk4_step.npz"
     if not baseline.exists():
@@ -165,7 +163,7 @@ def run(
         df=df,
         geom=geom,
         state=state,
-        pre_gk=pre_gk,
+        pre=pre,
         baseline_path=baseline,
         backend_forced=backend_forced,
         mixed_precision=mixed_precision,
@@ -197,7 +195,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--device", type=int, default=1, help="CUDA device index (already applied at import)"
     )
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true", help="Enable mixed-precision mode")
     parser.add_argument(
         "--backend",

@@ -14,11 +14,12 @@ from conftest import (  # type: ignore[import-not-found]
     rel_l2,
 )
 
-from gyaradax.solver.rk4 import gksolve, init_f, default_state
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import gksolve, default_state
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.core.params import GKParams, gkparams_from_input_dat
 from gyaradax.diagnostics.diag import project_all_modes_to_kx0
-from gyaradax.io.gkw import load_gkw_k_dump, poten_files
+from gyaradax.io.gkw import load_gkw_dump, poten_files
 from gyaradax.operators.poisson import (
     geom_tensors,
     _phi_adiabatic,
@@ -33,7 +34,7 @@ def _step_jitted(prev_df, geom, params, state, pre):
 
 
 def _small_adiabatic_geometry():
-    nkx, nky, ns, nvpar, nmu = 1, 1, 4, 4, 3
+    nky, ns, nvpar, nmu = 1, 4, 4, 3
     krho = jnp.array([0.426], dtype=jnp.float64)
     kxrh = jnp.array([0.0], dtype=jnp.float64)
     return {
@@ -73,7 +74,7 @@ def test_phi_adiabatic_no_zonal_bug():
     gt = geom_tensors(typed_geometry, params=params)
 
     # has_zonal should be 0.0 because krho[0] != 0
-    assert gt["has_zonal"] == 0.0
+    assert gt.has_zonal == 0.0
 
     key = jax.random.PRNGKey(42)
     df = jax.random.normal(key, (nvpar, nmu, ns, nkx, nky)).astype(jnp.complex128)
@@ -82,24 +83,7 @@ def test_phi_adiabatic_no_zonal_bug():
     phi_ref = _phi_adiabatic(gt, df)
 
     # Optimized path
-    pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixz, iyz = precompute_phi_adiabatic(
-        typed_geometry, params
-    )
-    phi_new = calculate_phi_adiabatic(
-        df,
-        pw,
-        pcw,
-        tmp,
-        de,
-        tmp_e,
-        de_e,
-        signz,
-        gamma,
-        ints,
-        cast(float, has_zonal),
-        cast(int, ixz),
-        cast(int, iyz),
-    )
+    phi_new = calculate_phi_adiabatic(df, *precompute_phi_adiabatic(gt))
 
     diff = float(jnp.linalg.norm(phi_new - phi_ref))
     assert diff < 1e-12, f"calculate_phi_adiabatic deviates from _phi_adiabatic; diff={diff:.3e}"
@@ -116,11 +100,12 @@ def test_phi_adiabatic_electron_temperature():
     assert jnp.array_equal(_phi_adiabatic(geom_tensors(geometry, explicit), df), phi_default)
 
     params = GKParams(adiabatic_electrons=True, tmp_e=2.0, de_e=1.0)
-    gt = {k: jnp.squeeze(v, axis=0) if hasattr(v, "ndim") and v.ndim == 6 else v
-          for k, v in geom_tensors(geometry, params).items()}
-    weight = gt["signz"] * gt["de"] * gt["intmu"] * gt["intvp"] * gt["bessel"] * gt["bn"]
+    gt = jax.tree.map(
+        lambda v: jnp.squeeze(v, axis=0) if v.ndim == 6 else v, geom_tensors(geometry, params)
+    )
+    weight = gt.signz * gt.de * gt.intmu * gt.intvp * gt.bessel * gt.bn
     raw = jnp.sum(weight * df, axis=(0, 1))
-    denom = gt["signz"] ** 2 * gt["de"] * (1.0 - gt["gamma"]) / gt["tmp"] + 1.0 / 2.0
+    denom = gt.signz ** 2 * gt.de * (1.0 - gt.gamma) / gt.tmp + 1.0 / 2.0
     expected = raw / jnp.squeeze(denom, axis=(0, 1))
     np.testing.assert_allclose(_phi_adiabatic(geom_tensors(geometry, params), df), expected, rtol=1e-12)
 
@@ -248,8 +233,8 @@ def test_linear_trajectory_parity(lin_dir, lin_geom, lin_shape, backend, use_z2z
     t_start = read_dump_time(f"{lin_dir}/{start}.dat")
     steps = int(round((read_dump_time(f"{lin_dir}/{end}.dat") - t_start) / dt))
 
-    start_df = load_gkw_k_dump(f"{lin_dir}/{start}", lin_shape)
-    end_df = load_gkw_k_dump(f"{lin_dir}/{end}", lin_shape)
+    start_df, _ = load_gkw_dump(f"{lin_dir}/{start}", lin_shape)
+    end_df, _ = load_gkw_dump(f"{lin_dir}/{end}", lin_shape)
     state = default_state(nky=len(lin_geom["krho"]))
     pred_df, _, _ = gksolve(start_df, lin_geom, params, state, n_steps=steps, pre=linear_precompute(lin_geom, params))
 

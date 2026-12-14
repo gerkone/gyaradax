@@ -299,9 +299,7 @@ def benchmark_gyaradax(
 
     # component benchmarks
     print("\ncomponent benchmarks:")
-    ops = create_ops(
-        pre, backend=params.backend, use_z2z=params.use_z2z, mixed_precision=params.mixed_precision
-    )
+    ops = create_ops(pre, params)
 
     phi = _compute_phi(df, geometry, params, pre)
 

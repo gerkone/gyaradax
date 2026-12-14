@@ -8,7 +8,7 @@ import pytest
 
 from conftest import noisy_case  # type: ignore[import-not-found]
 
-import gyaradax.backends._jax as jax_backend
+from gyaradax.backends.jax import spectral
 from gyaradax.backends import create_ops
 from gyaradax.operators.fields import _compute_fields
 from gyaradax.operators.precompute import linear_precompute
@@ -39,9 +39,9 @@ def test_chunked_bracket_is_bitwise_batched(monkeypatch, name, mixed_precision, 
     df, geometry, params, _, pre = _setup(name, mixed_precision)
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
     out = []
-    for budget in (jax_backend._NL_CHUNK_BYTES, 1):
-        monkeypatch.setattr(jax_backend, "_NL_CHUNK_BYTES", budget)
-        ops = create_ops(pre, backend="jax", use_z2z=use_z2z, mixed_precision=mixed_precision)
+    for budget in (spectral._NL_CHUNK_BYTES, 1):
+        monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
+        ops = create_ops(pre, replace(params, use_z2z=use_z2z))
         nl = jax.jit(lambda d, p, a, b: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b))
         out.append(np.asarray(nl(df, phi, apar, bpar)))
     assert np.linalg.norm(out[0]) > 0.0
@@ -53,8 +53,8 @@ def test_chunked_bracket_trajectory_is_bitwise(monkeypatch, name):
     df, geometry, params, state, pre = _setup(name, mixed_precision=True)
     params = replace(params, adaptive_dt=True)
     out = []
-    for budget in (jax_backend._NL_CHUNK_BYTES, 1):
-        monkeypatch.setattr(jax_backend, "_NL_CHUNK_BYTES", budget)
+    for budget in (spectral._NL_CHUNK_BYTES, 1):
+        monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
         final_df, _, _, dt_info = gksolve(
             df, geometry, params, state, n_steps=5, pre=pre, return_dt_info=True
         )

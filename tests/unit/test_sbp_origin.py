@@ -16,7 +16,7 @@ from gyaradax.core.params import (
     load_config,
 )
 from gyaradax.geometry import compute_geometry
-from gyaradax.operators.poisson import calculate_phi_adiabatic, precompute_phi_adiabatic
+from gyaradax.operators.poisson import calculate_phi_adiabatic, geom_tensors, precompute_phi_adiabatic
 from gyaradax.operators.precompute import (
     _linear_coefficients,
     linear_precompute,
@@ -32,7 +32,7 @@ from gyaradax.operators.sbp_origin import (
     project_origin,
 )
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs, slice_sbp_ky
-from gyaradax.solver.driver import gk_init, gk_run
+from gyaradax import gk_init, gk_run
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve
 
@@ -92,7 +92,7 @@ def _reference(geom, params, o, x):
     error = scale = 0.0
     result = np.zeros_like(x)
     for m in range(nm):
-        a, theta = o["current"][:, m].T, o["theta"][:, m].T
+        a, theta = o.current[:, m].T, o.theta[:, m].T
         c = np.zeros((ns, nv, nv))
         active = theta > 0
         assert np.all(theta[np.argmin(bn)] == 1)
@@ -103,7 +103,7 @@ def _reference(geom, params, o, x):
             assert indices.size and np.all(np.diff(indices) == 1)
             c[i][np.ix_(indices, indices)] = _primitive(np.cumsum(a[i, indices]))
         flux = _velocity_flux(
-            x[:, m : m + 1], o["velocity_first"][m : m + 1], o["velocity_second"][m : m + 1]
+            x[:, m : m + 1], o.velocity_first[m : m + 1], o.velocity_second[m : m + 1]
         )
         dense = np.einsum("ivk,ki->vi", c, x[:, m])
         _check("velocity bands", flux[:, 0] - dense, dense, 1e-14)
@@ -123,14 +123,14 @@ def _reference(geom, params, o, x):
             )
             full.append(_primitive(h * float(factor[i])))
         blocks = np.zeros((ns, nv, ns, nv))
-        for i, j in zip(*np.nonzero(o["s"])):
+        for i, j in zip(*np.nonzero(o.s)):
             small, big = (i, j) if active[i].sum() <= active[j].sum() else (j, i)
             block = (np.diag(a[small] + a[big]) + c[small] - c[big]) / 2
             lo, hi = np.flatnonzero(active[small])[[0, -1]]
             for k in np.flatnonzero(~active[small]):
                 block[np.clip(k, lo, hi)] += block[k]
                 block[k] = 0
-            blocks[i, :, j] = -o["s"][i, j] * (block if small == i else block.T)
+            blocks[i, :, j] = -o.s[i, j] * (block if small == i else block.T)
             common = (theta[i] == 1) & (theta[j] == 1)
             inner = np.flatnonzero(np.convolve(common, np.ones(5), "valid") == 5) + 2
             if len(inner):
@@ -164,8 +164,8 @@ def test_identities(case):
         idisp=1 if case[5] == -1 else 2,
     )
     coeff = _linear_coefficients(geom, params)
-    o = {k: np.asarray(v) for k, v in precompute_sbp_origin(geom, params, coeff).items()}
-    m, a, s, fm = (o[k] for k in ("mass", "current", "s", "fm"))
+    o = jax.tree.map(np.asarray, precompute_sbp_origin(geom, params, coeff))
+    m, a, s, fm = o.mass, o.current, o.s, o.fm
     act = m > 0
     rng = np.random.default_rng(42)
     x, y = rng.normal(size=(2, *m.shape)) * act
@@ -189,12 +189,12 @@ def test_identities(case):
         * np.asarray(geom["intvp"])[:, None, None]
         * np.asarray(geom["intmu"])[:, None]
         * geom["bn"]
-        * o["theta"]
+        * o.theta
         * fm
         * x,
         axis=(0, 1),
     )
-    phi = (params.tmp_e / params.de_e) * (rho - np.dot(o["surface"], rho))
+    phi = (params.tmp_e / params.de_e) * (rho - np.dot(o.surface, rho))
     _check("field", _potential(fm * x, params, o) - phi, phi)
     hx, hy = h(x), h(y)
     _check("metric", np.sum(m * (x * hy - y * hx)), np.sum(abs(m * x * hy)))
@@ -210,8 +210,8 @@ def test_identities(case):
         + np.roll(fm * projected_h, -1, axis=2)
         - 2 * fm * projected_h
     )
-    expected_power = np.sum(o["parallel_weight"] * curvature**2)
-    expected_power += np.sum(o["velocity_weight"] * np.diff(hx, n=2, axis=0) ** 2)
+    expected_power = np.sum(o.parallel_weight * curvature**2)
+    expected_power += np.sum(o.velocity_weight * np.diff(hx, n=2, axis=0) ** 2)
     _check("dissipation_power", power - expected_power, expected_power)
     assert power >= 0
     f = jnp.stack((fm * x, fm * y), axis=-1)[..., None, :]
@@ -236,21 +236,21 @@ def test_identities(case):
 def test_nearly_uniform_production(sign):
     geom, p = _case("sbp_4_2", 9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
     pre = stage_coefficients(geom, p)
-    o = pre["sbp"]["origin"]
-    assert np.all(o["theta"] > 0)
-    print(f"near_uniform_cut={float(jnp.max(jnp.abs(o['theta'] - 1))):.3e}")
+    o = pre.sbp.origin
+    assert np.all(o.theta > 0)
+    print(f"near_uniform_cut={float(jnp.max(jnp.abs(o.theta - 1))):.3e}")
     flat = {**geom, "bn": jnp.ones_like(geom["bn"])}
     uniform = precompute_sbp_origin(flat, p, _linear_coefficients(flat, p))
-    np.testing.assert_array_equal(uniform["theta"], np.ones_like(o["theta"]))
+    np.testing.assert_array_equal(uniform.theta, np.ones_like(o.theta))
     rng = np.random.default_rng(12)
-    z = rng.normal(size=o["fm"].shape)
-    f = o["fm"] * (z - z[::-1])
+    z = rng.normal(size=o.fm.shape)
+    f = o.fm * (z - z[::-1])
     df = jnp.zeros(f.shape + geom["ixplus"].shape, dtype=complex).at[..., 0, 0].set(f)
-    phi = calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geom, p))
+    phi = calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geom_tensors(geom, p)))
     _check(
         "neutral_field",
         phi[:, 0, 0] - _potential(f, p, o),
-        np.sum(abs(o["charge"] * f), axis=(0, 1)),
+        np.sum(abs(o.charge * f), axis=(0, 1)),
     )
     stage = sbp_parallel_rhs(df, phi * 0, None, p, pre, sbp_moments(df, pre))[..., 0, 0]
     _check("production", origin_rate(df, p, o) - stage, stage, 1e-6)
@@ -275,29 +275,29 @@ def test_steps(nonlinear):
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
     pre = linear_precompute(geom, p)
-    assert np.isfinite(pre["linear_dt_limit"]) and pre["linear_dt_limit"] > 0
-    print(f"cfl={float(pre['linear_dt_limit']):.6g}")
+    assert np.isfinite(pre.linear_dt_limit) and pre.linear_dt_limit > 0
+    print(f"cfl={float(pre.linear_dt_limit):.6g}")
     other = linear_precompute(geom, frozen)
-    o = pre["sbp"]["origin"]
-    ix = int(o["ix"])
+    o = pre.sbp.origin
+    ix = int(o.ix)
     rng = np.random.default_rng(50)
     initial_df = df
-    df = df + 1e-4 * o["fm"][..., None, None] * rng.normal(size=df.shape)
+    df = df + 1e-4 * o.fm[..., None, None] * rng.normal(size=df.shape)
     original = project_origin(df, p, o)
-    ops = create_ops(other, "jax", mixed_precision=False)
+    ops = create_ops(other, frozen)
     rhs, phi, *_ = ops.linear_stage(df, geom, frozen, other)
     assert not np.any(rhs[..., ix, 0])
-    init_x = initial_df[..., ix, 0] / o["fm"]
-    assert abs(jnp.sum(o["mass"] * init_x)) < 1e-14
-    assert not np.any(init_x[o["theta"] == 0])
+    init_x = initial_df[..., ix, 0] / o.fm
+    assert abs(jnp.sum(o.mass * init_x)) < 1e-14
+    assert not np.any(init_x[o.theta == 0])
     assert not np.any(ops.nonlinear_term_iii(df, phi, geom)[..., ix, 0])
 
     def invariants(dist):
         f = dist[..., ix, 0]
-        x = f / o["fm"]
+        x = f / o.fm
         h = x + (p.signz / p.tmp) * _potential(f, p, o)
-        energy = 0.5 * jnp.sum(o["mass"] * x.conj() * h).real
-        charge = jnp.abs(jnp.sum(o["mass"] * x))
+        energy = 0.5 * jnp.sum(o.mass * x.conj() * h).real
+        charge = jnp.abs(jnp.sum(o.mass * x))
         return float(energy), float(charge)
 
     energy, _ = invariants(original)
@@ -308,7 +308,7 @@ def test_steps(nonlinear):
     df, _, _, state = gk_run(original, geom, p, state, 1, pre=pre)
     np.testing.assert_allclose(df, direct, atol=1e-14)
     np.testing.assert_allclose(reported[:, ix, 0], _potential(direct[..., ix, 0], p, o), atol=1e-14)
-    mask = np.asarray(pre["sbp"]["active"])
+    mask = np.asarray(pre.sbp.active)
     for step in range(50):
         if step:
             df, _, state = gksolve(df, geom, p, state, 1, pre=pre)
@@ -326,21 +326,23 @@ def test_steps(nonlinear):
 def test_single_ky_blocks():
     geom, p = _case("sbp_4_2", 9, 15, 3, "circ", 1, 1.72, 0.6)
     pre = stage_coefficients(geom, p)
-    o = pre["sbp"]["origin"]
+    o = pre.sbp.origin
     rng = np.random.default_rng(42)
-    df = jnp.asarray(rng.normal(size=pre["bessel"].shape) * o["fm"][..., None, None], dtype=complex)
-    full = create_ops(pre, "jax").linear_stage(df, geom, p, pre)[0]
+    df = jnp.asarray(
+        rng.normal(size=pre.species.bessel.shape) * o.fm[..., None, None], dtype=complex
+    )
+    full = create_ops(pre, p).linear_stage(df, geom, p, pre)[0]
     for iy in range(2):
         geom_ky = slice_ky_geometry(geom, iy)
         coeff = stage_coefficients(geom_ky, p)
-        sbp = slice_sbp_ky(pre["sbp"], iy)
-        assert bool(sbp["origin"]["present"]) == (iy == 0)
-        block = type(pre)({**dict(coeff.items()), "sbp": sbp})
+        sbp = slice_sbp_ky(pre.sbp, iy)
+        assert bool(sbp.origin.present) == (iy == 0)
+        block = replace(coeff, sbp=sbp)
         f = df[..., iy : iy + 1]
-        rate = create_ops(block, "jax").linear_stage(f, geom_ky, p, block)[0]
+        rate = create_ops(block, p).linear_stage(f, geom_ky, p, block)[0]
         _check("sliced_stage", rate - full[..., iy : iy + 1], full[..., iy : iy + 1])
         if iy:
-            assert coeff["sbp"]["origin"] is None
+            assert coeff.sbp.origin is None
 
 
 def test_defaults_and_guards(tmp_path):
@@ -370,23 +372,23 @@ def test_parallel_damping_matches_production(scheme):
     geom, p = _case(scheme, 9, 16, 4, "circ", 1, 1.72, 0.6, eps=1e-6)
     p = replace(p, disp_vp=0.0, idisp=2)
     pre = stage_coefficients(geom, p)
-    o = pre["sbp"]["origin"]
+    o = pre.sbp.origin
     rng = np.random.default_rng(7)
-    z = rng.normal(size=o["fm"].shape)
-    x = z - jnp.sum(o["mass"] * z, axis=(0, 1)) / jnp.sum(o["mass"], axis=(0, 1))
-    f = o["fm"] * x
+    z = rng.normal(size=o.fm.shape)
+    x = z - jnp.sum(o.mass * z, axis=(0, 1)) / jnp.sum(o.mass, axis=(0, 1))
+    f = o.fm * x
     df = jnp.zeros(f.shape + geom["ixplus"].shape, dtype=complex).at[..., 0, 0].set(f)
     zero = jnp.zeros(df.shape[2:])
     p0 = replace(p, disp_par=0.0)
     pre0 = stage_coefficients(geom, p0)
-    damped = origin_rate(df, p, o) - origin_rate(df, p0, pre0["sbp"]["origin"])
+    damped = origin_rate(df, p, o) - origin_rate(df, p0, pre0.sbp.origin)
     stage = (
         sbp_parallel_rhs(df, zero, None, p, pre, sbp_moments(df, pre))
         - sbp_parallel_rhs(df, zero, None, p0, pre0, sbp_moments(df, pre0))
     )[..., 0, 0]
-    metric = np.asarray(pre["sbp"]["mass"] * pre["sbp"]["norm"])
+    metric = np.asarray(pre.sbp.mass * pre.sbp.norm)
     metric = np.broadcast_to(metric, df.shape)[..., 0, 0]
-    rate = jnp.sum(o["mass"] * x * damped / o["fm"]).real
+    rate = jnp.sum(o.mass * x * damped / o.fm).real
     reference = jnp.sum(metric * f.conj() * stage).real
     assert reference < 0
     _check("damping_rate", rate - reference, reference, 1e-5)
@@ -400,13 +402,13 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
 
     geom, p = _case("sbp_4_1", 9, 8, 2, "circ", 1, 1.72, 0)
     pre = stage_coefficients(geom, p)
-    o = pre["sbp"]["origin"]
-    values = np.random.default_rng(42).normal(size=(*o["fm"].shape, 1, 2))
+    o = pre.sbp.origin
+    values = np.random.default_rng(42).normal(size=(*o.fm.shape, 1, 2))
     raw = jnp.asarray(values, dtype=jnp.complex128)
     monkeypatch.setattr(driver, "load_geometry", lambda path: geom)
     monkeypatch.setattr(config, "gkparams_from_input_and_geometry", lambda *args: p)
     monkeypatch.setattr(gkw, "K_files", lambda path: ["K"])
-    monkeypatch.setattr(gkw, "load_gkw_k_dump", lambda *args, **kwargs: raw)
+    monkeypatch.setattr(gkw, "load_gkw_dump", lambda *args, **kwargs: (raw, {"time": 0.0}))
     df, _, _, state, _ = driver.gk_from_gkw_dir(str(tmp_path))
     expected = project_origin(raw, p, o)
     np.testing.assert_array_equal(df, expected)
@@ -455,12 +457,12 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     coeff = _linear_coefficients(geom, p)
     o = precompute_sbp_origin(geom, p, coeff)
     if p.nlbpar and disp:
-        moment = (o["zeta"] * o["pressure"]).sum((0, 1, 2))
-        p = replace(p, beta=3 * p.beta / float((o["coupling"] * moment).max()))
+        moment = (o.zeta * o.pressure).sum((0, 1, 2))
+        p = replace(p, beta=3 * p.beta / float((o.coupling * moment).max()))
         o = precompute_sbp_origin(geom, p, coeff)
-        np.testing.assert_allclose((o["kappa"] * moment).max(), 0.75)
-    m, fm, s, u = (o[key] for key in ("mass", "fm", "s", "u"))
-    q, a = o["charge"] * fm, o["current"] * u
+        np.testing.assert_allclose((o.kappa * moment).max(), 0.75)
+    m, fm, s, u = o.mass, o.fm, o.s, o.u
+    q, a = o.charge * fm, o.current * u
     active = m > 0
     axes = (0, 1, 2)
     rng = np.random.default_rng(42)
@@ -475,15 +477,15 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     def h(z):
         if not p.nlbpar:
             return z
-        return z - o["zeta"] * o["kappa"] * (o["pressure"] * z).sum(axes)
+        return z - o.zeta * o.kappa * (o.pressure * z).sum(axes)
 
     if p.nlbpar:
-        zeta = o["u"] * coeff["bpar_chi_factor"][..., 0, 0] * active
-        _check("stage_coupling", o["zeta"] - zeta, zeta)
+        zeta = o.u * coeff.fields.bpar_chi_factor[..., 0, 0] * active
+        _check("stage_coupling", o.zeta - zeta, zeta)
         for i in range(ns):
             mi = np.asarray(m[..., i])[active[..., i]]
-            pressure = np.asarray(o["pressure"][..., i])[active[..., i]]
-            metric = np.diag(mi) - float(o["kappa"][i]) * np.outer(pressure, pressure)
+            pressure = np.asarray(o.pressure[..., i])[active[..., i]]
+            metric = np.diag(mi) - float(o.kappa[i]) * np.outer(pressure, pressure)
             np.testing.assert_array_equal(metric, metric.T)
             np.linalg.cholesky(metric)
 
@@ -493,11 +495,11 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
         _check("current_constraint", current if p.nlapar else s @ current, abs(a * z).sum(axes))
 
     z, w = rng.normal(size=(2, *m.shape)) + 1j * rng.normal(size=(2, *m.shape))
-    banded = _velocity_flux(z, o["velocity_first"], o["velocity_second"])
+    banded = _velocity_flux(z, o.velocity_first, o.velocity_second)
     dense = np.zeros_like(z)
     for sp, mu, cell in np.ndindex(z.shape[0], nmu, ns):
         indices = np.flatnonzero(active[sp, :, mu, cell])
-        values = np.asarray(o["current"])[sp, indices, mu, cell]
+        values = np.asarray(o.current)[sp, indices, mu, cell]
         dense[sp, indices, mu, cell] = _primitive(np.cumsum(values)) @ z[sp, indices, mu, cell]
     _check("kinetic velocity bands", banded - dense, dense, 1e-14)
     x, y = project(z), project(w)
@@ -507,8 +509,8 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     phi = rng.normal(size=ns)
     force = _orbit(active * u * phi, o)
     _check("gauge", _orbit(active * u * (1 + phi), o) - force, force)
-    response = (o["current_dual"] * force).sum(axes)
-    sigma = (a * o["current_dual"]).sum(axes)
+    response = (o.current_dual * force).sum(axes)
+    sigma = (a * o.current_dual).sum(axes)
     assert np.all(sigma > 0)
     _check("conductivity", response + sigma * (s @ phi), response)
     dx = rate(x)
@@ -517,21 +519,21 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     _check("damping_charge", (u * damping).sum(axes), abs(u * damping).sum(axes))
     f = fm * x
     curvature = jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
-    raw_power = (o["parallel_weight"] * abs(curvature)**2).sum()
-    raw_power += (o["velocity_weight"] * abs(jnp.diff(x, n=2, axis=-3))**2).sum()
+    raw_power = (o.parallel_weight * abs(curvature)**2).sum()
+    raw_power += (o.velocity_weight * abs(jnp.diff(x, n=2, axis=-3))**2).sum()
     _check("charge_projected_damping", jnp.vdot(h(x), damping) - raw_power, raw_power)
     if p.collisions:
         hx = h(x).reshape(-1, ns)
-        weak = jnp.einsum("sij,js->is", _dense_landau(o["landau"], nv, nmu, ns), hx)
-        damping += o["collision_mass_ratio"] * weak.reshape(m.shape)
+        weak = jnp.einsum("sij,js->is", _dense_landau(o.landau, nv, nmu, ns), hx)
+        damping += o.collision_mass_ratio * weak.reshape(m.shape)
     if not p.nlapar:
         from gyaradax.operators.sbp_origin import reported_origin_phi
 
         field_phi = reported_origin_phi(jnp.zeros((ns, 1, 1), dtype=x.dtype),
                                         (fm * x)[..., None, None], p, o)[:, 0, 0]
-        _check("reported_gauge", jnp.sum(o["surface"] * field_phi), field_phi)
-        unconstrained = (o["current_dual"] * (_orbit(x, o) - damping)).sum(axes)
-        remaining = unconstrained - o["sigma"] * (s @ field_phi)
+        _check("reported_gauge", jnp.sum(o.surface * field_phi), field_phi)
+        unconstrained = (o.current_dual * (_orbit(x, o) - damping)).sum(axes)
+        remaining = unconstrained - o.sigma * (s @ field_phi)
         _check("reported_multiplier", remaining - remaining.mean(), unconstrained)
     loss = jnp.vdot(h(x), damping).real
     if te == 1 or not p.collisions:
@@ -542,7 +544,7 @@ def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, 
     if not p.nlbpar and (not p.collisions or te == 1):
         equilibrium = active * jnp.ones_like(x)
         check_constraints(equilibrium)
-        undamped = {**o, "parallel_weight": jnp.zeros_like(o["parallel_weight"])}
+        undamped = replace(o, parallel_weight=jnp.zeros_like(o.parallel_weight))
         equilibrium_rate = origin_rate((fm * equilibrium)[..., None, None], p, undamped)
         _check("neutral_maxwellian", equilibrium_rate / fm, dx)
 
@@ -556,9 +558,9 @@ def test_kinetic_steps(nonlinear, em):
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
     pre, other = (linear_precompute(geom, params) for params in (p, frozen))
-    o = pre["sbp"]["origin"]
-    m, fm, ix = (o[key] for key in ("mass", "fm", "ix"))
-    mask = np.asarray(pre["sbp"]["active"])
+    o = pre.sbp.origin
+    m, fm, ix = o.mass, o.fm, o.ix
+    mask = np.asarray(pre.sbp.active)
     rng = np.random.default_rng(12)
     df += 1e-4 * fm[..., None, None] * rng.normal(size=df.shape)
     frozen_df, frozen_state = df, state
@@ -567,19 +569,19 @@ def test_kinetic_steps(nonlinear, em):
     def energy_of(x):
         kinetic = jnp.sum(m * abs(x)**2)
         if p.nlbpar:
-            pressure = (o["pressure"] * x).sum((0, 1, 2))
-            kinetic -= jnp.sum(o["kappa"] * abs(pressure)**2)
+            pressure = (o.pressure * x).sum((0, 1, 2))
+            kinetic -= jnp.sum(o.kappa * abs(pressure)**2)
         return kinetic
 
     if p.nlapar:
-        phi, apar, bpar = create_ops(pre, "jax").compute_fields(df, geom, p, pre)
+        phi, apar, bpar = create_ops(pre, p).compute_fields(df, geom, p, pre)
         np.testing.assert_array_equal(phi[:, ix, 0], 0)
         np.testing.assert_array_equal(apar[:, ix, 0], 0)
         if p.nlbpar:
             field = bpar[:, ix, 0]
-            h = df[..., ix, 0] / fm + o["zeta"] * field
+            h = df[..., ix, 0] / fm + o.zeta * field
             velocity_weight = geom["bn"] * geom["intvp"][:, None, None] * geom["intmu"][:, None]
-            thermal_weight = (p.tmp * p.de)[:, None, None, None] * o["theta"] * fm
+            thermal_weight = (p.tmp * p.de)[:, None, None, None] * o.theta * fm
             pressure = (geom["mugr"][:, None] * thermal_weight * velocity_weight * h).sum((0, 1, 2))
             _check("reported_pressure", field + p.beta * pressure, field)
     energy = energy_of(x)
@@ -594,7 +596,7 @@ def test_kinetic_steps(nonlinear, em):
         next_energy = energy_of(x)
         assert 0 < next_energy <= energy
         energy = next_energy
-        for weight, derivative in ((fm * o["charge"], jnp.eye(9)), (o["u"] * o["current"], jnp.eye(9) if p.nlapar else o["s"])):
+        for weight, derivative in ((fm * o.charge, jnp.eye(9)), (o.u * o.current, jnp.eye(9) if p.nlapar else o.s)):
             moment = weight * x
             _check("step_constraint", derivative @ moment.sum((0, 1, 2)), abs(moment).sum((0, 1, 2)))
         assert df[..., mask].tobytes() == frozen_df[..., mask].tobytes()
@@ -613,7 +615,7 @@ def test_kinetic_config_grid(tmp_path):
     with pytest.raises(ValueError, match="odd ns"):
         precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
     finite = slice_ky_geometry(geom, 1)
-    assert linear_precompute(finite, p)["sbp"]["origin"] is None
+    assert linear_precompute(finite, p).sbp.origin is None
     cfg.grid.ns = 8
     cfg.solver.nlbpar = True
     OmegaConf.save(cfg, path)
@@ -725,8 +727,8 @@ def test_landau_invariants(te, impurity):
                     vthrat=jnp.sqrt(jnp.array([1., te / 0.000272, 0.8 / 6.])),
                     rln=jnp.ones(3), rlt=jnp.ones(3))
     o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
-    mass = np.asarray(o["mass"])
-    stiffness = _dense_landau(o["landau"], 12, 4, 9)
+    mass = np.asarray(o.mass)
+    stiffness = _dense_landau(o.landau, 12, 4, 9)
     n = len(p.mas)
     v = np.asarray(geom["vpgr"])[:, None, None]
     energy = (v**2 + 2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
@@ -754,12 +756,12 @@ def test_landau_invariants(te, impurity):
         common_flow = np.broadcast_to(drift / np.asarray(p.tmp)[:, None, None, None], mass.shape)
         rate = np.einsum("sij,js->si", stiffness, common_flow.reshape(-1, 9))
         assert np.linalg.norm(rate) > 1e-12 * np.linalg.norm(stiffness)
-    isolated = {**o, "s": jnp.zeros_like(o["s"])}
+    isolated = replace(o, s=jnp.zeros_like(o.s))
     for mode in (drift, energy):
         h = np.broadcast_to(mode, mass.shape).copy()
         h[1:] = 0
-        dx = origin_rate((o["fm"] * h)[..., None, None], p, isolated) / o["fm"]
-        exchange = (mass / o["collision_mass_ratio"] * mode * dx).sum(axis=(1, 2))
+        dx = origin_rate((o.fm * h)[..., None, None], p, isolated) / o.fm
+        exchange = (mass / o.collision_mass_ratio * mode * dx).sum(axis=(1, 2))
         _check("exchange", exchange.sum(axis=0), exchange, tol=2e-13)
 
 
@@ -853,12 +855,12 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
         _electron_background(p), coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False
     )
     o = precompute_sbp_origin(geom, p, coeff)
-    k = _dense_landau(o["landau"] - ion["landau"], nv, nr, 9)
+    k = _dense_landau(o.landau - ion.landau, nv, nr, 9)
     targets, backgrounds, coefficients = _collision_pairs(p)
     gamma, scale, _ = coefficients(next(zip(*targets)), list(zip(*backgrounds))[1])
     v = np.asarray(geom["vpgr"])[:, None, None]
     r = np.sqrt(2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
-    mass = np.asarray(o["mass"])
+    mass = np.asarray(o.mass)
     expected = np.zeros(mass.shape[-1])
     # Integrate the electron bath analytically at each ion midpoint.
     for s, weight in enumerate(np.moveaxis(mass, -1, 0)):
@@ -888,7 +890,7 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     energy = np.broadcast_to(v**2 + r**2, mass.shape).reshape(-1, mass.shape[-1])
     assert np.all(-np.einsum("is,sij->s", energy, k) > 0)
     _check("background_density", k.sum(axis=1), k)
-    stiffness = _dense_landau(o["landau"], nv, nr, 9)
+    stiffness = _dense_landau(o.landau, nv, nr, 9)
     _check("adiabatic_density", stiffness.sum(axis=1), stiffness)
 
 
@@ -921,28 +923,28 @@ def test_landau_fixed_positive_background():
     geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
     p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=.1)
     coeff = _linear_coefficients(geom, p)
-    base = precompute_sbp_origin(geom, p, coeff)["landau"]
+    base = precompute_sbp_origin(geom, p, coeff).landau
     # The finite-wave-number stencil switches must leave the Landau matrix intact.
     disabled = replace(
         p, coll_pitch_angle=False, coll_en_scatter=False, coll_friction=False,
         coll_mom_conservation=True, coll_ene_conservation=True,
     )
     off = _linear_coefficients(geom, disabled)
-    np.testing.assert_array_equal(off["coll_stencil"], 0)
-    assert np.any(coeff["coll_stencil"])
+    np.testing.assert_array_equal(off.collisions.stencil, 0)
+    assert np.any(coeff.collisions.stencil)
     np.testing.assert_array_equal(
-        precompute_sbp_origin(geom, disabled, off)["landau"], base
+        precompute_sbp_origin(geom, disabled, off).landau, base
     )
     p = replace(p, coll_bg_mas=[1., .01, 4.], coll_bg_signz=[1., -1., 2.],
                 coll_bg_tmp=[1., 1., 1.], coll_bg_de=[1., 1., .1],
                 coll_bg_vthrat=[1., 10., .5])
-    fixed = precompute_sbp_origin(geom, p, coeff)["landau"]
+    fixed = precompute_sbp_origin(geom, p, coeff).landau
     assert np.linalg.norm(fixed - base) > 0
     with pytest.raises(ValueError, match="background"):
         precompute_sbp_origin(geom, replace(p, coll_bg_tmp=[1., 1., -1.]), coeff)
     fixed_only = replace(p, coll_bg_mas=[4.], coll_bg_signz=[2.], coll_bg_tmp=[1.],
                          coll_bg_de=[.1], coll_bg_vthrat=[.5])
-    bath = precompute_sbp_origin(geom, fixed_only, coeff)["landau"]
+    bath = precompute_sbp_origin(geom, fixed_only, coeff).landau
     half = bath.shape[-1] // 2
     for target in (slice(half), slice(half, None)):
         block = bath[..., target, target]
@@ -964,12 +966,12 @@ def test_kinetic_origin_fields():
     geom, params = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
     params = _kinetic(params, 0.01, 1.0)
     pre = stage_coefficients(geom, params)
-    origin = pre["sbp"]["origin"]
-    ix, iy = origin["ix"], origin["iy"]
-    fm = origin["fm"]
+    origin = pre.sbp.origin
+    ix, iy = origin.ix, origin.iy
+    fm = origin.fm
     noise = np.random.default_rng(42).standard_normal(fm.shape + geom["ixplus"].shape)
     df = project_origin(fm[..., None, None] * noise, params, origin)
-    phi = create_ops(pre, "jax").compute_fields(df, geom, params, pre)[0]
+    phi = create_ops(pre, params).compute_fields(df, geom, params, pre)[0]
     expected = reported_origin_phi(jnp.zeros_like(phi), df, params, origin)[:, ix, iy]
     assert np.any(expected)
     _check("stage_phi", phi[:, ix, iy] - expected, expected)

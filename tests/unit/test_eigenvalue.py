@@ -32,7 +32,8 @@ from gyaradax.operators.fields import _compute_fields
 from gyaradax.geometry import compute_geometry, compute_geometry_from_input
 from gyaradax.core.params import GKParams, gkparams_from_input_and_geometry
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import default_state, gkstep_single, gksolve, init_f
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import default_state, gkstep_single, gksolve
 
 # ── case setups ──────────────────────────────────────────────────────────────
 
@@ -371,7 +372,7 @@ class TestSubdominantResiduals:
             n_steps_per_matvec=n_steps,
             ky_select=1,
         )
-        ops = create_ops(pre, backend="jax", use_z2z=False, mixed_precision=False)
+        ops = create_ops(pre, params)
         mv = _build_rhs_matvec(geom, params, pre, ops)
         for i in range(4):
             v = jnp.asarray(eigvecs[i])

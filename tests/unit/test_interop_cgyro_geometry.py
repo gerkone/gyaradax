@@ -10,7 +10,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.geometry import geometry_spec_from_config, get_geometry_model
 from gyaradax.geometry.tensors import _calc_geom_tensors
 from gyaradax.interop import cgyro, config_from_case
-from gyaradax.operators.precompute import _compute_species_coeffs
+from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
 
 GEO_DECK = dict(
     rmin=0.5,
@@ -202,29 +202,15 @@ def test_beta_star_map_matches_cgyro_geo(tmp_path):
     for k, (a, b) in checks.items():
         assert _rel(a, b) < 1e-4, f"{k}: {_rel(a, b):.2e}"
     # pressure term of the curvature drift in precompute: bn drift_y(vpar 1) - drift_y(mu 1)
-    common = dict(
-        mas=1.0,
-        signz=1.0,
-        vthrat=1.0,
-        tmp=1.0,
-        de=1.0,
-        rln=0.0,
-        rlt=0.0,
-        bn=cg["bn"],
-        ffun=cg["ffun"],
-        gfun=cg["gfun"],
-        efun=-efun3[:, 0, 1],
-        dfun=dfun,
-        kx=jnp.zeros(1),
-        ky=jnp.zeros(1),
-        little_g=jnp.ones((len(S_GEO), 3)),
-        params=GKParams(betaprime=betaprime),
-        ndim=5,
-    )
-    vp2 = np.asarray(
-        _compute_species_coeffs(vpgr=jnp.ones(1), mugr=jnp.zeros(1), **common)["drift_y"]
-    ).ravel()
-    bmu = np.asarray(
-        _compute_species_coeffs(vpgr=jnp.zeros(1), mugr=jnp.ones(1), **common)["drift_y"]
-    ).ravel()
+    def drift(vp, mu):
+        geometry = dict(
+            bn=cg["bn"], ffun=cg["ffun"], gfun=cg["gfun"], efun=-efun3[:, 0, 1],
+            dfun=dfun, little_g=jnp.ones((len(S_GEO), 3)), vpgr=jnp.array([vp]), mugr=jnp.array([mu]),
+        )
+        sp, _ = species_coefficients(geometry, GKParams(betaprime=betaprime),
+                                  SpeciesLayout.ADIABATIC, jnp.zeros(1), jnp.zeros(1))
+        return np.asarray(sp.drift_y).ravel()
+
+    vp2 = drift(1., 0.)
+    bmu = drift(0., 1.)
     assert _rel(vp2 * bn - bmu, kq * geo["gq"] * geo["gcos2"]) < 1e-4

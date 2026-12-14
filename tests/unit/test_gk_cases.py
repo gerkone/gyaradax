@@ -16,7 +16,8 @@ from gyaradax.geometry import compute_geometry, compute_geometry_from_input
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import init_f, default_state
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import default_state
 from gyaradax.solver.driver import gk_run
 from gyaradax.operators.poisson import calculate_phi
 
@@ -151,7 +152,7 @@ def test_kinetic_collisions_1step_particle_balance(case):
     particles at the edges. Compare each species separately.
     """
     from gyaradax.io.gkw import load_gkw_dump
-    from gyaradax.solver.driver import gk_init
+    from gyaradax.solver.prepare import gk_init
 
     root = os.path.join(GKW_CASES_DIR, "kinetic_collisions_1step")
     res = (16, 8, 16, 1, 1)
@@ -161,7 +162,7 @@ def test_kinetic_collisions_1step_particle_balance(case):
         geom = compute_geometry_from_input(input_dat)
         params = gkparams_from_input_and_geometry(input_dat, geom)
         params = replace(params, non_linear=False, naverage=10**7, mixed_precision=False)
-        df0, geom, state = gk_init(geom, params, n_species=2)
+        df0, geom, state = gk_init(geom, params)
         pre = linear_precompute(geom, params)
         df, _, _, _ = gk_run(df0, geom, params, state, 1, pre=pre)
         gkw, _ = load_gkw_dump(os.path.join(root, name, "FDS"), res, n_species=2)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import jax
 import jax.numpy as jnp
 
@@ -36,7 +37,7 @@ def g_to_f(dg, apar, params, pre):
     """
     if not params.nlapar:
         return dg
-    g2f = pre["g2f_factor"]
+    g2f = pre.fields.g2f_factor
     if dg.ndim == 5:
         apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
     else:
@@ -58,7 +59,7 @@ def f_to_g(df, apar, params, pre):
     """
     if not params.nlapar:
         return df
-    g2f = pre["g2f_factor"]
+    g2f = pre.fields.g2f_factor
     if df.ndim == 5:
         apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
     else:
@@ -75,21 +76,21 @@ def _compute_phi(df, geometry, params, pre):
     correction is odd in v_parallel while the phi weights are even.  B_parallel
     uses a separate coupled solve and is not covered by that A-only cancellation.
     """
-    if params.adiabatic_electrons and "phi_weight" in pre and "phi_corr_weight" in pre:
+    if params.adiabatic_electrons and pre.fields.phi_weight is not None and pre.fields.phi_corr_weight is not None:
         return calculate_phi_adiabatic(
             df,
-            phi_weight=pre["phi_weight"],
-            phi_corr_weight=pre["phi_corr_weight"],
-            tmp=pre["phi_tmp"],
-            de=pre["phi_de"],
-            tmp_e=pre["phi_tmp_e"],
-            de_e=pre["phi_de_e"],
-            signz=pre["phi_signz"],
-            gamma=pre["phi_gamma"],
-            ints=pre["phi_ints"],
-            has_zonal=pre["phi_has_zonal"],
-            ixzero=pre["phi_ixzero"],
-            iyzero=pre["phi_iyzero"],
+            phi_weight=pre.fields.phi_weight,
+            phi_corr_weight=pre.fields.phi_corr_weight,
+            tmp=pre.fields.phi_tmp,
+            de=pre.fields.phi_de,
+            tmp_e=pre.fields.phi_tmp_e,
+            de_e=pre.fields.phi_de_e,
+            signz=pre.fields.phi_signz,
+            gamma=pre.fields.phi_gamma,
+            ints=pre.fields.phi_ints,
+            has_zonal=pre.fields.phi_has_zonal,
+            ixzero=pre.fields.phi_ixzero,
+            iyzero=pre.fields.phi_iyzero,
         )
     else:
         return calculate_phi(geometry, df, params=params, pre=pre)
@@ -100,27 +101,28 @@ def sbp_carry(dg, params, pre):
     current = None
     if params.nlapar:
         g = dg[None] if dg.ndim == 5 else dg
-        current = jnp.einsum("avmjkl,avmjkl->jkl", pre["apar_weight"], g)
+        current = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, g)
     return sbp_moments(dg, pre), current
 
 
 def sbp_projected_carry(dg, params, pre, carry):
     """Refresh only the Fourier plane changed by the kinetic projection."""
-    sbp = pre["sbp"]
-    origin = sbp["origin"]
-    ix, iy = origin["ix"], origin["iy"]
+    sbp = pre.sbp
+    origin = sbp.origin
+    ix, iy = origin.ix, origin.iy
 
     def plane(x):
         return x[..., ix, iy, None, None]
 
-    local = dict(sbp, minus=plane(sbp["minus"]), plus=plane(sbp["plus"]))
-    coeff = {"sbp": local, "field_vp": pre["field_vp"]}
+    local = replace(sbp, minus=plane(sbp.minus), plus=plane(sbp.plus))
+    fields = pre.fields
     if params.nlapar:
-        coeff["apar_weight"] = plane(pre["apar_weight"])
+        fields = replace(fields, apar_weight=plane(fields.apar_weight))
+    coeff = replace(pre, sbp=local, fields=fields)
     updated = sbp_carry(plane(dg), params, coeff)
 
     def update_plane(x, value):
-        value = jnp.where(origin["present"], value[..., 0, 0], x[..., ix, iy])
+        value = jnp.where(origin.present, value[..., 0, 0], x[..., ix, iy])
         return x.at[..., ix, iy].set(value)
 
     return jax.tree.map(update_plane, carry, updated)
@@ -145,20 +147,20 @@ def sbp_stage_fields(dg, params, pre, carry=None):
     moments, current = sbp_carry(dg, params, pre) if carry is None else carry
     apar = None
     if params.nlapar:
-        apar = current / pre["apar_diag"]
-        moments = skin_moments(moments, apar, pre["sbp"])
+        apar = current / pre.fields.apar_diag
+        moments = skin_moments(moments, apar, pre.sbp)
     q = moments[0]
     # The constrained origin has zero A_parallel, so g equals f there.
     phi = phi_from_moment(q, dg, params, pre)
     bpar = None
     if params.nlbpar:
-        bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
-        origin = pre["sbp"].get("origin")
+        bpar = -jnp.sum(pre.fields.bpar_mu_weight * q, axis=(0, 1, 2)) / pre.fields.phi_diag
+        origin = pre.origin
         if origin is not None:
             # The cut-cell weights vary along v_parallel and cannot contract with q.
-            ix, iy = origin["ix"], origin["iy"]
-            value = origin_bpar(dg[..., ix, iy] / origin["fm"], origin)
-            bpar = bpar.at[:, ix, iy].set(jnp.where(origin["present"], value, bpar[:, ix, iy]))
+            ix, iy = origin.ix, origin.iy
+            value = origin_bpar(dg[..., ix, iy] / origin.fm, origin)
+            bpar = bpar.at[:, ix, iy].set(jnp.where(origin.present, value, bpar[:, ix, iy]))
     return moments, (phi, apar, bpar)
 
 
@@ -175,7 +177,7 @@ def _compute_fields(dg, geometry, params, pre):
     are even, so its contribution cancels to roundoff.  This parity argument is
     not guaranteed for asymmetric grids or future non-Maxwellian/species models.
     """
-    if "field_vp" in pre:
+    if pre.fields.field_vp is not None:
         return sbp_stage_fields(dg, params, pre)[1]
     if not params.nlapar and not params.nlbpar:
         phi = _compute_phi(dg, geometry, params, pre)
@@ -190,8 +192,8 @@ def _compute_fields(dg, geometry, params, pre):
 
     apar = None
     if params.nlapar:
-        apar_weight = pre["apar_weight"]
-        apar_diag = pre["apar_diag"]
+        apar_weight = pre.fields.apar_weight
+        apar_diag = pre.fields.apar_diag
         apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg_6d)
         apar = apar_num / apar_diag
         df_6d = g_to_f(dg_6d, apar, params, pre)
@@ -202,7 +204,7 @@ def _compute_fields(dg, geometry, params, pre):
     phi = _compute_phi(df, geometry, params, pre)
 
     bpar = None
-    if params.nlbpar and "bpar_weight" in pre:
-        bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre["bpar_weight"], df_6d)
-        bpar = -bpar_num / pre["phi_diag"]
+    if params.nlbpar and pre.fields.bpar_weight is not None:
+        bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df_6d)
+        bpar = -bpar_num / pre.fields.phi_diag
     return phi, apar, bpar

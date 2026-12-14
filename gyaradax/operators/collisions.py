@@ -33,6 +33,7 @@ from jax.scipy.special import erf
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
+from gyaradax.core.state import CollisionCoefficients
 
 
 def _erfp(x):
@@ -402,7 +403,7 @@ def _collision_pairs(params):
     return targets, backgrounds, coefficients
 
 
-def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.ndarray]:
+def precompute_collisions(geometry: Dict, params: GKParams) -> CollisionCoefficients | None:
     """The 9-point collision stencil in (vpar, mu) and the conservation weights.
 
     Each target species sums the operator of every background species (kinetic
@@ -414,13 +415,13 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
         params: Run parameters.
 
     Returns:
-        Dict with ``coll_stencil``, (9, nv, nmu, ns) for a single ion species and
+        Coefficients with ``stencil``, (9, nv, nmu, ns) for a single ion species and
         (nsp, 9, nv, nmu, ns) otherwise. With momentum or energy conservation also the
-        conservation weights and, with more than one background, ``coll_self_stencil``.
-        Empty when collisions are off.
+        conservation weights and, with more than one background, ``self_stencil``.
+        None when collisions are off.
     """
     if not params.collisions:
-        return {}
+        return None
 
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
@@ -454,23 +455,23 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
     def per_target(fn):
         return fn(*(x[0] for x in tgt)) if single else jax.vmap(fn)(*tgt)
 
-    out = {"coll_stencil": per_target(stencil_for_target)}
+    out = {"stencil": per_target(stencil_for_target)}
     if params.coll_mom_conservation or params.coll_ene_conservation:
         out.update(_precompute_conservation(geometry, params, vpgr, mugr, bn))
         # moments of the self-collision part only (GKW selfcollcon, collisionop.f90:2931)
         if bg[0].shape[0] > 1:
-            out["coll_self_stencil"] = per_target(self_stencil)
-    return out
+            out["self_stencil"] = per_target(self_stencil)
+    return CollisionCoefficients(**out)
 
 
 def _precompute_conservation(geometry, params, vpgr, mugr, bn):
     """Precompute Xu-style momentum/energy conservation weights.
 
     Returns a dict with keys:
-      coll_mom_factor: (nv, nmu, ns): coefficient of Δp in the correction
-      coll_ene_factor: (nv, nmu, ns): coefficient of ΔE in the correction
-      coll_vpar_weight: (nv, nmu, ns): weight to compute Δp = ∫v_par C(f) d³v
-      coll_vsq_weight: (nv, nmu, ns): weight to compute ΔE = ∫v² C(f) d³v
+      mom_factor: (nv, nmu, ns): coefficient of Δp in the correction
+      ene_factor: (nv, nmu, ns): coefficient of ΔE in the correction
+      vpar_weight: (nv, nmu, ns): weight to compute Δp = ∫v_par C(f) d³v
+      vsq_weight: (nv, nmu, ns): weight to compute ΔE = ∫v² C(f) d³v
 
     Kinetic case adds a leading (nsp,) axis to every array.
     """
@@ -508,19 +509,19 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
         de_val = jnp.asarray(params.de, dtype=jnp.float64)
         mf, ef, vpw, vsw = _for_species(de_val)
         return {
-            "coll_mom_factor": mf,
-            "coll_ene_factor": ef,
-            "coll_vpar_weight": vpw,
-            "coll_vsq_weight": vsw,
+            "mom_factor": mf,
+            "ene_factor": ef,
+            "vpar_weight": vpw,
+            "vsq_weight": vsw,
         }
     else:
         de_arr = jnp.atleast_1d(jnp.asarray(params.de, dtype=jnp.float64))
         mf, ef, vpw, vsw = jax.vmap(_for_species)(de_arr)
         return {
-            "coll_mom_factor": mf,
-            "coll_ene_factor": ef,
-            "coll_vpar_weight": vpw,
-            "coll_vsq_weight": vsw,
+            "mom_factor": mf,
+            "ene_factor": ef,
+            "vpar_weight": vpw,
+            "vsq_weight": vsw,
         }
 
 
@@ -549,21 +550,17 @@ def conservation_correction(coll_rhs, mom_factor, ene_factor, vpar_w, vsq_w, red
 
 
 _SHIFTS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
-CONSERVATION_KEYS = ("coll_mom_factor", "coll_ene_factor", "coll_vpar_weight", "coll_vsq_weight")
-STENCIL_KEYS = ("coll_stencil", "coll_self_stencil")
-
-
 def collisions_on(params, pre) -> bool:
-    return bool(params.collisions) and "coll_stencil" in pre
+    return bool(params.collisions) and pre.collisions is not None
 
 
-def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
+def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=None) -> jnp.ndarray:
     """Collision RHS of a 5D or 6D distribution, conservation correction included.
 
     Args:
         df: Distribution, 5D or 6D (species first).
         params: Run parameters.
-        pre: Precomputed coefficients with the collision stencil.
+        tables: Collision stencil and optional conservation weights.
         mesh: Device mesh; with vpar or mu split, the stencil runs on each block.
 
     Returns:
@@ -573,10 +570,10 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
 
     conserve = (
         params.coll_mom_conservation or params.coll_ene_conservation
-    ) and "coll_mom_factor" in pre
-    weights = tuple(pre[k] for k in CONSERVATION_KEYS) if conserve else ()
-    self_part = conserve and "coll_self_stencil" in pre
-    stencils = (pre["coll_stencil"],) + ((pre["coll_self_stencil"],) if self_part else ())
+    ) and tables.mom_factor is not None
+    weights = tables.weights if conserve else ()
+    self_part = conserve and tables.self_stencil is not None
+    stencils = (tables.stencil,) + ((tables.self_stencil,) if self_part else ())
     args = (df,) + stencils + weights
 
     def one(f, stencil, *rest, halo=None, reduce=None):
@@ -587,7 +584,7 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
             term = term + conservation_correction(base, *w, reduce=reduce)
         return term
 
-    if not sharding.splits_velocity(mesh):
+    if mesh is None or not sharding.splits_velocity(mesh):
         return one(*args) if df.ndim == 5 else jax.vmap(one)(*args)
 
     from jax.sharding import PartitionSpec

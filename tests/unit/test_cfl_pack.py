@@ -7,14 +7,13 @@ import pytest
 from conftest import noisy_case  # type: ignore[import-not-found]
 
 import gyaradax.solver.cfl as cfl
-import gyaradax.solver.rk4 as rk4
 from gyaradax.operators.precompute import (
     build_jind,
     linear_precompute,
     pack_half_spectrum,
     pack_half_spectrum_gather,
 )
-from gyaradax.solver import gksolve
+from gyaradax.solver.rk4 import gksolve
 
 GRID = dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5)
 
@@ -84,7 +83,6 @@ def test_adaptive_trajectory_matches_scatter(monkeypatch):
         return df_out, phi, dt_used, dt_nl
 
     new = run()
-    monkeypatch.setattr(rk4, "pack_half_spectrum_gather", pack_half_spectrum)
     monkeypatch.setattr(cfl, "pack_half_spectrum_gather", pack_half_spectrum)
     old = run()
     for a, b in zip(new, old):

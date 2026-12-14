@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""C3: linear_rhs — full linear operator (all terms, all species).
-
-Architecture: solver/rk4.py delegates full implementation and shape dispatch (5D/6D)
-to backend. Backend (JAX/CUDA) handles Terms I, II, IV, V, VII, VIII + dissipation.
-"""
+"""C3: linear_rhs — full linear operator (all terms, all species)."""
 
 import argparse
 import sys
@@ -17,6 +13,7 @@ _early, _ = _p.parse_known_args()
 configure_runtime_env(device=_early.device)
 
 import jax
+from dataclasses import replace
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
@@ -38,7 +35,6 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     print(f"{'=' * 60}")
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
-    pre_gk = pre
     baseline = BASELINES_DIR / "linear_rhs.npz"
 
     from gyaradax.backends import create_ops
@@ -47,14 +43,14 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     for backend in ["jax", "cuda"]:
         print(f"\n  -- Backend: {backend.upper()}")
         try:
-            ops = create_ops(pre_gk, backend=backend, mixed_precision=mixed_precision)
+            ops = create_ops(pre, replace(params, backend=backend, mixed_precision=mixed_precision))
         except Exception as e:
             print(f"     [SKIP] {backend} not available: {e}")
             continue
 
         @jax.jit
         def fn(d, p):
-            return ops.linear_rhs(d, p, geom, params, pre_gk)
+            return ops.linear_rhs(d, p, geom, params, pre)
 
         out = fn(df, phi)
         rel_l2 = check_accuracy(out, baseline, "output")
@@ -79,7 +75,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true")
     args = parser.parse_args()
     run(args.config, args.mp)

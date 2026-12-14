@@ -153,12 +153,6 @@ def load_gkw_dump(
     return df, info
 
 
-def load_gkw_k_dump(file_path: str, resolution: Tuple[int, ...], n_species: int = 1) -> jnp.ndarray:
-    """Legacy wrapper for backward compatibility."""
-    df, _ = load_gkw_dump(file_path, resolution, n_species=n_species)
-    return df
-
-
 def K_files(directory):
     """Distribution dumps of a GKW run directory: ``K*`` files, then numbered files.
 

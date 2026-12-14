@@ -57,7 +57,8 @@ from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import gk_run
-from gyaradax.solver.rk4 import default_state, init_f
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import default_state
 from gyaradax.io.gkw import load_gkw_dump, parse_input_dat
 
 
@@ -251,7 +252,6 @@ def compare_case(case_dir: Path, n_steps: int | None, disable_normalization: str
         finit=params.finit,
         amp_init_real=params.amp_init,
         norm_eps=params.norm_eps,
-        n_species=nsp,
         params=params,
     )
     state0 = default_state(nky=len(geometry["krho"]))

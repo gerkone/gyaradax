@@ -1,4 +1,5 @@
 from conftest import (  # type: ignore[import-not-found]
+    noisy_case,
     rel_l2,
     read_dump_time,
     read_dump_dtim,
@@ -16,110 +17,57 @@ import os
 import pytest
 from dataclasses import replace
 
-from gyaradax.operators.precompute import build_jind, linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.rk4 import gksolve, default_state
 from gyaradax.core.state import GKState
 from gyaradax.core.params import GKParams, gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_k_dump
+from gyaradax.io.gkw import load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
 from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 from gyaradax.backends import create_ops
-from gyaradax.core.state import GKPre
-
-
-def _make_pre_bessel(bessel, nkx=4, nky=3, ns=4):
-    """Build a minimal GKPre sufficient for nonlinear_term_iii."""
-    mrad = 2 * nkx
-    mphi = 2 * nky
-    ixzero, iyzero = 0, 0
-    kx = jnp.linspace(0.0, 1.0, nkx, dtype=jnp.float64)
-    ky = jnp.linspace(0.0, 1.0, nky, dtype=jnp.float64)
-    items = {
-        "nl_mrad": mrad,
-        "nl_mphi": mphi,
-        "nl_mphiw3": mphi // 2 + 1,
-        "nl_fft_scale": jnp.asarray(float(mrad * mphi), dtype=jnp.float64),
-        "nl_jind": build_jind(nkx, mrad, ixzero),
-        "nl_kx2d": jnp.broadcast_to(kx[:, None], (nkx, nky)),
-        "nl_ky2d": jnp.broadcast_to(ky[None, :], (nkx, nky)),
-        "nl_dum_s": jnp.ones(ns, dtype=jnp.float64),
-        "ixzero": ixzero,
-        "iyzero": iyzero,
-        "bessel": bessel,
-        "signz0": 1.0,
-        "tmp0": 1.0,
-    }
-    return GKPre(items)
 
 
 @pytest.mark.parametrize("backend, use_z2z, mixed_precision", ALL_BACKENDS)
 def test_kinetic_nl_bessel_correct_per_species(backend, use_z2z, mixed_precision):
-    """Sanity check: per-species bessel (5-D) is accepted and gives different
-    results for species with different Bessel values.
-
-    Note: uses a tiny synthetic grid (nkx=4, nky=3) that the CUDA cuFFT
-    graph-captured pipeline does not support — skip CUDA for this unit test.
-    """
+    """The same distribution gives a vanishing bracket only for the zero J0 species."""
     if backend == "cuda":
         pytest.skip("synthetic grid too small for CUDA cuFFT kernels")
 
-    nkx, nky, ns, nvpar, nmu = 4, 3, 4, 4, 3
+    df, geometry, params, _ = noisy_case(
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
+        dict(non_linear=True), seed=7, backend=backend, use_z2z=use_z2z,
+        mixed_precision=mixed_precision,
+    )
+    pre = stage_coefficients(geometry, params)
+    phi = df[0, 0]
 
-    key = jax.random.PRNGKey(7)
-    df = (
-        jax.random.normal(key, (nvpar, nmu, ns, nkx, nky))
-        + 1j * jax.random.normal(key, (nvpar, nmu, ns, nkx, nky))
-    ).astype(jnp.complex128)
-    phi = (
-        jax.random.normal(key, (ns, nkx, nky)) + 1j * jax.random.normal(key, (ns, nkx, nky))
-    ).astype(jnp.complex128)
+    def evaluate(j0):
+        coefficients = replace(pre, species=replace(pre.species, bessel=j0))
+        return create_ops(coefficients, params).nonlinear_term_iii(df, phi, geometry)
 
-    # Species 0: J0 = 1 everywhere (no gyro-averaging)
-    bessel_sp0 = jnp.ones((1, nmu, ns, nkx, nky), dtype=jnp.float64)
-    # Species 1: J0 = 0 everywhere (complete gyro-averaging => gyro_phi = 0 => NL = 0)
-    bessel_sp1 = jnp.zeros((1, nmu, ns, nkx, nky), dtype=jnp.float64)
-
-    pre0 = _make_pre_bessel(bessel_sp0)
-    pre1 = _make_pre_bessel(bessel_sp1)
-
-    nl_sp0 = create_ops(
-        pre0, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
-    ).nonlinear_term_iii(df, phi, {})
-    nl_sp1 = create_ops(
-        pre1, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
-    ).nonlinear_term_iii(df, phi, {})
-
-    assert not jnp.allclose(nl_sp0, 0.0, atol=1e-12), "sp0 NL should be non-zero (J0=1)"
-    assert jnp.allclose(nl_sp1, 0.0, atol=1e-12), "sp1 NL should be zero (J0=0)"
-    assert not jnp.allclose(nl_sp0, nl_sp1, atol=1e-12), "species should differ"
+    nl_sp0 = evaluate(jnp.ones_like(pre.species.bessel))
+    nl_sp1 = evaluate(jnp.zeros_like(pre.species.bessel))
+    assert not jnp.allclose(nl_sp0, 0.0, atol=1e-12)
+    assert jnp.allclose(nl_sp1, 0.0, atol=1e-12)
 
 
 @pytest.mark.parametrize("backend, use_z2z, mixed_precision", ALL_BACKENDS)
 def test_kinetic_nl_bessel_full_species_bessel_support(backend, use_z2z, mixed_precision):
-    """Bug 2 fixed: when ops.pre['bessel'] retains the species axis (6-D),
-    the solver should now correctly pass the 5-D species slice.
-    """
-
-    nkx, nky, ns, nvpar, nmu, nsp = 4, 3, 4, 4, 3, 2
-
-    key = jax.random.PRNGKey(7)
-    df_sp = (
-        jax.random.normal(key, (nvpar, nmu, ns, nkx, nky))
-        + 1j * jax.random.normal(key, (nvpar, nmu, ns, nkx, nky))
-    ).astype(jnp.complex128)
-    phi = (
-        jax.random.normal(key, (ns, nkx, nky)) + 1j * jax.random.normal(key, (ns, nkx, nky))
-    ).astype(jnp.complex128)
-
-    # Full multi-species bessel still has species axis: (nsp, 1, nmu, ns, nkx, nky)
-    bessel_full = jnp.ones((nsp, 1, nmu, ns, nkx, nky), dtype=jnp.float64)
-
-    pre = _make_pre_bessel(bessel_full, nkx=nkx, nky=nky, ns=ns)
-    ops_full = create_ops(pre, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
-
-    # This should now work if bessel is passed as keyword argument
-    nl = ops_full.nonlinear_term_iii(df_sp, phi, {}, bessel=bessel_full[0])
-    assert nl.shape == df_sp.shape
+    """A 5D Bessel override selects one species from a kinetic stage."""
+    df, geometry, params, _ = noisy_case(
+        "em/nl_em_waltz_b01.yaml",
+        dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
+        dict(nlapar=False, beta=0.0), seed=7, backend=backend, use_z2z=use_z2z,
+        mixed_precision=mixed_precision,
+    )
+    pre = stage_coefficients(geometry, params)
+    ops = create_ops(pre, params)
+    phi = df[0, 0, 0]
+    nl = ops.nonlinear_term_iii(df[0], phi, geometry, bessel=pre.species.bessel[0])
+    assert nl.shape == df[0].shape
+    batched = ops.nonlinear_term_iii(df, phi, geometry)
+    np.testing.assert_allclose(nl, batched[0], rtol=1e-5 if mixed_precision else 1e-12, atol=1e-14)
 
 
 @jax.jit
@@ -164,8 +112,8 @@ def test_iteration_parity(
     """verify trajectory parity against GKW reference dumps."""
 
     start_name, end_name = reference_pair(nonlin_dir, phase)
-    start_df = load_gkw_k_dump(f"{nonlin_dir}/{start_name}", nonlin_shape)
-    end_df_ref = load_gkw_k_dump(f"{nonlin_dir}/{end_name}", nonlin_shape)
+    start_df, _ = load_gkw_dump(f"{nonlin_dir}/{start_name}", nonlin_shape)
+    end_df_ref, _ = load_gkw_dump(f"{nonlin_dir}/{end_name}", nonlin_shape)
 
     params = gkparams_from_input_dat(f"{nonlin_dir}/input.dat", non_linear=True)
     params = replace(params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
@@ -235,8 +183,8 @@ def test_cuda_bracket_padded_size(
     """any kx FFT size from the alias-free minimum up gives the native bracket; one below aliases"""
     params = GKParams(dt=0.01, non_linear=True, backend=backend, mixed_precision=mixed_precision)
     pre = linear_precompute(nonlin_geom, params)
-    ops = create_ops(pre, backend="cuda", mixed_precision=mixed_precision)
-    nkx, ixzero = nonlin_shape[3], int(pre["ixzero"])
+    ops = create_ops(pre, params)
+    nkx, ixzero = nonlin_shape[3], int(pre.grid.ixzero)
     m_min = max(2 * (nkx - 1 - ixzero) + ixzero, 2 * ixzero + (nkx - 1 - ixzero)) + 1
     k1, k2 = jax.random.split(jax.random.PRNGKey(0))
     df = jax.random.normal(k1, nonlin_shape) + 1j * jax.random.normal(k2, nonlin_shape)
@@ -250,7 +198,7 @@ def test_cuda_bracket_padded_size(
 
     ref = bracket("native")
     tol = 1e-5 if mixed_precision else 1e-12
-    for size in ("auto", str(m_min), str(pre["nl_mrad"] + 6)):
+    for size in ("auto", str(m_min), str(pre.spectral.mrad + 6)):
         assert rel_l2(bracket(size), ref) < tol
     with pytest.raises(ValueError, match="aliases"):
         bracket(str(m_min - 1))
@@ -303,7 +251,7 @@ def test_kinetic_adaptive_dt_consistency(
     )
 
     # Load initial condition
-    start_df = load_gkw_k_dump(
+    start_df, _ = load_gkw_dump(
         os.path.join(kinetic_dir, start_name), kinetic_shape, n_species=n_species
     )
 
@@ -378,10 +326,10 @@ def test_kinetic_iteration_parity(
 
     n_species = 2
     start_name, end_name = reference_pair(kinetic_dir, phase)
-    start_df = load_gkw_k_dump(
+    start_df, _ = load_gkw_dump(
         os.path.join(kinetic_dir, start_name), kinetic_shape, n_species=n_species
     )
-    end_df_ref = load_gkw_k_dump(
+    end_df_ref, _ = load_gkw_dump(
         os.path.join(kinetic_dir, end_name), kinetic_shape, n_species=n_species
     )
 
@@ -430,7 +378,7 @@ def test_kinetic_flux_trajectory(kinetic_dir, kinetic_geom, kinetic_shape):
     orig_times = np.loadtxt(os.path.join(kinetic_dir, "time.dat"))
 
     for k_file in reference_dumps(kinetic_dir):
-        df_full = load_gkw_k_dump(
+        df_full, _ = load_gkw_dump(
             os.path.join(kinetic_dir, k_file), kinetic_shape, n_species=n_species
         )
 
@@ -468,7 +416,7 @@ def test_adiabatic_fallback_identity(adiabatic_dir, adiabatic_geom, adiabatic_sh
     different equations. This test validates that the kinetic path is self-consistent
     when called with single-species data (correct shapes, finite output).
     """
-    df_1sp = load_gkw_k_dump(
+    df_1sp, _ = load_gkw_dump(
         os.path.join(adiabatic_dir, reference_dumps(adiabatic_dir)[0]), adiabatic_shape
     )
 

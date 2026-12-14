@@ -4,11 +4,16 @@ The last three axes are always (s, kx, ky). Every Fourier plane shares the
 same block norm. Only physical ends carry field-coupled characteristic penalties.
 """
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import i0e
 
+from gyaradax.core.config import SBPDamping
+from gyaradax.core.sbp import SBPCoefficients, SBPStencil, UpwindFactors
+from gyaradax.core.state import FieldCoefficients, GKPre
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.poisson import (
     ADIABATIC_SURFACE_FLOOR,
@@ -20,9 +25,6 @@ from gyaradax.operators.poisson import (
     velocity_pairs,
 )
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
-
-# compact moments of the skin factor K, in the order returned by sbp_moments.
-SKIN_KEYS = ("skin_q", "skin_t", "skin_speed_q")
 
 
 def block_weights(scheme, ns):
@@ -98,18 +100,21 @@ def _link_indices(minus):
     previous = minus[ix, iy]
     slots = np.full((2,) + minus.shape, -1, dtype=np.int32)
     slots[0, ix, iy] = slots[1, previous, iy] = np.arange(len(ix))
-    return {"link_pairs": np.array([ix, previous, iy], dtype=np.int32), "link_slot": slots}
+    return np.array([ix, previous, iy], dtype=np.int32), slots
 
 
-def _parallel_stencil(scheme, norm, minus, plus):
+def _parallel_stencil(scheme, norm, minus, plus) -> SBPStencil[np.ndarray]:
     """Assemble the derivative used by streaming, the orbit adjoint and the origin."""
     rows, trace = _boundary_rows(scheme)
-    stencil = {"norm": norm[:, None, None], "minus": minus, "plus": plus, "trace": trace}
     columns, weights = _block_stencil(rows, len(norm))
-    stencil.update(columns=columns, weights=weights)
+    matrix = pairs = slots = None
     if scheme == "sbp_4_2_linked":
-        stencil.update(link_matrix=_link_matrix(rows), **_link_indices(minus))
-    return stencil
+        matrix = _link_matrix(rows)
+        pairs, slots = _link_indices(minus)
+    return SBPStencil(
+        norm=norm[:, None, None], minus=minus, plus=plus, trace=trace,
+        columns=columns, weights=weights, link_matrix=matrix, link_pairs=pairs, link_slot=slots,
+    )
 
 
 def _linked(plane, links):
@@ -160,12 +165,12 @@ def _lift(left, right, trace, ns):
 def _face_jumps(traces, sbp, *, streaming):
     """Return one jump per side, before lifting to the receiving rows."""
     left, right = traces
-    minus, plus = sbp["minus"], sbp["plus"]
+    minus, plus = sbp.minus, sbp.plus
     left, right = (jnp.broadcast_to(z, z.shape[:-2] + plus.shape) for z in (left, right))
     jump_left = jnp.where(minus >= 0, left - _linked(right, minus), 0) / 2
     jump_right = jnp.where(plus >= 0, _linked(left, plus) - right, 0) / 2
     if streaming:
-        velocity = sbp["velocity"][..., 0, :, :]
+        velocity = sbp.velocity[..., 0, :, :]
         penalty_left, penalty_right = _face_penalties(left, right, sbp)
         jump_left = velocity * jump_left - penalty_left
         jump_right = velocity * jump_right - penalty_right
@@ -174,11 +179,11 @@ def _face_jumps(traces, sbp, *, streaming):
 
 def _link_correction(x, sbp):
     """Replace the two open closures at each connected face in Q coordinates."""
-    ix, previous, iy = sbp["link_pairs"]
+    ix, previous, iy = sbp.link_pairs
     if ix.size == 0:
-        return jnp.zeros(sbp["plus"].shape, dtype=x.dtype)
-    x = jnp.broadcast_to(x, x.shape[:-2] + sbp["plus"].shape)
-    matrix = sbp["link_matrix"]
+        return jnp.zeros(sbp.plus.shape, dtype=x.dtype)
+    x = jnp.broadcast_to(x, x.shape[:-2] + sbp.plus.shape)
+    matrix = sbp.link_matrix
     width = matrix.shape[0] // 2
     window = jnp.concatenate((x[..., -width:, previous, iy], x[..., :width, ix, iy]), axis=-2)
 
@@ -192,7 +197,7 @@ def _link_correction(x, sbp):
     # Keep only the compact interface data separate. XLA can then fuse the
     # local block taps and the gather below into the final spatial update.
     change = jax.lax.optimization_barrier(change)
-    left, right = sbp["link_slot"]
+    left, right = sbp.link_slot
 
     def pick(values, slots):
         return jnp.where(slots >= 0, values[..., jnp.maximum(slots, 0)], 0)
@@ -210,17 +215,17 @@ def _derivative_numerator(x, sbp):
     def sample(i):
         return x[..., i, :, :]
 
-    taps = zip(sbp["columns"], sbp["weights"])
+    taps = zip(sbp.columns, sbp.weights)
     numerator = sum(c * sample(i) for i, c in taps)
-    if "link_matrix" in sbp:
+    if sbp.link_matrix is not None:
         return numerator + _link_correction(x, sbp)
-    jumps = _face_jumps(_traces(sample, sbp["trace"]), sbp, streaming=False)
-    return numerator + _lift(*jumps, sbp["trace"], len(sbp["norm"]))
+    jumps = _face_jumps(_traces(sample, sbp.trace), sbp, streaming=False)
+    return numerator + _lift(*jumps, sbp.trace, len(sbp.norm))
 
 
-def _derivative(x, sbp):
+def _derivative[T: (np.ndarray, jax.Array)](x: T, sbp: SBPStencil[T]):
     """Apply the SBP derivative including reciprocal links."""
-    return _derivative_numerator(x, sbp) / sbp["norm"]
+    return _derivative_numerator(x, sbp) / sbp.norm
 
 
 def _metric_factors(columns, rows, skin, current):
@@ -369,10 +374,12 @@ def _face_factors(faces, endpoints, velocity, nmu, paired):
 
     basis = np.zeros((len(faces), nsp, nmu, rank))
     size = nsp * nvp * rank
+    reflection = None
     if paired:
         hi, lo, centre = _reflection(nsp, nvp, rank)
         m = nvp // 2
         speed = np.repeat((velocity[:, nvp - m :] - velocity[:, :m][:, ::-1]).ravel() / 2, rank)
+        reflection = speed, hi, lo, centre
         correction = np.empty((len(faces), 2, len(hi), len(hi)))
     else:
         correction = np.empty((len(faces), size, size))
@@ -388,8 +395,8 @@ def _face_factors(faces, endpoints, velocity, nmu, paired):
                 projected[i, :, :, :width] = factors[face]
             col, row = np.split(projected.reshape(count, size, -1), 2, axis=-1)
             energy = np.eye(size) + col @ row.mT
-            if paired:
-                core = _even_odd_incoming(energy, speed, hi, lo, centre)
+            if reflection is not None:
+                core = _even_odd_incoming(energy, *reflection)
             else:
                 signed = (2 * faces[batch, :1] - 1) * diagonal
                 core = _characteristic_form(energy, signed)
@@ -416,12 +423,12 @@ def _complete_windows(ns, sbp):
     # The validated links are reciprocal. Only one left and two right
     # windows can cross an open end of a block.
     i = jnp.arange(ns)[:, None, None]
-    return ((i > 0) | (sbp["minus"] >= 0)) & ((i < ns - 2) | (sbp["plus"] >= 0))
+    return ((i > 0) | (sbp.minus >= 0)) & ((i < ns - 2) | (sbp.plus >= 0))
 
 
 def _third(x, sbp):
     """Undivided third differences with all four cells on the chain."""
-    minus, plus = sbp["minus"], sbp["plus"]
+    minus, plus = sbp.minus, sbp.plus
     l1 = _linked(x[..., -1:, :, :], minus)
     r2 = _linked(x[..., :2, :, :], plus)
     xm1 = jnp.concatenate((l1, x[..., :-1, :, :]), axis=-3)
@@ -434,7 +441,7 @@ def _third_transpose(y, sbp, *, masked=False):
     """Apply the four adjoint taps directly, with zero flux outside the chain."""
     if not masked:
         y = jnp.where(_complete_windows(y.shape[-3], sbp), y, 0)
-    minus, plus = sbp["minus"], sbp["plus"]
+    minus, plus = sbp.minus, sbp.plus
     l2 = jnp.where(minus >= 0, _linked(y[..., -2:, :, :], minus), 0)
     r1 = jnp.where(plus >= 0, _linked(y[..., :1, :, :], plus), 0)
     fm2 = jnp.concatenate((l2, y[..., :-2, :, :]), axis=-3)
@@ -498,15 +505,15 @@ def _zolotarev_inv_sqrt(a, b, tol=1e-14):
 
 def _upwind_factors(geometry, pre, params, sbp, paired):
     """Build low-rank mu bases, cell couplings and Zolotarev pole tables for upwinding."""
-    mass = np.asarray(sbp["mass"])
-    fz = np.asarray(sbp["maxwell"])
-    shape = np.broadcast_shapes(mass.shape, pre["bessel"].shape)
+    mass = np.asarray(sbp.mass)
+    fz = np.asarray(sbp.maxwell)
+    shape = np.broadcast_shapes(mass.shape, pre.species.bessel.shape)
     ns, nx, ny = shape[-3:]
     nvp, nmu = shape[-5:-3]
     nsp = 1 if params.adiabatic_electrons else shape[0]
-    vel = np.asarray(sbp["velocity"]).reshape(nsp, nvp)
+    vel = np.asarray(sbp.velocity).reshape(nsp, nvp)
     v_full = np.asarray(geometry["vpgr"]).ravel()
-    field_vp = np.asarray(pre["field_vp"]).ravel()
+    field_vp = np.asarray(pre.fields.field_vp).ravel()
     intvp = np.asarray(geometry["intvp"]).ravel()
     env = np.exp(-(v_full**2))
 
@@ -517,19 +524,19 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     root_mu = np.sqrt(mass0).reshape(nsp, nmu, ns, 1, 1)
     fz0 = fz0.reshape(nsp, nmu, ns, 1, 1)
 
-    bessel = np.asarray(pre["bessel"]).reshape(nsp, nmu, ns, nx, ny)
-    phi_w = np.asarray(pre["phi_mu_weight"]).reshape(nsp, nmu, ns, nx, ny)
+    bessel = np.asarray(pre.species.bessel).reshape(nsp, nmu, ns, nx, ny)
+    phi_w = np.asarray(pre.fields.phi_mu_weight).reshape(nsp, nmu, ns, nx, ny)
     ell = np.asarray(_field_diagonal(pre, params)).reshape(1, 1, ns, nx, ny)
 
     x_list = [root_mu * fz0 * bessel]
     y_list = [(phi_w / ell) / root_mu]
     if params.nlbpar:
-        bpar_chi = np.asarray(pre["bpar_chi_factor"]).reshape(nsp, nmu, ns, nx, ny)
-        bpar_w = np.asarray(pre["bpar_mu_weight"]).reshape(nsp, nmu, ns, nx, ny)
+        bpar_chi = np.asarray(pre.fields.bpar_chi_factor).reshape(nsp, nmu, ns, nx, ny)
+        bpar_w = np.asarray(pre.fields.bpar_mu_weight).reshape(nsp, nmu, ns, nx, ny)
         x_list.append(root_mu * fz0 * bpar_chi)
         y_list.append((bpar_w / ell) / root_mu)
 
-    active = np.asarray(sbp["active"]).reshape(1, 1, 1, nx, ny)
+    active = np.asarray(sbp.active).reshape(1, 1, 1, nx, ny)
     v0 = np.where(active, x_list[0], 0.0)
     n0 = np.linalg.norm(v0, axis=1, keepdims=True)
     q0 = np.where(n0 > 0, v0 / np.where(n0 > 0, n0, 1.0), 0.0)
@@ -579,22 +586,21 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     lam_e = np.moveaxis(lam_e, -1, 0)
     one_plus_e = 1.0 + lam_e
 
-    ko = int(params.nlapar)
-    if ko:
+    if params.nlapar:
         p1_raw = v_full[hi] * p0_raw
         norm_o = float(np.linalg.norm(p1_raw))
         p_o = p1_raw / norm_o
         pivot_o = int(np.argmax(np.abs(v_full * env)))
         root_o = np.sqrt(np.take(mass, pivot_o, axis=-5)).reshape(nsp, nmu, ns, 1, 1)
         scale_o = v_full[pivot_o] * np.sqrt(field_vp[pivot_o] * env[pivot_o])
-        g2f_o = np.take(np.asarray(pre["g2f_factor"]), pivot_o, axis=-5).reshape(
+        g2f_o = np.take(np.asarray(pre.fields.g2f_factor), pivot_o, axis=-5).reshape(
             nsp, nmu, ns, nx, ny
         )
-        aw_o = np.take(np.asarray(pre["apar_weight"]), pivot_o, axis=-5).reshape(
+        aw_o = np.take(np.asarray(pre.fields.apar_weight), pivot_o, axis=-5).reshape(
             nsp, nmu, ns, nx, ny
         )
-        apar_diag = np.asarray(pre["apar_diag"]).reshape(1, 1, ns, nx, ny)
-        kperp_sq = np.asarray(pre["kperp_sq"]).reshape(1, 1, ns, nx, ny)
+        apar_diag = np.asarray(pre.fields.apar_diag).reshape(1, 1, ns, nx, ny)
+        kperp_sq = np.asarray(pre.fields.kperp_sq).reshape(1, 1, ns, nx, ny)
         x_o = (g2f_o * root_o) / scale_o
         y_o = (aw_o / apar_diag) / (root_o * scale_o)
         co = np.where(active, np.sum(basis * x_o[:, :, None], axis=1) * norm_o, 0.0)
@@ -616,10 +622,11 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
         np.max(np.sum(np.maximum(lam_e, 0.0) * d2_ue, axis=0), initial=0.0)
     )
     if paired:
-        c_max_o = 1.0 + float(np.max(lam_o, initial=0.0)) if ko else 1.0
+        c_max_o = 1.0 + float(np.max(lam_o, initial=0.0)) if lam_o is not None else 1.0
         b_hi = d2_max_e * max(1.0, c_max_o)
         inv_d2_max = float(np.max(1.0 / v2))
-        if ko:
+        if p_o is not None:
+            assert coef_o is not None and lam_o is not None and one_plus_o is not None
             inv_d2_po = np.sum((1.0 / v2) * (p_o[None, :] ** 2), axis=1)
             so_a = np.sum(coef_o**2, axis=2)
             inv_d2_uo = np.einsum("kasxy,a->ksxy", so_a, inv_d2_po)
@@ -634,12 +641,12 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
         c_max = max(
             1.0,
             1.0 + float(np.max(lam_e, initial=0.0)),
-            1.0 + float(np.max(lam_o, initial=0.0)) if ko else 1.0,
+            1.0 + float(np.max(lam_o, initial=0.0)) if lam_o is not None else 1.0,
         )
         c_min = min(
             1.0,
             float(np.min(one_plus_e, initial=1.0)),
-            float(np.min(one_plus_o, initial=1.0)) if ko else 1.0,
+            float(np.min(one_plus_o, initial=1.0)) if one_plus_o is not None else 1.0,
         )
         b_hi = d2_max_e * c_max
         a_lo = float(np.min(v2[v2 > 0])) * (c_min**2)
@@ -662,7 +669,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     }
     if not paired:
         upwind["xee_tab"] = np.sum(sd_over * (p_e[None, None, :] ** 2), axis=-1)
-    if ko:
+    if p_o is not None:
         upwind.update(
             coef_o=coef_o,
             lam_o=lam_o,
@@ -676,7 +683,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
         if not paired:
             upwind["geo_tab"] = np.sum(d2_over * (p_e[None, None, :] * p_o[None, None, :]), axis=-1)
             upwind["xoo_tab"] = np.sum(sd_over * (p_o[None, None, :] ** 2), axis=-1)
-    return basis, upwind
+    return basis, UpwindFactors(paired=paired, **upwind)
 
 
 def _solve_2x2(a00, a01, a10, a11, r0, r1, scale):
@@ -721,6 +728,23 @@ def _diagonal_block(lam, one_plus, g, gb):
     return mat.at[idx, idx].set(diag)
 
 
+def _project_modes(coef, values):
+    """Contract the small basis in order, leaving velocity and RHS columns."""
+    nsp, nvp, rank = values.shape[:3]
+    projected = coef[:, :, 0, None, None] * values[None, :, :, 0]
+    for j in range(1, rank):
+        projected = projected + coef[:, :, j, None, None] * values[None, :, :, j]
+    return projected.reshape(coef.shape[0], nsp * nvp, -1)
+
+
+def _lift_modes(coef, modes):
+    """Lift the nonempty list of solved modes into the species basis."""
+    lifted = coef[0, :, None, :, None] * modes[0][:, :, None]
+    for j in range(1, len(modes)):
+        lifted = lifted + coef[j, :, None, :, None] * modes[j][:, :, None]
+    return lifted
+
+
 def _zolotarev_paired(hl, hr, up):
     """Apply the matrix-free even/odd Zolotarev-Woodbury core to both incident differences."""
     nsp, nvp, rank, ns, nx, ny = hl.shape
@@ -736,27 +760,16 @@ def _zolotarev_paired(hl, hr, up):
         axis=3,
     )
 
-    coef_e, lam_e, one_plus_e = up["coef_e"], up["lam_e"], up["one_plus_e"]
-    omega = up["omega"]
+    coef_e, lam_e, one_plus_e = up.coef_e, up.lam_e, up.one_plus_e
+    omega = up.omega
     ke = coef_e.shape[0]
-    ko = up["coef_o"].shape[0] if "coef_o" in up else 0
+    coef_o = up.coef_o
+    ko = coef_o.shape[0] if coef_o is not None else 0
     count = omega.shape[0]
     ncols = 4 * ns * nx * ny
-    pe_d2 = up["phi_e_d2"].transpose(1, 0, 2).reshape(count, nsp * m)
-    pe_sd = up["phi_e_sd"].transpose(1, 0, 2).reshape(count, nsp * m)
-    ge_tab, gbe_tab = up["ge_tab"], up["gbe_tab"]
-
-    def proj_r(coef, y):
-        if rank == 1:
-            return (coef[:, :, 0, None, None] * y[None, :, :, 0]).reshape(
-                coef.shape[0], nsp * m, ncols
-            )
-        return sum(coef[:, :, j, None, None] * y[None, :, :, j] for j in range(rank)).reshape(
-            coef.shape[0], nsp * m, ncols
-        )
-
-    def lift_r(coef, sp_list):
-        return sum(coef[j, :, None, :, None] * sp_list[j][:, :, None] for j in range(len(sp_list)))
+    pe_d2 = up.phi_e_d2.transpose(1, 0, 2).reshape(count, nsp * m)
+    pe_sd = up.phi_e_sd.transpose(1, 0, 2).reshape(count, nsp * m)
+    ge_tab, gbe_tab = up.ge_tab, up.gbe_tab
 
     if ke == 1 and ko == 0:
         ce0 = coef_e[0, :, 0]
@@ -775,8 +788,8 @@ def _zolotarev_paired(hl, hr, up):
         out_e = (ce0[:, None, None] * oe)[:, :, None]
         out_o = (ce0[:, None, None] * oo)[:, :, None]
     else:
-        ye_ke = proj_r(coef_e, ye)
-        yo_ke = proj_r(coef_e, yo)
+        ye_ke = _project_modes(coef_e, ye)
+        yo_ke = _project_modes(coef_e, yo)
         ze_e = [(pe_d2 @ ye_ke[j]).reshape(count, 4, ns, nx, ny) for j in range(ke)]
         ze_o = [(pe_sd @ yo_ke[j]).reshape(count, 4, ns, nx, ny) for j in range(ke)]
         see = jnp.sum(coef_e[:, None] * coef_e[None, :], axis=3)
@@ -785,7 +798,7 @@ def _zolotarev_paired(hl, hr, up):
         ae = _diagonal_block(lam_e, one_plus_e, ge, gbe)
         w4 = omega[:, None, None, None, None]
 
-        if ko == 0:
+        if coef_o is None:
             se0, se1 = _solve_2x2(
                 ae[0, 0, :, None],
                 ae[0, 1, :, None],
@@ -806,22 +819,22 @@ def _zolotarev_paired(hl, hr, up):
             )
             se_sp = [(pe_d2.T @ s.reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny) for s in (se0, se1)]
             so_sp = [(pe_sd.T @ s.reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny) for s in (so0, so1)]
-            out_e = lift_r(coef_e, se_sp)
-            out_o = lift_r(coef_e, so_sp)
+            out_e = _lift_modes(coef_e, se_sp)
+            out_o = _lift_modes(coef_e, so_sp)
         else:
-            coef_o, lam_o, one_plus_o = up["coef_o"], up["lam_o"], up["one_plus_o"]
-            po_d2 = up["phi_o_d2"].transpose(1, 0, 2).reshape(count, nsp * m)
-            po_sd = up["phi_o_sd"].transpose(1, 0, 2).reshape(count, nsp * m)
-            ye_ko = proj_r(coef_o, ye)
-            yo_ko = proj_r(coef_o, yo)
+            lam_o, one_plus_o = up.lam_o, up.one_plus_o
+            po_d2 = up.phi_o_d2.transpose(1, 0, 2).reshape(count, nsp * m)
+            po_sd = up.phi_o_sd.transpose(1, 0, 2).reshape(count, nsp * m)
+            ye_ko = _project_modes(coef_o, ye)
+            yo_ko = _project_modes(coef_o, yo)
             zo_e = [(po_sd @ ye_ko[j]).reshape(count, 4, ns, nx, ny) for j in range(ko)]
             zo_o = [(po_d2 @ yo_ko[j]).reshape(count, 4, ns, nx, ny) for j in range(ko)]
             soo = jnp.sum(coef_o[:, None] * coef_o[None, :], axis=3)
-            go = jnp.einsum("ijasxy,ak->ijksxy", soo, up["go_tab"])
-            gbo = jnp.einsum("ijasxy,ak->ijksxy", soo, up["gbo_tab"])
+            go = jnp.einsum("ijasxy,ak->ijksxy", soo, up.go_tab)
+            gbo = jnp.einsum("ijasxy,ak->ijksxy", soo, up.gbo_tab)
             ao = _diagonal_block(lam_o, one_plus_o, go, gbo)
             seo = jnp.sum(coef_e[:, None] * coef_o[None, :], axis=3)
-            xp = jnp.einsum("ijasxy,ak->ijksxy", seo, up["xeo_tab"])
+            xp = jnp.einsum("ijasxy,ak->ijksxy", seo, up.xeo_tab)
 
             if ke == 1 and ko == 1:
                 ae00, ao00, xp00 = ae[0, 0, :, None], ao[0, 0, :, None], xp[0, 0, :, None]
@@ -836,8 +849,8 @@ def _zolotarev_paired(hl, hr, up):
                 to_e = (po_sd.T @ se_o.reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny)
                 to = (po_d2.T @ so_o.reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny)
                 te_o = (pe_sd.T @ so_e.reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny)
-                out_e = lift_r(coef_e, [te]) + lift_r(coef_o, [to_e])
-                out_o = lift_r(coef_o, [to]) + lift_r(coef_e, [te_o])
+                out_e = _lift_modes(coef_e, [te]) + _lift_modes(coef_o, [to_e])
+                out_o = _lift_modes(coef_o, [to]) + _lift_modes(coef_e, [te_o])
             else:
                 top_e = jnp.concatenate((ae, lam_e[:, None, None] * xp), axis=1)
                 bot_e = jnp.concatenate((-lam_o[:, None, None] * jnp.swapaxes(xp, 0, 1), ao), axis=1)
@@ -861,8 +874,8 @@ def _zolotarev_paired(hl, hr, up):
                 soe_sp = [(po_sd.T @ sol_e[ke + j].reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny) for j in range(ko)]
                 so_sp = [(po_d2.T @ sol_o[j].reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny) for j in range(ko)]
                 seo_sp = [(pe_sd.T @ sol_o[ko + j].reshape(count, ncols)).reshape(nsp, m, 4, ns, nx, ny) for j in range(ke)]
-                out_e = lift_r(coef_e, se_sp) + lift_r(coef_o, soe_sp)
-                out_o = lift_r(coef_o, so_sp) + lift_r(coef_e, seo_sp)
+                out_e = _lift_modes(coef_e, se_sp) + _lift_modes(coef_o, soe_sp)
+                out_o = _lift_modes(coef_o, so_sp) + _lift_modes(coef_e, seo_sp)
 
     oe, oo = 0.5 * out_e, 0.5 * out_o
     centre = jnp.zeros((nsp, nvp - 2 * m, rank, 4, ns, nx, ny), dtype=oe.dtype)
@@ -876,45 +889,40 @@ def _zolotarev_general(hl, hr, up):
     """Apply the matrix-free Zolotarev-Woodbury core on an unpaired velocity grid."""
     nsp, nvp, rank, ns, nx, ny = hl.shape
     y = jnp.stack((hl.real, hl.imag, hr.real, hr.imag), axis=3)
-    coef_e, lam_e, one_plus_e = up["coef_e"], up["lam_e"], up["one_plus_e"]
-    omega = up["omega"]
+    coef_e, lam_e, one_plus_e = up.coef_e, up.lam_e, up.one_plus_e
+    omega = up.omega
     ke = coef_e.shape[0]
-    ko = up["coef_o"].shape[0] if "coef_o" in up else 0
+    coef_o = up.coef_o
+    ko = coef_o.shape[0] if coef_o is not None else 0
     count = omega.shape[0]
     ncols = 4 * ns * nx * ny
-    pe_d2 = up["phi_e_d2"].transpose(1, 0, 2).reshape(count, nsp * nvp)
-    pe_sd = up["phi_e_sd"].transpose(1, 0, 2).reshape(count, nsp * nvp)
+    pe_d2 = up.phi_e_d2.transpose(1, 0, 2).reshape(count, nsp * nvp)
+    pe_sd = up.phi_e_sd.transpose(1, 0, 2).reshape(count, nsp * nvp)
 
-    def proj_r(coef):
-        return sum(coef[:, :, j, None, None] * y[None, :, :, j] for j in range(rank)).reshape(
-            coef.shape[0], nsp * nvp, ncols
-        )
-
-    def lift_r(coef, sp_list):
-        return sum(coef[j, :, None, :, None] * sp_list[j][:, :, None] for j in range(len(sp_list)))
-
-    y_ke = proj_r(coef_e)
+    y_ke = _project_modes(coef_e, y)
     z1_list = [(pe_d2 @ y_ke[j]).reshape(count, 4, ns, nx, ny) for j in range(ke)]
     z2_list = [(pe_sd @ y_ke[j]).reshape(count, 4, ns, nx, ny) for j in range(ke)]
     see = jnp.sum(coef_e[:, None] * coef_e[None, :], axis=3)
-    ge = jnp.einsum("ijasxy,ak->ijksxy", see, up["ge_tab"])
-    gbe = jnp.einsum("ijasxy,ak->ijksxy", see, up["gbe_tab"])
-    xee = jnp.einsum("ijasxy,ak->ijksxy", see, up["xee_tab"])
+    ge = jnp.einsum("ijasxy,ak->ijksxy", see, up.ge_tab)
+    gbe = jnp.einsum("ijasxy,ak->ijksxy", see, up.gbe_tab)
+    xee = jnp.einsum("ijasxy,ak->ijksxy", see, up.xee_tab)
 
-    if ko:
-        coef_o, lam_o, one_plus_o = up["coef_o"], up["lam_o"], up["one_plus_o"]
-        po_d2 = up["phi_o_d2"].transpose(1, 0, 2).reshape(count, nsp * nvp)
-        po_sd = up["phi_o_sd"].transpose(1, 0, 2).reshape(count, nsp * nvp)
-        y_ko = proj_r(coef_o)
+    odd_basis = None
+    if coef_o is not None:
+        lam_o, one_plus_o = up.lam_o, up.one_plus_o
+        po_d2 = up.phi_o_d2.transpose(1, 0, 2).reshape(count, nsp * nvp)
+        po_sd = up.phi_o_sd.transpose(1, 0, 2).reshape(count, nsp * nvp)
+        odd_basis = coef_o, po_d2, po_sd
+        y_ko = _project_modes(coef_o, y)
         z1_list += [(po_d2 @ y_ko[j]).reshape(count, 4, ns, nx, ny) for j in range(ko)]
         z2_list += [(po_sd @ y_ko[j]).reshape(count, 4, ns, nx, ny) for j in range(ko)]
         soo = jnp.sum(coef_o[:, None] * coef_o[None, :], axis=3)
         seo = jnp.sum(coef_e[:, None] * coef_o[None, :], axis=3)
-        go = jnp.einsum("ijasxy,ak->ijksxy", soo, up["go_tab"])
-        gbo = jnp.einsum("ijasxy,ak->ijksxy", soo, up["gbo_tab"])
-        geo = jnp.einsum("ijasxy,ak->ijksxy", seo, up["geo_tab"])
-        xeo = jnp.einsum("ijasxy,ak->ijksxy", seo, up["xeo_tab"])
-        xoo = jnp.einsum("ijasxy,ak->ijksxy", soo, up["xoo_tab"])
+        go = jnp.einsum("ijasxy,ak->ijksxy", soo, up.go_tab)
+        gbo = jnp.einsum("ijasxy,ak->ijksxy", soo, up.gbo_tab)
+        geo = jnp.einsum("ijasxy,ak->ijksxy", seo, up.geo_tab)
+        xeo = jnp.einsum("ijasxy,ak->ijksxy", seo, up.xeo_tab)
+        xoo = jnp.einsum("ijasxy,ak->ijksxy", soo, up.xoo_tab)
         g = jnp.concatenate(
             (jnp.concatenate((ge, geo), axis=1), jnp.concatenate((jnp.swapaxes(geo, 0, 1), go), axis=1)),
             axis=0,
@@ -947,12 +955,13 @@ def _zolotarev_general(hl, hr, up):
     sol = jnp.moveaxis(sol, (-2, -1), (0, 2))
     k_tot = ke + ko
     s1, s2 = sol[:k_tot], sol[k_tot:]
-    out = lift_r(
+    out = _lift_modes(
         coef_e,
         [(pe_d2.T @ s1[j].reshape(count, ncols) + pe_sd.T @ s2[j].reshape(count, ncols)).reshape(nsp, nvp, 4, ns, nx, ny) for j in range(ke)],
     )
-    if ko:
-        out = out + lift_r(
+    if odd_basis is not None:
+        coef_o, po_d2, po_sd = odd_basis
+        out = out + _lift_modes(
             coef_o,
             [(po_d2.T @ s1[ke + j].reshape(count, ncols) + po_sd.T @ s2[ke + j].reshape(count, ncols)).reshape(nsp, nvp, 4, ns, nx, ny) for j in range(ko)],
         )
@@ -965,8 +974,8 @@ def _upwind_flux(d, sbp):
     """Average the two central cells' absolute forms on each third difference."""
     adi = d.ndim == 5
     d6 = d[None] if adi else d
-    minus, plus = sbp["minus"], sbp["plus"]
-    basis = sbp["volume_basis"]
+    minus, plus = sbp.minus, sbp.plus
+    basis = sbp.volume_basis
     rank = basis.shape[2]
     # shift the compact per-species mu basis forward instead of shifting the full 6D difference
     basis_next = _forward(basis, plus)
@@ -987,18 +996,16 @@ def _upwind_flux(d, sbp):
     hl = project(basis)
     hr = _backward(project(basis_next), minus)
 
-    up = sbp["volume_upwind"]
-    if "xee_tab" in up:
-        ol, or_ = _zolotarev_general(hl, hr, up)
-    else:
-        ol, or_ = _zolotarev_paired(hl, hr, up)
+    up = sbp.volume_upwind
+    solve = _zolotarev_paired if up.paired else _zolotarev_general
+    ol, or_ = solve(hl, hr, up)
 
     on = _forward(or_, plus)
     valid = _complete_windows(d6.shape[-3], sbp)
     ol = jnp.where(valid, ol, 0.0)
     on = jnp.where(valid, on, 0.0)
 
-    vel = jnp.abs(sbp["velocity"][None] if adi else sbp["velocity"])
+    vel = jnp.abs(sbp.velocity[None] if adi else sbp.velocity)
     if rank == 1:
         q0, q1 = basis[:, None, :, 0], basis_next[:, None, :, 0]
         ol0, on0 = ol[:, :, 0:1], on[:, :, 0:1]
@@ -1024,7 +1031,7 @@ def _upwind_flux(d, sbp):
 def _upwind_rate(x, sbp):
     """Unit-strength characteristic upwind contribution to dg/dt for x = A h."""
     flux = _upwind_flux(_third(x, sbp), sbp)
-    return -sbp["face_scale"] * _third_transpose(flux, sbp, masked=True) / 64
+    return -sbp.face_scale * _third_transpose(flux, sbp, masked=True) / 64
 
 
 def _kinetic_metric(geometry, params, fmax):
@@ -1041,32 +1048,36 @@ def _kinetic_metric(geometry, params, fmax):
 
 
 def _field_diagonal(pre, params):
+    fields = pre.fields
     if params.adiabatic_electrons:
         return (
-            pre["phi_de_e"] / pre["phi_tmp_e"]
-            + pre["phi_signz"] ** 2 * pre["phi_de"] * (1 - pre["phi_gamma"]) / pre["phi_tmp"]
+            fields.phi_de_e / fields.phi_tmp_e
+            + fields.phi_signz**2 * fields.phi_de * (1 - fields.phi_gamma) / fields.phi_tmp
         )
-    return -pre["phi_diag"]
+    return -fields.phi_diag
 
 
 def _mode_response(pre, params, mass, fz):
     """Prepare local field maps on arbitrary s samples, accessed one Fourier mode at a time."""
-    shape = np.broadcast_shapes(mass.shape, pre["bessel"].shape)
+    shape = np.broadcast_shapes(mass.shape, pre.species.bessel.shape)
     ns, nx, ny = shape[-3:]
     # Form the full velocity vectors only for the current mode, even at setup.
     root = np.sqrt(np.asarray(mass)).reshape(-1, ns).T[..., None]
     fz = np.asarray(fz)[..., 0, 0]
-    vp = np.asarray(pre["field_vp"])[..., 0, 0]
-    gyro = [np.asarray(pre["bessel"])]
-    weights = [np.asarray(pre["phi_mu_weight"])]
+    vp = np.asarray(pre.fields.field_vp)[..., 0, 0]
+    gyro = [np.asarray(pre.species.bessel)]
+    weights = [np.asarray(pre.fields.phi_mu_weight)]
     ell = np.asarray(_field_diagonal(pre, params)).reshape(ns, nx, ny)
     if params.nlbpar:
-        gyro.append(np.asarray(pre["bpar_chi_factor"]))
-        weights.append(np.asarray(pre["bpar_mu_weight"]))
+        gyro.append(np.asarray(pre.fields.bpar_chi_factor))
+        weights.append(np.asarray(pre.fields.bpar_mu_weight))
+    magnetic = None
     if params.nlapar:
-        skin = np.asarray(pre["g2f_factor"])
-        current = np.asarray(pre["apar_weight"])
-        diag = np.asarray(pre["apar_diag"])
+        magnetic = (
+            np.asarray(pre.fields.g2f_factor),
+            np.asarray(pre.fields.apar_weight),
+            np.asarray(pre.fields.apar_diag),
+        )
 
     def mode(ix, iy):
         X = np.stack([(fz * j[..., ix, iy]).reshape(-1, ns).T for j in gyro], axis=-1)
@@ -1074,7 +1085,8 @@ def _mode_response(pre, params, mass, fz):
         Y = np.stack([(vp * row).reshape(-1, ns).T for row in rows], axis=1)
         mu_rows = np.stack([row.reshape(-1, ns).T for row in rows], axis=1)
         skin_col = current_row = None
-        if params.nlapar:
+        if magnetic is not None:
+            skin, current, diag = magnetic
             skin_col = skin[..., ix, iy].reshape(-1, ns).T[..., None] * root
             ampere = current[..., ix, iy] / diag[:, ix, iy]
             current_row = ampere.reshape(-1, ns).T[..., None] / root
@@ -1119,7 +1131,7 @@ def _sampled_face_geometry(geometry, trace):
     }
 
 
-def _endpoint_response(geometry, params, cell_pre, trace):
+def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
     """Build the local g -> h field map at the physical endpoints."""
     if "face_bn" in geometry:
         samples = {k: geometry["face_" + k] for k in ("bn", "ffun", "little_g")}
@@ -1138,10 +1150,16 @@ def _endpoint_response(geometry, params, cell_pre, trace):
     even_face = {**face, "intvp": jnp.ones(1)}
     if params.adiabatic_electrons:
         bessel, fmax = bessel[0], fmax[0]
-        scalars = ("phi_tmp", "phi_de", "phi_tmp_e", "phi_de_e", "phi_signz")
-        pre = {key: cell_pre[key] for key in scalars}
-        pre["phi_gamma"] = i0e(b[0])
-        pre["phi_mu_weight"] = _adiabatic_charge_weight(
+        fields = cell_pre.fields
+        kwargs = dict(
+            phi_tmp=fields.phi_tmp,
+            phi_de=fields.phi_de,
+            phi_tmp_e=fields.phi_tmp_e,
+            phi_de_e=fields.phi_de_e,
+            phi_signz=fields.phi_signz,
+            phi_gamma=i0e(b[0]),
+        )
+        kwargs["phi_mu_weight"] = _adiabatic_charge_weight(
             params.signz,
             params.de,
             face["intmu"].reshape(-1, 1, 1, 1),
@@ -1150,45 +1168,49 @@ def _endpoint_response(geometry, params, cell_pre, trace):
             bn,
         )
     elif params.nlbpar:
-        pre = precompute_bpar(even_face, params, {"bessel": bessel})
-        pre["phi_mu_weight"] = pre.pop("phi_weight")
-        pre["bpar_mu_weight"] = pre.pop("bpar_weight")
+        kwargs = precompute_bpar(even_face, params, bessel)
+        kwargs["phi_mu_weight"] = kwargs.pop("phi_weight")
+        kwargs["bpar_mu_weight"] = kwargs.pop("bpar_weight")
     else:
         weight, diag = _kinetic_phi_weights(even_face, bessel, b)
-        pre = {"phi_mu_weight": weight, "phi_diag": diag}
-    pre["field_vp"] = cell_pre["field_vp"]
-    pre["bessel"] = bessel
+        kwargs = {"phi_mu_weight": weight, "phi_diag": diag}
     if params.nlapar:
-        pre.update(apar_response(face, params, bessel, fmax))
+        kwargs.update(apar_response(face, params, bessel, fmax))
+    pre = replace(
+        cell_pre,
+        fields=FieldCoefficients(field_vp=cell_pre.fields.field_vp, **kwargs),
+        species=replace(cell_pre.species, bessel=bessel),
+    )
     return _mode_response(pre, params, *_kinetic_metric(face, params, fmax))
 
 
 def _field_data(geometry, pre, params, sbp, paired):
     """Build volume Woodbury solves and characteristic penalties at true open ends."""
-    mass, fz = sbp["mass"], sbp["maxwell"]
-    shape = np.broadcast_shapes(mass.shape, pre["bessel"].shape)
+    mass, fz = sbp.mass, sbp.maxwell
+    shape = np.broadcast_shapes(mass.shape, pre.species.bessel.shape)
     ns, nx, ny = shape[-3:]
     nvp, nmu = shape[-5:-3]
-    velocity = np.asarray(sbp["velocity"]).reshape(-1, nvp)
+    velocity = np.asarray(sbp.velocity).reshape(-1, nvp)
     cells = _mode_response(pre, params, mass, fz)
+    average = zonal_lift = surface_diag = inv_ell = None
     if params.adiabatic_electrons:
         inv_ell = np.asarray(1 / _field_diagonal(pre, params)).reshape(ns, nx, ny)
         surface_diag = np.asarray(
-            pre["phi_tmp_e"] / pre["phi_de_e"] - jnp.sum(pre["phi_corr_weight"], axis=2)
+            pre.fields.phi_tmp_e / pre.fields.phi_de_e - jnp.sum(pre.fields.phi_corr_weight, axis=2)
         ).reshape(nx, ny)
-        average = np.asarray(pre["phi_ints"]).reshape(ns)
-        sbp["average"] = average[:, None, None]
-        sbp["zonal_lift"] = np.zeros((ns, nx, ny))
+        average = np.asarray(pre.fields.phi_ints).reshape(ns)
+        zonal_lift = np.zeros((ns, nx, ny))
 
     rows = np.zeros((1 + int(params.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))
-    geometry_ky = np.asarray(pre["ky_b"]).ravel()
+    geometry_ky = np.asarray(pre.grid.ky_b).ravel()
     for ix, iy in np.ndindex(nx, ny):
-        if not sbp["active"][ix, iy]:
+        if not sbp.active[ix, iy]:
             continue
         matrix, mu_rows, c, r = cells(ix, iy)
         _validate_cells(c, r)
         rows[..., ix, iy] = np.moveaxis(np.linalg.solve(matrix, mu_rows), 0, -1)
-        if params.adiabatic_electrons and abs(geometry_ky[iy]) < 1e-10:
+        if surface_diag is not None and abs(geometry_ky[iy]) < 1e-10:
+            assert inv_ell is not None and average is not None and zonal_lift is not None
             # (ell + RX) phi - eta <phi> = R d. The local rows give
             # phi_0 = R d/(ell + RX). Restore the eliminated surface average.
             surface = surface_diag[ix, iy]
@@ -1200,24 +1222,29 @@ def _field_data(geometry, pre, params, sbp, paired):
                 surface = 1.0
             local = inv_ell[:, ix, iy]
             b = local / matrix[:, 0, 0]
-            sbp["zonal_lift"][:, ix, iy] = b / (surface + average @ (local - b))
-    if params.sbp_damping == "upwind":
-        sbp["volume_basis"], sbp["volume_upwind"] = _upwind_factors(
-            geometry, pre, params, sbp, paired
-        )
-    open_faces = (np.stack((sbp["minus"], sbp["plus"])) < 0) & sbp["active"]
+            zonal_lift[:, ix, iy] = b / (surface + average @ (local - b))
+    volume_basis = volume_upwind = None
+    if sbp.damping is SBPDamping.UPWIND:
+        volume_basis, volume_upwind = _upwind_factors(geometry, pre, params, sbp, paired)
+    open_faces = (np.stack((sbp.minus, sbp.plus)) < 0) & sbp.active
     faces = np.argwhere(open_faces).astype(np.int32)
-    endpoints = _endpoint_response(geometry, params, pre, sbp["trace"]) if len(faces) else None
+    endpoints = _endpoint_response(geometry, params, pre, sbp.trace) if len(faces) else None
     basis, correction = _face_factors(faces, endpoints, velocity, nmu, paired)
     face_slot = np.full((2, nx, ny), -1, dtype=np.int32)
     face_slot[tuple(faces.T)] = np.arange(len(faces))
-    sbp.update(
-        inverse_rows=rows.reshape((len(rows),) + pre["phi_mu_weight"].shape),
+    return replace(
+        sbp,
+        average=average[:, None, None] if average is not None else None,
+        zonal_lift=zonal_lift,
+        volume_basis=volume_basis,
+        volume_upwind=volume_upwind,
+        face_even_odd=correction if paired else None,
+        face_correction=None if paired else correction,
+        inverse_rows=rows.reshape((len(rows),) + pre.fields.phi_mu_weight.shape),
         faces=faces,
         face_slot=face_slot,
         mu_basis=basis,
     )
-    sbp["face_even_odd" if paired else "face_correction"] = correction
 
 
 def _paired_velocity(geometry):
@@ -1228,11 +1255,11 @@ def _paired_velocity(geometry):
     return np.array_equal(w, w[::-1]) and np.allclose(v, -v[::-1], atol=tolerance, rtol=0)
 
 
-def precompute_sbp_parallel(geometry, params, pre):
+def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax.Array]:
     """Concrete, one-time metric validation and face eigensolves before time stepping."""
     ns = len(geometry["ints"])
     paired = _paired_velocity(geometry)
-    ds = pre["sgr_dist"]
+    ds = pre.grid.sgr_dist
     norm = ds * block_weights(params.parallel_closure, ns)
     minus, plus = (np.asarray(geometry[key]) for key in ("ixminus", "ixplus"))
     ix, iy = np.indices(plus.shape)
@@ -1240,11 +1267,11 @@ def precompute_sbp_parallel(geometry, params, pre):
         valid = link >= 0
         if np.any(link[valid] >= len(link)) or np.any(reverse[link[valid], iy[valid]] != ix[valid]):
             raise ValueError("SBP requires reciprocal parallel links")
-    active = (pre["kx_b"].reshape(-1, 1) != 0) | (np.abs(pre["ky_b"].reshape(-1)) >= 1e-10)
-    mass, fz = _kinetic_metric(geometry, params, pre["fmaxwl"])
+    active = (pre.grid.kx_b.reshape(-1, 1) != 0) | (np.abs(pre.grid.ky_b.reshape(-1)) >= 1e-10)
+    mass, fz = _kinetic_metric(geometry, params, pre.species.fmaxwl)
     if not np.isfinite(ds) or ds <= 0:
         raise ValueError("SBP requires positive finite parallel spacing")
-    speed = np.asarray(pre["upar"])
+    speed = np.asarray(pre.species.upar)
     scale = np.max(abs(speed), axis=tuple(range(speed.ndim - 3)), keepdims=True)
     if np.any(scale <= 0) or not np.all(np.isfinite(scale)):
         raise ValueError("SBP requires a positive streaming scale")
@@ -1254,93 +1281,103 @@ def precompute_sbp_parallel(geometry, params, pre):
     if not np.isfinite(params.disp_par) or params.disp_par < 0:
         raise ValueError("SBP damping requires nonnegative disp_par")
 
-    sbp = {
-        **_parallel_stencil(params.parallel_closure, norm, minus, plus),
-        "active": np.asarray(active),
-        "mass": mass,
-        "maxwell": fz,
-        "velocity": velocity,
-        "amplitude": np.sqrt(mass * scale),
-    }
-    _field_data(geometry, pre, params, sbp, paired)
+    stencil = _parallel_stencil(params.parallel_closure, norm, minus, plus)
+    sbp: SBPCoefficients[np.ndarray] = SBPCoefficients(
+        **vars(stencil),
+        damping=SBPDamping(params.sbp_damping),
+        active=np.asarray(active),
+        mass=mass,
+        maxwell=fz,
+        velocity=velocity,
+        amplitude=np.sqrt(mass * scale),
+    )
+    sbp = _field_data(geometry, pre, params, sbp, paired)
     if plus.shape[1] > 1:
         # pad only the indices for the fixed-width cfl map.
-        face_ky = sbp["faces"][:, 2]
+        assert sbp.faces is not None
+        face_ky = sbp.faces[:, 2]
         by_ky = [np.flatnonzero(face_ky == iy) for iy in range(plus.shape[1])]
         slots = np.full((len(by_ky), max(map(len, by_ky))), -1, dtype=np.int32)
         for iy, indices in enumerate(by_ky):
             slots[iy, : len(indices)] = indices
-        sbp["ky_face_indices"] = slots
-    sbp = jax.tree.map(jnp.asarray, sbp)
-    _volume_factors(geometry, params, pre, sbp, paired)
+        sbp = replace(sbp, ky_face_indices=slots)
+    device = jax.tree.map(jnp.asarray, sbp)
+    device = _volume_factors(geometry, params, pre, device, paired)
     if params.nlapar:
         # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
-        moments = sbp_moments(pre["g2f_factor"], {**dict(pre.items()), "sbp": sbp})
-        for key, value in zip(SKIN_KEYS, moments):
-            if value is not None:
-                sbp[key] = value
-    return sbp
+        q, t, speed_q = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
+        device = replace(device, skin_q=q, skin_t=t, skin_speed_q=speed_q)
+    return device
 
 
-def slice_sbp_ky(sbp, iky):
+def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Array]:
     """Restrict the precomputed operator and its physical face penalties to one ky."""
-    block = dict(sbp)
-    if sbp.get("origin") is not None:
-        origin = sbp["origin"]
-        block["origin"] = {**origin, "iy": 0, "present": origin["iy"] == iky}
-    for key in (
-        "minus",
-        "plus",
-        "active",
-        "inverse_rows",
-        "stream_gradient",
-        "z_response",
-        "zonal_lift",
-        "volume_basis",
-        *SKIN_KEYS,
-    ):
-        if key in block:
-            block[key] = jax.lax.dynamic_slice_in_dim(sbp[key], iky, 1, axis=-1)
-    if "link_matrix" in sbp:
-        # The CFL map needs a fixed size even when different ky have
-        # different link counts. Use the local kx as the slot, masking open ends.
-        minus, plus = block["minus"], block["plus"]
+
+    def plane(x):
+        return None if x is None else jax.lax.dynamic_slice_in_dim(x, iky, 1, axis=-1)
+
+    origin = sbp.origin
+    if origin is not None:
+        origin = replace(origin, iy=0, present=origin.iy == iky)
+    minus, plus = plane(sbp.minus), plane(sbp.plus)
+    pairs = link_slot = None
+    if sbp.link_matrix is not None:
+        assert minus is not None and plus is not None
+        # Use local kx as a fixed-width slot and mask open ends.
         ix = jnp.arange(len(minus), dtype=jnp.int32)
-        block["link_pairs"] = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
-        block["link_slot"] = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
-    if "volume_upwind" in sbp:
-        up = dict(sbp["volume_upwind"])
-        for key in (
-            "coef_e",
-            "lam_e",
-            "one_plus_e",
-            "coef_o",
-            "lam_o",
-            "one_plus_o",
-        ):
-            if key in up:
-                up[key] = jax.lax.dynamic_slice_in_dim(up[key], iky, 1, axis=-1)
-        block["volume_upwind"] = up
-    slots = block.pop("ky_face_indices")[iky]
+        pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
+        link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
+    up = sbp.volume_upwind
+    if sbp.damping is SBPDamping.UPWIND:
+        assert up is not None
+        up = replace(
+            up,
+            coef_e=plane(up.coef_e), lam_e=plane(up.lam_e), one_plus_e=plane(up.one_plus_e),
+            coef_o=plane(up.coef_o), lam_o=plane(up.lam_o), one_plus_o=plane(up.one_plus_o),
+        )
+    assert sbp.ky_face_indices is not None and sbp.faces is not None
+    slots = sbp.ky_face_indices[iky]
     indices = jnp.maximum(slots, 0)
-    block["faces"] = sbp["faces"][indices].at[:, 2].set(0)
-    for key in ("mu_basis", "face_correction", "face_even_odd"):
-        if key in sbp:
-            block[key] = sbp[key][indices]
-    face_slot = jax.lax.dynamic_slice_in_dim(sbp["face_slot"], iky, 1, axis=-1)
-    if slots.shape[0] == 0:
-        block["face_slot"] = face_slot
-        return block
-    # padded entries are never picked by the local slot map.
-    match = (face_slot[..., None] == slots) & (slots >= 0)
-    block["face_slot"] = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
-    return block
+    face_slot = plane(sbp.face_slot)
+    if slots.shape[0]:
+        assert face_slot is not None
+        # Padded entries are never picked by the local slot map.
+        match = (face_slot[..., None] == slots) & (slots >= 0)
+        face_slot = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
+
+    def faces(x):
+        return None if x is None else x[indices]
+
+    return replace(
+        sbp,
+        origin=origin,
+        minus=minus,
+        plus=plus,
+        active=plane(sbp.active),
+        inverse_rows=plane(sbp.inverse_rows),
+        stream_gradient=plane(sbp.stream_gradient),
+        z_response=plane(sbp.z_response),
+        zonal_lift=plane(sbp.zonal_lift),
+        volume_basis=plane(sbp.volume_basis),
+        volume_upwind=up,
+        skin_q=plane(sbp.skin_q),
+        skin_t=plane(sbp.skin_t),
+        skin_speed_q=plane(sbp.skin_speed_q),
+        link_pairs=pairs,
+        link_slot=link_slot,
+        ky_face_indices=None,
+        faces=sbp.faces[indices].at[:, 2].set(0),
+        mu_basis=faces(sbp.mu_basis),
+        face_correction=faces(sbp.face_correction),
+        face_even_odd=faces(sbp.face_even_odd),
+        face_slot=face_slot,
+    )
 
 
 def _gyro_field(phi, bpar, pre):
-    psi = pre["bessel"] * phi
+    psi = pre.species.bessel * phi
     if bpar is not None:
-        psi = psi + pre["bpar_chi_factor"] * bpar
+        psi = psi + pre.fields.bpar_chi_factor * bpar
     return psi
 
 
@@ -1354,9 +1391,9 @@ def _velocity_window(x):
 
 def _volume_factors(geometry, params, pre, sbp, paired):
     """Separate v from the Fourier grid in the skew, adjoint and damping coefficients."""
-    fz = sbp["maxwell"]
-    metric = sbp["mass"] * sbp["norm"]
-    trap = pre["utrap"] / pre["dvp"]
+    fz = sbp.maxwell
+    metric = sbp.mass * sbp.norm
+    trap = pre.species.utrap / pre.grid.dvp
     # D_v is antisymmetric even on the first and last rows (zero extension).
     # Fold (L - W^-1 L^T W)/2 into four taps. Keep the centre for D4.
     skew = jnp.stack(
@@ -1367,8 +1404,7 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     )
     window = _velocity_window(fz)
     lf = trap * sum(c * x for c, x in zip(VPAR_D1, window) if c)
-    sbp["skew_lift"] = sum(c * x for c, x in zip(skew, window)) - 0.5 * lf
-    sbp["skew_taps"] = skew
+    skew_lift = sum(c * x for c, x in zip(skew, window)) - 0.5 * lf
 
     # F = exp(-v^2) F0. Apply the actual linked derivative before multiplying
     # by the receiving cell's gyroaverage. No (v,mu,s,kx,ky) table is needed.
@@ -1383,65 +1419,81 @@ def _volume_factors(geometry, params, pre, sbp, paired):
         return jnp.asarray(base)
 
     f0 = factor(fz, envelope)
-    sbp["stream_gradient"] = _derivative(f0, sbp)
-    sbp["stream_v"] = -pre["upar"] * envelope
+    stream_gradient = _derivative(f0, sbp)
+    stream_v = -pre.species.upar * envelope
     # Z^T W (f + F psi) uses one v sum of f and this precontracted response.
-    sbp["z_response"] = jnp.sum(metric * fz * sbp["stream_v"], axis=-5, keepdims=True) * sbp[
-        "stream_gradient"
-    ] - jnp.sum(metric * fz * lf, axis=-5, keepdims=True)
+    z_response = (
+        jnp.sum(metric * fz * stream_v, axis=-5, keepdims=True) * stream_gradient
+        - jnp.sum(metric * fz * lf, axis=-5, keepdims=True)
+    )
     # A shared profile sees only the presence of a link on its side of the block.
     # Preserve the full contraction on asymmetric imported velocity grids.
-    if paired:
-        sbp["paired_vp"] = pre["field_vp"][(len(v) + 1) // 2 :]
-    for key, link in (("t_open", -1), ("t_link", 0)):
-        links = np.full((1, 1), link, dtype=np.int32)
-        block = dict(sbp, minus=links, plus=links)
-        if "link_matrix" in sbp:
-            block.update(_link_indices(links))
-        g = _derivative(f0, block)
-        t = metric * (sbp["stream_v"] * g - lf)
-        sbp[key] = t[..., (len(v) + 1) // 2 :, :, :, :, :] if paired else t
-    sbp["inv_metric"] = 1 / metric
-    sbp["face_scale"] = sbp["amplitude"] * sbp["inv_metric"]
+    half = (len(v) + 1) // 2
 
+    def adjoint_weight(link):
+        links = np.full((1, 1), link, dtype=np.int32)
+        block = replace(sbp, minus=links, plus=links)
+        if sbp.link_matrix is not None:
+            pairs, slots = _link_indices(links)
+            block = replace(block, link_pairs=pairs, link_slot=slots)
+        g = _derivative(f0, block)
+        t = metric * (stream_v * g - lf)
+        return t[..., half:, :, :, :, :] if paired else t
+
+    inv_metric = 1 / metric
     vp_mass = np.asarray(geometry["intvp"]).reshape(v.shape) / envelope
-    mass0 = factor(sbp["mass"], vp_mass)
-    sbp["inv_mu"] = 1 / (mass0 * sbp["norm"])
+    mass0 = factor(sbp.mass, vp_mass)
+    sbp = replace(
+        sbp,
+        skew_lift=skew_lift,
+        skew_taps=skew,
+        stream_gradient=stream_gradient,
+        stream_v=stream_v,
+        z_response=z_response,
+        paired_vp=pre.fields.field_vp[half:] if paired else None,
+        t_open=adjoint_weight(-1),
+        t_link=adjoint_weight(0),
+        inv_metric=inv_metric,
+        face_scale=sbp.amplitude * inv_metric,
+        inv_mu=1 / (mass0 * sbp.norm),
+        velocity_envelope=sbp.velocity * envelope,
+    )
 
     # cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric
-    a = factor(sbp["amplitude"], np.sqrt(vp_mass))
-    _streaming_taps(sbp, a, f0)
-    sbp["velocity_envelope"] = sbp["velocity"] * envelope
-    if params.sbp_damping == "upwind":
-        return
-    speed = np.asarray(pre["abs_dum2_par"])
+    a = factor(sbp.amplitude, np.sqrt(vp_mass))
+    sbp = _streaming_taps(sbp, a, f0)
+    if sbp.damping is SBPDamping.UPWIND:
+        return sbp
+    speed_v = None
+    speed = np.asarray(pre.species.abs_dum2_par)
     if abs(params.idisp) == 1:
         # Use the largest speed, including on grids with a zero node.
         far = int(np.argmax(abs(v.ravel())))
         speed0 = np.take(speed, [far], axis=-5) / abs(v[far])
         if not np.allclose(speed, speed0 * abs(v), rtol=2e-13, atol=0):
             raise ValueError("SBP requires a separable absolute damping speed")
-        sbp["speed_v"] = jnp.asarray(abs(v))
+        speed_v = jnp.asarray(abs(v))
     else:
         speed0 = factor(speed, np.ones_like(v))
     # Include the adjacent block's final/first row in the two-cell halo.
     # An open end removes both the exterior row and the boundary row.
     c = mass0 * speed0
     c = jnp.concatenate((c[..., -1:, :, :], c, c[..., :1, :, :]), axis=-3)
-    sbp["curvature_rows"] = c
+    return replace(sbp, curvature_rows=c, speed_v=speed_v)
 
 
 def _streaming_taps(sbp, a, f0):
     """Align the sparse block rows with the four off-centre curvature taps."""
-    columns = np.asarray(sbp["columns"])
+    columns = np.asarray(sbp.columns)
     offsets = columns - np.arange(columns.shape[1])
-    wide = (abs(offsets) > 2) & (np.asarray(sbp["weights"])[..., 0, 0] != 0)
+    wide = (abs(offsets) > 2) & (np.asarray(sbp.weights)[..., 0, 0] != 0)
     masks = [offsets == k for k in (-2, -1, 1, 2)]
+    wide_column = None
     if wide.any():
         # The 4-2 closure has at most one extra column per row.
         if np.any(wide.sum(axis=0) > 1):
             raise ValueError("SBP block has more than one wide tap in a row")
-        sbp["wide"] = jnp.asarray(
+        wide_column = jnp.asarray(
             np.arange(columns.shape[1]) + np.where(wide, offsets, 0).sum(axis=0),
             dtype=jnp.int32,
         )
@@ -1450,22 +1502,26 @@ def _streaming_taps(sbp, a, f0):
     def gather(x):
         return jnp.moveaxis(x[..., columns, :, :], -4, 0)
 
-    weights = sbp["weights"].reshape((len(columns),) + (1,) * (a.ndim - 3) + a.shape[-3:])
-    stream = a * sbp["inv_mu"] * weights * gather(a)
-    sbp["sat_source"] = a * f0
-    sbp["sat_lift"] = a * sbp["inv_mu"]
-    sbp["field_taps"] = stream * gather(f0)
-    sbp["stream_sum"] = jnp.sum(stream, axis=0)
-    sbp["stream_taps"] = jnp.stack(
-        [jnp.sum(stream * mask.reshape(weights.shape), axis=0) for mask in masks]
+    weights = sbp.weights.reshape((len(columns),) + (1,) * (a.ndim - 3) + a.shape[-3:])
+    stream = a * sbp.inv_mu * weights * gather(a)
+    return replace(
+        sbp,
+        wide=wide_column,
+        sat_source=a * f0,
+        sat_lift=a * sbp.inv_mu,
+        field_taps=stream * gather(f0),
+        stream_sum=jnp.sum(stream, axis=0),
+        stream_taps=jnp.stack(
+            [jnp.sum(stream * mask.reshape(weights.shape), axis=0) for mask in masks]
+        ),
     )
 
 
 def _surface(fields, sbp, *, transpose=False):
     """Apply U or U^T to even fields. Only adiabatic phi has a surface term."""
-    if "zonal_lift" not in sbp:
+    if sbp.zonal_lift is None:
         return fields
-    left, right = sbp["zonal_lift"], sbp["average"]
+    left, right = sbp.zonal_lift, sbp.average
     if transpose:
         left, right = right, left
     return fields + left * jnp.sum(right * fields, axis=-3, keepdims=True)
@@ -1473,53 +1529,55 @@ def _surface(fields, sbp, *, transpose=False):
 
 def _project(q, pre):
     """Apply U R to a v-integrated argument and gyroaverage the even fields."""
-    sbp = pre["sbp"]
-    fields = jnp.sum(sbp["inverse_rows"] * q, axis=tuple(range(1, q.ndim - 2)))
+    sbp = pre.sbp
+    fields = jnp.sum(sbp.inverse_rows * q, axis=tuple(range(1, q.ndim - 2)))
     return _project_lift(fields, pre)
 
 
 def _project_lift(fields, pre):
     """Apply the surface correction and lift the projected fields."""
-    fields = _surface(fields, pre["sbp"])
+    fields = _surface(fields, pre.sbp)
     return _gyro_field(fields[0], fields[1] if len(fields) == 2 else None, pre)
 
 
-def sbp_moments(df, pre):
+def sbp_moments(df, pre: GKPre):
     """Contract the even field, odd adjoint and optional speed weights over velocity."""
-    sbp = pre["sbp"]
+    sbp = pre.sbp
+    assert sbp is not None and sbp.t_link is not None and sbp.t_open is not None
     q = even_moment(df, pre)
     odd = df
-    if "paired_vp" in sbp:
+    if sbp.paired_vp is not None:
         hi, lo = velocity_pairs(df)
         odd = hi - lo
     first = jnp.arange(df.shape[-3])[:, None, None] < df.shape[-3] // 2
-    linked = jnp.where(first, sbp["minus"], sbp["plus"]) >= 0
-    weight = jnp.where(linked, sbp["t_link"], sbp["t_open"])
+    linked = jnp.where(first, sbp.minus, sbp.plus) >= 0
+    weight = jnp.where(linked, sbp.t_link, sbp.t_open)
     t = parallel_moment(odd, weight)
-    speed_q = even_moment(df, pre, sbp["speed_v"]) if "speed_v" in sbp else None
+    speed_q = even_moment(df, pre, sbp.speed_v) if sbp.speed_v is not None else None
     return q, t, speed_q
 
 
-def skin_moments(moments, apar, sbp):
+def skin_moments(moments, apar, sbp: SBPCoefficients[jax.Array]):
     """Moments of physical f = g + K A_parallel from those of the evolved g."""
-    return tuple(None if m is None else m + sbp[k] * apar for m, k in zip(moments, SKIN_KEYS))
+    skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q)
+    return tuple(None if m is None else m + k * apar for m, k in zip(moments, skin))
 
 
 def _adjoint_response(t, psi, pre):
     """Velocity-independent part of the adjoint lift."""
-    sbp = pre["sbp"]
-    t = t + sbp["z_response"] * psi
+    sbp = pre.sbp
+    t = t + sbp.z_response * psi
     axes = tuple(range(t.ndim - 3))
-    fields = [jnp.sum(pre["bessel"] * t, axis=axes)]
-    if "bpar_mu_weight" in pre:
-        fields.append(jnp.sum(pre["bpar_chi_factor"] * t, axis=axes))
+    fields = [jnp.sum(pre.species.bessel * t, axis=axes)]
+    if pre.fields.bpar_mu_weight is not None:
+        fields.append(jnp.sum(pre.fields.bpar_chi_factor * t, axis=axes))
     return _adjoint_lift(jnp.stack(fields), sbp)
 
 
 def _adjoint_lift(fields, sbp):
     """Apply the transposed surface correction and inverse rows."""
     dual = _surface(fields, sbp, transpose=True)
-    return sum(row * u for row, u in zip(sbp["inverse_rows"], dual))
+    return sum(row * u for row, u in zip(sbp.inverse_rows, dual))
 
 
 def _even_odd_apply(blocks, x):
@@ -1537,49 +1595,45 @@ def _even_odd_apply(blocks, x):
 def _face_values(left, right, sbp):
     """Gather the open traces with an explicit species axis."""
     planes = jnp.moveaxis(jnp.stack((left, right)), (-2, -1), (1, 2))
-    side, ix, iy = sbp["faces"].T
-    nface, nsp, nmu, _ = sbp["mu_basis"].shape
+    side, ix, iy = sbp.faces.T
+    nface, nsp, nmu, _ = sbp.mu_basis.shape
     return planes[side, ix, iy].reshape(nface, nsp, -1, nmu)
 
 
 def _face_correction(values, sbp):
     """Project traces onto the magnetic moment basis and apply the characteristic core."""
-    reduced = jnp.einsum("fsmr,fsvm->fsvr", sbp["mu_basis"], values)
-    if "face_even_odd" in sbp:
-        return _even_odd_apply(sbp["face_even_odd"], reduced)
+    reduced = jnp.einsum("fsmr,fsvm->fsvr", sbp.mu_basis, values)
+    if sbp.face_even_odd is not None:
+        return _even_odd_apply(sbp.face_even_odd, reduced)
     flat = reduced.reshape(len(values), -1)
-    return jnp.einsum("fij,fj->fi", sbp["face_correction"], flat).reshape(reduced.shape)
+    return jnp.einsum("fij,fj->fi", sbp.face_correction, flat).reshape(reduced.shape)
 
 
 def _face_penalties(left, right, sbp):
     """Apply characteristic penalties in trace space and return one plane per side."""
-    if sbp["faces"].shape[0] == 0:
+    if sbp.faces.shape[0] == 0:
         return jnp.zeros_like(left), jnp.zeros_like(right)
     values = _face_values(left, right, sbp)
-    side = sbp["faces"][:, 0]
+    side = sbp.faces[:, 0]
     normal = (2 * side - 1)[:, None, None, None]
-    velocity = sbp["velocity"].reshape(values.shape[1], -1, 1)
+    velocity = sbp.velocity.reshape(values.shape[1], -1, 1)
     penalties = jnp.maximum(normal * velocity, 0) * values
-    basis = sbp["mu_basis"]
+    basis = sbp.mu_basis
     if basis.shape[-1]:
         penalties += jnp.einsum("fsmr,fsvr->fsvm", basis, _face_correction(values, sbp))
     penalties = penalties.reshape((len(side),) + left.shape[:-2])
-    slot = sbp["face_slot"]
+    slot = sbp.face_slot
     picked = jnp.moveaxis(penalties[jnp.maximum(slot, 0)], (1, 2), (-2, -1))
     open_face = (slot >= 0).reshape((2,) + (1,) * (left.ndim - 2) + slot.shape[1:])
-    return jnp.where(open_face, picked, 0)
+    planes = jnp.where(open_face, picked, 0)
+    return planes[0], planes[1]
 
 
-def _neighbours(f, sbp, *, zero_exterior=False):
+def _neighbours(f, sbp):
     """Four off-centre samples along reciprocal links."""
-    minus, plus = sbp["minus"], sbp["plus"]
+    minus, plus = sbp.minus, sbp.plus
     left = _linked(f[..., -2:, :, :], minus)
     right = _linked(f[..., :2, :, :], plus)
-    if zero_exterior:
-        # The transpose uses unweighted taps. Forward windows and curvature
-        # already mask invalid samples with their row or tap coefficients.
-        left = jnp.where(minus >= 0, left, 0)
-        right = jnp.where(plus >= 0, right, 0)
     fm2 = jnp.concatenate((left, f[..., :-2, :, :]), axis=-3)
     fm1 = jnp.concatenate((left[..., 1:, :, :], f[..., :-1, :, :]), axis=-3)
     fp1 = jnp.concatenate((f[..., 1:, :, :], right[..., :1, :, :]), axis=-3)
@@ -1589,8 +1643,8 @@ def _neighbours(f, sbp, *, zero_exterior=False):
 
 def _curvature_taps(sbp):
     """Off-diagonal entries of -Delta^T C Delta with missing rows zeroed."""
-    minus, plus = sbp["minus"], sbp["plus"]
-    c = sbp["curvature_rows"]
+    minus, plus = sbp.minus, sbp.plus
+    c = sbp.curvature_rows
     rows = jnp.arange(c.shape[-3])[:, None, None]
     valid = ((rows >= 2) | (minus >= 0)) & ((rows < len(rows) - 2) | (plus >= 0))
     c = jnp.where(valid, c, 0)
@@ -1600,7 +1654,7 @@ def _curvature_taps(sbp):
 
 def _curvature_rate(f, sbp):
     taps = zip(_curvature_taps(sbp), _neighbours(f, sbp))
-    return sum(c * (x - f) for c, x in taps) * sbp["inv_mu"]
+    return sum(c * (x - f) for c, x in taps) * sbp.inv_mu
 
 
 def _streaming_traces(f, psi, sbp):
@@ -1608,77 +1662,81 @@ def _streaming_traces(f, psi, sbp):
 
     def sample(i):
         row = f[..., i, :, :]
-        return sbp["amplitude"][..., i, :, :] * (
-            row + sbp["maxwell"][..., i, :, :] * psi[..., i, :, :]
+        return sbp.amplitude[..., i, :, :] * (
+            row + sbp.maxwell[..., i, :, :] * psi[..., i, :, :]
         )
 
-    return _traces(sample, sbp["trace"])
+    return _traces(sample, sbp.trace)
 
 
 def _streaming_field(psi, sbp):
-    return sum(c * psi[..., j, :, :] for c, j in zip(sbp["field_taps"], sbp["columns"]))
+    return sum(c * psi[..., j, :, :] for c, j in zip(sbp.field_taps, sbp.columns))
 
 
 def _spatial_taps(sbp, damping):
     """Combine the four common streaming and curvature coefficients."""
-    d = damping * sbp.get("speed_v", 1.0) * sbp["inv_mu"]
+    d = damping * (sbp.speed_v if sbp.speed_v is not None else 1.0) * sbp.inv_mu
     return tuple(
-        sbp["velocity"] * s + d * c for s, c in zip(sbp["stream_taps"][:4], _curvature_taps(sbp))
+        sbp.velocity * s + d * c for s, c in zip(sbp.stream_taps[:4], _curvature_taps(sbp))
     )
 
 
 def _spatial_rate(f, psi, sbp, damping):
     """Combine the block streaming and linked damping stencils on physical f."""
     traces = _streaming_traces(f, psi, sbp)
-    if "link_matrix" in sbp:
-        x = sbp["amplitude"] * (f + sbp["maxwell"] * psi)
-        penalty = _lift(*_face_penalties(*traces, sbp), sbp["trace"], f.shape[-3])
-        faces = sbp["face_scale"] * (sbp["velocity"] * _link_correction(x, sbp) - penalty)
+    if sbp.link_matrix is not None:
+        x = sbp.amplitude * (f + sbp.maxwell * psi)
+        penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, f.shape[-3])
+        faces = sbp.face_scale * (sbp.velocity * _link_correction(x, sbp) - penalty)
     else:
         jumps = _face_jumps(traces, sbp, streaming=True)
-        faces = sbp["face_scale"] * _lift(*jumps, sbp["trace"], f.shape[-3])
+        faces = sbp.face_scale * _lift(*jumps, sbp.trace, f.shape[-3])
     field = _streaming_field(psi, sbp)
-    v = sbp["velocity"]
+    v = sbp.velocity
     # Restore the row sum of streaming after writing both stencils in differences.
-    rate = (v * sbp["stream_sum"]) * f
+    rate = (v * sbp.stream_sum) * f
     for tap, neighbour in zip(_spatial_taps(sbp, damping), _neighbours(f, sbp)):
         rate += tap * (neighbour - f)
-    if "wide" in sbp:
-        rate += v * sbp["stream_taps"][4] * (f[..., sbp["wide"], :, :] - f)
-    return rate + sbp["velocity_envelope"] * field + faces
+    if sbp.wide is not None:
+        rate += v * sbp.stream_taps[4] * (f[..., sbp.wide, :, :] - f)
+    return rate + sbp.velocity_envelope * field + faces
 
 
-def sbp_parallel_rhs(df, phi, bpar, params, pre, moments):
+def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
     """SBP transport, trapping and dissipation on physical stage f and its moments."""
-    sbp = pre["sbp"]
+    sbp = pre.sbp
+    assert sbp is not None and sbp.face_scale is not None
+    assert sbp.skew_taps is not None and sbp.skew_lift is not None
+    assert sbp.stream_v is not None and sbp.stream_gradient is not None
+    assert sbp.inv_metric is not None and pre.fields.field_vp is not None
     q, t, speed_q = moments
     psi = _gyro_field(phi, bpar, pre)
-    if params.sbp_damping == "upwind":
-        x = sbp["amplitude"] * (df + sbp["maxwell"] * psi)
-        traces = _traces(lambda i: x[..., i, :, :], sbp["trace"])
-        penalty = _lift(*_face_penalties(*traces, sbp), sbp["trace"], x.shape[-3])
-        orbit = sbp["face_scale"] * (sbp["velocity"] * _derivative_numerator(x, sbp) - penalty)
+    if sbp.damping is SBPDamping.UPWIND:
+        x = sbp.amplitude * (df + sbp.maxwell * psi)
+        traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
+        penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
+        orbit = sbp.face_scale * (sbp.velocity * _derivative_numerator(x, sbp) - penalty)
         orbit += params.disp_par * _upwind_rate(x, sbp)
     else:
         orbit = _spatial_rate(df, psi, sbp, params.disp_par / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
-    diss = params.disp_vp * pre["abs_dum2_vp"] / pre["dvp"]
+    diss = params.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
     local = sum(
-        (k + c * diss) * u for k, c, u in zip(sbp["skew_taps"], VPAR_D4, _velocity_window(df))
+        (k + c * diss) * u for k, c, u in zip(sbp.skew_taps, VPAR_D4, _velocity_window(df))
     )
-    lift = sbp["skew_lift"] + 0.5 * sbp["stream_v"] * sbp["stream_gradient"]
-    adjoint = pre["field_vp"] * _adjoint_response(t, psi, pre)
-    result = orbit + local + lift * psi - 0.5 * adjoint * sbp["inv_metric"]
-    if params.sbp_damping == "upwind" or (
+    lift = sbp.skew_lift + 0.5 * sbp.stream_v * sbp.stream_gradient
+    adjoint = pre.fields.field_vp * _adjoint_response(t, psi, pre)
+    result = orbit + local + lift * psi - 0.5 * adjoint * sbp.inv_metric
+    if sbp.damping is SBPDamping.UPWIND or (
         isinstance(params.disp_par, (int, float)) and params.disp_par == 0
     ):
         return result
 
     # The spatial operator commutes with the v sum, but not with the mu sum,
     # gyroaverage, geometry factors or the zonal surface solve.
-    if "speed_v" in sbp:
+    if sbp.speed_v is not None:
         q = speed_q
     projected = _project(_curvature_rate(q, sbp), pre)
-    return result - (params.disp_par / 12) * sbp["maxwell"] * projected
+    return result - (params.disp_par / 12) * sbp.maxwell * projected

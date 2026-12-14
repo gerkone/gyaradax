@@ -1,264 +1,120 @@
-"""Test sharded initialization matches single-GPU initialization."""
+"""Distributed initialization and typed coefficient construction on small meshes."""
+
+from dataclasses import replace
 
 import jax
 import numpy as np
 import pytest
+from jax.sharding import NamedSharding, PartitionSpec as P
 
+from conftest import config_path
 from gyaradax import sharding
-from gyaradax.geometry import compute_geometry
-from gyaradax.core.params import gkparams_from_config
-from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import init_f
-from gyaradax import load_config
-import os
-from typing import Any, cast
+from gyaradax.core.params import gkparams_from_config, load_config
+from gyaradax.geometry import compute_geometry_from_config
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.solver.initialization import init_f
 
 
-CONFIG_ADIABATIC = os.path.join(
-    os.path.dirname(__file__), "..", "..", "configs", "adiabatic", "nonlinear", "itg_high_shear.yaml"
-)
+pytestmark = pytest.mark.skipif(jax.device_count() < 2, reason="requires two devices")
 
 
-def test_sharded_init_matches_single_gpu():
-    """Test that sharded init_f produces same result as single-GPU init_f."""
-    # Skip if less than 2 GPUs
-    if len(jax.devices()) < 2:
-        pytest.skip("Need at least 2 GPUs")
-    
-    # Load config
-    cfg = load_config(CONFIG_ADIABATIC)
-    
-    # Single-GPU setup
-    params_single = gkparams_from_config(cfg, non_linear=True, adaptive_dt=False, dt=0.005)
-    geom_single = compute_geometry(
-        q=params_single.q, shat=params_single.shat, eps=params_single.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        krhomax=cfg.grid.krhomax, ikxspace=cfg.grid.ikxspace,
-        adiabatic_electrons=True, geom_type='circ', signB=params_single.signB,
+def _case(kinetic):
+    path = (
+        "kinetic/nonlinear/benchmark.yaml" if kinetic else "adiabatic/nonlinear/itg_high_shear.yaml"
     )
-    
-    # Create single-GPU df
-    df_single = init_f(
-        geom_single,
-        finit=params_single.finit,
-        amp_init_real=params_single.amp_init,
-        norm_eps=params_single.norm_eps,
-        n_species=1,
-    )
-    
-    # Multi-GPU setup (vp=2)
-    params_sharded = gkparams_from_config(
-        cfg, non_linear=True, adaptive_dt=False, dt=0.005,
-        n_gpus_vp=2, n_gpus_mu=1
-    )
-    geom_sharded = compute_geometry(
-        q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        krhomax=cfg.grid.krhomax, ikxspace=cfg.grid.ikxspace,
-        adiabatic_electrons=True, geom_type='circ', signB=params_sharded.signB,
-    )
-    
-    # Build mesh and grid
-    mesh = sharding.build_mesh(params_sharded)
-    assert mesh is not None, "Mesh should be created for 2-GPU setup"
-    grid = sharding.grid_shape_from(params_sharded, geom_sharded)
-    
-    # Create sharded df
-    df_sharded = sharding.init_f_sharded(
-        geom_sharded,
-        params_sharded,
-        mesh=mesh,
-        grid=grid,
-        finit=params_sharded.finit,
-        amp_init_real=params_sharded.amp_init,
-        n_species=1,
-    )
-    
-    # Bring sharded array to host for comparison
-    df_sharded_host = np.array(df_sharded)
-    df_single_host = np.array(df_single)
-    
-    print(f"Single-GPU df shape: {df_single_host.shape}")
-    print(f"Sharded df shape: {df_sharded_host.shape}")
-    print(f"Single-GPU df device: {df_single.device}")
-    print(f"Sharded df spec: {cast(Any, df_sharded.sharding).spec}")
-    
-    # Compare (should be identical for deterministic init modes)
-    # For noise modes, they're random but should have same distribution
-    if params_single.finit in ("cosine2", "cosine", "sine"):
-        # Deterministic modes - should match exactly
-        np.testing.assert_allclose(
-            df_single_host, df_sharded_host,
-            rtol=1e-14, atol=1e-14,
-            err_msg="Sharded init does not match single-GPU init"
-        )
-        print(f"PASSED: {params_single.finit} mode matches exactly")
-    else:
-        # Random modes - check statistics
-        assert df_single_host.shape == df_sharded_host.shape
-        print(f"PASSED: {params_single.finit} mode shapes match")
+    cfg = load_config(config_path(path))
+    cfg.grid.update(dict(nvpar=8, nmu=4, ns=8, nkx=9, nky=3))
+    return compute_geometry_from_config(cfg), gkparams_from_config(cfg, backend="jax")
 
 
-def test_sharded_precompute_matches_single_gpu():
-    """Test that distributed precomputation produces same result as single-GPU precompute."""
-    # Skip if less than 2 GPUs
-    if len(jax.devices()) < 2:
-        pytest.skip("Need at least 2 GPUs")
-    
-    # Load config
-    cfg = load_config(CONFIG_ADIABATIC)
-    
-    # Single-GPU setup
-    params_single = gkparams_from_config(cfg, non_linear=True, adaptive_dt=False, dt=0.005)
-    geom_single = compute_geometry(
-        q=params_single.q, shat=params_single.shat, eps=params_single.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        krhomax=cfg.grid.krhomax, ikxspace=cfg.grid.ikxspace,
-        adiabatic_electrons=True, geom_type='circ', signB=params_single.signB,
-    )
-    
-    # Create single-GPU pre
-    pre_single = linear_precompute(geom_single, params_single)
-    
-    # Multi-GPU setup
-    params_sharded = gkparams_from_config(
-        cfg, non_linear=True, adaptive_dt=False, dt=0.005,
-        n_gpus_vp=2, n_gpus_mu=1
-    )
-    geom_sharded = compute_geometry(
-        q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        krhomax=cfg.grid.krhomax, ikxspace=cfg.grid.ikxspace,
-        adiabatic_electrons=True, geom_type='circ', signB=params_sharded.signB,
-    )
-    
-    pre_sharded = linear_precompute(geom_sharded, params_sharded)
-    np.testing.assert_allclose(pre_sharded["linear_dt_limit"], pre_single["linear_dt_limit"], rtol=1e-8)
-    
-    # Compare key arrays
-    print("\nComparing pre arrays:")
-    mismatch_count = 0
-    for key in pre_single._items.keys():
-        val_single = pre_single._items[key]
-        val_sharded = pre_sharded._items[key]
-        
-        if not hasattr(val_single, 'shape') or len(val_single.shape) == 0:
-            continue  # Skip scalars
-        
-        arr_single = np.array(val_single)
-        arr_sharded = np.array(val_sharded)
-        
-        if arr_single.shape != arr_sharded.shape:
-            print(f"  {key}: SHAPE MISMATCH {arr_single.shape} vs {arr_sharded.shape}")
-            mismatch_count += 1
-            continue
-        
-        try:
-            np.testing.assert_allclose(arr_single, arr_sharded, rtol=1e-10, atol=1e-10)
-            print(f"  {key}: OK (shape {arr_single.shape})")
-        except AssertionError as e:
-            print(f"  {key}: MISMATCH - {str(e)[:80]}")
-            mismatch_count += 1
-    
-    print(f"\nTotal mismatches: {mismatch_count}")
-    
-    # Key arrays should match
-    key_arrays = ['phi_weight', 'bessel', 'stream_fac', 'mirror_fac']
-    for key in key_arrays:
-        if key in pre_single._items:
-            arr_single = np.array(pre_single._items[key])
-            arr_sharded = np.array(pre_sharded._items[key])
-            np.testing.assert_allclose(
-                arr_single, arr_sharded,
-                rtol=1e-10, atol=1e-10,
-                err_msg=f"Pre array '{key}' mismatch"
-            )
-    
-    print("PASSED: Key pre arrays match")
+@pytest.mark.parametrize("kinetic", [False, True])
+@pytest.mark.parametrize("finit", ["cosine2", "noise"])
+def test_sharded_init_matches_single_device(kinetic, finit):
+    geometry, params = _case(kinetic)
+    distributed = replace(params, n_gpus_vp=2)
+    reference = init_f(geometry, finit=finit, params=params)
+    actual = init_f(geometry, finit=finit, params=distributed)
+    assert actual.shape == ((2,) if kinetic else ()) + (8, 4, 8, 9, 3)
+    assert actual.addressable_shards[0].data.shape[-5] == 4
+    np.testing.assert_array_equal(actual, reference)
 
 
-def test_sharded_df_recombine():
-    """Test that sharded df can be recombined to match single-GPU df."""
-    if len(jax.devices()) < 2:
-        pytest.skip("Need at least 2 GPUs")
-    
-    cfg = load_config(CONFIG_ADIABATIC)
-    
-    # Single-GPU
-    params_single = gkparams_from_config(cfg, non_linear=True)
-    geom_single = compute_geometry(
-        q=params_single.q, shat=params_single.shat, eps=params_single.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        adiabatic_electrons=True, geom_type='circ', signB=params_single.signB,
+@pytest.mark.parametrize("kinetic", [False, True])
+def test_sharded_precompute_matches_single_device(kinetic):
+    geometry, params = _case(kinetic)
+    params = replace(
+        params,
+        collisions=True,
+        coll_freq=0.05,
+        coll_freq_override=True,
+        coll_mom_conservation=True,
+        coll_ene_conservation=True,
+        disp_par_conserve=2,
     )
-    df_single = init_f(geom_single, finit="cosine2", n_species=1)
-    
-    # Multi-GPU sharded
-    params_sharded = gkparams_from_config(cfg, non_linear=True, n_gpus_vp=2)
-    geom_sharded = compute_geometry(
-        q=params_sharded.q, shat=params_sharded.shat, eps=params_sharded.eps,
-        ns=cfg.grid.ns, nkx=cfg.grid.nkx, nky=cfg.grid.nky,
-        nvpar=cfg.grid.nvpar, nmu=cfg.grid.nmu,
-        vpar_max=cfg.grid.vpar_max, nperiod=cfg.grid.nperiod,
-        adiabatic_electrons=True, geom_type='circ', signB=params_sharded.signB,
-    )
-    
-    mesh = sharding.build_mesh(params_sharded)
-    grid = sharding.grid_shape_from(params_sharded, geom_sharded)
-    df_sharded = sharding.init_f_sharded(
-        geom_sharded, params_sharded, mesh, grid, finit="cosine2", amp_init_real=1e-4, n_species=1
-    )
-    
-    # Recombine by gathering to host
-    df_recombined = np.array(df_sharded)
-    df_expected = np.array(df_single)
-    
-    print(f"\nRecombined shape: {df_recombined.shape}")
-    print(f"Expected shape: {df_expected.shape}")
-    
-    np.testing.assert_allclose(
-        df_recombined, df_expected,
-        rtol=1e-14, atol=1e-14
-    )
-    
-    print("PASSED: Recombined sharded df matches single-GPU df")
+    distributed = replace(params, n_gpus_mu=2)
+    reference = linear_precompute(geometry, params)
+    actual = linear_precompute(geometry, distributed)
+    assert jax.tree.structure(actual) == jax.tree.structure(reference)
+    for (path, x), y in zip(
+        jax.tree_util.tree_leaves_with_path(actual), jax.tree.leaves(reference), strict=True
+    ):
+        assert x.shape == y.shape
+        np.testing.assert_allclose(x, y, rtol=1e-10, atol=1e-10, err_msg=jax.tree_util.keystr(path))
+    assert actual.species.bessel.addressable_shards[0].data.shape[-4] == 2
+    assert actual.native.streaming.projection.dproj_w0.addressable_shards[0].data.shape[-4] == 2
+    assert actual.collisions.stencil.addressable_shards[0].data.shape[-2] == 2
+    assert actual.collisions.mom_factor.addressable_shards[0].data.shape[-2] == 2
 
 
-if __name__ == "__main__":
-    # Run tests manually if called directly
-    print("="*60)
-    print("Testing sharded init vs single-GPU init")
-    print("="*60)
-    
-    try:
-        test_sharded_init_matches_single_gpu()
-    except Exception as e:
-        print(f"test_sharded_init_matches_single_gpu: FAILED - {e}")
-    
-    print("\n" + "="*60)
-    print("Testing sharded precompute vs single-GPU precompute")
-    print("="*60)
-    
-    try:
-        test_sharded_precompute_matches_single_gpu()
-    except Exception as e:
-        print(f"test_sharded_precompute_matches_single_gpu: FAILED - {e}")
-    
-    print("\n" + "="*60)
-    print("Testing sharded df recombination")
-    print("="*60)
-    
-    try:
-        test_sharded_df_recombine()
-    except Exception as e:
-        print(f"test_sharded_df_recombine: FAILED - {e}")
+@pytest.mark.skipif(jax.device_count() < 4, reason="requires four devices")
+def test_packed_tables_use_logical_axes():
+    # Table construction is pure JAX and does not launch CUDA kernels.
+    geometry, params = _case(True)
+    params = replace(
+        params,
+        backend="cuda",
+        linear_arith="ds",
+        fused_linear=True,
+        n_gpus_sp=2,
+        n_gpus_mu=2,
+        collisions=True,
+        coll_freq=0.05,
+        coll_freq_override=True,
+    )
+    pre = stage_coefficients(geometry, params)
+    mesh = sharding.build_mesh(params.execution)
+
+    def check(x, *axes):
+        assert x.sharding.is_equivalent_to(NamedSharding(mesh, P(*axes)), x.ndim)
+
+    check(pre.ds.bessel, "sp", "mu")
+    check(pre.ds.wvp, "sp", "mu")
+    check(pre.ds.s_upar_tab, "sp", "vp")
+    check(pre.ds.s_t7_tab, "sp", "vp", "mu")
+    check(pre.ds.coll_stencil, "sp", None, "vp", "mu")
+    check(pre.ds.hyper)
+    check(pre.collisions.stencil, "sp", None, "vp", "mu")
+    check(pre.species.tmp0, "sp")
+
+
+def test_one_kinetic_species_keeps_its_axis():
+    geometry, params = _case(False)
+    params = replace(
+        params,
+        adiabatic_electrons=False,
+        n_gpus_vp=2,
+        collisions=True,
+        coll_freq=0.05,
+        coll_freq_override=True,
+    )
+    pre = stage_coefficients(geometry, params)
+    df = init_f(geometry, params=params)
+    assert df.shape == (1, 8, 4, 8, 9, 3)
+    assert df.addressable_shards[0].data.shape == (1, 4, 4, 8, 9, 3)
+    assert pre.species.fmaxwl.shape[:3] == (1, 8, 4)
+    assert pre.species.fmaxwl.addressable_shards[0].data.shape[:3] == (1, 4, 4)
+    assert pre.collisions.stencil.addressable_shards[0].data.shape[:4] == (1, 9, 4, 4)
+    assert pre.native.streaming.s_upar_tab.addressable_shards[0].data.shape[:3] == (1, 4, 1)
+    assert pre.fields.phi_weight.addressable_shards[0].data.shape[:3] == (1, 4, 4)
+    assert pre.species.bessel.sharding.is_fully_replicated
+    assert pre.native.par_stencil_class.sharding.is_fully_replicated

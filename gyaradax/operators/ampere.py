@@ -1,12 +1,12 @@
 """Ampere's law: A_parallel solve and the coupled Poisson-B_parallel solve."""
 
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Optional
 
 import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
 
 from gyaradax.core.constants import EPS
-from gyaradax.core.state import Precompute
+from gyaradax.core.state import GKPre
 from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
 
@@ -170,7 +170,7 @@ def calculate_apar(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
     params: Any = None,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
 ) -> jnp.ndarray:
     """A_par from Ampere's law.
 
@@ -187,9 +187,10 @@ def calculate_apar(
         A_par, (ns, nkx, nky).
     """
     dg = df
-    if pre is not None and "apar_weight" in pre:
-        apar_weight = pre["apar_weight"]
-        apar_diag = pre["apar_diag"]
+    if pre is not None and pre.fields.apar_weight is not None:
+        apar_weight = pre.fields.apar_weight
+        apar_diag = pre.fields.apar_diag
+        assert apar_diag is not None
     else:
         apar_weight, apar_diag, _ = precompute_apar(geometry, params)
     apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg)
@@ -199,7 +200,7 @@ def calculate_apar(
 def precompute_bpar(
     geometry: Dict[str, jnp.ndarray],
     params: Any,
-    species_precompute: Precompute | Mapping[str, Any],
+    bessel: jnp.ndarray,
 ) -> Dict[str, jnp.ndarray]:
     """Static arrays of the coupled phi and B_par solve (kinetic species).
 
@@ -210,7 +211,7 @@ def precompute_bpar(
     Args:
         geometry: Geometry dict.
         params: Run parameters (``beta``).
-        species_precompute: Precomputed species arrays.
+        bessel: Precomputed species arrays.
 
     Returns:
         Dict with ``phi_weight``, ``phi_diag``, ``bpar_weight`` and ``bpar_chi_factor``.
@@ -256,7 +257,7 @@ def precompute_bpar(
     origin = (kx[:, None] == 0) & (ky[None, :] == 0)
     cdiag_3d = jnp.where(origin, 1.0, cdiag_3d)
 
-    I_sp1 = signz_6 * de_6 * bn_6 * species_precompute["bessel"] * intvp_6 * intmu_6
+    I_sp1 = signz_6 * de_6 * bn_6 * bessel * intvp_6 * intmu_6
     I_sp2 = beta * bn_6 * tmp_6 * de_6 * intvp_6 * intmu_6 * mugr_6 * j1hat
 
     return {

@@ -12,7 +12,7 @@ from omegaconf import OmegaConf
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.cli import main
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver import gksolve
+from gyaradax.solver.rk4 import gksolve
 
 GRID = dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5)
 N_STEPS = 6
@@ -145,8 +145,8 @@ def test_filtered_cap_against_the_full_operator(model, collisions):
             rln=jnp.ones(2),
         )
     pre = linear_precompute(geo, p)
-    ops = create_ops(pre, "jax")
-    shape = jnp.broadcast_shapes(pre["bessel"].shape, pre["fmaxwl"].shape)
+    ops = create_ops(pre, p)
+    shape = jnp.broadcast_shapes(pre.species.bessel.shape, pre.species.fmaxwl.shape)
     n = np.prod(shape[:-1])
 
     def column(x):
@@ -173,7 +173,7 @@ def test_filtered_cap_against_the_full_operator(model, collisions):
         return brentq(boundary, 2.5, 3.1) / abs(value)
 
     expected = min(crossing(v) for v in damped if v != 0)
-    limit = float(pre["linear_dt_limit"])
+    limit = float(pre.linear_dt_limit)
     assert 0.80 * expected <= limit <= expected * (1 + 1e-12)
     assert gain(float(estimate_linear_timestep(pre, p))) <= 1 + 1e-12
 
@@ -192,8 +192,8 @@ def test_filtered_cap_on_origin_only_collisional_grid():
     )
     p = GKParams(backend="jax", collisions=True, coll_freq=0.5, coll_freq_override=True)
     pre = linear_precompute(geo, p)
-    ops = create_ops(pre, "jax")
-    shape = jnp.broadcast_shapes(pre["bessel"].shape, pre["fmaxwl"].shape)
+    ops = create_ops(pre, p)
+    shape = jnp.broadcast_shapes(pre.species.bessel.shape, pre.species.fmaxwl.shape)
     n = np.prod(shape)
 
     def column(x):
@@ -212,7 +212,7 @@ def test_filtered_cap_on_origin_only_collisional_grid():
         ) / abs(value)
 
     expected = min(crossing(v) for v in damped if abs(v) > 1e-12)
-    limit = float(pre["linear_dt_limit"])
+    limit = float(pre.linear_dt_limit)
     assert 0.80 * expected <= limit <= expected * (1 + 1e-12)
 
 
@@ -274,7 +274,6 @@ def test_linear_stability_limit_rejects_nan_operator():
     geo = compute_geometry(q=1.5, shat=0.8, eps=0.15, ns=8, nkx=1, nky=1, nvpar=4, nmu=2, krhomax=0.4)
     p = GKParams(backend="jax")
     pre = linear_precompute(geo, p)
-    bad_pre = dict(pre.items())
-    bad_pre["fmaxwl"] = jnp.full_like(pre["fmaxwl"], jnp.nan)
+    bad_pre = replace(pre, species=replace(pre.species, fmaxwl=jnp.full_like(pre.species.fmaxwl, jnp.nan)))
     with pytest.raises((ValueError, jax.errors.JaxRuntimeError), match="RK4 CFL stability estimate failed"):
-        linear_stability_limit(geo, p, type(pre)(bad_pre))
+        linear_stability_limit(geo, p, bad_pre)

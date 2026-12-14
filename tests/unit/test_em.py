@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from dataclasses import replace
 
+from gyaradax.backends import create_ops
 from gyaradax.core.params import (
     GKParams,
     gkparams_from_config,
@@ -27,8 +28,9 @@ from gyaradax.core.params import (
     load_config,
 )
 from gyaradax.geometry import compute_geometry_from_input
-from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import init_f, default_state, gkstep_single
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import default_state, gkstep_single
 from gyaradax.solver.driver import gk_run
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.operators.ampere import precompute_bpar
@@ -316,14 +318,14 @@ class TestEMPrecompute:
         geometry, params = em_setup
         assert params.nlapar is True
         pre = linear_precompute(geometry, params)
-        assert "apar_weight" in pre
-        assert "apar_diag" in pre
+        assert pre.fields.apar_weight is not None
+        assert pre.fields.apar_diag is not None
 
     def test_precompute_has_g2f_factor(self, em_setup):
         """GKPre contains g2f transform factor when nlapar=True."""
         geometry, params = em_setup
         pre = linear_precompute(geometry, params)
-        assert "g2f_factor" in pre
+        assert pre.fields.g2f_factor is not None
 
     def test_apar_diag_shape(self, em_setup):
         """apar_diag has shape (ns, nkx, nky), same as phi."""
@@ -334,13 +336,13 @@ class TestEMPrecompute:
             len(geometry["kxrh"]),
             len(geometry["krho"]),
         )
-        assert pre["apar_diag"].shape == phi_shape
+        assert pre.fields.apar_diag.shape == phi_shape
 
     def test_apar_diag_nonzero(self, em_setup):
         """Ampere denominator is nonzero everywhere (well-posed equation)."""
         geometry, params = em_setup
         pre = linear_precompute(geometry, params)
-        assert jnp.all(jnp.abs(pre["apar_diag"]) > 1e-30)
+        assert jnp.all(jnp.abs(pre.fields.apar_diag) > 1e-30)
 
     def test_no_em_keys_when_disabled(self):
         """No EM precomputed keys when nlapar=False."""
@@ -349,22 +351,23 @@ class TestEMPrecompute:
         params = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
         params = replace(params, nlapar=False, nlbpar=False, beta=0.0)
         pre = linear_precompute(geometry, params)
-        assert "apar_weight" not in pre
-        assert "apar_diag" not in pre
+        assert pre.fields.apar_weight is None
+        assert pre.fields.apar_diag is None
 
     def test_bpar_helper_matches_linear_precompute(self, em_setup):
         """B_parallel helper returns the exact arrays used by linear_precompute."""
         geometry, params = em_setup
         assert params.nlbpar is True
         pre = linear_precompute(geometry, params)
-        direct = precompute_bpar(geometry, params, pre)
+        direct = precompute_bpar(geometry, params, pre.species.bessel)
 
         for key in ("phi_weight", "phi_diag", "bpar_weight", "bpar_chi_factor"):
-            assert key in pre
+            field = getattr(pre.fields, key)
+            assert field is not None
             assert key in direct
-            assert direct[key].shape == pre[key].shape
+            assert direct[key].shape == field.shape
             assert jnp.all(jnp.isfinite(direct[key]))
-            np.testing.assert_allclose(np.asarray(direct[key]), np.asarray(pre[key]))
+            np.testing.assert_allclose(np.asarray(direct[key]), np.asarray(field))
 
     def test_adiabatic_bpar_guard(self):
         """Adiabatic-electron B_parallel is rejected until its field solve is implemented."""
@@ -384,11 +387,12 @@ class TestEMPrecompute:
         pre = linear_precompute(geometry, params)
 
         for key in ("phi_weight", "phi_diag", "bpar_weight", "bpar_chi_factor"):
-            assert key in pre
-            assert jnp.all(jnp.isfinite(pre[key]))
-        assert "apar_weight" not in pre
-        assert "apar_diag" not in pre
-        assert "g2f_factor" not in pre
+            field = getattr(pre.fields, key)
+            assert field is not None
+            assert jnp.all(jnp.isfinite(field))
+        assert pre.fields.apar_weight is None
+        assert pre.fields.apar_diag is None
+        assert pre.fields.g2f_factor is None
 
 
 # ── 2b. Ampere diagonal: numerical Candy moment (GKW ampere_dia) ─────────────
@@ -527,13 +531,13 @@ class TestAmpereCandyMoment:
         pre_5d = linear_precompute(geometry, params_5d)
         pre_6d = linear_precompute(geometry, params_6d)
 
-        diag_5d = np.asarray(pre_5d["apar_diag"])
-        diag_6d = np.asarray(pre_6d["apar_diag"])
+        diag_5d = np.asarray(pre_5d.fields.apar_diag)
+        diag_6d = np.asarray(pre_6d.fields.apar_diag)
         np.testing.assert_allclose(diag_5d, diag_6d, rtol=1e-12, atol=0.0)
 
         # regression vs the pre-fix behavior: the 5D diagonal must NOT be the
         # analytic kperp^2 + beta*Gamma_0 on this coarse grid
-        kperp_sq = np.asarray(pre_5d["kperp_sq"]).reshape(diag_5d.shape)
+        kperp_sq = np.asarray(pre_5d.fields.kperp_sq).reshape(diag_5d.shape)
         _, b = _species_bessel_and_b(geom_sp)
         gamma0 = jax.scipy.special.i0e(b)
         gamma0 = np.asarray(gamma0).reshape(diag_5d.shape[0], 1, 1)
@@ -547,9 +551,9 @@ class TestAmpereCandyMoment:
         # discrete g2f source, i.e. apar_diag == kperp^2 - apar_weight.g2f
         # identically on the grid (apar_weight.g2f == -beta*Z^2*de*gamma_num/mas)
         for pre in (pre_5d, pre_6d):
-            corr = np.asarray(pre["apar_g2f_correction"]).reshape(diag_5d.shape)
+            corr = np.asarray(pre.fields.apar_g2f_correction).reshape(diag_5d.shape)
             np.testing.assert_allclose(
-                np.asarray(pre["apar_diag"]), kperp_sq - corr, rtol=1e-12, atol=1e-14
+                np.asarray(pre.fields.apar_diag), kperp_sq - corr, rtol=1e-12, atol=1e-14
             )
 
 
@@ -752,34 +756,19 @@ class TestBParallelLowRiskDeltas:
 
     def test_kinetic_bpar_only_jax_rhs_finite_with_x_and_xi_terms(self):
         """JAX linear RHS accepts apar=None,bpar!=None and includes Terms X/XI."""
-        from gyaradax.backends._jax import JAXOps
         from gyaradax.operators.fields import _compute_fields
 
         geometry, params, pre, shape = self._bpar_only_setup()
         dg = self._random_complex(shape, seed=606)
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
 
-        ops = JAXOps(pre)
+        ops = create_ops(pre, replace(params, backend="jax"))
         rhs = ops.linear_rhs(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
-        sp_pre = {
-            "bessel": pre["bessel"][0],
-            "fmaxwl": pre["fmaxwl"][0],
-            "dmaxwel_fm_ek": pre["dmaxwel_fm_ek"][0],
-            "dvp": pre["dvp"],
-            "drift_x": pre["drift_x"][0],
-            "drift_y": pre["drift_y"][0],
-            "utrap": pre["utrap"][0],
-            "abs_dum2_vp": pre["abs_dum2_vp"][0],
-            "tmp0": pre["tmp0"][0],
-            "signz0": pre["signz0"][0],
-            "s_upar_tab": pre["s_upar_tab"][0],
-            "s_t7_tab": pre["s_t7_tab"][0],
-            "bpar_chi_factor": pre["bpar_chi_factor"][0],
-            "kx_b": pre["kx_b"].ravel().reshape(1, 1, 1, -1, 1),
-            "ky_b": pre["ky_b"].ravel().reshape(1, 1, 1, 1, -1),
-            "hyper": pre["hyper"],
-        }
-        terms = ops._linear_rhs_terms(dg[0], phi, params, sp_pre, apar=apar, bpar=bpar)
+        sp, streaming = jax.tree.map(lambda x: x[0], (pre.species, pre.native.streaming))
+        bpar_factor = pre.fields.bpar_chi_factor[0]
+        terms = ops._linear_rhs_terms(
+            dg[0], phi, params, pre.grid, sp, streaming, bpar_factor=bpar_factor, bpar=bpar
+        )
 
         assert apar is None
         assert bpar is not None
@@ -807,16 +796,16 @@ class TestBParallelLowRiskDeltas:
         assert params.nlapar is True
         assert params.nlbpar is True
 
-        phi_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre["phi_weight"], pre["g2f_factor"])
-        bpar_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre["bpar_weight"], pre["g2f_factor"])
-        apar_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre["apar_weight"], pre["g2f_factor"])
+        phi_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.phi_weight, pre.fields.g2f_factor)
+        bpar_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, pre.fields.g2f_factor)
+        apar_coupling = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, pre.fields.g2f_factor)
 
         np.testing.assert_allclose(np.asarray(phi_coupling), 0.0, rtol=0.0, atol=1e-12)
         np.testing.assert_allclose(np.asarray(bpar_coupling), 0.0, rtol=0.0, atol=1e-12)
         assert float(jnp.max(jnp.abs(apar_coupling))) > 1e-6
         # Keep the local variable live so future edits do not accidentally make
         # the setup independent of the Waltz Bpar geometry/parameters.
-        assert len(geometry["vpgr"]) == pre["g2f_factor"].shape[1]
+        assert len(geometry["vpgr"]) == pre.fields.g2f_factor.shape[1]
 
     def test_bpar_coupled_fields_same_from_g_and_physical_f_for_supported_case(self):
         """Current Waltz Bpar phi/Bpar solve is invariant to g->f by parity."""
@@ -831,8 +820,8 @@ class TestBParallelLowRiskDeltas:
 
         phi_from_g = calculate_phi(geometry, dg, params=params, pre=pre)
         phi_from_f = calculate_phi(geometry, df, params=params, pre=pre)
-        bpar_from_g = -jnp.einsum("avmjkl,avmjkl->jkl", pre["bpar_weight"], dg) / pre["phi_diag"]
-        bpar_from_f = -jnp.einsum("avmjkl,avmjkl->jkl", pre["bpar_weight"], df) / pre["phi_diag"]
+        bpar_from_g = -jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, dg) / pre.fields.phi_diag
+        bpar_from_f = -jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df) / pre.fields.phi_diag
 
         assert float(jnp.max(jnp.abs(apar))) > 1e-10
         np.testing.assert_allclose(
@@ -844,14 +833,13 @@ class TestBParallelLowRiskDeltas:
 
     def test_bpar_curvature_rhs_matches_manual_contribution(self):
         """Term XI contributes the manual curvature-drift × bpar expression."""
-        from gyaradax.backends._jax import JAXOps
 
         case_dir = _load_em_case("em_bpar_waltz")
         geometry = _load_em_geometry(case_dir)
         params = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
         pre = linear_precompute(geometry, params)
         assert params.nlbpar is True
-        assert "bpar_chi_factor" in pre
+        assert pre.fields.bpar_chi_factor is not None
 
         shape = (
             len(geometry["vpgr"]),
@@ -863,36 +851,21 @@ class TestBParallelLowRiskDeltas:
         df = jnp.zeros(shape, dtype=jnp.complex128)
         phi = jnp.zeros(shape[2:], dtype=jnp.complex128)
         bpar = jnp.ones(shape[2:], dtype=jnp.complex128) * (2.0e-5 + 3.0e-5j)
-        sp_pre = {
-            "bessel": pre["bessel"][0],
-            "fmaxwl": pre["fmaxwl"][0],
-            "dmaxwel_fm_ek": pre["dmaxwel_fm_ek"][0],
-            "dvp": pre["dvp"],
-            "drift_x": pre["drift_x"][0],
-            "drift_y": pre["drift_y"][0],
-            "utrap": pre["utrap"][0],
-            "abs_dum2_vp": pre["abs_dum2_vp"][0],
-            "tmp0": pre["tmp0"][0],
-            "signz0": pre["signz0"][0],
-            "s_upar_tab": pre["s_upar_tab"][0],
-            "s_t7_tab": pre["s_t7_tab"][0],
-            "bpar_chi_factor": pre["bpar_chi_factor"][0],
-            "kx_b": pre["kx_b"].ravel().reshape(1, 1, 1, -1, 1),
-            "ky_b": pre["ky_b"].ravel().reshape(1, 1, 1, 1, -1),
-            "hyper": pre["hyper"],
-        }
+        sp, streaming = jax.tree.map(lambda x: x[0], (pre.species, pre.native.streaming))
+        bpar_factor = pre.fields.bpar_chi_factor[0]
 
-        terms = JAXOps(pre, mixed_precision=False)._linear_rhs_terms(
-            df, phi, params, sp_pre, bpar=bpar
+        ops = create_ops(pre, replace(params, backend="jax", mixed_precision=False))
+        terms = ops._linear_rhs_terms(
+            df, phi, params, pre.grid, sp, streaming, bpar_factor=bpar_factor, bpar=bpar
         )
-        kdotvd = sp_pre["drift_x"] * sp_pre["kx_b"] + sp_pre["drift_y"] * sp_pre["ky_b"]
-        gyro_bpar_scaled = sp_pre["bpar_chi_factor"] * bpar[None, None, :, :, :]
+        kdotvd = sp.drift_x * pre.grid.kx_b[0] + sp.drift_y * pre.grid.ky_b[0]
+        gyro_bpar_scaled = bpar_factor * bpar[None, None, :, :, :]
         manual = (
             -1j
             * params.drive_scale
-            * sp_pre["signz0"]
+            * sp.signz0
             * kdotvd
-            * (sp_pre["fmaxwl"] / jnp.maximum(sp_pre["tmp0"], 1e-15))
+            * (sp.fmaxwl / jnp.maximum(sp.tmp0, 1e-15))
             * gyro_bpar_scaled
         )
 
@@ -940,7 +913,7 @@ class TestBParallelLowRiskDeltas:
         d2X = jnp.asarray(geometry.get("d2X", 1.0), dtype=jnp.float64)
         d3v = d2X * intmu_b * bn_b * intvp_b
         dum = parseval_b * ints_b * (efun_b * krho_b) * df
-        apar_ga = pre["bessel"] * apar[jnp.newaxis, jnp.newaxis, :, :, :]
+        apar_ga = pre.species.bessel * apar[jnp.newaxis, jnp.newaxis, :, :, :]
         dum_a = -2.0 * float(params.vthrat) * vpgr_b * dum * jnp.conj(apar_ga)
         manual = (
             jnp.sum(d3v * jnp.imag(dum_a)) / fsa,
@@ -975,8 +948,8 @@ class TestG2FTransform:
         params = GKParams(nlapar=False)
         dg = jnp.ones((32, 8, 16, 1, 1), dtype=jnp.complex128)
         apar = jnp.zeros((16, 1, 1), dtype=jnp.complex128)
-        pre = {}
-        df = g_to_f(dg, apar, params, pre)
+        geometry, _ = _candy_geometry(32, 8, 3.0, ns=16)
+        df = g_to_f(dg, apar, params, stage_coefficients(geometry, params))
         assert jnp.allclose(df, dg)
 
     def test_g2f_nonzero_correction(self):
@@ -1036,7 +1009,7 @@ class TestAlfvenCFL:
         case_dir = _load_em_case("em_bpar_waltz")
         geometry = _load_em_geometry(case_dir)
         params = gkparams_from_input_and_geometry(_em_case_input_path(case_dir), geometry)
-        limit = float(linear_precompute(geometry, params)["linear_dt_limit"])
+        limit = float(linear_precompute(geometry, params).linear_dt_limit)
         assert 0 < limit < np.inf
 
 

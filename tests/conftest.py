@@ -14,7 +14,7 @@ enable_x64()
 # Tuple format: (backend, use_z2z, mixed_precision)
 
 try:
-    from gyaradax.backends._cuda import is_available as _cuda_available
+    from gyaradax.backends.cuda.library import is_available as _cuda_available
 
     HAS_CUDA = _cuda_available()
 except ImportError:
@@ -63,15 +63,14 @@ def noisy_case(cfg_name, grid, overrides=None, seed=0, **param_kw):
 
     from gyaradax.geometry import compute_geometry_from_config
     from gyaradax.core.params import gkparams_from_config, load_config
-    from gyaradax.solver.driver import gk_init
+    from gyaradax.solver.prepare import gk_init
 
     cfg = load_config(config_path(cfg_name))
     for key, value in grid.items():
         cfg.grid[key] = value
     params = replace(gkparams_from_config(cfg, **param_kw), **(overrides or {}))
     geometry = compute_geometry_from_config(cfg)
-    nsp = 1 if params.adiabatic_electrons else int(np.asarray(params.mas).shape[0])
-    df, geometry, state = gk_init(geometry, params, n_species=nsp)
+    df, geometry, state = gk_init(geometry, params)
     k1, k2 = jax.random.split(jax.random.PRNGKey(seed))
     noise = jax.random.normal(k1, df.shape) + 1j * jax.random.normal(k2, df.shape)
     return (df + 1e-4 * noise).astype(jnp.complex128), geometry, params, state

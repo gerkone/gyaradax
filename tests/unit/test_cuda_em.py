@@ -16,6 +16,8 @@ import pytest
 from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-found]
 
 from gyaradax.backends import create_ops
+from gyaradax.backends.planning import RKStrategy
+from gyaradax.core.params import GKParams
 from gyaradax.backends.ops import em_chi_correction
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
@@ -75,7 +77,7 @@ def _per_backend(pre, mixed_precision, call, *arrays):
     """``call(ops, *arrays)`` jitted over ``arrays`` with the JAX and with the CUDA backend."""
     return {
         backend: jax.jit(
-            partial(call, create_ops(pre, backend=backend, mixed_precision=mixed_precision))
+            partial(call, create_ops(pre, GKParams(backend=backend, mixed_precision=mixed_precision)))
         )(*arrays)
         for backend in ("jax", "cuda")
     }
@@ -172,8 +174,8 @@ def test_nonlinear_term_explicit_chi_correction_matches_jax(mixed_precision, tol
     df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
     phi, apar, bpar = _fields(df, geometry, params, pre)
     chi = (
-        pre["apar_chi_factor"] * apar[None, None, None]
-        + pre["bpar_chi_factor"] * bpar[None, None, None]
+        pre.fields.apar_chi_factor * apar[None, None, None]
+        + pre.fields.bpar_chi_factor * bpar[None, None, None]
     )
     out = _per_backend(
         pre,
@@ -193,7 +195,7 @@ def test_nonlinear_term_keeps_zero_mode_when_not_excluded():
         lambda ops, d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a, exclude_zero_mode=False),
         df, phi, apar,
     )
-    zero_mode = out["jax"][..., pre["ixzero"], pre["iyzero"]]
+    zero_mode = out["jax"][..., pre.grid.ixzero, pre.grid.iyzero]
     assert float(jnp.max(jnp.abs(zero_mode))) > 0.0
     assert rel_l2(out["cuda"], out["jax"]) < 1e-12
 
@@ -215,15 +217,15 @@ def test_gksolve_em_trajectory_matches_jax(name):
 
 
 def _has_bracket_v6():
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
-    _cuda._register_ffi()
-    return _cuda._has_bracket_v6
+    library.register_ffi()
+    return library.has_bracket_v6
 
 
 def _bracket(monkeypatch, mode, df, phi, apar, geometry, pre, mixed_precision):
     monkeypatch.setenv("GYARADAX_BRACKET", mode)
-    ops = create_ops(pre, backend="cuda", mixed_precision=mixed_precision)
+    ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed_precision))
     return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(df, phi, apar)
 
 
@@ -244,12 +246,12 @@ def test_bracket_v6_matches_v5(monkeypatch, name, mixed_precision, tol):
 @pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
 @pytest.mark.parametrize("mixed_precision, tol", [(False, 1e-13), (True, 1e-5)])
 def test_bracket_v6_pads_unbuilt_row_size(monkeypatch, mixed_precision, tol):
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
     df, geometry, params, _, pre = _setup(
         "kinetic_apar", mixed_precision=mixed_precision, grid="nky23"
     )
-    assert pre["nl_mphi"] == 70 and 70 not in _cuda.v6_build(not mixed_precision)[1]
+    assert pre.spectral.mphi == 70 and 70 not in library.v6_build(not mixed_precision)[1]
     phi, apar, _ = _fields(df, geometry, params, pre)
     v5 = _bracket(monkeypatch, "v5", df, phi, apar, geometry, pre, mixed_precision)
     auto = _bracket(monkeypatch, "auto", df, phi, apar, geometry, pre, mixed_precision)
@@ -259,20 +261,21 @@ def test_bracket_v6_pads_unbuilt_row_size(monkeypatch, mixed_precision, tol):
 
 @pytest.mark.skipif(not HAS_CUDA or not _has_bracket_v6(), reason="v6 bracket not built")
 def test_bracket_v6_warns_when_running_v5(monkeypatch, caplog):
-    from gyaradax.backends import _cuda, ops
+    from gyaradax.backends import ops
+    from gyaradax.backends.cuda import library, bracket, fft
 
     df, geometry, params, _, pre = _setup("kinetic_apar", mixed_precision=True)
     phi, apar, _ = _fields(df, geometry, params, pre)
     v5 = _bracket(monkeypatch, "v5", df, phi, apar, geometry, pre, True)
     # a build without row kernels for this GPU's sizes
-    monkeypatch.setattr(_cuda, "v6_build", lambda fp64, sm=None: ((sm,), ()))
+    monkeypatch.setattr(library, "v6_build", lambda fp64, sm=None: ((sm,), ()))
     monkeypatch.setattr(ops, "_warned", set())
-    _cuda._v6_row_size.cache_clear()
+    bracket.v6_row_size.cache_clear()
     try:
-        with caplog.at_level(logging.WARNING, logger=_cuda.__name__):
+        with caplog.at_level(logging.WARNING, logger=fft.__name__):
             auto = _bracket(monkeypatch, "auto", df, phi, apar, geometry, pre, True)
     finally:
-        _cuda._v6_row_size.cache_clear()
+        bracket.v6_row_size.cache_clear()
     assert np.array_equal(np.asarray(auto), np.asarray(v5))
     assert "runs v5 instead of v6" in caplog.text and "BRACKET_V6_NKY_MAX" in caplog.text
 
@@ -282,19 +285,19 @@ def test_bracket_v6_warns_when_running_v5(monkeypatch, caplog):
 @pytest.mark.parametrize("fused", [False, True])
 def test_v6_96_point_rows(monkeypatch, name, fused):
     """Exercise the electrostatic specialization and the general kernel at the same FFT length."""
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
-    if 96 not in _cuda.v6_build(False)[1]:
+    if 96 not in library.v6_build(False)[1]:
         pytest.skip("96-point rows not built")
     monkeypatch.setenv("GYARADAX_BRACKET", "auto")
     df, geometry, params, _, pre = _setup(name, mixed_precision=True, grid="nky32")
-    assert pre["nl_mphi"] == 96
+    assert pre.spectral.mphi == 96
     phi, apar, _ = _fields(df, geometry, params, pre)
     if name == "kinetic_es":
         apar = None
 
     def bracket(backend):
-        ops = create_ops(pre, backend=backend, mixed_precision=backend == "cuda", fused_bracket=fused)
+        ops = create_ops(pre, GKParams(backend=backend, mixed_precision=backend == "cuda", fused_bracket=fused))
         return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(df, phi, apar)
 
     assert rel_l2(bracket("cuda"), bracket("jax")) < 1e-5
@@ -314,12 +317,12 @@ def test_v6_96_point_rows(monkeypatch, name, fused):
 )
 def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar_on, bpar_on):
     """Keep the perpendicular production grid and reduce the velocity batch."""
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
-    _cuda._register_ffi()
-    if not _cuda.plane_mrad(nkx):
+    library.register_ffi()
+    if not library.plane_mrad(nkx):
         pytest.skip(f"{mrad} x 96 plane bracket unavailable on this GPU")
-    assert _cuda.plane_mrad(nkx) == mrad
+    assert library.plane_mrad(nkx) == mrad
     monkeypatch.setenv("GYARADAX_BRACKET", "plane")
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
     opts = dict(nlapar=apar_on, nlbpar=bpar_on, beta=0.01 if apar_on or bpar_on else 0.0)
@@ -331,7 +334,7 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar
     phi, apar, bpar = _fields(df, geometry, params, pre)
 
     def bracket(backend):
-        ops = create_ops(pre, backend=backend, mixed_precision=backend == "cuda")
+        ops = create_ops(pre, GKParams(backend=backend, mixed_precision=backend == "cuda"))
 
         @jax.jit
         def apply(d, p, a, b, scale):
@@ -358,9 +361,9 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar
     expected = bracket("jax")
     assert rel_l2(actual, expected) < 1e-5
     if not dynamic:
-        assert np.all(np.asarray(actual[..., pre["ixzero"], pre["iyzero"]]) == 0)
+        assert np.all(np.asarray(actual[..., pre.grid.ixzero, pre.grid.iyzero]) == 0)
         if apar_on:
-            ops = create_ops(pre, backend="cuda", mixed_precision=True)
+            ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=True))
             zero = ops.nonlinear_term_iii(df, phi, geometry, apar=jnp.zeros_like(apar), bpar=bpar)
             single = ops.nonlinear_term_iii(df, phi, geometry, bpar=bpar)
             np.testing.assert_array_equal(zero, single)
@@ -384,9 +387,9 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar
 )
 def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, conserve, closure):
     """Use the same field solve and stencil to isolate where the plane is scaled."""
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
-    if not _cuda.plane_mrad(nkx):
+    if not library.plane_mrad(nkx):
         pytest.skip("Plane bracket unavailable on this GPU")
     monkeypatch.setenv("GYARADAX_BRACKET", "plane")
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
@@ -401,8 +404,9 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
         config, dict(nvpar=8, nmu=2), opts, seed=3, backend="cuda", mixed_precision=True
     )
     pre = stage_coefficients(geometry, params)
-    ops = create_ops(pre, backend="cuda", mixed_precision=True)
-    assert ops.supports_rk_fused(df, params, pre)
+    ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=True))
+    plan = ops.plan(df, params, pre)
+    assert plan.rk is not RKStrategy.EXPLICIT
 
     def step(d, backend):
         return gkstep_single(d, geometry, params, state, backend.pre, backend)[0]
@@ -416,7 +420,7 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
     shape = "x".join(map(str, df.shape))
     assert all(f"tensor<{shape}xcomplex<f32>>" in line for line in stages)
     actual = fused.compile()(df, ops)
-    monkeypatch.setattr(ops, "supports_rk_fused", lambda *args: False)
+    monkeypatch.setattr(ops, "plan", lambda *args: replace(plan, rk=RKStrategy.EXPLICIT))
     reference = jax.jit(lambda d: step(d, ops))(df)
     assert rel_l2(actual, reference) < 1e-13
 
@@ -430,7 +434,7 @@ def test_fused_bracket_matches_unfused(monkeypatch, mrad):
     phi, apar, bpar = _fields(df, geometry, params, pre)
     out = []
     for fused in (False, True):
-        ops = create_ops(pre, backend="cuda", mixed_precision=True, fused_bracket=fused)
+        ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=True, fused_bracket=fused))
         leaves, tree = jax.tree_util.tree_flatten(ops)
         assert jax.tree_util.tree_unflatten(tree, leaves).fused_bracket is fused
         bracket = jax.jit(lambda d, p, a, b: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b))
@@ -461,7 +465,7 @@ def test_bracket_dynamic_scale(monkeypatch, mode, mixed_precision):
     monkeypatch.setenv("GYARADAX_BRACKET", mode)
     df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
     phi, apar, bpar = _fields(df, geometry, params, pre)
-    ops = create_ops(pre, backend="cuda", mixed_precision=mixed_precision, fused_bracket=True)
+    ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed_precision, fused_bracket=True))
 
     @jax.jit
     def bracket(d, sign, prefactor):

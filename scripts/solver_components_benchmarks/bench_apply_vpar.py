@@ -13,6 +13,7 @@ _early, _ = _p.parse_known_args()
 configure_runtime_env(device=_early.device)
 
 import jax
+from dataclasses import replace
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
@@ -39,14 +40,13 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
     field = df
-    pre_gk = pre
 
     results = {}
     backends = []
     # cuda runs these stencils inside linear_rhs_fused (bench_linear_rhs.py)
     for b in ["jax"]:
         try:
-            ops = create_ops(pre_gk, backend=b, mixed_precision=mixed_precision)
+            ops = create_ops(pre, replace(params, backend=b, mixed_precision=mixed_precision))
             backends.append((b, ops))
         except Exception as e:
             print(f"  [SKIP] {b} backend not available: {e}")
@@ -131,7 +131,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true")
     args = parser.parse_args()
     run(args.config, args.mp)

@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""C4: nonlinear_term_iii — FFT Poisson bracket (ExB nonlinearity).
-
-Architecture: solver/rk4.py delegates full implementation and shape dispatch (5D/6D)
-to backend. Backend (JAX/CUDA) handles pseudospectral ExB bracket via FFT.
-"""
+"""C4: nonlinear_term_iii — FFT Poisson bracket (ExB nonlinearity)."""
 
 import argparse
 import sys
@@ -17,6 +13,7 @@ _early, _ = _p.parse_known_args()
 configure_runtime_env(device=_early.device)
 
 import jax
+from dataclasses import replace
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
@@ -30,19 +27,22 @@ from common import (
     analyze_cost,
     BASELINES_DIR,
 )
-def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precision=False, test_z2z=False):
+
+
+def run(
+    config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precision=False, test_z2z=False
+):
     """Benchmark nonlinear_term_iii.
 
     Args:
         test_z2z: If True, test both R2C and Z2Z FFT modes.
                  If False, use R2C only (default).
     """
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print("C4: nonlinear_term_iii  (FFT Poisson bracket)")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     df, phi, geom, params, pre = load_setup(config, mixed_precision)
-    pre_gk = pre
     field = df
     baseline = BASELINES_DIR / "nonlinear.npz"
 
@@ -54,14 +54,14 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
     for z2z in z2z_values:
         z2z_label = "Z2Z" if z2z else "R2C"
         if len(z2z_values) > 1:
-            print(f"\n{'#'*60}")
+            print(f"\n{'#' * 60}")
             print(f"#  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"{'#'*60}")
+            print(f"{'#' * 60}")
 
         for backend in ["jax", "cuda"]:
-            print(f"\n{'='*40}")
+            print(f"\n{'=' * 40}")
             print(f"Backend: {backend.upper()} ({z2z_label})")
-            print(f"{'='*40}")
+            print(f"{'=' * 40}")
 
             backend_results = {}
             for label, mp, bkey in [
@@ -71,7 +71,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
                 print(f"\n  -- {label}")
 
                 try:
-                    ops = create_ops(pre_gk, backend=backend, use_z2z=z2z, mixed_precision=mp)
+                    ops = create_ops(
+                        pre, replace(params, backend=backend, use_z2z=z2z, mixed_precision=mp)
+                    )
                 except Exception as e:
                     print(f"  [SKIP] {backend} ({label}) not available: {e}")
                     continue
@@ -103,9 +105,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
             results[(backend, z2z)] = backend_results
 
     if len(z2z_values) > 1:
-        print(f"\n{'#'*60}")
+        print(f"\n{'#' * 60}")
         print("#  FFT Mode Comparison (Z2Z vs R2C)")
-        print(f"{'#'*60}")
+        print(f"{'#' * 60}")
         for backend in ["jax", "cuda"]:
             if (backend, True) in results and (backend, False) in results:
                 print(f"\n  {backend.upper()}:")
@@ -134,7 +136,9 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
+    parser.add_argument(
+        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
+    )
     parser.add_argument("--mp", action="store_true", help="Enable mixed-precision mode")
     parser.add_argument(
         "--z2z",

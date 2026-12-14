@@ -69,7 +69,10 @@ BASELINES_DIR = Path(__file__).parent / "baselines"
 # ── Setup ────────────────────────────────────────────────────────────────────
 
 
-def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precision: bool = False):
+def load_setup(
+    config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.yaml",
+    mixed_precision: bool = False,
+):
     """Load real solver state from config + K-file checkpoint.
 
     Returns
@@ -84,8 +87,8 @@ def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.ya
     from gyaradax.core.params import gkparams_from_config
     from gyaradax.geometry import compute_geometry_from_config
     from gyaradax.operators.fields import _compute_phi
-    from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.io.gkw import load_gkw_k_dump, read_gkw_dump_time, K_files
+    from gyaradax.solver.prepare import prepare_solver
+    from gyaradax.io.gkw import K_files
 
     cfg = load_config(config_path)
     params = gkparams_from_config(cfg, mixed_precision=mixed_precision)
@@ -96,27 +99,10 @@ def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.ya
     else:
         geom = compute_geometry_from_config(cfg)
 
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
-
-    # load K-file checkpoint
-    k_path = None
-    if data_dir:
-        ks = K_files(data_dir)
-        if ks:
-            k_path = os.path.join(data_dir, ks[0])
-
-    if k_path is not None:
-        shape = tuple(len(geom[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-        df = load_gkw_k_dump(k_path, shape, n_species=n_species)
-        read_gkw_dump_time(k_path + ".dat") if os.path.exists(k_path + ".dat") else 0.0
-    else:
-        from gyaradax.solver.driver import gk_init
-
-        df, geom, _ = gk_init(geom, params, n_species=n_species)
-
-    pre = linear_precompute(geom, params)
+    solver = prepare_solver(geom, params)
+    dumps = K_files(data_dir) if data_dir and os.path.isdir(data_dir) else []
+    state = solver.load_gkw(os.path.join(data_dir, dumps[0])) if dumps else solver.initialize()
+    df, geom, pre = state.df, solver.geometry, solver.pre
     phi = _compute_phi(df, geom, params, pre)
 
     print(f"  device   : {DEVICE_KIND} (detected as {DEVICE_MODEL})")
@@ -229,10 +215,10 @@ def roofline_report(
 
 
 # per-class stencil table (..., s, class, 9) -> (9, ..., s, kx, ky)
-def full_stencil(pre, key: str) -> jnp.ndarray:
-    cls = pre["par_stencil_class"]
+def full_stencil(pre, table) -> jnp.ndarray:
+    cls = pre.native.par_stencil_class
     s_idx = jnp.arange(cls.shape[0])[:, None, None]
-    return jnp.moveaxis(pre[key][..., s_idx, cls, :], -1, 0)
+    return jnp.moveaxis(table[..., s_idx, cls, :], -1, 0)
 
 
 def check_accuracy(out: jnp.ndarray, baseline_path: str | Path, key: str) -> float:

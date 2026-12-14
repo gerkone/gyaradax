@@ -9,8 +9,12 @@ import numpy as np
 import pytest
 
 from gyaradax.backends import _sbp, create_ops
-from gyaradax.backends._cuda import CUDAOps, _register_ffi, is_available
+from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends._jax import JAXOps
+from gyaradax.backends.cuda.library import is_available, register_ffi
+from gyaradax.backends.planning import RKStrategy
+from gyaradax.core.config import SBPDamping
+from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators import sbp_parallel as sbp
@@ -51,7 +55,7 @@ from gyaradax.operators.sbp_parallel import (
     slice_sbp_ky,
 )
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
-from gyaradax.solver.driver import gk_init
+from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 
@@ -74,6 +78,7 @@ def _case(
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
         parallel_closure=scheme,
+        backend="jax",
         sbp_damping=damping,
         adiabatic_electrons=adiabatic,
         nlapar=model in ("em", "compressive", "adiabatic_em"),
@@ -118,17 +123,17 @@ def _case(
         # Exercise N/c on a surface with nonconstant c = B |b_s|.
         geom["ffun"] *= 1 + 0.2 * jnp.cos(2 * jnp.pi * jnp.arange(ns) / ns)
     pre = compute(geom, params)
-    return geom, params, pre, create_ops(pre, "jax", mixed_precision=False)
+    return geom, params, pre, create_ops(pre, params)
 
 
 def _state(pre):
     rng = np.random.default_rng(42)
-    shape = np.broadcast_shapes(pre["fmaxwl"].shape, pre["bessel"].shape)
+    shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
     g = rng.normal(size=shape) + 1j * rng.normal(size=shape)
     if shape[-1] > 1:
         g[..., 0] = (g[..., 0] + g[..., ::-1, 0].conj()) / 2
-        g[..., pre["ixzero"], pre["iyzero"]] = 0
-    return jnp.asarray(g) * jnp.sqrt(pre["fmaxwl"])
+        g[..., pre.grid.ixzero, pre.grid.iyzero] = 0
+    return jnp.asarray(g) * jnp.sqrt(pre.species.fmaxwl)
 
 
 def _grid_case(scheme, model, nvpar, quadrature=None, **kwargs):
@@ -142,18 +147,18 @@ def _grid_case(scheme, model, nvpar, quadrature=None, **kwargs):
             z = v * jnp.exp(-(v**2))
             geom["intvp"] = geom["intvp"].at[-2].add(-0.05 * w[-1] * z[0] / z[-2])
     pre = stage_coefficients(geom, params)
-    assert ("face_even_odd" in pre["sbp"]) != ("face_correction" in pre["sbp"])
-    assert ("face_even_odd" in pre["sbp"]) == (quadrature is None)
-    return geom, params, pre, create_ops(pre, "jax", mixed_precision=False)
+    assert (pre.sbp.face_even_odd is not None) != (pre.sbp.face_correction is not None)
+    assert (pre.sbp.face_even_odd is not None) == (quadrature is None)
+    return geom, params, pre, create_ops(pre, params)
 
 
 def _dense_correction(sbp, i, nvp):
     """Reassemble one face correction in (species, v, rank) order."""
-    if "face_correction" in sbp:
-        return np.asarray(sbp["face_correction"][i])
-    nsp, _, rank = sbp["mu_basis"].shape[1:]
+    if sbp.face_correction is not None:
+        return np.asarray(sbp.face_correction[i])
+    nsp, _, rank = sbp.mu_basis.shape[1:]
     hi, lo, _ = _reflection(nsp, nvp, rank)
-    even, odd = np.asarray(sbp["face_even_odd"][i])
+    even, odd = np.asarray(sbp.face_even_odd[i])
     c = np.zeros((nsp * nvp * rank,) * 2)
     c[np.ix_(hi, hi)] = c[np.ix_(lo, lo)] = (even + odd) / 2
     c[np.ix_(hi, lo)] = c[np.ix_(lo, hi)] = (even - odd) / 2
@@ -165,16 +170,16 @@ def _stage(g, geom, params, pre, ops):
     f = g_to_f(g, apar, params, pre)
     z = np.asarray(params.signz).reshape((-1, 1, 1, 1, 1, 1) if g.ndim == 6 else ())
     temp = np.asarray(params.tmp).reshape(z.shape)
-    psi = pre["bessel"] * phi
+    psi = pre.species.bessel * phi
     if bpar is not None:
-        psi = psi + pre["bpar_chi_factor"] * bpar
-    return f, f + (z / temp) * pre["fmaxwl"] * psi, (phi, apar, bpar)
+        psi = psi + pre.fields.bpar_chi_factor * bpar
+    return f, f + (z / temp) * pre.species.fmaxwl * psi, (phi, apar, bpar)
 
 
 def _box_losses(f, h, geom, params, pre):
     """Independent neighbour enumeration and generalized face characteristics."""
-    sbp = pre["sbp"]
-    m = np.broadcast_to(np.asarray(sbp["mass"]), f.shape)
+    sbp = pre.sbp
+    m = np.broadcast_to(np.asarray(sbp.mass), f.shape)
     ns, nx, ny = f.shape[-3:]
     nvel = int(np.prod(f.shape[:-3]))
     f = np.asarray(f)
@@ -186,8 +191,8 @@ def _box_losses(f, h, geom, params, pre):
         sample[key] = geom[key].at[ends].set(geom["face_" + key])
     p_sample = replace(params, parallel_closure="native")
     pre_sample = linear_precompute(sample, p_sample)
-    ops_sample = create_ops(pre_sample, "jax", mixed_precision=False)
-    m_sample = m * np.asarray(pre["fmaxwl"] / pre_sample["fmaxwl"])
+    ops_sample = create_ops(pre_sample, p_sample)
+    m_sample = m * np.asarray(pre.species.fmaxwl / pre_sample.species.fmaxwl)
     m_sample *= np.asarray(abs(geom["ffun"] / sample["ffun"]))[:, None, None]
     eye = np.eye(nvel).reshape((nvel,) + f.shape[:-3] + (1, 1, 1))
     probes = jnp.broadcast_to(eye, (nvel,) + f.shape) / np.sqrt(m_sample)
@@ -196,7 +201,7 @@ def _box_losses(f, h, geom, params, pre):
     energy = energy.transpose(2, 3, 4, 1, 0)
     multiplicity = np.where(np.abs(geom["krho"]) < 1e-10, 1, 2)
     minus, plus = np.asarray(geom["ixminus"]), np.asarray(geom["ixplus"])
-    speed = np.broadcast_to(np.asarray(pre["upar"]), f.shape).reshape(nvel, ns, nx, ny)
+    speed = np.broadcast_to(np.asarray(pre.species.upar), f.shape).reshape(nvel, ns, nx, ny)
     scale = abs(speed).max(axis=0)
     velocity = speed[:, 0, 0, 0] / scale[0, 0, 0]
     x = (np.sqrt(scale * m) * h).reshape(nvel, ns, nx, ny)
@@ -206,7 +211,7 @@ def _box_losses(f, h, geom, params, pre):
         else np.array([15, -10, 3]) / 8
     )
     face_power = curvature_power = 0.0
-    kappa_ds = np.asarray(m * params.disp_par * pre["abs_dum2_par"] / 12)
+    kappa_ds = np.asarray(m * params.disp_par * pre.species.abs_dum2_par / 12)
     for ix, iy in np.ndindex(nx, ny):
         for normal, neighbor in ((-1, minus[ix, iy]), (1, plus[ix, iy])):
             if neighbor >= 0:
@@ -314,14 +319,14 @@ def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
     geom, params, pre, _ = _grid_case(
         scheme, model, nvpar, quadrature, nmu=4, geom_type=geom_type, **shape
     )
-    sbp = pre["sbp"]
-    nsp, _, rank = sbp["mu_basis"].shape[1:]
+    sbp = pre.sbp
+    nsp, _, rank = sbp.mu_basis.shape[1:]
     if quadrature is None:
         # two blocks over nvpar // 2 pairs replace one block over all nodes.
-        assert sbp["face_even_odd"].shape[1:] == (2,) + (nsp * (nvpar // 2) * rank,) * 2
-    response = _endpoint_response(geom, params, pre, sbp["trace"])
-    velocity = np.repeat(np.asarray(sbp["velocity"]).ravel(), 4)
-    for i, (side, ix, iy) in enumerate(np.asarray(sbp["faces"])):
+        assert sbp.face_even_odd.shape[1:] == (2,) + (nsp * (nvpar // 2) * rank,) * 2
+    response = _endpoint_response(geom, params, pre, sbp.trace)
+    velocity = np.repeat(np.asarray(sbp.velocity).ravel(), 4)
+    for i, (side, ix, iy) in enumerate(np.asarray(sbp.faces)):
         _, _, col, row = response(ix, iy)
         energy = np.eye(len(velocity)) + col[side] @ row[side].T
         eig, axes = np.linalg.eigh(energy)
@@ -330,7 +335,7 @@ def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
         speed, modes = np.linalg.eigh((root * signed) @ root)
         transform = ((modes.T @ axes) / np.sqrt(eig)) @ axes.T
         expected = transform.T @ (np.maximum(speed, 0)[:, None] * transform)
-        basis = np.asarray(sbp["mu_basis"][i])
+        basis = np.asarray(sbp.mu_basis[i])
         nsp, nmu, rank = basis.shape
         nvp = len(velocity) // (nsp * nmu)
         lift = np.zeros((nsp, nvp, nmu, nsp, nvp, rank))
@@ -356,13 +361,13 @@ def test_face_reduction(scheme, model, geom_type, nvpar, quadrature):
 def test_ky_slice_streaming(scheme, model, nvpar, quadrature):
     """Each per-ky slice applies the same streaming and SATs as the full operator."""
     _, _, pre, _ = _grid_case(scheme, model, nvpar, quadrature, nmu=4)
-    sbp = pre["sbp"]
-    counts = np.bincount(np.asarray(sbp["faces"])[:, 2], minlength=sbp["plus"].shape[1])
+    sbp = pre.sbp
+    counts = np.bincount(np.asarray(sbp.faces)[:, 2], minlength=sbp.plus.shape[1])
     assert counts.min() < counts.max()
     x = _state(pre)
-    psi = pre["bessel"] * (0.25 + 0.5j)
+    psi = pre.species.bessel * (0.25 + 0.5j)
     full = _spatial_rate(x, psi, sbp, 0.1)
-    for iky in range(sbp["plus"].shape[1]):
+    for iky in range(sbp.plus.shape[1]):
         col = slice(iky, iky + 1)
         part = _spatial_rate(x[..., col], psi[..., col], slice_sbp_ky(sbp, iky), 0.1)
         np.testing.assert_array_equal(part, full[..., col])
@@ -376,12 +381,12 @@ def test_direct_stencil_and_stage_transpose(scheme, model, ns):
     """Check interior taps and the reverse derivative of the complete linear stage."""
     geom, params, pre, ops = _case(scheme, model, ns=ns, compute=stage_coefficients)
     g = _state(pre)
-    sbp = pre["sbp"]
+    sbp = pre.sbp
     width = 2 if scheme == "sbp_4_1" else 4
     interior = slice(width, ns - width)
     reference = (
         g[..., :-4, :, :] - 8 * g[..., 1:-3, :, :] + 8 * g[..., 3:-1, :, :] - g[..., 4:, :, :]
-    ) / (12 * pre["sgr_dist"])
+    ) / (12 * pre.grid.sgr_dist)
     np.testing.assert_allclose(
         _derivative(g, sbp)[..., interior, :, :],
         reference[..., width - 2 : ns - width - 2, :, :],
@@ -424,18 +429,18 @@ def _check_box_work(geom, params, pre, ops):
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     # In particular this tests K^-1 on each active adiabatic zonal line.
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
+    recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
     if params.adiabatic_electrons:
-        np.testing.assert_array_equal(pre["geom_tensors"]["ints"].ravel(), geom["ints"])
-        a = pre["sbp"]["norm"].ravel() / (geom["bn"] * abs(geom["ffun"]))
-        np.testing.assert_allclose(pre["phi_ints"].ravel(), a / a.sum(), rtol=3e-15)
+        np.testing.assert_array_equal(pre.geom_tensors.ints.ravel(), geom["ints"])
+        a = pre.sbp.norm.ravel() / (geom["bn"] * abs(geom["ffun"]))
+        np.testing.assert_allclose(pre.fields.phi_ints.ravel(), a / a.sum(), rtol=3e-15)
     nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
-    assert pre["sbp"]["mu_basis"].shape[0] == nopen
+    assert pre.sbp.mu_basis.shape[0] == nopen
     assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
     nl = ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
-    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+    metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
 
     # Differentiate W = Re(g* P H g)/2, checking both factors of the quadratic.
     Hrhs = _stage(rhs, geom, params, pre, ops)[1]
@@ -457,12 +462,12 @@ def _check_box_work(geom, params, pre, ops):
 def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
     """Verify exact SBP identity, boundary polynomial accuracy, and linked-cycle skewness."""
     _, _, pre, _ = _case(scheme, "adiabatic", ns=ns, signB=-1.0)
-    sbp = pre["sbp"]
-    norm = np.asarray(sbp["norm"]).ravel()
-    ds = float(pre["sgr_dist"])
+    sbp = pre.sbp
+    norm = np.asarray(sbp.norm).ravel()
+    ds = float(pre.grid.sgr_dist)
     np.testing.assert_allclose(norm, block_weights(scheme, ns) * ds, rtol=1e-14)
     # Build dense derivative on a closed zonal line (iy=0, ix=1) and verify skew-symmetry in N
-    shape = np.broadcast_shapes(pre["fmaxwl"].shape, pre["bessel"].shape)
+    shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
     D = np.zeros((ns, ns))
     for j in range(ns):
         e = np.zeros(shape, dtype=np.complex128)
@@ -481,12 +486,12 @@ def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
     )
     # Open-chain polynomial exactness up to boundary order on a single open block
     _, _, pre_open, _ = _case(scheme, "compressive", box=False, ns=max(ns, 10))
-    sbp_o = pre_open["sbp"]
-    nso = len(sbp_o["norm"].ravel())
-    s_grid = (np.arange(nso) + 0.5) * float(pre_open["sgr_dist"])
+    sbp_o = pre_open.sbp
+    nso = len(sbp_o.norm.ravel())
+    s_grid = (np.arange(nso) + 0.5) * float(pre_open.grid.sgr_dist)
     for deg in range(order + 1):
         arr = np.zeros(
-            np.broadcast_shapes(pre_open["fmaxwl"].shape, pre_open["bessel"].shape),
+            np.broadcast_shapes(pre_open.species.fmaxwl.shape, pre_open.species.bessel.shape),
             dtype=np.complex128,
         )
         arr[0, 0, 0, :, 0, 0] = s_grid**deg
@@ -501,13 +506,13 @@ def test_adiabatic_electron_temperature_work(scheme):
     geom, params, _, _ = _case(scheme, "adiabatic")
     params = replace(params, tmp_e=2.5, de_e=1.0)
     pre = linear_precompute(geom, params)
-    ops = create_ops(pre, "jax", mixed_precision=False)
+    ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
+    recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
-    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+    metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
     work = np.vdot(h, metric * rhs).real
     face, square = _box_losses(f, h, geom, params, pre)
     np.testing.assert_allclose(work, -face - square, rtol=5e-14)
@@ -529,7 +534,7 @@ def test_guards():
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])
 def test_metric_validation(defect):
     geom, params, pre, _ = _case(SCHEMES[0], "kinetic", box=False)
-    weights = pre["phi_mu_weight"]
+    weights = pre.fields.phi_mu_weight
     if defect == "reciprocity":
         weights = weights.at[0, 0].multiply(2)
         message = "Nonreciprocal cell"
@@ -537,7 +542,8 @@ def test_metric_validation(defect):
         weights = -1e4 * weights
         message = "Cell field energy"
     with pytest.raises(ValueError, match=message):
-        precompute_sbp_parallel(geom, params, {**dict(pre.items()), "phi_mu_weight": weights})
+        fields = replace(pre.fields, phi_mu_weight=weights)
+        precompute_sbp_parallel(geom, params, replace(pre, fields=fields))
 
 
 @pytest.mark.parametrize(
@@ -596,14 +602,14 @@ def test_sampled_geometry_face_work(scheme, degree):
     geom.update(profile(np.asarray(geom["sgrid"])))
     pre = linear_precompute(geom, params)
     exact = profile(np.array([-0.5, 0.5]))
-    reconstructed = _sampled_face_geometry(geom, np.asarray(pre["sbp"]["trace"]))
+    reconstructed = _sampled_face_geometry(geom, np.asarray(pre.sbp.trace))
     for key in exact:
         np.testing.assert_allclose(reconstructed[key], exact[key], rtol=3e-15, atol=1e-15)
-    ops = create_ops(pre, "jax", mixed_precision=False)
+    ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
-    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * geom["parseval"]
+    metric = pre.sbp.mass * pre.sbp.norm * geom["parseval"]
     reference = {**geom, **{"face_" + k: v for k, v in exact.items()}}
     face, square = _box_losses(f, h, reference, params, pre)
     assert face > 0 and square > 0
@@ -616,14 +622,14 @@ def test_geom_dat_slab_open_faces():
     params = GKParams(parallel_closure="sbp_4_2", dt=1e-4, mixed_precision=False)
     g, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
-    sbp = pre["sbp"]
-    assert len(sbp["faces"]) > 0
-    face = _sampled_face_geometry(geom, np.asarray(sbp["trace"]))
+    sbp = pre.sbp
+    assert len(sbp.faces) > 0
+    face = _sampled_face_geometry(geom, np.asarray(sbp.trace))
     # GKW's slab has gxx=1, shear=s and residual=1, rounded in geom.dat.
     np.testing.assert_allclose(face["little_g"], [[1.25, -0.5, 1], [1.25, 0.5, 1]], atol=2e-5)
     invalid = {**geom, "little_g": geom["little_g"].at[0, 0].set(0)}
     with pytest.raises(ValueError, match="positive perpendicular Schur complement"):
-        _sampled_face_geometry(invalid, np.asarray(sbp["trace"]))
+        _sampled_face_geometry(invalid, np.asarray(sbp.trace))
     out, (phi, _), state = gksolve(g, geom, params, state, n_steps=4, pre=pre)
     assert int(state.step) == 4 and np.isfinite(out).all() and np.isfinite(phi).all()
 
@@ -634,11 +640,11 @@ def test_zonal_inverse_with_guarded_surface_diagonal():
     # floor engages on an otherwise well-conditioned active radial harmonic.
     params = replace(params, de=1e16, dgrid=1e16)
     pre = linear_precompute(geom, params)
-    ops = create_ops(pre, "jax")
+    ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, _, _) = _stage(g, geom, params, pre, ops)
     np.testing.assert_allclose(calculate_phi(geom, f, params, pre), phi, atol=1e-14)
-    recovered = h - pre["sbp"]["maxwell"] * _project(parallel_moment(h, pre["field_vp"]), pre)
+    recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
 
 
@@ -653,7 +659,7 @@ def test_gksolve_rollout(scheme, damping):
     out, (phi, _), final = gksolve(g, geom, params, state, n_steps=3, pre=pre)
     assert int(final.step) == 3
     assert np.isfinite(out).all() and np.isfinite(phi).all()
-    metric = pre["sbp"]["mass"] * pre["sbp"]["norm"] * np.where(geom["krho"] == 0, 1, 2)
+    metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
 
     def energy(x):
         return np.vdot(x, metric * _stage(x, geom, params, pre, ops)[1]).real / 2
@@ -724,40 +730,40 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
         geom["intvp"] = geom["intvp"].at[0].multiply(1.05)
     params = replace(params, idisp=idisp, disp_vp=0.1)
     pre = stage_coefficients(geom, params)
-    ops = create_ops(pre, "jax")
-    sbp = pre["sbp"]
+    ops = create_ops(pre, params)
+    sbp = pre.sbp
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     q, t, speed_q = sbp_moments(f, pre)
-    assert q.shape == t.shape == pre["phi_mu_weight"].shape
-    assert q.shape[-5] == sbp["inverse_rows"].shape[-5] == 1
-    assert sbp["stream_gradient"].shape == q.shape
+    assert q.shape == t.shape == pre.fields.phi_mu_weight.shape
+    assert q.shape[-5] == sbp.inverse_rows.shape[-5] == 1
+    assert sbp.stream_gradient.shape == q.shape
     assert (speed_q is None) == (idisp == 2)
-    assert ("paired_vp" in sbp) == (not asymmetric)
-    np.testing.assert_allclose(q, parallel_moment(f, pre["field_vp"]), rtol=2e-13, atol=1e-14)
+    assert (sbp.paired_vp is not None) == (not asymmetric)
+    np.testing.assert_allclose(q, parallel_moment(f, pre.fields.field_vp), rtol=2e-13, atol=1e-14)
     if speed_q is not None:
-        full = parallel_moment(f, pre["field_vp"] * sbp["speed_v"])
+        full = parallel_moment(f, pre.fields.field_vp * sbp.speed_v)
         np.testing.assert_allclose(speed_q, full, rtol=2e-13, atol=1e-14)
     if not asymmetric:
         mirrored = jnp.flip(f, axis=-5)
         np.testing.assert_array_equal(sbp_moments(f + mirrored, pre)[1], 0)
         np.testing.assert_array_equal(sbp_moments(f - mirrored, pre)[0], 0)
     if not params.nlapar:
-        assert sbp["mu_basis"].shape[-1] == 1
-        assert ("face_even_odd" in sbp) == ("face_correction" not in sbp) == (not asymmetric)
+        assert sbp.mu_basis.shape[-1] == 1
+        assert (sbp.face_even_odd is not None) == (sbp.face_correction is None) == (not asymmetric)
 
-    metric = sbp["mass"] * sbp["norm"]
-    fz = sbp["maxwell"]
+    metric = sbp.mass * sbp.norm
+    fz = sbp.maxwell
     # Independent velocity differentiation matrix with zero exterior samples.
     nv = g.shape[-5]
-    d = (8 * np.eye(nv, k=1) - np.eye(nv, k=2)) / (12 * float(pre["dvp"]))
-    lf = pre["utrap"] * jnp.einsum("ij,...jmsxy->...imsxy", d - d.T, fz)
-    z = -pre["upar"] * _derivative(fz, sbp) - lf
-    psi = pre["bessel"] * phi
+    d = (8 * np.eye(nv, k=1) - np.eye(nv, k=2)) / (12 * float(pre.grid.dvp))
+    lf = pre.species.utrap * jnp.einsum("ij,...jmsxy->...imsxy", d - d.T, fz)
+    z = -pre.species.upar * _derivative(fz, sbp) - lf
+    psi = pre.species.bessel * phi
     if bpar is not None:
-        psi = psi + pre["bpar_chi_factor"] * bpar
+        psi = psi + pre.fields.bpar_chi_factor * bpar
     expected = jnp.sum(metric * z * h, axis=-5, keepdims=True)
-    np.testing.assert_allclose(t + sbp["z_response"] * psi, expected, rtol=2e-12, atol=2e-13)
+    np.testing.assert_allclose(t + sbp.z_response * psi, expected, rtol=2e-12, atol=2e-13)
 
     # Reference via the transpose of the actual linked difference, including
     # nonzero endpoint columns where the forward operator has zero rows.
@@ -774,13 +780,13 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
     def apply(matrix, x):
         return (np.asarray(x).reshape(-1, index.size) @ matrix.T).reshape(x.shape)
 
-    weighted = sbp["mass"] * pre["abs_dum2_par"] * apply(delta, f)
+    weighted = sbp.mass * pre.species.abs_dum2_par * apply(delta, f)
     raw = -apply(delta.T, weighted) / metric
-    speed_v = sbp.get("speed_v", 1.0)
+    speed_v = sbp.speed_v if sbp.speed_v is not None else 1.0
     np.testing.assert_allclose(speed_v * _curvature_rate(f, sbp), raw, rtol=2e-12, atol=2e-13)
     contracted = _curvature_rate(q if speed_q is None else speed_q, sbp)
     np.testing.assert_allclose(
-        contracted, parallel_moment(raw, pre["field_vp"]), rtol=2e-12, atol=2e-13
+        contracted, parallel_moment(raw, pre.fields.field_vp), rtol=2e-12, atol=2e-13
     )
     standalone = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
     np.testing.assert_allclose(ops.linear_stage(g, geom, params, pre)[0], standalone, rtol=2e-13)
@@ -792,18 +798,18 @@ def test_combined_spatial_rate(scheme, idisp):
     """Compare every row with independent streaming, face and damping applications."""
     geom, params, _, _ = _case(scheme, "kinetic", ns=13, compute=stage_coefficients)
     pre = stage_coefficients(geom, replace(params, idisp=idisp))
-    sbp = pre["sbp"]
+    sbp = pre.sbp
     f = _state(pre)
-    psi = pre["bessel"] * (0.25 + 0.5j)
-    x = sbp["amplitude"] * (f + sbp["maxwell"] * psi)
-    trace = sbp["trace"]
+    psi = pre.species.bessel * (0.25 + 0.5j)
+    x = sbp.amplitude * (f + sbp.maxwell * psi)
+    trace = sbp.trace
     left = sum(c * x[..., i, :, :] for i, c in enumerate(trace))
     right = sum(c * x[..., -1 - i, :, :] for i, c in enumerate(trace))
     penalties = _lift(*_face_penalties(left, right, sbp), trace, x.shape[-3])
-    stream = sbp["velocity"] * _derivative(x, sbp) - penalties / sbp["norm"]
-    expected = sbp["amplitude"] / sbp["mass"] * stream
+    stream = sbp.velocity * _derivative(x, sbp) - penalties / sbp.norm
+    expected = sbp.amplitude / sbp.mass * stream
     for damping in (0.0, params.disp_par / 12):
-        raw = damping * sbp.get("speed_v", 1.0) * _curvature_rate(f, sbp)
+        raw = damping * (sbp.speed_v if sbp.speed_v is not None else 1.0) * _curvature_rate(f, sbp)
         np.testing.assert_allclose(
             _spatial_rate(f, psi, sbp, damping), expected + raw, rtol=2e-12, atol=2e-13
         )
@@ -815,11 +821,11 @@ def _direct_stage(g, geom, params, pre, ops):
     if params.nlapar:
         apar = calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
     f = g_to_f(g, apar, params, pre)
-    q = parallel_moment(f, pre["field_vp"])
+    q = parallel_moment(f, pre.fields.field_vp)
     phi = phi_from_moment(q, f, params, pre)
     bpar = None
     if params.nlbpar:
-        bpar = -jnp.sum(pre["bpar_mu_weight"] * q, axis=(0, 1, 2)) / pre["phi_diag"]
+        bpar = -jnp.sum(pre.fields.bpar_mu_weight * q, axis=(0, 1, 2)) / pre.fields.phi_diag
     rhs = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
     if params.non_linear:
         rhs = rhs + ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
@@ -845,8 +851,8 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
     geom, params, _, _ = _case(scheme, model, nvpar=nvpar, nmu=3, compute=stage_coefficients)
     params = replace(params, idisp=idisp, non_linear=False)
     pre = stage_coefficients(geom, params)
-    ops = create_ops(pre, "jax", mixed_precision=False)
-    sbp = pre["sbp"]
+    ops = create_ops(pre, params)
+    sbp = pre.sbp
     g = _state(pre)
     moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
     np.testing.assert_array_equal(
@@ -854,21 +860,21 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
     )
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
-    assert (direct[2] is None) == (abs(idisp) != 1) == ("skin_speed_q" not in sbp)
+    assert (direct[2] is None) == (abs(idisp) != 1) == (sbp.skin_speed_q is None)
     for corrected, expected in zip(moments, direct):
         if expected is not None:
             assert corrected.shape == expected.shape
             _assert_close(corrected, expected, 2e-15)
-    assert sbp["skin_t"].shape == moments[1].shape and not np.iscomplexobj(sbp["skin_t"])
+    assert sbp.skin_t.shape == moments[1].shape and not np.iscomplexobj(sbp.skin_t)
     # the odd adjoint correction survives where the even charge correction cancels.
-    correction = np.linalg.norm(sbp["skin_t"] * apar) / np.linalg.norm(direct[1])
+    correction = np.linalg.norm(sbp.skin_t * apar) / np.linalg.norm(direct[1])
     assert correction > 1e-4
 
     rhs, direct_phi, _ = _direct_stage(g, geom, params, pre, ops)
     _assert_close(phi, direct_phi, 1e-14)
     slope = ops.linear_stage(g, geom, params, pre)[0]
     _assert_close(slope, rhs, 2e-13)
-    uncorrected = dict(pre.items(), sbp={**sbp, "skin_t": jnp.zeros_like(sbp["skin_t"])})
+    uncorrected = replace(pre, sbp=replace(sbp, skin_t=jnp.zeros_like(sbp.skin_t)))
     wrong = ops.linear_stage(g, geom, params, uncorrected)[0]
     assert np.linalg.norm(wrong - rhs) > 1e-6 * np.linalg.norm(rhs)
 
@@ -880,7 +886,7 @@ def test_em_rk_step_on_physical_f(non_linear):
     params = replace(params, non_linear=non_linear, naverage=10**8)
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
-    ops = create_ops(pre, "jax", mixed_precision=False)
+    ops = create_ops(pre, params)
     g = _state(pre)
     dt = jnp.asarray(params.dt)
     next_g, (phi, _), _ = jax.jit(
@@ -904,14 +910,17 @@ def test_em_ky_slice_stage(model, damping):
     geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients, damping=damping)
     g = _state(pre)
     full = ops.linear_stage(g, geom, params, pre)[0]
+    assert pre.sbp.damping is SBPDamping(damping)
+    sliced = jax.jit(slice_sbp_ky)
     for iky in range(g.shape[-1]):
         block = slice_ky_geometry(geom, iky)
-        block.update({k: pre[k] for k in ("ixzero", "dvp", "sgr_dist")})
+        block.update(ixzero=pre.grid.ixzero, dvp=pre.grid.dvp, sgr_dist=pre.grid.sgr_dist)
         coeff = _linear_coefficients(block, params)
-        coeff = dict(coeff.items(), sbp=slice_sbp_ky(pre["sbp"], iky))
-        assert coeff["sbp"]["skin_t"].shape[-1] == 1
+        coeff = replace(coeff, sbp=sliced(pre.sbp, iky))
+        assert coeff.sbp.damping is pre.sbp.damping
+        assert coeff.sbp.skin_t.shape[-1] == 1
         col = slice(iky, iky + 1)
-        part = ops.linear_stage(g[..., col], block, params, coeff)[0]
+        part = create_ops(coeff, params).linear_stage(g[..., col], block, params, coeff)[0]
         _assert_close(part, full[..., col], 1e-13)
 
 
@@ -929,7 +938,7 @@ def test_sbp_scan_moments(scheme, model, nonlinear):
     out, (phi, _), final, info = gksolve(g, geom, params, state, 3, pre, return_dt_info=True)
     if nonlinear and params.nlapar:
         # the scan seeds its first step from the carried contractions of g.
-        ops = create_ops(pre, "jax", mixed_precision=False)
+        ops = create_ops(pre, params)
         _, phi0, apar0 = _direct_stage(g, geom, params, pre, ops)
         dt0 = estimate_timestep(phi0, pre, params.dt, params, apar=apar0)
         np.testing.assert_allclose(info["dt_used"][0], dt0, rtol=1e-13)
@@ -948,10 +957,10 @@ def test_sbp_projected_carry(model, idisp):
     geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
     params = replace(params, sbp_origin="constrained", idisp=idisp)
     pre = stage_coefficients(geom, params)
-    origin = pre["sbp"]["origin"]
-    ix, iy = origin["ix"], origin["iy"]
-    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
-    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
+    origin = pre.sbp.origin
+    ix, iy = origin.ix, origin.iy
+    noise = np.random.default_rng(42).standard_normal(origin.fm.shape)
+    g = _state(pre).at[..., ix, iy].set(origin.fm * noise)
     carry = sbp_carry(g, params, pre)
     projected = project_origin(g, params, origin)
     expected = sbp_carry(projected, params, pre)
@@ -970,38 +979,38 @@ def test_sbp_projected_carry(model, idisp):
 @pytest.mark.parametrize("nv,quadrature", [(8, None), (9, None), (9, "balanced")])
 def test_cuda_upwind_factors(model, nv, quadrature):
     """Check both incident projections and both masked pole sums on full and sliced grids."""
-    _register_ffi()
+    register_ffi()
     _, params, pre, _ = _grid_case("sbp_4_2_linked", model, nv, quadrature, nmu=3, damping="upwind")
     g = _state(pre)
     _, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
     psi = sbp._gyro_field(phi, bpar, pre)
-    skin = pre.get("g2f_factor") if apar is not None else None
-    data = pre["sbp"]
+    skin = pre.fields.g2f_factor if apar is not None else None
+    data = pre.sbp
     f = g_to_f(g, apar, params, pre)
-    d = _third(data["amplitude"] * (f + data["maxwell"] * psi), data)
+    d = _third(data.amplitude * (f + data.maxwell * psi), data)
     if g.ndim == 5:
         g, d = g[None], d[None]
-    basis = data["volume_basis"]
+    basis = data.volume_basis
 
     def project(q):
         return jnp.sum(q[:, None] * d[:, :, :, None], axis=2)
 
     hl = project(basis)
-    hr = sbp._backward(project(sbp._forward(basis, data["plus"])), data["minus"])
+    hr = sbp._backward(project(sbp._forward(basis, data.plus)), data.minus)
     solve = sbp._zolotarev_paired if quadrature is None else sbp._zolotarev_general
-    ol, right = jax.jit(solve)(hl, hr, data["volume_upwind"])
+    ol, right = jax.jit(solve)(hl, hr, data.volume_upwind)
     valid = sbp._complete_windows(g.shape[-3], data)
     expected = (
         hl,
         hr,
         jnp.where(valid, ol, 0),
-        jnp.where(valid, sbp._forward(right, data["plus"]), 0),
+        jnp.where(valid, sbp._forward(right, data.plus), 0),
     )
     for block, ky in ((data, slice(None)), (slice_sbp_ky(data, 1), slice(1, 2))):
         links = _sbp._links(block)
         inputs = [x[..., ky] if x is not None else None for x in (g, psi, apar, skin)]
         projected = _sbp._upwind_project(*inputs, block, links)
-        lifted = _sbp._upwind_zolotarev(*projected, block["volume_upwind"], links)
+        lifted = _sbp._upwind_zolotarev(*projected, block.volume_upwind, links)
         for actual, ref in zip((*projected, *lifted), expected):
             _assert_close(actual, ref[..., ky], 5e-14)
 
@@ -1019,8 +1028,8 @@ def test_cuda_upwind_volume(scheme, model):
     params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
     pre = stage_coefficients(geom, params)
     g = _state(pre)
-    ops = create_ops(pre, "cuda", mixed_precision=False)
-    ref = create_ops(pre, "jax", mixed_precision=False)
+    ops = create_ops(pre, params)
+    ref = create_ops(pre, replace(params, backend="jax"))
     rhs, phi, apar, bpar = ref.linear_stage(g, geom, params, pre)
     f = g_to_f(g, apar, params, pre)
     _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
@@ -1050,9 +1059,10 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
     params = replace(params, backend="cuda", disp_vp=0.1, drive_scale=1.0, idisp=idisp)
     pre = stage_coefficients(geom, params)
     g = _state(pre)
-    ops = create_ops(pre, "cuda", mixed_precision=False)
-    ref = create_ops(pre, "jax", mixed_precision=False)
-    assert ops.supports_rk_fused(g, params, pre)
+    ops = create_ops(pre, params)
+    ref = create_ops(pre, replace(params, backend="jax"))
+    plan = ops.plan(g, params, pre)
+    assert plan.rk is RKStrategy.SBP
     moments, fields = sbp_stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
@@ -1064,7 +1074,9 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
         rhs = rhs + ref.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
-    empty, half, carry = ops.rk_stage(g, fields, params, pre, g, None, None, 0.03, moments)
+    empty, half, carry = ops.rk_stage(
+        g, fields, params, pre, g, None, None, 0.03, moments, plan=plan
+    )
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)
     second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
@@ -1073,11 +1085,13 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
         phi2, apar2, bpar2 = second_fields
         second += ref.nonlinear_term_iii(half, phi2, geom, apar=apar2, bpar=bpar2)
     total, _, _ = ops.rk_stage(
-        half, second_fields, params, pre, g, None, 0.02, 0.03, second_moments
+        half, second_fields, params, pre, g, None, 0.02, 0.03, second_moments, plan=plan
     )
     _assert_close(total, g + 0.01 * rhs + 0.02 * second, 5e-14)
     for prev in (g, None):
-        acc, stage, sums = ops.rk_stage(g, fields, params, pre, prev, 2 * g, 0.01, 0.03, moments)
+        acc, stage, sums = ops.rk_stage(
+            g, fields, params, pre, prev, 2 * g, 0.01, 0.03, moments, plan=plan
+        )
         _assert_close(acc, 2 * g + 0.01 * rhs, 5e-14)
         if prev is None:
             assert stage is None
@@ -1093,7 +1107,7 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
 @pytest.mark.parametrize("paired", [True, False])
 def test_cuda_sbp_face_tiles(paired):
     """Exercise a partial second tile, rank > 2 and a nontrivial reciprocal link."""
-    _register_ffi()
+    register_ffi()
     rng = np.random.default_rng(42)
     nv, nm, ns = 45, 3, 8
     shape = (2, nv, nm, ns, 3, 1)
@@ -1102,23 +1116,35 @@ def test_cuda_sbp_face_tiles(paired):
     minus = jnp.array([[2], [-1], [-1]], dtype=jnp.int32)
     plus = jnp.array([[-1], [-1], [0]], dtype=jnp.int32)
     links = jnp.stack((minus, plus))
-    data = {
-        "faces": jnp.argwhere(links < 0),
-        "face_slot": jnp.array([[[-1], [0], [1]], [[2], [3], [-1]]], dtype=jnp.int32),
-        "trace": jnp.array([15.0, -10.0, 3.0]) / 8,
-        "amplitude": jnp.ones_like(g[..., :1, :].real),
-        "maxwell": jnp.ones_like(g[..., :1, :].real),
-        "mu_basis": jnp.asarray(rng.normal(size=(4, 2, nm, nm))),
-    }
     dim = 2 * (nv // 2 if paired else nv) * nm
     core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
-    key = "face_even_odd" if paired else "face_correction"
-    data[key] = jnp.asarray(core + core.mT)
+    correction = jnp.asarray(core + core.mT)
+    stencil = _parallel_stencil("sbp_4_2", block_weights("sbp_4_2", ns), minus, plus)
+    unit = jnp.ones_like(g[..., :1, :].real)
+    data = SBPCoefficients(
+        **vars(stencil),
+        damping=SBPDamping.CURVATURE,
+        active=jnp.ones_like(minus, dtype=bool),
+        velocity=unit,
+        mass=unit,
+        faces=jnp.argwhere(links < 0),
+        face_slot=jnp.array([[[-1], [0], [1]], [[2], [3], [-1]]], dtype=jnp.int32),
+        amplitude=unit,
+        maxwell=unit,
+        mu_basis=jnp.asarray(rng.normal(size=(4, 2, nm, nm))),
+        face_even_odd=correction if paired else None,
+        face_correction=None if paired else correction,
+    )
     traces = _streaming_traces(g, psi, data)
     expected = _face_correction(_face_values(*traces, data), data)
     # A single-ky slice can have fewer open faces than its padded core.
-    for name in (key, "mu_basis"):
-        data[name] = jnp.concatenate((data[name], data[name][:1]))
+    padded = jnp.concatenate((correction, correction[:1]))
+    data = replace(
+        data,
+        mu_basis=jnp.concatenate((data.mu_basis, data.mu_basis[:1])),
+        face_even_odd=padded if paired else None,
+        face_correction=None if paired else padded,
+    )
     actual = jnp.moveaxis(_sbp._face_response(g, psi, None, None, data), -1, 0)
     _assert_close(actual[:-1], expected, 5e-14)
     np.testing.assert_array_equal(actual[-1], 0)
@@ -1137,10 +1163,10 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
     nx, ny = geom["ixminus"].shape
     geom["ixminus"] = geom["ixplus"] = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
     pre = stage_coefficients(geom, params)
-    assert pre["sbp"]["faces"].shape[0] == 0
+    assert pre.sbp.faces.shape[0] == 0
     g = _state(pre)
-    cuda = create_ops(pre, "cuda", mixed_precision=False)
-    ref = create_ops(pre, "jax", mixed_precision=False)
+    cuda = create_ops(pre, replace(params, backend="cuda"))
+    ref = create_ops(pre, replace(params, backend="jax"))
     rhs = cuda.linear_stage(g, geom, params, pre)[0]
     _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
 
@@ -1191,12 +1217,13 @@ def test_cuda_sbp_collisions_and_mask(damping):
         mixed_precision=False,
     )
     pre = stage_coefficients(geom, params)
-    ops = create_ops(pre, "auto", mixed_precision=False)
-    assert ops.supports_rk_fused(g, params, pre)
-    ref = create_ops(pre, "jax", mixed_precision=False)
+    ops = create_ops(pre, replace(params, backend="auto"))
+    plan = ops.plan(g, params, pre)
+    assert plan.rk is RKStrategy.SBP
+    ref = create_ops(pre, replace(params, backend="jax"))
     rhs = ops.linear_stage(g, geom, params, pre)[0]
     _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
-    np.testing.assert_array_equal(rhs[..., pre["ixzero"], pre["iyzero"]], 0)
+    np.testing.assert_array_equal(rhs[..., pre.grid.ixzero, pre.grid.iyzero], 0)
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
@@ -1207,7 +1234,7 @@ def test_cuda_landau(nv, nmu, ns, paired):
     """Test both column counts, central nodes, and partial warps on complex inputs."""
     from gyaradax.operators.sbp_landau import apply_landau
 
-    _register_ffi()
+    register_ffi()
     rng = np.random.default_rng(42)
     width = 2 * ((nv + 1) // 2) * nmu
     cells = (ns + 1) // 2 if paired else ns
@@ -1241,12 +1268,12 @@ def test_cuda_constrained_origin(model, collisions, scheme, damping):
     )
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
-    origin = pre["sbp"]["origin"]
-    ix, iy = origin["ix"], origin["iy"]
-    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
-    g = _state(pre).at[..., ix, iy].set(origin["fm"] * noise)
-    cuda = create_ops(pre, "cuda", mixed_precision=False)
-    ref = create_ops(pre, "jax", mixed_precision=False)
+    origin = pre.sbp.origin
+    ix, iy = origin.ix, origin.iy
+    noise = np.random.default_rng(42).standard_normal(origin.fm.shape)
+    g = _state(pre).at[..., ix, iy].set(origin.fm * noise)
+    cuda = create_ops(pre, replace(params, backend="cuda"))
+    ref = create_ops(pre, replace(params, backend="jax"))
     expected = ref.linear_stage(g, geom, params, pre)[0]
     assert np.any(expected[..., ix, iy])
     actual = cuda.linear_stage(g, geom, params, pre)[0]
@@ -1344,26 +1371,26 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
     geom, params, pre, ops = _grid_case(
         "sbp_4_2_linked", model, nvpar, quadrature, nmu=4, damping="upwind"
     )
-    sbp = pre["sbp"]
-    assert ("xee_tab" in sbp["volume_upwind"]) == (quadrature is not None)
-    assert sbp["volume_basis"].shape[2] == (2 if params.nlbpar else 1)
+    sbp = pre.sbp
+    assert (sbp.volume_upwind.xee_tab is not None) == (quadrature is not None)
+    assert sbp.volume_basis.shape[2] == (2 if params.nlbpar else 1)
     d = _third(_state(pre), sbp)
     actual = np.asarray(jax.jit(_upwind_flux)(d, sbp))
-    cells = _mode_response(pre, params, sbp["mass"], sbp["maxwell"])
+    cells = _mode_response(pre, params, sbp.mass, sbp.maxwell)
     ns, nx, ny = d.shape[-3:]
     nvel = int(np.prod(d.shape[:-3]))
-    speed = np.broadcast_to(np.asarray(sbp["velocity"]), d.shape)[..., 0, 0, 0].ravel()
+    speed = np.broadcast_to(np.asarray(sbp.velocity), d.shape)[..., 0, 0, 0].ravel()
     b_dense = np.zeros((ns, nx, ny, nvel, nvel))
     for ix, iy in np.ndindex(nx, ny):
-        if not sbp["active"][ix, iy]:
+        if not sbp.active[ix, iy]:
             continue
         _, _, col, row = cells(ix, iy)
         energy = np.eye(nvel) + col @ row.swapaxes(1, 2)
         b_dense[:, ix, iy] = _characteristic_form(energy, speed[None], absolute=True)
     d_flat = np.asarray(d).reshape(nvel, ns, nx, ny)
     expected = np.zeros_like(d_flat)
-    plus = np.asarray(sbp["plus"])
-    for ix, iy in np.argwhere(np.asarray(sbp["active"])):
+    plus = np.asarray(sbp.plus)
+    for ix, iy in np.argwhere(np.asarray(sbp.active)):
         for i in range(ns):
             nxt = (i + 1) % ns
             jx = ix if i < ns - 1 else int(plus[ix, iy])
@@ -1372,9 +1399,9 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
             avg = 0.5 * (b_dense[i, ix, iy] + b_dense[nxt, jx, iy])
             expected[:, i, ix, iy] = avg @ d_flat[:, i, ix, iy]
     mask = np.broadcast_to(
-        ((np.arange(ns)[:, None, None] > 0) | (np.asarray(sbp["minus"]) >= 0))
+        ((np.arange(ns)[:, None, None] > 0) | (np.asarray(sbp.minus) >= 0))
         & ((np.arange(ns)[:, None, None] < ns - 2) | (plus >= 0))
-        & np.asarray(sbp["active"]),
+        & np.asarray(sbp.active),
         d.shape,
     )
     _assert_close(actual[mask], expected.reshape(d.shape)[mask], 2e-13)
@@ -1395,10 +1422,12 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
 @pytest.mark.parametrize("ns", [8, 19])
 def test_third_transpose_across_links(ns):
     """Include a closed chain, open ends and a twisted link with arbitrary flux."""
-    sbp = {
-        "minus": jnp.array([[0, -1], [1, 0], [2, 1]]),
-        "plus": jnp.array([[0, 1], [1, 2], [2, -1]]),
-    }
+    sbp = _parallel_stencil(
+        "sbp_4_2",
+        block_weights("sbp_4_2", ns),
+        jnp.array([[0, -1], [1, 0], [2, 1]]),
+        jnp.array([[0, 1], [1, 2], [2, -1]]),
+    )
     rng = np.random.default_rng(42)
     shape = (2, ns, 3, 2)
     y = jnp.asarray(rng.normal(size=shape) + 1j * rng.normal(size=shape))
@@ -1434,20 +1463,20 @@ def test_upwind_dense_work(model, scheme):
     geo, p, base, ops = _case(scheme, model, signB=-1.0, compute=stage_coefficients)
     p = replace(p, sbp_damping="upwind")
     pre = stage_coefficients(geo, p)
-    s = pre["sbp"]
+    s = pre.sbp
     g = _state(pre)
     _, h, _ = _stage(g, geo, p, pre, ops)
     nv = int(np.prod(g.shape[:-3]))
     ns, nx, ny = g.shape[-3:]
-    root = jnp.sqrt(s["mass"])
+    root = jnp.sqrt(s.mass)
     eye = jnp.eye(nv).reshape((nv,) + g.shape[:-3] + (1, 1, 1))
     probes = jnp.broadcast_to(eye, (nv,) + g.shape) / root
     maps = jax.vmap(lambda u: root * _stage(u, geo, p, pre, ops)[1])(probes)
     energy = np.asarray(maps).reshape(nv, nv, ns, nx, ny).transpose(2, 3, 4, 1, 0)
-    speed = np.broadcast_to(s["velocity"], g.shape)[..., 0, 0, 0].ravel()
-    x = np.asarray(s["amplitude"] * h).reshape(nv, ns, nx, ny)
+    speed = np.broadcast_to(s.velocity, g.shape)[..., 0, 0, 0].ravel()
+    x = np.asarray(s.amplitude * h).reshape(nv, ns, nx, ny)
     loss = 0.0
-    for ix, iy in np.argwhere(s["active"]):
+    for ix, iy in np.argwhere(s.active):
         for i in range(ns):
             cells = []
             for j in range(i - 1, i + 3):
@@ -1468,11 +1497,11 @@ def test_upwind_dense_work(model, scheme):
                 z = modes.T @ np.linalg.solve(half, delta)
                 loss += np.dot(abs(lam), abs(z) ** 2) / 128
     assert loss > 0
-    up = create_ops(pre, "jax", mixed_precision=False)
+    up = create_ops(pre, p)
     rhs = up.linear_stage(g, geo, p, pre)[0]
     zero = replace(p, sbp_damping="curvature", disp_par=0.0)
     undamped = ops.linear_stage(g, geo, zero, base)[0]
-    work = np.vdot(h * s["mass"] * s["norm"], rhs - undamped).real
+    work = np.vdot(h * s.mass * s.norm, rhs - undamped).real
     np.testing.assert_allclose(work, -p.disp_par * loss, rtol=2e-12)
 
 
@@ -1501,12 +1530,14 @@ def test_upwind_selection(tmp_path):
         assert replace(p, backend=backend).backend == backend
         assert gkparams_from_config(load_config(path), backend=backend).backend == backend
     assert GKParams().sbp_damping == "curvature"
-    _, _, pre, _ = _case(
+    _, params, pre, _ = _case(
         "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients
     )
-    assert "curvature_rows" not in pre["sbp"]
+    assert isinstance(pre.sbp, SBPCoefficients)
+    assert pre.sbp.damping is SBPDamping.UPWIND
+    assert pre.sbp.curvature_rows is None
     expected = CUDAOps if is_available() else JAXOps
-    assert isinstance(create_ops(pre, "auto"), expected)
+    assert isinstance(create_ops(pre, replace(params, backend="auto")), expected)
 
 
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
@@ -1517,15 +1548,15 @@ def test_upwind_constrained_landau(model):
         params, sbp_origin="constrained", collisions=True, coll_freq_override=True, coll_freq=0.002
     )
     base = stage_coefficients(geom, params)
-    origin = base["sbp"]["origin"]
-    ix, iy = origin["ix"], origin["iy"]
-    noise = np.random.default_rng(42).standard_normal(origin["fm"].shape)
-    state = _state(base).at[..., ix, iy].set(origin["fm"] * noise)
+    origin = base.sbp.origin
+    ix, iy = origin.ix, origin.iy
+    noise = np.random.default_rng(42).standard_normal(origin.fm.shape)
+    state = _state(base).at[..., ix, iy].set(origin.fm * noise)
     g = project_origin(state, params, origin)
-    ref = create_ops(base, "jax").linear_stage(g, geom, params, base)[0]
+    ref = create_ops(base, params).linear_stage(g, geom, params, base)[0]
     upwind = replace(params, sbp_damping="upwind")
     pre = stage_coefficients(geom, upwind)
-    rhs = create_ops(pre, "jax").linear_stage(g, geom, upwind, pre)[0]
+    rhs = create_ops(pre, upwind).linear_stage(g, geom, upwind, pre)[0]
     assert np.any(ref[..., ix, iy])
     np.testing.assert_array_equal(rhs[..., ix, iy], ref[..., ix, iy])
     assert np.linalg.norm(rhs - ref) > 0
