@@ -156,6 +156,21 @@ def test_forced_cuda_with_import_failure_raises_clear_error(
         backends.create_ops(GKPre({}), backend="cuda")
 
 
+@pytest.mark.parametrize("key", ["link_matrix", "volume_basis"])
+@pytest.mark.parametrize("backend", ["cuda", "auto"])
+def test_sbp_cuda_selection(monkeypatch, key, backend):
+    from gyaradax import backends
+    from gyaradax.backends import _cuda
+
+    monkeypatch.setattr(backends.jax, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    monkeypatch.setattr(_cuda, "is_available", lambda: True)
+    monkeypatch.setattr(_cuda, "_register_ffi", lambda: None)
+    pre = GKPre({"sbp": {key: object()}})
+    ops = backends.create_ops(pre, backend)
+    assert isinstance(ops, _cuda.CUDAOps)
+    assert ops.pre is pre
+
+
 @pytest.mark.parametrize(
     "missing", ["sbp_faces_ffi", "sbp_upwind_project_ffi", "sbp_upwind_zolotarev_ffi"]
 )

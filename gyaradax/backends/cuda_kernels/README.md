@@ -45,7 +45,6 @@ mkdir -p _build && cd _build && cmake .. -DCMAKE_BUILD_TYPE=Release && cmake --b
    Need compute capability >= 80.
    cmake prints the detected compute capability, jaxlib version, and cudatoolkit. Check that these are correct before proceeding.
    Kernels were tuned on sm_90 (H100) and sm_103 (B300).
-   
 
 3. **Build**:
    ```bash
@@ -150,7 +149,7 @@ Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
 - `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves.
-- `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for both SBP closures, updates RK4 and accumulates outgoing velocity moments.
+- `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for all SBP closures, updates RK4 and accumulates outgoing velocity moments.
 - `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
 - `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.
 - `kernels/collision_rhs.cu` evaluates the separate native collision stencil.

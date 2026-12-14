@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import ffi
 
 from gyaradax.operators import sbp_parallel as sbp
@@ -24,6 +25,22 @@ def _adjoint_weights(data, nv):
     return jnp.stack([expand(data[key]) for key in ("t_open", "t_link")])
 
 
+def _upwind_taps(data, damping, linked):
+    """Form the seven diagonals of the masked third-difference normal operator."""
+    ns = len(data["norm"])
+    weights = np.zeros((7, ns))
+    third = (-1, 3, -3, 1)
+    for i, wi in enumerate(third):
+        valid = slice(None) if linked else slice(i, ns - 3 + i)
+        for j, wj in enumerate(third):
+            weights[3 + j - i, valid] += wi * wj
+    scale = -damping * data["face_scale"] * abs(data["velocity"])
+    return {
+        d: scale * w[:, None, None] * jnp.roll(data["amplitude"], -d, axis=-3)
+        for d, w in zip(range(-3, 4), weights)
+    }
+
+
 def _spatial_weights(data, damping):
     """Fold the local SAT into Q in difference form, keeping peer taps separate."""
     velocity = data["velocity"]
@@ -33,64 +50,104 @@ def _spatial_weights(data, damping):
     left = i < ns // 2
     normal = jnp.where(left, -1.0, 1.0)[:, None, None]
     dist = jnp.minimum(i, ns - 1 - i)
-    r = jnp.where(dist < len(trace), trace[dist], 0)[:, None, None]
-    lift = r * data["face_scale"]
-    source = r * data["amplitude"]
-    # On a five-row block the two trace supports are only two rows apart.
-    wide = velocity * data["stream_taps"][4] if "wide" in data else jnp.zeros_like(lift)
-    rows, curvature = [], []
-    for link in (-1, 0):
-        edge = jnp.full((1, 1), link)
-        block = dict(data, minus=edge, plus=edge)
-        taps = sbp._spatial_taps(block, damping)
-        curvature.append(
-            jnp.stack([c * data["inv_mu"] for c in sbp._curvature_taps(block)], axis=-1)
+    amplitude = data["amplitude"]
+    scale = data["face_scale"]
+    width = len(trace)
+    r = jnp.where(dist < width, trace[dist], 0)[:, None, None]
+    lift, source = r * scale, r * amplitude
+    change = data.get("link_matrix")
+
+    def local(column, linked):
+        depth = jnp.where(left, column, ns - 1 - column)
+        valid = (dist < width) & (depth >= 0) & (depth < width)
+        if linked and change is not None:
+            weight = change[width + dist, width + depth][:, None, None]
+            value = -normal * velocity * scale * weight * amplitude[..., column, :, :]
+        else:
+            factor = -0.5 * (normal * velocity + (0 if linked else abs(velocity))) * lift
+            value = factor * source[..., column, :, :]
+        return jnp.where(valid[:, None, None], value, 0)
+
+    def peer_tap(d):
+        if change is not None:
+            weight = jnp.where(dist < width, change[width + dist, width - 1 - d], 0)
+            factor = -normal * velocity * scale * weight[:, None, None]
+            values = amplitude
+        else:
+            factor = 0.5 * normal * velocity * lift
+            values = source
+        return factor * jnp.where(
+            left[:, None, None], values[..., -1 - d, None, :, :], values[..., d, None, :, :]
         )
-        # Subtracting nV/2 cancels the symmetric endpoint in Q. Open
-        # ends additionally lose |V|/2. Restore the modified row sum.
-        local = -0.5 * (normal * velocity + (abs(velocity) if link < 0 else 0)) * lift
-        centre = velocity * data["stream_sum"] + local * source
-        folded = []
-        for d, tap in zip((-2, -1, 1, 2), taps):
-            delta = local * jnp.roll(source, -d, axis=-3)
-            same_end = (i + d >= 0) & (i + d < ns) & (left == (i + d < ns // 2))
-            delta = jnp.where(same_end[:, None, None], delta, 0)
-            folded.append(tap + delta)
-            centre += delta
-        rows.append(jnp.stack((centre, *folded, wide), axis=-1))
-    # Only linked ends need the opposite trace, ordered from the end inward.
-    peer = jnp.stack(
-        [
-            0.5
-            * normal
-            * velocity
-            * lift
-            * jnp.where(
-                left[:, None, None], source[..., -1 - t, None, :, :], source[..., t, None, :, :]
+
+    peer = jnp.stack([peer_tap(d) for d in range(width)], axis=-1)
+    rows, curvature, outer = [], [], []
+    offsets = (-2, -1, 1, 2)
+    for linked in (False, True):
+        if "volume_upwind" in data:
+            up = _upwind_taps(data, damping, linked)
+            taps = [velocity * t + up[d] for d, t in zip(offsets, data["stream_taps"])]
+            centre = velocity * data["stream_sum"] + sum(up[d] for d in range(-2, 3))
+            outer.append(jnp.stack((up[-3], up[3]), axis=-1))
+        else:
+            edge = jnp.full((1, 1), 0 if linked else -1)
+            block = dict(data, minus=edge, plus=edge)
+            taps = sbp._spatial_taps(block, damping)
+            centre = velocity * data["stream_sum"]
+            curvature.append(
+                jnp.stack([c * data["inv_mu"] for c in sbp._curvature_taps(block)], axis=-1)
             )
-            for t in range(len(trace))
-        ],
-        axis=-1,
-    )
-    return jnp.stack(rows), jnp.stack(curvature), peer
+        centre += local(i, linked)
+        folded = []
+        for d, tap in zip(offsets, taps):
+            w = local(i + d, linked)
+            folded.append(tap + w)
+            centre += w
+        wide = jnp.zeros_like(centre)
+        if "wide" in data:
+            wide = velocity * data["stream_taps"][4]
+            if change is not None and linked:
+                w = jnp.where((data["wide"] != i)[:, None, None], local(data["wide"], True), 0)
+                wide += w
+                centre += w
+        rows.append(jnp.stack((centre, *folded, wide), axis=-1))
+    # The volume kernel reads eight entries per cell, plus two outer taps for upwinding.
+    dual = _adjoint_weights(data, data["maxwell"].shape[-5])
+    window = sbp._velocity_window(data["maxwell"])
+    skew = sum(k * w for k, w in zip(data["skew_taps"], window))
+    field_lift = skew + 0.5 * dual * data["inv_metric"]
+    parts = [jnp.stack(rows), field_lift[..., None], dual[..., None]]
+    if outer:
+        parts.append(jnp.stack(outer))
+    return jnp.concatenate(parts, axis=-1), jnp.stack(curvature) if curvature else None, peer
 
 
-def _streaming_fields(psi, data):
+def _streaming_fields(psi, data, damping):
     """Apply the folded SAT to the gyroaveraged field for each velocity sign."""
     trace = data["trace"]
     ns = len(data["norm"])
     x = data["sat_source"] * psi
     left, right = sbp._traces(lambda i: x[..., i, :, :], trace)
     minus, plus = data["minus"], data["plus"]
-    # At a link, take the gyroaverage on the source side before gathering.
-    lo = 0.5 * (left - sbp._linked(right, minus))
-    hi = 0.5 * (sbp._linked(left, plus) - right)
     field = sbp._streaming_field(psi, data)
+    if "link_matrix" in data:
+        field += data["sat_lift"] * sbp._link_correction(x, data)
+        lo = hi = jnp.zeros_like(left)
+    else:
+        lo = 0.5 * (left - sbp._linked(right, minus))
+        hi = 0.5 * (sbp._linked(left, plus) - right)
+
+    if "volume_upwind" in data:
+        lap = sbp._third_transpose(sbp._third(x, data), data, masked=True)
+        loss = damping * data["sat_lift"] * lap
 
     def signed(negative):
         l = jnp.where(minus >= 0, lo, left if negative else 0)
         h = jnp.where(plus >= 0, hi, 0 if negative else -right)
-        return field + data["sat_lift"] * sbp._lift(l, h, trace, ns)
+        value = field + data["sat_lift"] * sbp._lift(l, h, trace, ns)
+        if "volume_upwind" in data:
+            value = value + loss if negative else value - loss
+        return value
 
     return jnp.stack((signed(False), signed(True)))
 
@@ -168,19 +225,21 @@ def _field_lifts(q, t, psi, pre, curvature, links):
     data = pre["sbp"]
     ns, nx, ny = psi.shape[-3:]
     field = _result((len(data["inverse_rows"]), ns, nx, ny))
-    contract = ffi.ffi_call("sbp_fields_ffi", (field, field), vmap_method="sequential")
+    cur = curvature is not None
+    outputs = (field, _result(field.shape, cur))
+    contract = ffi.ffi_call("sbp_fields_ffi", outputs, vmap_method="sequential")
     dual, projected = contract(
-        _complex(q),
+        _complex(q if cur else None),
         _complex(t),
         _complex(psi),
         data["z_response"],
         pre["bessel"],
         _real(pre.get("bpar_chi_factor") if "bpar_mu_weight" in pre else None),
-        data["inverse_rows"],
-        curvature,
-        links,
+        _real(data["inverse_rows"] if cur else None),
+        _real(curvature),
+        links if cur else jnp.empty(0, jnp.int32),
     )
-    return sbp._adjoint_lift(dual, data), sbp._project_lift(projected, pre)
+    return sbp._adjoint_lift(dual, data), sbp._project_lift(projected, pre) if cur else None
 
 
 def _face_response(g, psi, apar, skin, data):
@@ -224,23 +283,28 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     """
     phi, apar, bpar = fields
     data = pre["sbp"]
+    if "link_matrix" in data:
+        data = dict(data, trace=jnp.pad(data["trace"], (0, 1)))
     nv, nmu, ns, nx, ny = g.shape[-5:]
     origin = data.get("origin")
-    # A_parallel vanishes at the origin, so the mixed and physical inputs coincide.
+    # mixed and physical inputs coincide at the origin
     rate = None
     if origin is not None:
         rate = origin_rate(g, params, origin, landau=_landau)
     nsp = g.shape[0] if g.ndim == 6 else 1
-    shape = (nsp, nv, nmu, ns, nx, ny)
+    g6 = _complex(g).reshape(nsp, nv, nmu, ns, nx, ny)
     q, t, speed_q = moments
     psi = sbp._gyro_field(phi, bpar, pre)
-    damping = params.disp_par / 12
+    upwind = "volume_upwind" in data
+    damping = params.disp_par / (64 if upwind else 12)
+    # the two incident upwind corrections share the window weight
+    volume_damping = damping / 2 if upwind else damping
     skin = pre["g2f_factor"] if mixed and apar is not None else None
     coll = None
     if collisions_on(params, pre):
         coll = collision_term(g_to_f(g, apar, params, pre) if mixed else g, params, pre)
 
-    # Separate the drive from ky so all cell coefficients omit both Fourier axes.
+    # cell coefficients omit both Fourier axes
     diss = params.disp_vp * pre["abs_dum2_vp"] / pre["dvp"]
     taps = jnp.stack([k + c * diss for k, c in zip(data["skew_taps"], VPAR_D4)], axis=-1)
     coeff = jnp.stack(
@@ -266,16 +330,16 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         c_acc = 0.0
 
     spatial, curvature, peer = _spatial_weights(data, damping)
-    # t/M = stream_v * gradient - L F. Add it to the skew action on F
-    # to form the complete lift for each link class before the sweep.
-    dual = _adjoint_weights(data, nv)
-    skew = sum(k * w for k, w in zip(data["skew_taps"], sbp._velocity_window(data["maxwell"])))
-    lift = skew + 0.5 * dual * data["inv_metric"]
-    spatial = jnp.concatenate((spatial, lift[..., None], dual[..., None]), axis=-1)
+    if upwind:
+        hl, hr = _upwind_project(g6, psi, apar, skin, data, links)
+        ol, on = _upwind_zolotarev(hl, hr, data["volume_upwind"], links)
+        up = (data["volume_basis"], ol, on)
+    else:
+        up = (_real(None), _complex(None), _complex(None))
     adjoint, projected = _field_lifts(
         q if speed_q is None else speed_q, t, psi, pre, curvature, links
     )
-    response = _face_response(g.reshape(shape), psi, apar, skin, data)
+    response = _face_response(g6, psi, apar, skin, data)
     moment = q.shape
     out = (
         _result(g.shape, not defer),
@@ -285,27 +349,30 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         _result(moment, rk is not None and speed_q is not None),
         _result(moment, rk is not None and apar is not None),
     )
-    # only pointwise inputs may be overwritten, never the distribution read by halos
-    aliases = {}
-    # Stage four must be free to write directly into the scan result.
-    if prev is not None and acc is not None and acc is not g:
-        aliases[9] = 0
-    # The unscaled complex64 spectrum cannot alias a complex128 stage.
-    if not plane_scale and extra is not None and prev is not None and extra is not g:
-        aliases[10] = 1
-    call = ffi.ffi_call(
-        "sbp_volume_ffi", out, vmap_method="sequential", input_output_aliases=aliases
-    )
-    total, stage, charge, dual, speed, current = call(
-        _complex(g).reshape(shape),
+    inputs = (
+        g6,
         _complex(psi),
-        _complex(_streaming_fields(psi, data)),
+        _complex(_streaming_fields(psi, data, damping)),
         _complex(adjoint),
         _complex(projected),
         _complex(apar),
         response,
         _complex(coll),
         _complex(prev),
+    )
+    # only pointwise inputs may be overwritten, never the distribution read by halos
+    aliases = {}
+    # stage four writes directly into the scan result
+    if prev is not None and acc is not None and acc is not g:
+        aliases[len(inputs)] = 0
+    # the unscaled complex64 spectrum cannot alias a complex128 stage
+    if not plane_scale and extra is not None and prev is not None and extra is not g:
+        aliases[len(inputs) + 1] = 1
+    call = ffi.ffi_call(
+        "sbp_volume_ffi", out, vmap_method="sequential", input_output_aliases=aliases
+    )
+    total, stage, charge, dual, speed, current = call(
+        *inputs,
         _complex(acc),
         extra if plane_scale else _complex(extra),
         _real(skin),
@@ -317,11 +384,11 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         data["velocity_envelope"],
         _real(data.get("speed_v")),
         data["trace"],
-        pre["field_vp"],
+        _real(pre["field_vp"] if rk is not None else None),
         jnp.broadcast_to(pre["kx_b"].reshape(nx, 1), (nx, ny)),
         jnp.broadcast_to(pre["ky_b"].reshape(1, ny), (nx, ny)),
         pre["hyper"],
-        jnp.asarray([damping, c_acc, c_stage], jnp.float64),
+        jnp.asarray([volume_damping, c_acc, c_stage], jnp.float64),
         links,
         data["active"].astype(jnp.int32),
         wide,
@@ -329,6 +396,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         data["mu_basis"],
         _complex(rate),
         data["face_slot"],
+        *up,
         plane_scale=plane_scale,
     )
     if rk is None:

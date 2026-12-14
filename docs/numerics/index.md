@@ -83,7 +83,7 @@ classes at the two open ends.
 
 ### SBP volume terms
 
-The default is curvature damping. On JAX, both 4-2 closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
+The default is curvature damping. On JAX and CUDA, both 4-2 closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
 
 All SBP closures use the same moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
@@ -173,7 +173,7 @@ The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive
 
 ### SBP linked interfaces
 
-The JAX closure `sbp_4_2_linked` replaces the central trace coupling of `sbp_4_2` at reciprocal links. Its derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
+The closure `sbp_4_2_linked` replaces the central trace coupling of `sbp_4_2` at reciprocal links. Its derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
 
 On a link write $ND=Q_4+C$, where $Q_4$ is the dimensionless centred stencil continued through the link. Only the eight-by-eight part of $C$ at the join can be nonzero. We choose $C^T=-C$, so the link contributes no boundary work. The stencil still reaches two cells beyond this window through the unmodified entries of $Q_4$. True open ends use the one-sided closure and the characteristic penalty below.
 

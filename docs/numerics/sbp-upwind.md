@@ -1,9 +1,6 @@
 # Characteristic upwinding for SBP streaming
 
-Use `sbp_damping: upwind` with `parallel_closure: sbp_4_2_linked` or `sbp_4_2`
-on the JAX backend. This selects one volume stabilizer. At a fixed closure, both damping forms share the open-face SAT, [links](index.md#sbp-linked-interfaces) and skew orbit remainder.
-The default SBP volume operator is `curvature`. The two forms are separate
-experiments with different spectral responses.
+Use `sbp_damping: upwind` with `parallel_closure: sbp_4_2_linked` or `sbp_4_2` on JAX or CUDA. At a fixed closure, both damping forms share the open-face SAT, [links](index.md#sbp-linked-interfaces) and skew orbit remainder. The default SBP volume operator is `curvature`. The two forms have different spectral responses.
 
 ## Scalar pair
 
@@ -136,7 +133,11 @@ applies the Zolotarev core to both incident differences as four real
 columns, and shifts only the reduced output back before lifting. The CFL
 search slices the spatial factors along the trailing $k_y$ axis.
 
-The spatial update uses $Q=ND$ directly. First apply the ordinary block
+The CUDA projection kernel forms each complete third difference in shared memory and projects it onto the two incident bases. The pole kernel applies the reduced solves, shifts the second result to its window and zeros incomplete windows. Paired grids share one real matrix between the two parities after changing the sign of the odd field component. On unpaired grids the real block system $\left(\begin{smallmatrix}A&X\\-X&A\end{smallmatrix}\right)$ is equivalent to the complex system with matrix $A-iX$. Both paths require at most a three-dimensional solve per pole.
+
+The CUDA volume kernel folds the diagonal $|V|$ contribution into seven spatial taps on the physical distribution. The field contribution uses the same masked differences on the velocity-independent Maxwellian profile times the gyroaveraged field. The sweep combines the two reduced corrections for each velocity and applies the four transpose taps. It alternates two shared buffers to overlap the next velocity load with the current update. The upwind stage omits the projected curvature solve.
+
+The JAX spatial update uses $Q=ND$ directly. First apply the ordinary block
 rows, including the open closures. For each reciprocal link, gather the
 four cells on either side once and apply the $8\times8$ difference between
 the linked and open matrices. The two outer taps on each side cancel in

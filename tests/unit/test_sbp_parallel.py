@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from gyaradax.backends import _sbp, create_ops
-from gyaradax.backends._cuda import _register_ffi, is_available
+from gyaradax.backends._cuda import CUDAOps, _register_ffi, is_available
 from gyaradax.backends._jax import JAXOps
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
@@ -1007,6 +1007,27 @@ def test_cuda_upwind_factors(model, nv, quadrature):
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
+@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
+@pytest.mark.parametrize(
+    "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
+)
+def test_cuda_upwind_volume(scheme, model):
+    """Check mixed and physical inputs across uneven strips and partial Fourier tiles."""
+    geom, params, _, _ = _case(
+        scheme, model, ns=19, nvpar=9, damping="upwind", compute=stage_coefficients
+    )
+    params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
+    pre = stage_coefficients(geom, params)
+    g = _state(pre)
+    ops = create_ops(pre, "cuda", mixed_precision=False)
+    ref = create_ops(pre, "jax", mixed_precision=False)
+    rhs, phi, apar, bpar = ref.linear_stage(g, geom, params, pre)
+    f = g_to_f(g, apar, params, pre)
+    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+
+
+@pytest.mark.skipif(not is_available(), reason="CUDA not available")
 @pytest.mark.parametrize(
     "scheme,model,ns,nv,idisp,quadrature",
     [
@@ -1019,6 +1040,8 @@ def test_cuda_upwind_factors(model, nv, quadrature):
         ("sbp_4_2", "compressive", 18, 8, 1, None),
         ("sbp_4_1", "em", 11, 9, -1, "balanced"),
         ("sbp_4_2", "compressive", 9, 9, 2, None),
+        ("sbp_4_2_linked", "compressive", 18, 8, 1, None),
+        ("sbp_4_2_linked", "adiabatic", 8, 8, 2, None),
     ],
 )
 def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
@@ -1102,9 +1125,15 @@ def test_cuda_sbp_face_tiles(paired):
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
-def test_cuda_sbp_periodic_volume():
+@pytest.mark.parametrize(
+    "scheme,damping",
+    [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "curvature"), ("sbp_4_2_linked", "upwind")],
+)
+def test_cuda_sbp_periodic_volume(scheme, damping):
     """Linked jumps still contribute with no characteristic solve and uneven strips."""
-    geom, params, _, _ = _case("sbp_4_2", "adiabatic_em", ns=37, nvpar=11)
+    geom, params, _, _ = _case(
+        scheme, "adiabatic_em", ns=37, nvpar=11, damping=damping, compute=stage_coefficients
+    )
     nx, ny = geom["ixminus"].shape
     geom["ixminus"] = geom["ixplus"] = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
     pre = stage_coefficients(geom, params)
@@ -1118,9 +1147,10 @@ def test_cuda_sbp_periodic_volume():
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("nonlinear", [False, True])
-def test_cuda_sbp_scan(nonlinear):
+@pytest.mark.parametrize("scheme,damping", [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind")])
+def test_cuda_sbp_scan(nonlinear, scheme, damping):
     """Exercise the one-ky CFL path, normalized restart and adaptive nonlinear scan."""
-    geom, params, _, _ = _case("sbp_4_2", "em", compute=stage_coefficients)
+    geom, params, _, _ = _case(scheme, "em", compute=stage_coefficients, damping=damping)
     params = replace(
         params,
         backend="cuda",
@@ -1143,14 +1173,20 @@ def test_cuda_sbp_scan(nonlinear):
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
-def test_cuda_sbp_collisions_and_mask():
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_cuda_sbp_collisions_and_mask(damping):
     """The collision contribution shares the linear mask, including at a partial tile."""
     from conftest import noisy_case
 
     g, geom, params, _ = noisy_case(
         "kinetic/nonlinear/benchmark.yaml",
         {"nvpar": 12, "nmu": 4, "ns": 13, "nkx": 7, "nky": 5},
-        {"parallel_closure": "sbp_4_2", "collisions": True, "coll_freq": 1e-3},
+        {
+            "parallel_closure": "sbp_4_2",
+            "sbp_damping": damping,
+            "collisions": True,
+            "coll_freq": 1e-3,
+        },
         backend="cuda",
         mixed_precision=False,
     )
@@ -1186,13 +1222,22 @@ def test_cuda_landau(nv, nmu, ns, paired):
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
 @pytest.mark.parametrize("collisions", [False, True])
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
-def test_cuda_constrained_origin(model, collisions):
+@pytest.mark.parametrize("scheme,damping", [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind")])
+def test_cuda_constrained_origin(model, collisions, scheme, damping):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
     ns = 19 if model == "kinetic" else 9
-    geom, params, _, _ = _case("sbp_4_2", model, ns=ns, nvpar=8, compute=stage_coefficients)
+    geom, params, _, _ = _case(
+        scheme, model, ns=ns, nvpar=8, compute=stage_coefficients, damping=damping
+    )
     params = replace(
-        params, backend="cuda", sbp_origin="constrained", non_linear=False, drive_scale=1.0,
-        collisions=collisions, coll_freq_override=True, coll_freq=0.002,
+        params,
+        backend="cuda",
+        sbp_origin="constrained",
+        non_linear=False,
+        drive_scale=1.0,
+        collisions=collisions,
+        coll_freq_override=True,
+        coll_freq=0.002,
     )
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
@@ -1439,8 +1484,6 @@ def test_upwind_guards():
 
     with pytest.raises(ValueError, match="sbp_damping"):
         GKParams(parallel_closure="sbp_4_1", sbp_damping="upwind")
-    with pytest.raises(NotImplementedError, match="JAX"):
-        GKParams(parallel_closure="sbp_4_2", sbp_damping="upwind", backend="cuda")
 
 
 def test_upwind_selection(tmp_path):
@@ -1454,16 +1497,16 @@ def test_upwind_selection(tmp_path):
     assert gkparams_from_config(load_config(path), backend="jax").sbp_damping == "upwind"
     p = gkparams_from_runtime({"parallel_closure": "sbp_4_2", "sbp_damping": "upwind"})
     assert p.sbp_damping == "upwind"
-    assert replace(p, backend="auto").backend == "jax"
-    assert GKParams(parallel_closure="sbp_4_2_linked", backend="auto").backend == "jax"
+    for backend in ("auto", "cuda"):
+        assert replace(p, backend=backend).backend == backend
+        assert gkparams_from_config(load_config(path), backend=backend).backend == backend
     assert GKParams().sbp_damping == "curvature"
     _, _, pre, _ = _case(
         "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients
     )
     assert "curvature_rows" not in pre["sbp"]
-    assert isinstance(create_ops(pre, "auto"), JAXOps)
-    with pytest.raises(NotImplementedError, match="JAX"):
-        create_ops(pre, "cuda")
+    expected = CUDAOps if is_available() else JAXOps
+    assert isinstance(create_ops(pre, "auto"), expected)
 
 
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])

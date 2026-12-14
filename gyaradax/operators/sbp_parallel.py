@@ -1404,10 +1404,16 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     sbp["inv_metric"] = 1 / metric
     sbp["face_scale"] = sbp["amplitude"] * sbp["inv_metric"]
 
-    if params.sbp_damping == "upwind":
-        return
     vp_mass = np.asarray(geometry["intvp"]).reshape(v.shape) / envelope
     mass0 = factor(sbp["mass"], vp_mass)
+    sbp["inv_mu"] = 1 / (mass0 * sbp["norm"])
+
+    # cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric
+    a = factor(sbp["amplitude"], np.sqrt(vp_mass))
+    _streaming_taps(sbp, a, f0)
+    sbp["velocity_envelope"] = sbp["velocity"] * envelope
+    if params.sbp_damping == "upwind":
+        return
     speed = np.asarray(pre["abs_dum2_par"])
     if abs(params.idisp) == 1:
         # Use the largest speed, including on grids with a zero node.
@@ -1423,12 +1429,6 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     c = mass0 * speed0
     c = jnp.concatenate((c[..., -1:, :, :], c, c[..., :1, :, :]), axis=-3)
     sbp["curvature_rows"] = c
-    sbp["inv_mu"] = 1 / (mass0 * sbp["norm"])
-
-    # Cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric.
-    a = factor(sbp["amplitude"], np.sqrt(vp_mass))
-    _streaming_taps(sbp, a, f0)
-    sbp["velocity_envelope"] = sbp["velocity"] * envelope
 
 
 def _streaming_taps(sbp, a, f0):
@@ -1452,10 +1452,8 @@ def _streaming_taps(sbp, a, f0):
 
     weights = sbp["weights"].reshape((len(columns),) + (1,) * (a.ndim - 3) + a.shape[-3:])
     stream = a * sbp["inv_mu"] * weights * gather(a)
-    if "link_matrix" not in sbp:
-        # Velocity-independent factors for the CUDA trace lift.
-        sbp["sat_source"] = a * f0
-        sbp["sat_lift"] = a * sbp["inv_mu"]
+    sbp["sat_source"] = a * f0
+    sbp["sat_lift"] = a * sbp["inv_mu"]
     sbp["field_taps"] = stream * gather(f0)
     sbp["stream_sum"] = jnp.sum(stream, axis=0)
     sbp["stream_taps"] = jnp.stack(

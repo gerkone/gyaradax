@@ -92,25 +92,21 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Set `solver.parallel_closure` to `native` (default), `sbp_4_1`, `sbp_4_2` or `sbp_4_2_linked`. The two original SBP closures with curvature damping support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+Set `solver.parallel_closure` to `native` (default), `sbp_4_1`, `sbp_4_2` or `sbp_4_2_linked`. All three SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
 
 For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Select `sbp_4_2` to keep the central trace links. Both 4-2 closures require at least eight parallel cells.
 
 ```yaml
 solver:
-  backend: jax
+  backend: auto
   parallel_closure: sbp_4_2_linked
   sbp_damping: upwind
   disp_par: 0.1
 ```
 
-The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. Upwinding and optimized links require JAX. The `auto` backend selects JAX for either option and an explicit CUDA request raises an error.
+The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. Both 4-2 closures support either damping form on JAX and CUDA. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
 
-Both SBP closures split incoming and outgoing characteristics using the field response
-at the open block endpoint. Analytic geometries supply endpoint values directly.
-For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
-magnetic field and perpendicular metric before evaluating the endpoint field response.
-The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
+All SBP closures split incoming and outgoing characteristics using the field response at the open block endpoint. Analytic geometries supply endpoint values directly. For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the magnetic field and perpendicular metric before evaluating the endpoint field response. The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
 
 ### Initial condition
 
