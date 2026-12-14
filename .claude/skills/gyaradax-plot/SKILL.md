@@ -23,7 +23,7 @@ plot_run_spectra(runs, ref).savefig("case_spectra.png")
 - With a reference, the window and the wavenumbers come from its `average.window`, `ky` and `kx`.
 - Without one, pass `window=(0.7 * t_end, t_end)` and the grid of the runs:
   `geo = pickle.load(open("runs/new/geometry.pkl", "rb"))`, `ky=geo["krho"] * geo["kthnorm"]`, `kx=geo["kxrh"]`.
-- Numbers to go with the figures: `notebooks/validation_stats.py` (`standard_error`, `stationarity_test`, `flux_comparison`).
+- Numbers to go with the figures: `verification/statistics.py` (`standard_error`, `stationarity_test`, `flux_comparison`).
 
 ## Other plots
 

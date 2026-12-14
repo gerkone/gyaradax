@@ -15,10 +15,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 from gyaradax.diagnostics.plot_utils import JAX_COLORS
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "notebooks"))
-from validation_stats import compare_config, compare_linear, load_run, run_window  # noqa: E402
+from verification.statistics import compare_config, compare_linear, load_run, run_window  # noqa: E402
 
 OUT = os.path.dirname(os.path.abspath(__file__))
 NONLINEAR = [

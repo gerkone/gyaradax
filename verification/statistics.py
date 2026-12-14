@@ -1,4 +1,4 @@
-"""Statistical validation of gyaradax against the reference runs of gerkone/gyaradax-tests.
+"""Cross-code comparison of gyaradax against the reference runs of gerkone/gyaradax-tests.
 
 Provides quantitative metrics for spectra, growth rates, flux averages,
 and stationarity to complement the qualitative visual comparisons. References
@@ -10,10 +10,10 @@ import json
 import os
 import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 from scipy import stats
-
 
 # ---------------------------------------------------------------------------
 # Stationarity tests (on potential energy or flux time series)
@@ -87,7 +87,8 @@ def stationarity_test(x):
         }
 
     try:
-        from statsmodels.tsa.stattools import adfuller, kpss as kpss_test
+        from statsmodels.tsa.stattools import adfuller
+        from statsmodels.tsa.stattools import kpss as kpss_test
     except ImportError:
         return {
             "adf_stat": np.nan,
@@ -127,14 +128,6 @@ def stationarity_test(x):
 # ---------------------------------------------------------------------------
 # Spectra metrics
 # ---------------------------------------------------------------------------
-
-
-def relative_l2(sim, ref):
-    """Relative L2 error: ||sim - ref||_2 / ||ref||_2."""
-    ref_norm = np.linalg.norm(ref)
-    if ref_norm < 1e-30:
-        return np.nan
-    return float(np.linalg.norm(sim - ref) / ref_norm)
 
 
 def log_relative_l2(sim, ref, floor=1e-30):
@@ -245,12 +238,12 @@ def growth_rate_stats(
         w[0] = 0.0  # exclude zonal mode
         w_sum = w.sum()
         if w_sum < 1e-30:
-            return float(np.mean(profile[1:])), float(np.mean(np.abs(profile[1:])))
-        return float(np.average(profile, weights=w)), float(np.average(np.abs(profile), weights=w))
+            return float(np.mean(profile[1:]))
+        return float(np.average(profile, weights=w))
 
     sim_weights = sim_ky_spec if sim_ky_spec is not None else np.ones(nky)
-    sim_scalar, sim_scalar_abs = _weighted_scalar(sim_mean, sim_weights)
-    sim_std_scalar, _ = _weighted_scalar(sim_std, sim_weights)
+    sim_scalar = _weighted_scalar(sim_mean, sim_weights)
+    sim_std_scalar = _weighted_scalar(sim_std, sim_weights)
 
     result = {
         "sim_mean": sim_mean,
@@ -267,8 +260,8 @@ def growth_rate_stats(
         ref_std = np.std(ref_avg, axis=0)
 
         ref_weights = ref_ky_spec if ref_ky_spec is not None else np.ones(ref_mean.shape[0])
-        ref_scalar, _ = _weighted_scalar(ref_mean, ref_weights)
-        ref_std_scalar, _ = _weighted_scalar(ref_std, ref_weights)
+        ref_scalar = _weighted_scalar(ref_mean, ref_weights)
+        ref_std_scalar = _weighted_scalar(ref_std, ref_weights)
 
         result.update(
             {
@@ -340,11 +333,11 @@ FLUX_KEYS = ("pflux", "eflux", "vflux")
 
 def reference_cases(root):
     """(label, directory) of every case of the dataset under root that has JSON diagnostics."""
-    manifest = json.load(open(os.path.join(root, "manifest.json")))
+    manifest = json.loads((Path(root) / "manifest.json").read_text())
     cases = [(f"{kind}/{name}", os.path.join(root, kind, name)) for kind, v in manifest["cases"].items() for name in v]
     index = os.path.join(root, "long_horizon", "index.json")
     if os.path.exists(index):
-        cases += [(f"long_horizon/{n}", os.path.join(root, "long_horizon", n)) for n in json.load(open(index))["cases"]]
+        cases += [(f"long_horizon/{n}", os.path.join(root, "long_horizon", n)) for n in json.loads(Path(index).read_text())["cases"]]
     return [(label, d) for label, d in cases if os.path.isdir(d)]
 
 
@@ -364,20 +357,23 @@ def reference_configs(repo_root):
 
 def load_reference(case_dir, kind="nonlinear"):
     path = os.path.join(case_dir, f"{kind}.json")
-    return json.load(open(path)) if os.path.exists(path) else None
+    return json.loads(Path(path).read_text()) if os.path.exists(path) else None
 
 
 def load_run(out_dir):
     """Time traces of a gyaradax output directory, fluxes as (time, species, 3)."""
     try:
-        f = np.load(os.path.join(out_dir, "fluxes.npz"))
+        with np.load(Path(out_dir) / "fluxes.npz") as f:
+            fluxes, time = f["fluxes"], f["time"]
     except FileNotFoundError:
         return None
-    fluxes = f["fluxes"]
-    run = {"time": f["time"], "fluxes": fluxes[:, None, :] if fluxes.ndim == 2 else fluxes}
+    run = {"time": time, "fluxes": fluxes[:, None, :] if fluxes.ndim == 2 else fluxes}
     for name, key in (("kyspec", "ky_spec"), ("kxspec", "kx_spec"), ("growth", "growth")):
         try:
-            run[key] = np.load(os.path.join(out_dir, f"{name}.npz"))[key]
+            with np.load(Path(out_dir) / f"{name}.npz") as data:
+                run[key] = data[key]
+                if "time" in data:
+                    run[key + "_time"] = data["time"]
         except (FileNotFoundError, KeyError):
             pass
     return run
@@ -392,8 +388,18 @@ def run_window(run_time, ref):
     return run_time[-1] - frac * (run_time[-1] - run_time[0]), run_time[-1]
 
 
-def _in(t, window):
+def window_mask(t, window):
     return (t >= window[0] - 1e-9) & (t <= window[1] + 1e-9)
+
+
+def spectrum_scores(sim, ref):
+    r, p = pearson_corr(sim, ref)
+    return {
+        "ks_stat": ks_test_spectra(sim, ref),
+        "pearson_r": r,
+        "pearson_p": p,
+        "log_rel_l2": log_relative_l2(sim, ref),
+    }
 
 
 def compare_config(sim_dirs, ref, species=0):
@@ -418,14 +424,14 @@ def compare_config(sim_dirs, ref, species=0):
         return None
     rt = np.asarray(ref["time"])
     rwin = ref["average"]["window"]
-    rmask = _in(rt, rwin)
+    rmask = window_mask(rt, rwin)
     results = {}
 
     if "ky_spec" in runs[0]:
         results["stationarity"] = stationarity_test(np.sum(runs[0]["ky_spec"], axis=1))
 
     def sim_avg(key):
-        per_run = [np.mean(r[key][_in(r["time"], run_window(r["time"], ref))], axis=0) for r in runs if key in r]
+        per_run = [np.mean(r[key][window_mask(r["time"], run_window(r["time"], ref))], axis=0) for r in runs if key in r]
         return np.mean(per_run, axis=0) if per_run else None
 
     sim_ky_avg = sim_avg("ky_spec")
@@ -434,15 +440,9 @@ def compare_config(sim_dirs, ref, species=0):
     ref_kx_spec = np.mean(np.asarray(ref["kx_spectrum"])[rmask], axis=0)
     for key, sim_spec, ref_spec in (("ky_spec", sim_ky_avg, ref_ky_spec), ("kx_spec", sim_kx_avg, ref_kx_spec)):
         if sim_spec is not None and len(sim_spec) == len(ref_spec):
-            pr_r, pr_p = pearson_corr(sim_spec, ref_spec)
-            results[key] = {
-                "ks_stat": ks_test_spectra(sim_spec, ref_spec),
-                "pearson_r": pr_r,
-                "pearson_p": pr_p,
-                "log_rel_l2": log_relative_l2(sim_spec, ref_spec),
-            }
+            results[key] = spectrum_scores(sim_spec, ref_spec)
 
-    growth_runs = [r["growth"][_in(r["time"], run_window(r["time"], ref))] for r in runs if "growth" in r]
+    growth_runs = [r["growth"][window_mask(r["time"], run_window(r["time"], ref))] for r in runs if "growth" in r]
     if growth_runs and "growth" in ref:
         n = min(len(g) for g in growth_runs)
         ref_growth = np.asarray(ref["growth"])[rmask]
@@ -456,7 +456,7 @@ def compare_config(sim_dirs, ref, species=0):
         )
 
     sp = ref["species"][species]
-    sim_windows = np.concatenate([r["fluxes"][_in(r["time"], run_window(r["time"], ref)), species] for r in runs])
+    sim_windows = np.concatenate([r["fluxes"][window_mask(r["time"], run_window(r["time"], ref)), species] for r in runs])
     for i, (name, key) in enumerate(zip(FLUX_NAMES, FLUX_KEYS)):
         ref_ts = np.asarray(ref["fluxes"][sp][name])[rmask]
         # zero by construction, e.g. the particle flux with adiabatic electrons
@@ -473,10 +473,10 @@ def compare_linear(sim_dir, ref, min_fraction=0.25):
     the maximum; marginal and damped ky converge slowly and are less well defined.
     """
     try:
-        g = np.load(os.path.join(sim_dir, "growth.npz"))
+        with np.load(Path(sim_dir) / "growth.npz") as g:
+            sim, end = g["growth"][-1], float(g["time"][-1])
     except FileNotFoundError:
         return None
-    sim = np.asarray(g["growth"])[-1]
     gamma = np.asarray(ref["gamma"])
     mask = gamma > min_fraction * gamma.max()
     rel = np.abs(sim - gamma) / np.maximum(np.abs(gamma), 1e-12)
@@ -486,7 +486,7 @@ def compare_linear(sim_dir, ref, min_fraction=0.25):
         "ref_gamma": gamma,
         "rel_diff": rel,
         "max_rel_diff": float(rel[mask].max()) if mask.any() else float("nan"),
-        "t_end": float(g["time"][-1]),
+        "t_end": end,
     }
 
 
@@ -584,135 +584,6 @@ def aggregate_results(all_config_results):
 
 
 # ---------------------------------------------------------------------------
-# LaTeX table generation
-# ---------------------------------------------------------------------------
-
-
-def _fmt(mean, std, precision=3):
-    """Format mean +/- std as LaTeX string."""
-    if np.isnan(mean):
-        return "--"
-    if np.isnan(std) or std < 10 ** (-precision - 1):
-        return f"${mean:.{precision}f}$"
-    return f"${mean:.{precision}f} \\pm {std:.{precision}f}$"
-
-
-def _fmt_p(mean, std):
-    """Format p-value."""
-    if np.isnan(mean):
-        return "--"
-    if mean < 0.001:
-        return "$< 0.001$"
-    return _fmt(mean, std, precision=2)
-
-
-def results_to_latex(aggregated, per_config=None):
-    """Generate a LaTeX table from aggregated results.
-
-    Transposed layout: rows = quantity categories, columns = metrics.
-    """
-    n = aggregated.get("n_configs", 0)
-
-    lines = []
-    lines.append(r"\begin{table}[h]")
-    lines.append(r"\centering")
-    lines.append(
-        rf"\caption{{Statistical validation: gyaradax vs reference (aggregated over ${n}$ trajectories)}}"
-    )
-    lines.append(r"\label{tab:validation_stats}")
-    lines.append(r"\begin{tabular}{l c c c c}")
-    lines.append(r"\toprule")
-
-    # ---- Stationarity ----
-    st = aggregated.get("stationarity", {})
-    if st:
-        ns, nt = st["n_stationary"], st["n_tested"]
-        lines.append(rf"\multicolumn{{5}}{{l}}{{Stationarity (ADF+KPSS): {ns}/{nt} stationary}} \\")
-        lines.append(r"\midrule")
-
-    # ---- Spectra section ----
-    lines.append(r" & KS stat & Pearson $r$ ($p$) & Log rel.\ $L_2$ \\")
-    lines.append(r"\midrule")
-
-    for spec_key, label in [("ky_spec", r"$k_y$ spectrum"), ("kx_spec", r"$k_x$ spectrum")]:
-        d = aggregated.get(spec_key, {})
-        if not d:
-            lines.append(rf"{label} & -- & -- & -- \\")
-            continue
-
-        ks = d.get("ks_stat", {})
-        pr = d.get("pearson_r", {})
-        pr_p = d.get("pearson_p", {})
-        l2 = d.get("log_rel_l2", {})
-
-        ks_str = _fmt(ks.get("mean", np.nan), ks.get("std", np.nan))
-        pr_str = _fmt(pr.get("mean", np.nan), pr.get("std", np.nan))
-        pr_p_str = _fmt_p(pr_p.get("mean", np.nan), pr_p.get("std", np.nan))
-        l2_str = _fmt(l2.get("mean", np.nan), l2.get("std", np.nan))
-
-        lines.append(rf"{label} & {ks_str} & {pr_str} ({pr_p_str}) & {l2_str} \\")
-
-    # ---- Growth rate section ----
-    lines.append(r"\midrule")
-    lines.append(
-        r" & $\bar{\gamma}_{\mathrm{sim}} \pm \sigma$ & $\bar{\gamma}_{\mathrm{ref}} \pm \sigma$ & \\"
-    )
-    lines.append(r"\midrule")
-
-    gd = aggregated.get("growth", {})
-    if gd:
-        sm = gd.get("sim_mean", {})
-        ss = gd.get("sim_std", {})
-        rm = gd.get("ref_mean", {})
-        rs = gd.get("ref_std", {})
-        sim_str = _fmt(sm.get("mean", np.nan), sm.get("std", np.nan), 4)
-        sim_std_str = _fmt(ss.get("mean", np.nan), ss.get("std", np.nan), 4)
-        ref_str = _fmt(rm.get("mean", np.nan), rm.get("std", np.nan), 4) if rm else "--"
-        ref_std_str = _fmt(rs.get("mean", np.nan), rs.get("std", np.nan), 4) if rs else "--"
-        lines.append(rf"Growth rate & {sim_str} ({sim_std_str}) & {ref_str} ({ref_std_str}) & \\")
-    else:
-        lines.append(r"Growth rate & -- & -- & \\")
-
-    # ---- Flux section ----
-    lines.append(r"\midrule")
-    lines.append(
-        r" & $\mu_{\mathrm{sim}} \pm \mathrm{SE}$ & $\mu_{\mathrm{ref}} \pm \mathrm{SE}$ & $\mathrm{SE}_{\Delta}$ & rel.\ diff \\"
-    )
-    lines.append(r"\midrule")
-
-    flux_labels = {"pflux": r"$\Gamma_p$", "eflux": r"$Q$", "vflux": r"$\Pi$"}
-    for fk, fl in flux_labels.items():
-        fd = aggregated.get(fk, {})
-        if not fd:
-            lines.append(rf"{fl} & -- & -- & -- & -- \\")
-            continue
-
-        sm = fd.get("sim_mean", {})
-        sse = fd.get("sim_se", {})
-        rm = fd.get("ref_mean", {})
-        rse = fd.get("ref_se", {})
-        sed = fd.get("se_diff", {})
-        rd = fd.get("rel_diff", {})
-
-        sim_str = _fmt(sm.get("mean", np.nan), sm.get("std", np.nan), 4)
-        sim_se_str = _fmt(sse.get("mean", np.nan), sse.get("std", np.nan), 4)
-        ref_str = _fmt(rm.get("mean", np.nan), rm.get("std", np.nan), 4)
-        ref_se_str = _fmt(rse.get("mean", np.nan), rse.get("std", np.nan), 4)
-        sed_str = _fmt(sed.get("mean", np.nan), sed.get("std", np.nan), 4)
-        rd_str = _fmt(rd.get("mean", np.nan), rd.get("std", np.nan), 4)
-
-        lines.append(
-            rf"{fl} & {sim_str} ($\pm${sim_se_str}) & {ref_str} ($\pm${ref_se_str}) & {sed_str} & {rd_str} \\"
-        )
-
-    lines.append(r"\bottomrule")
-    lines.append(r"\end{tabular}")
-    lines.append(r"\end{table}")
-
-    return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
 # Markdown table generation
 # ---------------------------------------------------------------------------
 
@@ -735,13 +606,13 @@ def _mfmt_p(mean, std):
     return _mfmt(mean, std, precision=2)
 
 
-def results_to_markdown(aggregated, per_config=None):
+def results_to_markdown(aggregated):
     """Generate a markdown table from aggregated results."""
     n = aggregated.get("n_configs", 0)
 
     lines = []
     lines.append(
-        f"**Statistical validation: gyaradax vs reference** (aggregated over {n} trajectories)\n"
+        f"**Cross-code comparison: gyaradax vs reference** (aggregated over {n} trajectories)\n"
     )
 
     # ---- Stationarity ----
@@ -826,3 +697,32 @@ def results_to_markdown(aggregated, per_config=None):
         lines.append(f"| {fl} | {sm} (+/-{sse}) | {rm} (+/-{rse}) | {sed} | {rd} |")
 
     return "\n".join(lines)
+
+
+def report_cases(root, runs, repo_root):
+    """Match saved diagnostics to reference headers, including paired long runs."""
+    configs = reference_configs(repo_root)
+    cases, missing = [], []
+    for label, directory in reference_cases(root):
+        group = label.split("/")[0]
+        case = {"label": label}
+        for kind, prefix, filename in (
+            ("nonlinear", "nl", "fluxes.npz"),
+            ("linear", "lin", "growth.npz"),
+        ):
+            ref = load_reference(directory, kind)
+            relative = Path(label) / kind if group == "long_horizon" else Path(label)
+            path = Path(runs) / relative
+            available = (path / filename).is_file() and (
+                group == "long_horizon" or (group == "linear") == (kind == "linear")
+            )
+            case[prefix + "_ref"] = ref
+            case[prefix + "_dir"] = str(path) if available and ref is not None else None
+            if ref is not None and not available:
+                config = configs.get(f"{label}/{kind}.json")
+                missing.append(
+                    f"gyaradax run {config} --output-dir $RUNS/{relative}"
+                    if config else f"No config for {label}/{kind}"
+                )
+        cases.append(case)
+    return cases, missing
