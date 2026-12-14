@@ -105,7 +105,7 @@ def is_available():
         return False
 
 
-# parallel-stencil taps summed by linear_rhs_fused.cu
+# parallel-stencil taps summed by the native CUDA kernels
 PAR_TAP_LO, PAR_TAP_HI = 2, 7
 _PAR_TABLES = ("s_upar_tab", "s_t7_tab", "s_disp_par_tab")
 
@@ -152,8 +152,8 @@ def _assert_dead_taps_zero(pre: GKPre) -> None:
             raise ValueError(
                 f"{key} is nonzero at taps {bad}, which the CUDA linear kernel "
                 f"does not sum (it covers {PAR_TAP_LO}..{PAR_TAP_HI - 1}). "
-                "A wider parallel stencil needs PAR_TAP_LO/HI widened in "
-                "kernels/linear_rhs_fused.cu and this guard updated.")
+                "A wider parallel stencil needs first_tap/end_tap widened in "
+                "include/gyaradax/ops/native/tables.cuh and this guard updated.")
 
 
 def _bracket_mrad(native: int, nkx: int, ixzero: int, strides: Tuple[int, int], fp64: bool) -> int:
@@ -452,7 +452,6 @@ class CUDAOps(SolverOps):
             has_dpc=np.int32(has_dpc),
             c_d1_0=float(d1[0]),
             c_d1_1=float(d1[1]),
-            c_d1_2=float(d1[2]),
             c_d1_3=float(d1[3]),
             c_d1_4=float(d1[4]),
             c_d4_0=float(d4[0]),

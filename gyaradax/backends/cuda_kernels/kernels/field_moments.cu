@@ -1,9 +1,9 @@
-#include "xla/ffi/api/ffi.h"
-#include <cuda_runtime.h>
+#include "stencil_ffi.cuh"
 
 #include "radius_batch.cuh"
+#include <gyaradax/ops/distribution.cuh>
 
-namespace xla_ffi = xla::ffi;
+using namespace stencil;
 
 // partial field moments sum_r w_k[r, x] * f[r, x] over a chunk of (sp, v, mu) rows, f = g + g2f*apar if G2F
 
@@ -31,8 +31,7 @@ void field_moments_kernel(
         double2 f = __ldg(&g[idx]);
         if (G2F) {
             const double c = __ldg(&g2f[idx]);
-            f.x += c * a.x;
-            f.y += c * a.y;
+            f = reconstruct(Mixed{f}, c, a).data;
         }
         const double c0 = __ldg(&w0[idx]);
         acc0_r += c0 * f.x;
@@ -47,25 +46,27 @@ void field_moments_kernel(
     if (NW > 1) partial[((size_t)chunk * NW + 1) * n_spatial + x] = make_double2(acc1_r, acc1_i);
 }
 
-
 // ── FFI Implementation ──────────────────────────────────────────────────────
 
-xla_ffi::Error FieldMomentsImpl(
+ffi::Error FieldMomentsImpl(
     cudaStream_t stream,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> g,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  w0,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  w1,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  g2f,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> apar,
-    xla_ffi::Result<xla_ffi::Buffer<xla_ffi::DataType::C128>> partial,
-    int32_t n_rows, int32_t n_spatial, int32_t n_chunks, int32_t n_w, int32_t use_g2f
+    Complex g,
+    Real w0,
+    Real w1,
+    Real g2f,
+    Complex apar,
+    ffi::Result<Complex> partial,
+    I32<attr::n_rows> n_rows, I32<attr::n_spatial> n_spatial, I32<attr::n_chunks> n_chunks,
+    I32<attr::n_w> n_w, I32<attr::use_g2f> use_g2f
 ) {
     const int threads = 128;
-    const int rows_per_chunk = (n_rows + n_chunks - 1) / n_chunks;
-    dim3 grid((n_spatial + threads - 1) / threads, n_chunks);
+    const int rows_per_chunk = (*n_rows + *n_chunks - 1) / *n_chunks;
+    dim3 grid((*n_spatial + threads - 1) / threads, *n_chunks);
 
-    const int variant = (n_w == 2 ? 2 : 0) | (use_g2f ? 1 : 0);
-    const int64_t n = batch_count(*partial, (int64_t)n_chunks * n_w * n_spatial);
+    auto kernel = *n_w == 2
+        ? (*use_g2f ? field_moments_kernel<2, true> : field_moments_kernel<2, false>)
+        : (*use_g2f ? field_moments_kernel<1, true> : field_moments_kernel<1, false>);
+    const int64_t n = batch_count(*partial, *n_chunks, *n_w, *n_spatial);
     for (int64_t i = 0; i < n; ++i) {
         const double2* g_p = batch_at<const double2>(g, n, i);
         const double* w0_p = batch_at<const double>(w0, n, i);
@@ -73,37 +74,11 @@ xla_ffi::Error FieldMomentsImpl(
         const double* g2f_p = batch_at<const double>(g2f, n, i);
         const double2* apar_p = batch_at<const double2>(apar, n, i);
         double2* out = batch_at<double2>(*partial, n, i);
-        switch (variant) {
-            case 0: field_moments_kernel<1, false><<<grid, threads, 0, stream>>>(
-                g_p, w0_p, w1_p, g2f_p, apar_p, out, n_rows, n_spatial, rows_per_chunk); break;
-            case 1: field_moments_kernel<1, true><<<grid, threads, 0, stream>>>(
-                g_p, w0_p, w1_p, g2f_p, apar_p, out, n_rows, n_spatial, rows_per_chunk); break;
-            case 2: field_moments_kernel<2, false><<<grid, threads, 0, stream>>>(
-                g_p, w0_p, w1_p, g2f_p, apar_p, out, n_rows, n_spatial, rows_per_chunk); break;
-            default: field_moments_kernel<2, true><<<grid, threads, 0, stream>>>(
-                g_p, w0_p, w1_p, g2f_p, apar_p, out, n_rows, n_spatial, rows_per_chunk); break;
-        }
+        kernel<<<grid, threads, 0, stream>>>(
+            g_p, w0_p, w1_p, g2f_p, apar_p, out, *n_rows, *n_spatial, rows_per_chunk);
     }
 
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-        return xla_ffi::Error(XLA_FFI_Error_Code_INTERNAL, cudaGetErrorString(err));
-    return xla_ffi::Error::Success();
+    return launch_status(cudaGetLastError());
 }
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    field_moments_ffi, FieldMomentsImpl,
-    xla_ffi::Ffi::Bind()
-        .Ctx<xla_ffi::PlatformStream<cudaStream_t>>()
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // g
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // w0
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // w1
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // g2f
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // apar
-        .Ret<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // partial
-        .Attr<int32_t>("n_rows")
-        .Attr<int32_t>("n_spatial")
-        .Attr<int32_t>("n_chunks")
-        .Attr<int32_t>("n_w")
-        .Attr<int32_t>("use_g2f")
-);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(field_moments_ffi, FieldMomentsImpl);

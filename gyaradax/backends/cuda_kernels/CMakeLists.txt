@@ -117,6 +117,7 @@ target_compile_options(gyaradax_cuda PRIVATE
 
 target_include_directories(gyaradax_cuda PRIVATE
     ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/kernels
     ${CMAKE_CURRENT_SOURCE_DIR}/lto_callbacks
     ${CMAKE_BINARY_DIR}

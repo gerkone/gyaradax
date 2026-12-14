@@ -1,6 +1,5 @@
 #include <algorithm>
-#include "xla/ffi/api/ffi.h"
-#include <cuda_runtime.h>
+#include "stencil_ffi.cuh"
 
 namespace {
 namespace ffi = xla::ffi;
@@ -65,15 +64,12 @@ ffi::Error landau(cudaStream_t stream, Real blocks, Complex x, ffi::Result<Compl
         landau_rows<2, 1, 4><<<grid, 32 * warps, 0, stream>>>(blocks.typed_data(), input, output, width);
     else
         landau_rows<1, 1, 4><<<grid, 32 * warps, 0, stream>>>(blocks.typed_data(), input, output, width);
-    auto status = cudaGetLastError();
-    if (status != cudaSuccess) return ffi::Error::Internal(cudaGetErrorString(status));
-    return ffi::Error::Success();
+    return stencil::launch_status(cudaGetLastError());
 }
 } // namespace
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_landau_ffi, landau,
-                              ffi::Ffi::Bind()
-                                  .Ctx<ffi::PlatformStream<cudaStream_t>>()
+                              stencil::bind_stream()
                                   .Arg<Real>()
                                   .Arg<Complex>()
                                   .Ret<Complex>(),
