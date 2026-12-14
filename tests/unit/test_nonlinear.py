@@ -19,7 +19,6 @@ from dataclasses import replace
 
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.rk4 import gksolve, default_state
-from gyaradax.core.state import GKState
 from gyaradax.core.params import GKParams, gkparams_from_input_dat
 from gyaradax.io.gkw import load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
@@ -120,13 +119,7 @@ def test_iteration_parity(
     t_start = read_dump_time(f"{nonlin_dir}/{start_name}.dat")
     steps = int(round((read_dump_time(f"{nonlin_dir}/{end_name}.dat") - t_start) / params.dt))
     nky = len(nonlin_geom["krho"])
-    state = GKState(
-        time=jnp.array(t_start, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=jnp.ones(nky, dtype=jnp.float64),
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
+    state = replace(default_state(nky), time=jnp.array(t_start, dtype=jnp.float64))
 
     pre = linear_precompute(nonlin_geom, params)
     pred_df, _, _ = gksolve(start_df, nonlin_geom, params, state, n_steps=steps, pre=pre)
@@ -256,13 +249,7 @@ def test_kinetic_adaptive_dt_consistency(
     )
 
     nky = len(kinetic_geom["krho"])
-    state = GKState(
-        time=jnp.array(0.0, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=jnp.ones(nky, dtype=jnp.float64),
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
+    state = default_state(nky)
 
     # Precompute outside JIT to match run.py usage pattern
     pre_jax = linear_precompute(kinetic_geom, params_jax)
@@ -342,13 +329,7 @@ def test_kinetic_iteration_parity(
     steps = int(round((t_end - t_start) / params.dt))
 
     nky = len(kinetic_geom["krho"])
-    state = GKState(
-        time=jnp.array(t_start, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=jnp.ones(nky, dtype=jnp.float64),
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
+    state = replace(default_state(nky), time=jnp.array(t_start, dtype=jnp.float64))
 
     # Precompute outside JIT to match run.py usage pattern
     pre = linear_precompute(kinetic_geom, params)

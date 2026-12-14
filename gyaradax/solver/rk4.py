@@ -24,10 +24,8 @@ from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.backends.ops import SolverOps
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState
-from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.operators.fields import (
-    _compute_fields,
-    g_to_f,
     sbp_projected_carry,
     sbp_stage_fields,
 )
@@ -53,6 +51,7 @@ def default_state(nky: int = 1) -> GKState:
         step=jnp.array(0, dtype=jnp.int32),
         accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
         window_start_amp=jnp.ones(nky, dtype=jnp.float64),
+        window_elapsed=jnp.array(0.0, dtype=jnp.float64),
         last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
     )
 
@@ -153,8 +152,7 @@ def advance_state(
     valid_growth = jnp.logical_and(
         state.window_start_amp > params.norm_eps, per_mode_amp > params.norm_eps
     )
-    steps_in_window = jnp.mod(new_step - 1, params.naverage) + 1
-    growth_dt = dt * steps_in_window
+    growth_dt = state.window_elapsed + dt
     growth_rate = jnp.where(
         valid_growth,
         jnp.log(per_mode_amp / state.window_start_amp) / growth_dt,
@@ -169,6 +167,7 @@ def advance_state(
         step=new_step,
         accumulated_norm_factor=state.accumulated_norm_factor * per_mode_norm_fac,
         window_start_amp=new_window_start_amp,
+        window_elapsed=jnp.where(is_window_end, 0.0, growth_dt),
         last_growth_rate=growth_rate,
     )
 
@@ -400,20 +399,7 @@ def _gksolve(
             "dt_input": dt_input_scalar,
         }
 
-    # diagnostics use the physical distribution f, not the evolved mixed variable g
-    # (GKW diagnos_fluxes_vspace.F90:444 applies get_f_from_g before fluxes/fields)
-    diag_df = final_df
-    if params.nlapar:
-        _, apar_final, _ = _compute_fields(final_df, geometry, params, pre)
-        diag_df = g_to_f(final_df, apar_final, params, pre)
-
-    phi, fluxes = get_integrals(
-        diag_df,
-        geometry,
-        params=params,
-        pre=pre,
-        adiabatic_electrons=params.adiabatic_electrons,
-    )
+    phi, fluxes = state_integrals(final_df, geometry, params, pre)
     if return_dt_info:
         return final_df, (phi, fluxes), final_state, dt_info
     return final_df, (phi, fluxes), final_state

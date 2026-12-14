@@ -530,6 +530,8 @@ class TestAmpereCandyMoment:
         )
         pre_5d = linear_precompute(geometry, params_5d)
         pre_6d = linear_precompute(geometry, params_6d)
+        assert pre_5d.species.tmp0.shape == pre_5d.species.signz0.shape == ()
+        assert pre_6d.species.tmp0.shape == pre_6d.species.signz0.shape == (1,)
 
         diag_5d = np.asarray(pre_5d.fields.apar_diag)
         diag_6d = np.asarray(pre_6d.fields.apar_diag)

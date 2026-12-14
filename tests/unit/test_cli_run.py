@@ -16,6 +16,7 @@ STATE_KEYS = (
     "step",
     "accumulated_norm_factor",
     "window_start_amp",
+    "window_elapsed",
     "last_growth_rate",
 )
 

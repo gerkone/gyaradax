@@ -21,7 +21,6 @@ import sys
 import time
 
 import numpy as np
-from scipy.optimize import fsolve
 from scipy.special import i0e
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,7 +68,7 @@ def dispersion_root(kperp, kpar, beta, species, guess, tau_ad=None):
         d = uniform_dispersion(x[0] + 1j * x[1], kperp, kpar, beta, species, tau_ad) / scale
         return [d.real, d.imag]
 
-    sol = fsolve(f, [guess.real, guess.imag], xtol=1e-13)
+    sol = cm.dispersion_zero(f, [guess.real, guess.imag])
     return sol[0] + 1j * sol[1]
 
 
@@ -143,7 +142,6 @@ def uniform_run(
 
     from gyaradax import interop
     from gyaradax.operators.fields import _compute_fields
-    from gyaradax.operators.precompute import linear_precompute
     from gyaradax.solver.cfl import estimate_linear_timestep
     from gyaradax.solver.driver import gk_run
     from gyaradax.solver.rk4 import default_state
@@ -162,7 +160,6 @@ def uniform_run(
     nsub = max(1, int(np.ceil(dt_sample / dt)))
     dt = dt_sample / nsub
     params = replace(params, dt=dt)
-    pre = linear_precompute(geom, params)
 
     s = np.asarray(geom["sgrid"])
     vp = np.asarray(geom["vpgr"])

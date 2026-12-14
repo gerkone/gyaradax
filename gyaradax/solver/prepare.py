@@ -100,7 +100,7 @@ def _initial_state(df, geometry, params, pre, time=0.0):
     if pre is not None and pre.geom_tensors is not None and origin is None:
         phi = calculate_phi(pre.geom_tensors, df, params=params)
     else:
-        phi = calculate_phi(geometry, df, params=params, pre=pre if origin is not None else None)
+        phi = calculate_phi(geometry, df, params=params, pre=pre)
     state = dataclasses.replace(
         default_state(nky=len(geometry["krho"])),
         time=jnp.asarray(time, dtype=jnp.float64),
@@ -144,6 +144,6 @@ def _initialize(geometry, params, pre, seed) -> SolverState:
         norm_eps=params.norm_eps,
         params=params,
     )
-    if pre is None and params.constrained_origin:
+    if pre is None and (params.constrained_origin or params.nlbpar):
         pre = stage_coefficients(geometry, params)
     return SolverState(*_initial_state(df, geometry, params, pre))

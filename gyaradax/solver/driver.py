@@ -21,11 +21,10 @@ enable_x64()
 import gyaradax.diagnostics.telemetry as telemetry_mod
 from gyaradax.core.params import gkparams_from_config, load_config, GKParams
 from gyaradax.core.state import GKPre, GKState
-from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
-from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.solver.prepare import PreparedSolver, SolverState, prepare_solver
 from gyaradax.solver.rk4 import gksolve
 
@@ -108,21 +107,6 @@ def gk_run_batched(
         return gk_run(df, geom, par, st, n_steps, pre=pre, return_dt_info=return_dt_info)
 
     return jax.vmap(_single)(df_batch, geometry_batch, params_batch, state_batch, pre_batch)
-
-
-def _diagnostics(df, geometry, params, pre):
-    # fields and fluxes of the physical f (g -> f in EM runs), as gksolve reports them
-    if not params.nlapar:
-        return get_integrals(
-            df, geometry, params=params, adiabatic_electrons=params.adiabatic_electrons
-        )
-    _, apar, _ = _compute_fields(df, geometry, params, pre)
-    return get_integrals(
-        g_to_f(df, apar, params, pre),
-        geometry,
-        params=params,
-        adiabatic_electrons=params.adiabatic_electrons,
-    )
 
 
 def gksimulate(
@@ -326,7 +310,7 @@ def _simulate(
         if out is not None and not written:
             os.makedirs(out, exist_ok=True)
             d = view(df, i)
-            phi_init, fluxes_init = _diagnostics(d, run["geometry"], run["params"], run["pre"])
+            phi_init, fluxes_init = state_integrals(d, run["geometry"], run["params"], run["pre"])
             save_dumps_fn(
                 out,
                 d,
@@ -471,7 +455,7 @@ def _simulate(
 
     if current_phi is None:
         diags = [
-            _diagnostics(view(df, i), run["geometry"], run["params"], run["pre"])
+            state_integrals(view(df, i), run["geometry"], run["params"], run["pre"])
             for i, run in enumerate(runs)
         ]
         if batched:

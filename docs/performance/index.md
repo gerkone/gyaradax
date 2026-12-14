@@ -1,5 +1,11 @@
 # Performance
 
+```{toctree}
+:maxdepth: 1
+
+sbp-gpu-design
+```
+
 ## Recommended settings
 
 | Use | Settings |

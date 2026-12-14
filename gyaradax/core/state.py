@@ -202,6 +202,7 @@ class GKState:
         step: Step counter.
         accumulated_norm_factor: Product of the per-ky renormalisation factors of linear runs.
         window_start_amp: Per-ky mode amplitude at the start of the growth-rate window.
+        window_elapsed: Time accumulated since the last growth-rate window ended.
         last_growth_rate: Per-ky growth rate over the current window so far, updated every step.
     """
 
@@ -209,6 +210,7 @@ class GKState:
     step: jnp.ndarray
     accumulated_norm_factor: jnp.ndarray
     window_start_amp: jnp.ndarray
+    window_elapsed: jnp.ndarray
     last_growth_rate: jnp.ndarray
 
     def tree_flatten(self) -> tuple[tuple[jnp.ndarray, ...], None]:

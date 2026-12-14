@@ -163,3 +163,145 @@ work remains. For nonnormal driven systems the instantaneous power on an
 old eigenvector cannot bound the change in the eigenvalue. Check residuals,
 frequency, mode identity and the RK4 limit for each parameter choice.
 A free-energy sign alone provides no turbulent closure calibration.
+
+## Two analytic slab checks
+
+Run `PYTHONPATH=. python scripts/validation/sbp_slab.py` from the checkout.
+The tests in `tests/unit/test_sbp_slab.py` exercise the `sbp_4_2_linked` closure and the nonlinear
+RK4 path. These benchmarks solve the **discrete-velocity** equations exactly
+in continuous space, with two parallel velocities and four magnetic moments.
+They isolate parallel discretization error. The velocity quadrature is
+deliberately too small for a Maxwellian Landau damping calculation.
+
+### Coupled waves and initial damping
+
+Use a periodic unit interval in $s$, $B=1$, unit streaming geometry,
+no gradients, trapping, drifts or collisions, $\beta=0.01$, $\phi$ and
+$A_\parallel$. The two species have unit density and temperature, opposite
+unit charges, masses $(1,0.04)$ and parallel speeds $\tau u_a$ with
+$\tau=\pm 1$ and $u_a=1/\sqrt{m_a}$. For $k_x=K=0.3$, $k_y=0$ set
+
+$$
+g_{a\tau\mu}=Z_a F_\mu J_a(\mu)(e_a+\tau o_a)\,p(s,t),\qquad
+F_\mu=\exp(-1-2\mu)/\pi^{3/2},\qquad J_a=J_0(K\sqrt{2m_a\mu}).
+$$
+
+Write $w_a=\sum_{\tau,\mu}\Delta v\,w_\mu F_\mu J_a^2$ using the
+code's velocity integration weights. Let $U=\mathrm{diag}(u)$ and
+
+$$
+P=\sum_a[1-\Gamma_0(m_aK^2/2)],\qquad
+b=\frac{\beta U w}{K^2+2\beta w^T U^2\mathbf 1},\qquad
+\Gamma_0(x)=e^{-x} I_0(x).
+$$
+
+The Poisson and mixed-variable Ampère equations give the amplitudes
+$\phi=w^T e/P$ and $A_\parallel=b^T o$. Thus the even and odd parts of
+$h$ have coefficients $Ee$ and $Oo$, where
+$E=I+\mathbf 1 w^T/P$ and $O=I-2u b^T$. For $p(s,t)=p_0(s-ct)$,
+streaming gives $ce=UOo$ and $co=UEe$. For $Q=UOUE$ this yields
+
+$$
+c^2=\frac{\operatorname{tr} Q \pm
+\sqrt{(\operatorname{tr}Q)^2-4\det Q}}{2}.
+$$
+
+Both signs of both speeds are tested. The absolute speeds are
+1.35914217 and 9.29540435. The driver uses independent SciPy special
+functions and this quadratic, without the solver's characteristic factors.
+It probes the JAX field and RHS maps on every spatial basis vector, checks
+invariance of each velocity direction, the signed interior speed and
+skew-adjointness, and compares the added penalty with the Fourier construction
+of $N^{-1}L^*L/64$. Here $N$ denotes the SBP norm, and $n$ the cell count.
+
+For a sampled harmonic $p_j=\exp(2\pi i m j/n)$, $p^*Np=1$ and
+$\|Lp\|^2=64 n\sin^6(\pi m/n)$. Even with the boundary rows, the initial
+fractional energy loss per transit is exactly
+
+$$
+-\frac{\dot W(0)}{|c|W(0)}=2\epsilon n\sin^6(\pi m/n).
+$$
+
+At $n=18$, $m=1$ and $\epsilon=0.1$ this gives $9.87015\times10^{-5}$.
+The generator mixes harmonics at the block seam.
+Exponentiating the measured spatial generator over one transit gives
+a fractional loss of 0.000104865.
+The difference illustrates the limitations of extrapolating an initial rate.
+
+### Nonlinear return of a neutral perturbation
+
+Now set both masses to one, $K=1$, with the same quadrature and field
+equations. Use the positive fast wave above as a real sinusoidal pump,
+with $c=1.58274463$. It has no self-bracket because it is independent of
+$y$. Add the **same** perturbation in both species at $v=-1$ and the
+first magnetic moment, initially at $k_x=0$ and the first positive $k_y$.
+The perturbation has zero charge and current at every wavenumber. Both
+species see the same gyroaveraged potential and have the same streaming
+velocity, so their equality persists. The pump remains self-consistent.
+There is no imposed forcing or reversal of the equations.
+
+With the sign convention of the test, the neutral Fourier amplitude $a$
+at fixed $k_y$ obeys
+
+$$
+(\partial_t+v\partial_s)a=i k_y\chi_0\sin[x+2\pi(s-ct)]a,\qquad
+a(0)=1,
+$$
+
+where $\chi_0$ is the cosine amplitude of $J_0(\phi-2vA_\parallel)$ at
+that velocity. Integrating along the streaming characteristic gives
+
+$$
+a=\exp\{i z(t)\sin[x+2\pi(s-(c+v)t/2)]\},\qquad
+z(t)=\frac{k_y\chi_0}{\pi(c-v)}\sin[\pi(c-v)t].
+$$
+
+The Jacobi–Anger expansion gives the complex coefficients
+$a_m=J_m(z)\exp[2\pi i m(s-(c+v)t/2)]$. Each radial sideband $m$ also
+has parallel harmonic $m$, with neutral energy fraction $J_m(z)^2$.
+Choose $k_y\chi_0=\pi(c-v)j$, where $j=2.4048255577\ldots$ is the
+first positive zero of $J_0$. At $T/2=1/[2(c-v)]$ the initial carrier
+vanishes. At $T=1/(c-v)=0.38718501\ldots$ the initial complex state
+returns exactly. This is a recurrence of the neutral perturbation only.
+The pump continues to propagate. The exact solution assumes untruncated
+radial harmonics and continuous $s,t$.
+
+### A prediction for artificial loss
+
+On the neutral component the characteristic speed is $v$. Insert the
+exact undamped trajectory into the penalty power and expand the stencil
+symbol at fixed harmonic. The time average of
+$\sum_m m^6 J_m(z)^2=z^2/2+15z^4/8+5z^6/16$ follows by differentiating
+$\sum_m J_m(z)^2 e^{im\theta}=J_0(2z\sin(\theta/2))$ six times at zero.
+This gives a leading estimate of the neutral energy loss over the cycle
+
+$$
+\frac{\Delta W_{\rm loss}}{W_{\rm neutral}(0)}
+\simeq \frac{2\epsilon |v|\pi^6 T}{n^5}
+\left(\frac{j^2}{4}+\frac{45 j^4}{64}+\frac{25 j^6}{256}\right).
+$$
+
+This is a consistency prediction evaluated on the analytic orbit. Errors
+in the wave, the SBP interface, radial truncation and time integration
+can all modify the measured loss. The coefficient uses no fitted data.
+
+SBP 4–2, $\epsilon=0.1$, $|m|\le10$, 256 RK4 steps per cycle.
+The error is the SBP-weighted relative norm of the complex neutral state
+at return, including all retained radial modes. Loss is a fraction.
+
+| $n$ | Predicted loss | Measured loss | Return error |
+|---:|---:|---:|---:|
+| 18 | 1.728e-3 | 1.761e-3 | 4.792e-2 |
+| 36 | 5.399e-5 | 5.392e-5 | 3.237e-3 |
+| 72 | 1.687e-6 | 1.677e-6 | 1.739e-4 |
+
+At 18 cells with zero strength the loss was $2.97\times10^{-10}$
+and the return error was 0.0518. Conservation alone would miss this error.
+Repeating the 0.1 scan with 512 steps and 13 radial
+sidebands per direction changed the loss by less than $8\times10^{-9}$
+in absolute terms. To repeat the control use
+`recurrence(n, (0.1,), steps=256, sidebands=13)` in FP64.
+
+This special pair plasma tests reversible transfer and spurious loss
+under a known shear. It does not calibrate a turbulent sink, model
+electron–ion phase mixing or test open-field-line losses.

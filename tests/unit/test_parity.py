@@ -21,7 +21,6 @@ from gyaradax.solver.rk4 import (
     gksolve,
     default_state,
 )
-from gyaradax.core.state import GKState
 from gyaradax.core.params import gkparams_from_input_dat
 from gyaradax.io.gkw import load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi, calculate_phi_kinetic, geom_tensors
@@ -124,7 +123,7 @@ def test_init_f_kinetic_parity(
         mixed_precision=mixed_precision,
     )
     pre = linear_precompute(geom_out, safe_params)
-    pred_df, (phi, fluxes), final_state = gksolve(
+    pred_df, (phi, fluxes), _ = gksolve(
         df_init, geom_out, safe_params, state, n_steps=20, pre=pre
     )
 
@@ -358,13 +357,7 @@ def test_adaptive_dt_kinetic_no_nan(
     )
     params = replace(params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
     nky = len(kinetic_geom["krho"])
-    state = GKState(
-        time=jnp.array(t_start, dtype=jnp.float64),
-        step=jnp.array(0, dtype=jnp.int32),
-        accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
-        window_start_amp=jnp.ones(nky, dtype=jnp.float64),
-        last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
-    )
+    state = replace(default_state(nky), time=jnp.array(t_start, dtype=jnp.float64))
 
     pred_df, (phi, _), _ = gksolve(df, kinetic_geom, params, state, n_steps=20)
 

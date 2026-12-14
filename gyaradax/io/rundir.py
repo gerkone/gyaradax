@@ -28,7 +28,7 @@ def save_dumps(
     """Append one block's diagnostics to the run directory and optionally write a snapshot.
 
     Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz`` and
-    ``fluxes_em.npz`` (zeros without ``nlapar``). With ``dt_info`` it also appends the
+    ``fluxes_em.npz`` (zeros for electrostatic runs). With ``dt_info`` it also appends the
     per-step ``dt_history.npz`` (step, time, dt_used, dt_nl, dt_lin, dt_input).
 
     Args:
@@ -96,13 +96,10 @@ def save_dumps(
     _append_to_npz("kyspec.npz", {"ky_spec": diags["ky_spec"], **common})
     _append_to_npz("kxspec.npz", {"kx_spec": diags["kx_spec"], **common})
     _append_to_npz("growth.npz", {"growth": diags["growth"], **common})
-    # EM flux kept in a separate file so existing consumers of fluxes.npz are
-    # unaffected; with nlapar off the array is zeros.
     _append_to_npz("fluxes_em.npz", {"fluxes_em": diags["fluxes_em"], **common})
 
     # dt_history: per-step record of the adaptive CFL controller, mirroring
     # GKW's debug4 dt_history.dat for diagnosing dt ramp-up on resume.
-    last_dt = None
     if dt_info is not None:
         dt_used = np.asarray(dt_info["dt_used"]).reshape(-1)
         dt_nl = np.asarray(dt_info["dt_nl"]).reshape(-1)
@@ -141,7 +138,6 @@ def save_dumps(
             else:
                 updated = new_data
             np.savez(_append_dt_path, **cast(Any, updated))
-            last_dt = float(dt_used[-1])
 
     if save_dumps:
         ckpt_name = f"step_{int(state.step):06d}.npz"
@@ -159,15 +155,12 @@ def save_dumps(
             "time": np.array(state.time),
             "step": np.array(state.step),
             "accumulated_norm_factor": np.array(state.accumulated_norm_factor),
+            "window_elapsed": np.array(state.window_elapsed),
             "window_start_amp": np.array(state.window_start_amp),
             "last_growth_rate": np.array(state.last_growth_rate),
             "kx_spec": diags["kx_spec"],
             "ky_spec": diags["ky_spec"],
         }
-        # record last dt so resume can warm-start the CFL controller from the
-        # saturated state instead of params.dt.
-        if last_dt is not None:
-            checkpoint["dt_last"] = np.array(last_dt, dtype=np.float64)
         np.savez(path, **cast(Any, checkpoint))
 
 

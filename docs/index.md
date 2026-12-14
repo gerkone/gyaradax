@@ -113,6 +113,12 @@ numerics/index
 :caption: Development and validation
 
 validation/development
+validation/closed-form
+validation/orbits
+validation/waves
+validation/coupling
+validation/relaxation
+validation/minimum
 validation/analytical
 validation/verification
 validation/crosscode

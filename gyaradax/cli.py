@@ -376,11 +376,14 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
                         f"error: snapshot df shape {raw.shape} does not match the grid {solver.shape}"
                     )
                 df = _sharding.shard_df(raw.astype(np.complex128, copy=False), solver.ops.mesh, solver.grid)
+                if "window_elapsed" not in ck:
+                    raise SystemExit(f"error: snapshot {path} lacks growth window time (window_elapsed)")
                 state = GKState(
                     time=jnp.asarray(ck["time"], dtype=jnp.float64),
                     step=jnp.asarray(ck["step"], dtype=jnp.int32),
                     accumulated_norm_factor=jnp.asarray(ck["accumulated_norm_factor"], dtype=jnp.float64),
                     window_start_amp=jnp.asarray(ck["window_start_amp"], dtype=jnp.float64),
+                    window_elapsed=jnp.asarray(ck["window_elapsed"], dtype=jnp.float64),
                     last_growth_rate=jnp.asarray(ck["last_growth_rate"], dtype=jnp.float64),
                 )
             initial = SolverState(jnp.asarray(df), state)
