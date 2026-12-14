@@ -118,4 +118,4 @@ ad = jax.grad(f)(6.9)
 fd = (f(6.9 + 1e-4) - f(6.9 - 1e-4)) / 2e-4
 ```
 
-The test suite checks that single linear and nonlinear steps differentiate on every JAX backend configuration (`tests/unit/test_gradients.py`).
+The test suite checks that a linear step and both FP64 JAX FFT layouts for nonlinear steps differentiate (`tests/integration/test_gradients.py`).

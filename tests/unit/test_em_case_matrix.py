@@ -7,13 +7,11 @@ physics cases belong in the EM validation template/matrix machinery under
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
+from pathlib import Path
 
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-EM_TEMPLATE_DIR = REPO_ROOT / "tests" / "data" / "em_validation" / "templates"
-GKW_CASES_DIR = REPO_ROOT / "tests" / "data" / "gkw_cases"
+from tests.support.cases import REPO_ROOT
+from tests.support.em import GKW_CASES_DIR, TEMPLATES
 
 
 def _strip_comment(line: str) -> str:
@@ -42,7 +40,7 @@ def _normalized_input(path: Path) -> str:
 
 def test_no_exact_duplicate_em_input_cases() -> None:
     """Tracked EM inputs/templates should not duplicate each other exactly."""
-    paths = sorted(EM_TEMPLATE_DIR.glob("*.input.dat"))
+    paths = sorted(TEMPLATES.glob("*.input.dat"))
     paths += sorted(GKW_CASES_DIR.glob("*/input.dat"))
 
     by_content: dict[str, list[Path]] = {}

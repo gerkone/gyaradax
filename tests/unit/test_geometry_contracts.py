@@ -35,7 +35,6 @@ from gyaradax.geometry.circular import CircularGeometryModel, SAlphaGeometryMode
 from gyaradax.geometry.miller import MillerGeometryModel
 from gyaradax.io.gkw import load_geometry
 
-
 _BASE_KWARGS: dict[str, Any] = dict(
     q=1.4,
     shat=0.78,

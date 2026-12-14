@@ -10,10 +10,16 @@ from pathlib import Path
 
 import numpy as np
 
-from gyaradax.geometry import compute_geometry
-from gyaradax.io.gkw import as_bool, as_float, as_int, species_blocks, species_section_keys
 from gyaradax.core.params import gkparams_from_input_and_geometry
-from gyaradax.io.gkw import parse_input_dat
+from gyaradax.geometry import compute_geometry
+from gyaradax.io.gkw import (
+    as_bool,
+    as_float,
+    as_int,
+    parse_input_dat,
+    species_blocks,
+    species_section_keys,
+)
 
 
 def test_parse_input_dat_preserves_repeated_section_suffix_order(tmp_path: Path) -> None:

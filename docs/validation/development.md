@@ -8,7 +8,7 @@ The authors first prepared a workspace for the agents.
 
 - **Utilities.** GKW input parsing and file readers, plus a JAX field solver and flux integrals from earlier work. The agents could then focus on the solver.
 - **Reference runs.** GKW trajectories with periodic dumps of the full distribution function, not only of fluxes. A mismatch could then be found in the state itself, term by term, instead of in an averaged observable.
-- **Tests.** Unit tests that load a GKW dump, step `gyx` and compare the distribution with GKW's next dump.
+- **Tests.** Regression tests that load a GKW dump, step `gyx` and compare the distribution with GKW's next dump.
 
 The [initial prompt](https://github.com/gerkone/gyaradax/blob/master/docs/PROMPT.md) asked the agent to read the core Fortran files and the relevant manual chapters, take notes, and then alternate between implementing and testing. The work was split: the linear terms first, each checked on its own, then the nonlinear term. Some models never reached the tolerances of the tests over several attempts and were dropped. GPT-5.3 Codex did the core translation and Claude 4.6 Opus the kinetic electrons, as reported in the paper. The later extensions (electromagnetic fields, collisions, Miller geometry, multi-GPU sharding) followed the same pattern: a GKW reference case and a test first, then the code.
 
@@ -18,7 +18,7 @@ Agreement is checked at four levels, from exact to statistical.
 
 1. **Same state, few steps.** Starting from the same GKW dump, both codes advance the same distribution. After 80 linear steps the adiabatic distribution agrees with GKW's to 9e-6 (relative L2). With kinetic electrons it agrees to 8e-7 for ions and 2e-6 for electrons after 300 steps. The collision increment of one step matches GKW to 3e-8. Formulas that barely change saturated fluxes, such as the $B_\parallel$ terms, are checked this way at fixed fields, where a wrong factor cannot hide.
 2. **Linear growth rates.** Growth rates and frequencies come from long linear runs and are compared with GKW runs of the same input. The Cyclone Base Case matches GKW within 1 % over $k_\theta\rho$ and $R/L_T$. Electromagnetic growth rates match within 0.1 % over a $\beta$ scan through the KBM transition.
-3. **Analytical results.** The Rosenbluth-Hinton residual of the zonal flow converges to the Xiao-Catto prediction within 0.1 %, and follows it over $\varepsilon$. The CBC growth rates also match the published benchmark value. Both cases run as unit tests.
+3. **Analytical results.** The Rosenbluth-Hinton residual of the zonal flow converges to the Xiao-Catto prediction within 0.1 %, and follows it over $\varepsilon$. The CBC growth rates also match the published benchmark value. Both cases run as numerical regressions in `tests/regression/test_gk_cases.py`.
 4. **Nonlinear statistics.** Turbulent runs are chaotic, so two codes (or two runs of one code on a GPU) diverge after the linear phase. They are compared through time-averaged fluxes and spectra over 46 adiabatic cases, three runs per code, and through kinetic and electromagnetic cases.
 
 The figures and numbers are on {doc}`verification`.

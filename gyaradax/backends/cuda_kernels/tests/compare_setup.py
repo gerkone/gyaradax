@@ -89,7 +89,8 @@ def compare(roots, case, pairs, reverse):
                 cwd=root,
                 env=dict(
                     os.environ,
-                    PYTHONPATH=os.pathsep.join((str(root), str(root / "tests"))),
+                    # Use the same candidate fixtures when benchmarking either solver.
+                    PYTHONPATH=os.pathsep.join((str(root), str(Path.cwd()))),
                     XLA_PYTHON_CLIENT_PREALLOCATE="false",
                 ),
                 stdin=subprocess.PIPE,

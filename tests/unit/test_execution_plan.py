@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 import pytest
-from conftest import noisy_case
+from tests.support.cases import noisy_case
 
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends.cuda import bracket, library

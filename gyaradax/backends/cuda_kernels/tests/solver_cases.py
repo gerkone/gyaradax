@@ -2,7 +2,10 @@
 
 
 def benchmark_case(case: str):
-    from conftest import noisy_case
+    from gyaradax.core.jax_config import enable_x64
+    from tests.support.cases import noisy_case
+
+    enable_x64()
 
     options: dict[str, object] = dict(
         non_linear=False, adaptive_dt=False, fused_linear=True, disp_par_conserve=0

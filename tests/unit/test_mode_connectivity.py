@@ -12,13 +12,7 @@ domain. That under-damps the high-ky growth-rate tail (~0.16 in gamma against
 GKW, up to ~47% of the peak) while leaving ky<=15 untouched, so it survives
 any spot check on the peak growth rate.
 
-Nothing else in the suite covers this. The other tests that touch mode_label
-read GKW's file rather than gyaradax's. geom.dat,
-where the metric and drift geometry is validated, carries no connectivity at
-all: it is written by geom.f90, the connectivity by mode.f90.
 """
-
-import os
 
 import numpy as np
 import pytest
@@ -26,67 +20,17 @@ import pytest
 from gyaradax.geometry.grids import _build_mode_label
 
 
-GKW_CASES = os.path.join(os.path.dirname(__file__), "..", "data", "gkw_cases")
-
-# (case dir, nkx, nky, ikxspace) from each case's input.dat
-_CASES = [
-    ("nl_em_b005_minrepro", 3, 2, 1),
-    ("nl_em_b005_minrepro_5_3", 5, 3, 1),
-    ("nl_em_b005_minrepro_7_4", 7, 4, 1),
-    ("lin_em_waltz_b005_multikx", 11, 8, 5),
-    ("nl_em_waltz_b005_es", 11, 8, 5),
-]
-
-
-def _chain_partition(mode_label):
-    """Set of kx-index chains per ky, independent of how labels are numbered."""
-    ml = np.asarray(mode_label)
-    return [
-        frozenset(
-            frozenset(np.flatnonzero(ml[:, iy] == lbl).tolist())
-            for lbl in np.unique(ml[:, iy])
-        )
-        for iy in range(ml.shape[1])
-    ]
-
-
-@pytest.mark.parametrize("case,nkx,nky,ikxspace", _CASES)
-def test_mode_label_matches_gkw(case, nkx, nky, ikxspace):
-    """Generated connectivity partitions kx exactly as GKW does, for every ky."""
-    path = os.path.join(GKW_CASES, case, "mode_label")
-    if not os.path.exists(path):
-        pytest.skip(f"{case}/mode_label not available")
-
-    gkw = np.loadtxt(path)
-    if gkw.shape == (nky, nkx):
-        gkw = gkw.T
-    assert gkw.shape == (nkx, nky), f"{case}: unexpected mode_label shape {gkw.shape}"
-
-    got = _chain_partition(_build_mode_label(nkx, nky, ikxspace, 1))
-    want = _chain_partition(gkw)
-    for iy in range(nky):
-        assert got[iy] == want[iy], (
-            f"{case}: ky index {iy} connectivity differs\n"
-            f"  gyaradax: {sorted(sorted(c) for c in got[iy])}\n"
-            f"  GKW     : {sorted(sorted(c) for c in want[iy])}"
-        )
-
-
-def test_chain_stride_scales_with_ky():
+@pytest.mark.parametrize(
+    "nkx,nky,ikxspace", [(3, 2, 1), (5, 3, 1), (7, 4, 1), (11, 8, 5), (85, 32, 7)]
+)
+def test_chain_stride_scales_with_ky(nkx, nky, ikxspace):
     """Stride between connected kx grows linearly with the ky mode index."""
-    nkx, nky, ikxspace = 85, 32, 7
     ml = _build_mode_label(nkx, nky, ikxspace, 1)
-    ixzero = (nkx - 1) // 2
-
     for iy in range(1, nky):
-        chain = np.flatnonzero(ml[:, iy] == ml[ixzero, iy])
-        expected = ikxspace * iy
-        if expected >= nkx:
-            assert chain.tolist() == [ixzero], f"ky index {iy}: chain must be isolated"
-        else:
-            assert np.all(np.diff(chain) == expected), (
-                f"ky index {iy}: stride {np.unique(np.diff(chain))} != {expected}"
-            )
+        ix = np.arange(nkx)
+        same_chain = ml[:, iy, None] == ml[None, :, iy]
+        expected = (ix[:, None] - ix[None, :]) % (ikxspace * iy) == 0
+        np.testing.assert_array_equal(same_chain, expected, err_msg=f"ky index {iy}")
 
 
 def test_zonal_mode_is_unconnected():

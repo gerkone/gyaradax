@@ -1,67 +1,14 @@
 """Unit tests for the Fokker-Planck collision operator."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from dataclasses import replace
 
 from gyaradax.operators.collisions import collision_rhs, collision_term, precompute_collisions
-from gyaradax.geometry import compute_geometry
-from gyaradax.core.params import GKParams
-
-
-def _base_params(geom, **overrides):
-    p = GKParams(
-        dt=0.012,
-        naverage=50,
-        disp_par=1.0,
-        disp_vp=0.0,
-        dvp=float(geom["dvp"]),
-        sgr_dist=float(geom["sgr_dist"]),
-        kxmax=float(geom["kxmax"]),
-        kymax=float(geom["kymax"]),
-        rlt=6.9,
-        rln=2.2,
-        mas=1.0,
-        tmp=1.0,
-        de=1.0,
-        signz=1.0,
-        vthrat=1.0,
-        shat=1.07,
-        q=1.57,
-        eps=0.177,
-        kthnorm=1.0,
-        adiabatic_electrons=True,
-        collisions=True,
-        coll_freq=0.1,
-        coll_freq_override=True,
-        coll_mass_conserve=True,
-    )
-    return replace(p, **overrides)
-
-
-def _geom(nvpar=32, nmu=8, ns=8):
-    return compute_geometry(
-        q=1.57,
-        shat=1.07,
-        eps=0.177,
-        ns=ns,
-        nkx=1,
-        nky=1,
-        nvpar=nvpar,
-        nmu=nmu,
-        nperiod=1,
-        krhomax=0.5,
-    )
-
-
-def _fmax(geom):
-    vpgr = jnp.asarray(geom["vpgr"], dtype=jnp.float64)
-    mugr = jnp.asarray(geom["mugr"], dtype=jnp.float64)
-    bn = jnp.asarray(geom["bn"], dtype=jnp.float64)
-    energy = vpgr[:, None, None] ** 2 + 2.0 * mugr[None, :, None] * bn[None, None, :]
-    return (jnp.exp(-energy) / (jnp.sqrt(jnp.pi) ** 3)).astype(jnp.float64)
+from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
 
 
 def test_full_operator_preserves_maxwellian():
@@ -80,9 +27,13 @@ def test_radial_equilibrium_at_background_temperature():
     """Drag and energy diffusion cancel for a target at the bath temperature."""
     geom = _geom()
     p = _base_params(
-        geom, coll_pitch_angle=False, coll_bg_mas=jnp.array([2.]),
-        coll_bg_signz=jnp.array([1.]), coll_bg_tmp=jnp.array([0.75]),
-        coll_bg_de=jnp.array([1.]), coll_bg_vthrat=jnp.array([np.sqrt(0.75 / 2)]),
+        geom,
+        coll_pitch_angle=False,
+        coll_bg_mas=jnp.array([2.0]),
+        coll_bg_signz=jnp.array([1.0]),
+        coll_bg_tmp=jnp.array([0.75]),
+        coll_bg_de=jnp.array([1.0]),
+        coll_bg_vthrat=jnp.array([np.sqrt(0.75 / 2)]),
     )
     stencil = precompute_collisions(geom, p).stencil
     fm = _fmax(geom)[..., None, None]
@@ -160,7 +111,7 @@ def test_pitch_work_matches_bilinear_quadrature():
     p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
     z = np.asarray(geom["vpgr"])[:, None, None]
     r = np.sqrt(2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"]))
-    fm = np.exp(-z**2 - r**2)
+    fm = np.exp(-(z**2) - r**2)
     rng = np.random.default_rng(42)
     h = rng.normal(size=fm.shape) + 1j * rng.normal(size=fm.shape)
     f = jnp.asarray((fm * h)[..., None, None])
@@ -170,10 +121,12 @@ def test_pitch_work_matches_bilinear_quadrature():
     x = (z[1:] + z[:-1]) / 2
     y = (r[:, 1:] + r[:, :-1]) / 2
     v = np.hypot(x, y)
-    diffusion = p.coll_freq * (
-        (2 - 1 / v**2) * erf(v) + 2 * np.exp(-v**2) / (np.sqrt(np.pi) * v)
-    ) / (4 * v)
-    weight = y * diffusion * np.exp(-v**2) / v**2
+    diffusion = (
+        p.coll_freq
+        * ((2 - 1 / v**2) * erf(v) + 2 * np.exp(-(v**2)) / (np.sqrt(np.pi) * v))
+        / (4 * v)
+    )
+    weight = y * diffusion * np.exp(-(v**2)) / v**2
     dz = np.diff(h, axis=0) / np.diff(z, axis=0)
     dr = np.diff(h, axis=1) / np.diff(r, axis=1)
     loss = np.zeros_like(work.real)
@@ -182,7 +135,7 @@ def test_pitch_work_matches_bilinear_quadrature():
         for b in points:
             grad_z = (1 - b) * dz[:, :-1] + b * dz[:, 1:]
             grad_r = (1 - a) * dr[:-1] + a * dr[1:]
-            loss += np.sum(weight * abs(y * grad_z - x * grad_r)**2, axis=(0, 1)) / 4
+            loss += np.sum(weight * abs(y * grad_z - x * grad_r) ** 2, axis=(0, 1)) / 4
     np.testing.assert_allclose(work, -loss, rtol=2e-13)
 
 
@@ -207,9 +160,9 @@ def test_perturbation_relaxes_to_maxwellian():
         df = df + dt * collision_rhs(df, st)
     pert_norm_final = float(jnp.linalg.norm(df - fmax_b))
 
-    assert (
-        pert_norm_final < 0.7 * pert_norm_0
-    ), f"|f0-fmax|={pert_norm_0:.4e}, |ff-fmax|={pert_norm_final:.4e}"
+    assert pert_norm_final < 0.7 * pert_norm_0, (
+        f"|f0-fmax|={pert_norm_0:.4e}, |ff-fmax|={pert_norm_final:.4e}"
+    )
 
 
 def test_disabled_gives_zero_stencil():
@@ -223,6 +176,7 @@ def test_disabled_gives_zero_stencil():
 def test_xu_conservation_zeroes_deltas():
     """With mom/ene conservation enabled, integrated Δp, ΔE go to zero."""
     import jax.numpy as jnp
+
     from gyaradax.operators.collisions import conservation_correction
 
     geom = _geom(nvpar=32, nmu=8, ns=8)
@@ -239,9 +193,9 @@ def test_xu_conservation_zeroes_deltas():
     energy = vpgr[:, None, None] ** 2 + 2.0 * mugr[None, :, None] * bn[None, None, :]
     fmax = jnp.exp(-energy) / (jnp.sqrt(jnp.pi) ** 3)
     # non-equilibrium df that has nonzero delta_p and delta_e under C
-    df = ((fmax * (1.0 + 0.1 * vpgr[:, None, None] + 0.05 * energy))[:, :, :, None, None] + 0j).astype(
-        jnp.complex128
-    )
+    df = (
+        (fmax * (1.0 + 0.1 * vpgr[:, None, None] + 0.05 * energy))[:, :, :, None, None] + 0j
+    ).astype(jnp.complex128)
 
     rhs_base = collision_rhs(df, out.stencil)
     corr = conservation_correction(
@@ -252,6 +206,7 @@ def test_xu_conservation_zeroes_deltas():
         out.vsq_weight,
     )
     rhs = rhs_base + corr
+
     def moments(r):
         dp = float(jnp.abs(jnp.sum(out.vpar_weight[:, :, :, None, None] * r)))
         de = float(jnp.abs(jnp.sum(out.vsq_weight[:, :, :, None, None] * r)))
@@ -269,8 +224,11 @@ def test_coulomb_log_path_runs_and_scales():
 
     geom = _geom()
     p = _base_params(
-        geom, coll_freq_override=False,
-        coll_rref=1.0, coll_nref=1.0, coll_tref=1.0,
+        geom,
+        coll_freq_override=False,
+        coll_rref=1.0,
+        coll_nref=1.0,
+        coll_tref=1.0,
     )
     assert precompute_collisions(geom, p) is not None
     logs, frequencies = collision_frequencies(p)
@@ -347,24 +305,6 @@ GKW_COLL_REFERENCE = [
 ]
 
 
-def _kinetic_params(te=1.0, mi=1.0, **overrides):
-    mas = jnp.array([mi, 2.72e-4])
-    tmp = jnp.array([1.0, te])
-    overrides = {"coll_freq_override": True, "coll_mass_conserve": True, **overrides}
-    return GKParams(
-        adiabatic_electrons=False,
-        collisions=True,
-        mas=mas,
-        tmp=tmp,
-        de=jnp.array([1.0, 1.0]),
-        signz=jnp.array([1.0, -1.0]),
-        vthrat=jnp.sqrt(tmp / mas),
-        rlt=jnp.array([6.9, 6.9]),
-        rln=jnp.array([2.2, 2.2]),
-        **overrides,
-    )
-
-
 @pytest.mark.parametrize("case, coulomb_log, freqs", GKW_COLL_REFERENCE)
 def test_collision_frequencies_match_gkw(case, coulomb_log, freqs):
     """Coulomb logs (e-e, e-i low/high T, i-e, i-i) and Gamma^(a/b) as GKW collision_init."""
@@ -387,6 +327,7 @@ def test_collision_frequencies_match_gkw(case, coulomb_log, freqs):
 def test_yaml_collisions_section_sets_references():
     """The YAML section carries rref/nref/tref and freq_override false."""
     from omegaconf import OmegaConf
+
     from gyaradax.core.params import gkparams_from_config
 
     def cfg(coll):
@@ -416,71 +357,6 @@ def test_yaml_collisions_section_sets_references():
     with pytest.raises(ValueError, match="positive"):
         gkparams_from_config(cfg({"freq_override": False, "tref": 0.0}))
     assert gkparams_from_config(cfg({"enabled": False})).collisions is False
-
-
-@pytest.mark.parametrize("closure", ("native", "sbp_4_1", "sbp_4_2"))
-def test_kinetic_timestep_bound_includes_electron_collisions(closure):
-    """Electron collisions shorten the timestep of the coupled stage."""
-    from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.prepare import gk_init
-
-    geom = _geom(nvpar=16, nmu=8, ns=8)
-    p = replace(
-        _kinetic_params(te=0.9, coll_freq=5.0),
-        parallel_closure=closure,
-        dvp=float(geom["dvp"]),
-        sgr_dist=float(geom["sgr_dist"]),
-    )
-    _, geom, _ = gk_init(geom, p)
-    pre = linear_precompute(geom, p)
-    st = np.asarray(pre.collisions.stencil)
-    assert np.abs(st[1, 0]).max() > 10 * np.abs(st[0]).max()
-    dt = float(estimate_linear_timestep(pre, params=p))
-    collisionless = replace(p, collisions=False)
-    free_dt = estimate_linear_timestep(linear_precompute(geom, collisionless), collisionless)
-    assert 0 < dt < float(free_dt)
-
-
-@pytest.mark.parametrize("closure", ("native", "sbp_4_1", "sbp_4_2"))
-@pytest.mark.parametrize("krhomax", (0.0, 0.5), ids=("origin", "finite_ky"))
-def test_stage_rhs_applies_collisions(closure, krhomax):
-    """Assembled linear_rhs includes the collision operator for every parallel closure."""
-    from gyaradax.backends import create_ops
-    from gyaradax.operators.precompute import linear_precompute
-
-    geom = compute_geometry(
-        q=1.57,
-        shat=1.07,
-        eps=0.177,
-        ns=8,
-        nkx=1,
-        nky=1,
-        nvpar=16,
-        nmu=8,
-        nperiod=1,
-        kxmax=0.0,
-        krhomax=krhomax,
-    )
-    p_on = _base_params(geom, parallel_closure=closure, collisions=True, coll_freq=0.5)
-    p_off = replace(p_on, collisions=False)
-    pre_on = linear_precompute(geom, p_on)
-    pre_off = linear_precompute(geom, p_off)
-    ops_on = create_ops(pre_on, p_on)
-    ops_off = create_ops(pre_off, p_off)
-
-    vpgr = jnp.asarray(geom["vpgr"], dtype=jnp.float64)
-    df = ((_fmax(geom) * vpgr[:, None, None])[:, :, :, None, None] + 0j).astype(jnp.complex128)
-    phi, apar, bpar = ops_on.compute_fields(df, geom, p_on, pre_on)
-
-    rhs_on = ops_on.linear_rhs(df, phi, geom, p_on, pre_on, apar=apar, bpar=bpar)
-    rhs_off = ops_off.linear_rhs(df, phi, geom, p_off, pre_off, apar=apar, bpar=bpar)
-    expected = collision_term(df, p_on, pre_on.collisions)
-
-    assert float(jnp.max(jnp.abs(expected))) > 0
-    if closure != "native" and krhomax == 0.0:
-        expected = jnp.zeros_like(expected)
-    np.testing.assert_allclose(np.asarray(rhs_on - rhs_off), np.asarray(expected), rtol=1e-12, atol=1e-13)
 
 
 def test_kinetic_conservation_uses_self_collisions():

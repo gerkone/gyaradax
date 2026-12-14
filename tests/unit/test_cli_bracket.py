@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from gyaradax import cli
-from gyaradax.backends.cuda import library
 from gyaradax.backends._cuda import CUDAOps
+from gyaradax.backends.cuda import library
 from gyaradax.core.params import GKParams
 from gyaradax.diagnostics import telemetry
 

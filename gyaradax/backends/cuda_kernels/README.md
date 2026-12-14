@@ -144,7 +144,7 @@ outgoing stage. The SBP collision term has its own FP64 input.
 
 The CUDA backend uses the same [cylindrical Landau blocks](../../../docs/numerics/sbp-origin.md#assembly-and-application) as JAX. The origin stage packs the two velocity parities and, for symmetric field lines, two spatial cells per matrix. Each warp streams FP64 rows and reduces both components of the complex distribution together. With paired columns and a width divisible by eight the warp reuses those inputs across eight rows. Other widths use one row per warp with a partial final iteration. The weak rate passes through the current constraint before the volume kernel updates the origin.
 
-Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/unit/test_sbp_parallel.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
+Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/integration/test_cuda_sbp.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
 
 ## Stencil design
 
@@ -199,7 +199,7 @@ For two builds with the same FFI signatures, run the following from the
 repository root on one idle GPU with the test dependencies installed.
 
 ```bash
-PYTHONPATH=.:tests python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
+PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
     /path/to/baseline.so gyaradax/backends/cuda_kernels/_build/libgyaradax_cuda.so \
     es ds collisions curvature upwind --isolated --pairs 40
 ```
@@ -237,7 +237,7 @@ its own `gyaradax/`, `configs/` and `tests/conftest.py`. Put the same binary at
 `gyaradax/backends/cuda_kernels/libgyaradax_cuda.so` in both trees.
 
 ```bash
-PYTHONPATH=.:tests python gyaradax/backends/cuda_kernels/tests/compare_setup.py /path/to/reference --pairs 120
+PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_setup.py /path/to/reference --pairs 120
 ```
 
 The two workers compile independently and alternate the order of timed batches.
