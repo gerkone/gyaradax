@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 import pytest
-from tests.support.cases import noisy_case
 
 from gyaradax.backends._cuda import CUDAOps
+from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.cuda import bracket, library
 from gyaradax.backends.planning import (
     BracketStrategy,
@@ -20,6 +20,8 @@ from gyaradax.backends.planning import (
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import FieldCoefficients, StreamingTables
 from gyaradax.operators.precompute import stage_coefficients
+from tests.support.cases import noisy_case
+from tests.support.matrix import pairwise_cases
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +43,7 @@ def _plan(
     sbp=None,
     grid=None,
     spectral=None,
+    backend=CUDAOps,
 ):
     pre = SimpleNamespace(
         grid=grid,
@@ -51,7 +54,7 @@ def _plan(
         collisions=collisions,
         ds=ds,
     )
-    ops = CUDAOps(pre, mesh=mesh)
+    ops = backend(pre, mesh=mesh)
     return ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params, pre)
 
 
@@ -79,11 +82,14 @@ def test_stencil_limits_are_local_and_shared(arith):
         assert blocked.diagnostics
 
 
-def test_ds_missing_tables_and_explicit_ds():
+def test_ds_missing_tables_and_explicit_ds(record_property):
     params = GKParams(linear_arith="ds", fused_linear=True)
     missing = _plan(params)
+    record_property("requested_plan", "cuda-native-ds-fused-missing-tables")
+    record_property("resolved_plan", str(missing))
     assert missing.linear is LinearStrategy.ES and missing.rk is RKStrategy.EXPLICIT
     assert "falls back to fp64" in missing.diagnostics[0]
+    assert missing.execution.linear_arith.value == "ds" and missing.precision.value == "fp64"
     explicit = _plan(replace(params, fused_linear=False), ds=True)
     assert explicit.linear is LinearStrategy.DS and explicit.rk is RKStrategy.EXPLICIT
     assert explicit.bracket.strategy is BracketStrategy.OFF
@@ -183,3 +189,70 @@ def test_sbp_stage_aliases(damping):
         {9: 0, 10: 1},
         {},
     ]
+
+
+# Expected (linear, RK) by supported request. A fallback is never an acceptable
+# alternative for these rows, even if it gives the same numerical answer.
+_CUDA_NATIVE = {
+    ("fp64", "plain"): (LinearStrategy.GENERAL, RKStrategy.EXPLICIT),
+    ("fp64", "fused"): (LinearStrategy.ES, RKStrategy.NATIVE),
+    ("ds", "plain"): (LinearStrategy.DS, RKStrategy.EXPLICIT),
+    ("ds", "fused"): (LinearStrategy.DS, RKStrategy.NATIVE),
+}
+
+
+@pytest.mark.parametrize("case", pairwise_cases(), ids=lambda case: case.id)
+def test_supported_plan(case, record_property):
+    params = GKParams(**case.options)
+    kinetic = case.electrons == "kinetic"
+    sbp = case.closure != "native"
+    cuda = case.backend == "cuda"
+    shape = (8, 2, 16, 7, 4)
+    if kinetic:
+        shape = (2, *shape)
+    mesh = SimpleNamespace(shape={"sp": 1, "vp": 2, "mu": 1}) if case.mesh == "vp2" else None
+    plan = _plan(
+        params,
+        shape,
+        mesh,
+        backend=CUDAOps if cuda else JAXOps,
+        grid=SimpleNamespace(ixzero=3),
+        spectral=SimpleNamespace(mrad=16, mphi=16),
+        phi_weight=True if kinetic else None,
+        sbp=True if sbp else None,
+        collisions=True if params.collisions else None,
+        ds=True if case.arithmetic == "ds" else None,
+    )
+    record_property("requested_plan", case.id)
+    record_property("resolved_plan", str(plan))
+    assert plan.backend.value == case.backend
+    assert plan.precision.value == case.arithmetic
+    assert plan.parallel.closure.value == case.closure
+    assert plan.mesh == (1, 2 if mesh else 1, 1)
+    assert not plan.diagnostics and not plan.bracket.reason
+    if not cuda:
+        expected = LinearStrategy.JAX, RKStrategy.EXPLICIT
+    elif sbp:
+        expected = LinearStrategy.SBP, RKStrategy.SBP
+    else:
+        expected = _CUDA_NATIVE[case.arithmetic, case.fusion]
+    assert (plan.linear, plan.rk) == expected
+
+    fields = FieldStrategy.JAX
+    if sbp:
+        fields = FieldStrategy.SBP
+    elif cuda and kinetic and (case.fields == "em" or case.fusion == "fused"):
+        fields = FieldStrategy.MOMENTS
+    assert plan.fields is fields
+    collision = CollisionStrategy.OFF
+    if case.collision != "collisionless":
+        collision = CollisionStrategy.JAX
+        if case.fusion == "fused":
+            collision = (
+                CollisionStrategy.CUDA if case.collision == "momentum" else CollisionStrategy.FUSED
+            )
+    assert plan.collisions is collision
+    bracket_strategy = BracketStrategy.OFF
+    if case.evolution == "nonlinear":
+        bracket_strategy = BracketStrategy.V5 if cuda else BracketStrategy.JAX
+    assert plan.bracket.strategy is bracket_strategy
