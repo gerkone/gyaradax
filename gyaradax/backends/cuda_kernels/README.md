@@ -177,6 +177,43 @@ corresponding `.cu` files validate JAX operands and select specializations.
   device. Keep tuning decisions there and keep barriers out of numerical
   helpers.
 
+### Checking a change
+
+Save the baseline library before rebuilding. Use the same toolkit, build
+type and GPU architectures for both libraries. From this directory run
+
+```bash
+cmake --build _build --target stencil_contracts
+ctest --test-dir _build --output-on-failure
+python tests/compare_codegen.py /path/to/baseline.so _build/libgyaradax_cuda.so
+```
+
+The contract test runs on a CPU. It checks valid and invalid compositions,
+scratch sizes and the partial ky tile case. The comparison uses `cuobjdump`,
+`readelf` and `c++filt`. It counts identical device text and resource records
+per architecture and kernel family, allowing C++ template names to change.
+A difference returns a nonzero exit status for inspection. Matching sets
+alone cannot verify dispatch, host launch dimensions or runtime.
+
+For two builds with the same FFI signatures, run the following from the
+repository root on one idle GPU with the test dependencies installed.
+
+```bash
+PYTHONPATH=.:tests python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
+    /path/to/baseline.so gyaradax/backends/cuda_kernels/_build/libgyaradax_cuda.so \
+    es ds collisions curvature upwind --isolated --pairs 40
+```
+
+This checks all outputs bitwise and times a linear RK stage including the
+field solve. Both libraries receive the same seeded data through the JAX
+backend. The optional `--isolated` pass also measures the individual FFI
+calls with their actual operands. The script alternates warmed execution
+order and reports host elapsed time per call with a device wait per batch.
+Positive paired changes mean the candidate was slower. The percentiles
+describe run-to-run variation. Repeat noisy results
+before drawing conclusions. This check does not exercise nonlinear FFTs
+or multi-device communication.
+
 ## Kernel files
 
 - `kernels/stencil_ffi.cuh` defines XLA buffer and attribute types. `kernels/sbp.cuh` holds SBP launch and buffer helpers.
