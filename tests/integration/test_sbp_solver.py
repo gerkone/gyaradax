@@ -362,8 +362,6 @@ def test_guards():
     for scheme, ns in zip(SCHEMES, (4, 7)):
         with pytest.raises(ValueError, match="ns >="):
             _case(scheme, "adiabatic", ns=ns, signB=-1.0)
-        with pytest.raises(NotImplementedError, match="multi-GPU"):
-            GKParams(parallel_closure=scheme, n_gpus_vp=2)
 
 
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])

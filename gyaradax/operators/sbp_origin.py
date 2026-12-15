@@ -1,9 +1,12 @@
 """Charge-conserving periodic SBP orbit for the Fourier origin."""
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from gyaradax import sharding
 from gyaradax.core.sbp import OriginFactors
 from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
 from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
@@ -274,21 +277,24 @@ def _current_field(current, origin, params):
     return (current - jnp.sum(current / sigma) / jnp.sum(1 / sigma)) / sigma
 
 
+def _reported_plane(f, params, origin):
+    if params.physics.adiabatic_electrons:
+        return _potential(f, params, origin)
+    x = f / origin.fm
+    rhs = _orbit(x, origin) - _dissipation(x, origin)
+    current = origin.current_dual * rhs
+    if params.physics.collisions:
+        current -= origin.landau_current * x
+    field = _current_field(current.sum(axis=(0, 1, 2)), origin, params)
+    return _integrate_field(field, origin)
+
+
 def reported_origin_phi(phi, df, params, origin):
     ix, iy = origin.ix, origin.iy
-    f = df[..., ix, iy]
-    if params.physics.adiabatic_electrons:
-        value = _potential(f, params, origin)
-    elif params.physics.nlapar:
+    if params.physics.nlapar and not params.physics.adiabatic_electrons:
         value = jnp.zeros_like(phi[:, ix, iy])
     else:
-        x = f / origin.fm
-        rhs = _orbit(x, origin) - _dissipation(x, origin)
-        current = origin.current_dual * rhs
-        if params.physics.collisions:
-            current -= origin.landau_current * x
-        field = _current_field(current.sum(axis=(0, 1, 2)), origin, params)
-        value = _integrate_field(field, origin)
+        value = sharding.replicated(_reported_plane, df[..., ix, iy], params, origin)
     return phi.at[:, ix, iy].set(jnp.where(origin.present, value, phi[:, ix, iy]))
 
 
@@ -326,10 +332,7 @@ def origin_bpar(x, origin):
     return -origin.kappa * (origin.pressure * x).sum(axis=(0, 1, 2))
 
 
-def origin_rate(df, params, origin, *, landau=apply_landau):
-    """Return the field-coupled rate on the origin plane only."""
-    ix, iy = origin.ix, origin.iy
-    f = df[..., ix, iy]
+def _plane_rate(f, params, origin, *, landau):
     fm, mass = origin.fm, origin.mass
     x = f / fm
     h = x
@@ -344,15 +347,18 @@ def origin_rate(df, params, origin, *, landau=apply_landau):
         current_rate = jnp.sum(origin.current_dual * rhs, axis=(0, 1, 2))
         field = _current_field(current_rate, origin, params)
         rhs -= origin.u * origin.current * field
-    rate = fm * rhs / jnp.where(mass > 0, mass, 1)
-    return jnp.where(origin.present & (mass > 0), rate, 0)
+    return fm * rhs / jnp.where(mass > 0, mass, 1)
 
 
-def project_origin(df, params, origin):
-    """Project the origin onto its charge and current constraints in the energy metric."""
+def origin_rate(df, params, origin, *, landau=apply_landau):
+    """Return the field-coupled rate on the origin plane only."""
     ix, iy = origin.ix, origin.iy
+    rate = sharding.replicated(partial(_plane_rate, landau=landau), df[..., ix, iy], params, origin)
+    return jnp.where(origin.present & (origin.mass > 0), rate, 0)
+
+
+def _projected_plane(f, params, origin):
     mass, fm = origin.mass, origin.fm
-    f = df[..., ix, iy]
     x = jnp.where(mass > 0, f / fm, 0)
     axes = tuple(range(x.ndim - 1))
     u = origin.u
@@ -362,5 +368,12 @@ def project_origin(df, params, origin):
         # velocity parity decouples charge and current, whose gram equals the field matrix
         current = jnp.sum(origin.current * u * x, axis=axes)
         shift += origin.current_dual * _current_field(current, origin, params)
-    projected = jnp.where(mass > 0, fm * (x - shift), 0)
+    return jnp.where(mass > 0, fm * (x - shift), 0)
+
+
+def project_origin(df, params, origin):
+    """Project the origin onto its charge and current constraints in the energy metric."""
+    ix, iy = origin.ix, origin.iy
+    f = df[..., ix, iy]
+    projected = sharding.replicated(_projected_plane, f, params, origin)
     return df.at[..., ix, iy].set(jnp.where(origin.present, projected, f))

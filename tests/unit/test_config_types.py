@@ -129,5 +129,4 @@ def test_constrained_origin_checks_use_replaced_physics_and_grid():
     with pytest.raises(ValueError, match="kinetic electrons"):
         replace(p, nlapar=True, adiabatic_electrons=True)
     replace(p, nlapar=True).validate_origin_grid(8)
-    with pytest.raises(NotImplementedError, match="multi-GPU"):
-        replace(p, n_gpus_vp=2)
+    replace(p, n_gpus_vp=2)

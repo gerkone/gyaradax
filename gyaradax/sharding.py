@@ -2,6 +2,8 @@
 
 Only species, parallel velocity and magnetic moment are partitioned. Spatial,
 spectral and stencil axes stay local, even when their lengths equal a mesh dimension.
+The SBP closure's Fourier origin plane is gathered and solved whole on every
+device with ``replicated``.
 """
 
 from dataclasses import replace
@@ -96,6 +98,30 @@ def velocity_map(fn, mesh: Mesh, args, axes, out_specs):
     return jax.shard_map(
         fn, mesh=mesh, in_specs=tuple(in_specs), out_specs=out_specs, check_vma=False
     )(*args)
+
+
+def replicated(fn, x, params, *args):
+    """Run ``fn(x, params, *args)`` whole on every device of the run's mesh.
+
+    For small arrays coupled over all velocities, such as the Fourier origin
+    plane: the inputs are gathered once and ``fn`` runs unchanged on each device.
+
+    Args:
+        fn: Function of the full arrays.
+        x: First argument, e.g. one Fourier plane of the distribution.
+        params: Run parameters; their mesh, if any, is used.
+        *args: Further array arguments (pytrees).
+
+    Returns:
+        The output of ``fn``, replicated.
+    """
+    mesh = build_mesh(params.execution)
+    if mesh is None:
+        return fn(x, params, *args)
+    whole = PartitionSpec()
+    return jax.shard_map(
+        lambda y, *a: fn(y, params, *a), mesh=mesh, in_specs=whole, out_specs=whole, check_vma=False
+    )(x, *args)
 
 
 def splits_velocity(mesh: Mesh | None) -> bool:
@@ -256,6 +282,20 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
             coll_stencil=layout(ds.coll_stencil, ("sp", None, *_VELOCITY)),
         )
 
+    # face and origin tables stay whole
+    sbp = result.sbp
+    if pre.sbp is not None:
+        table = pre.sbp
+        sbp = replace(
+            sbp,
+            mass=layout(table.mass, phase),
+            maxwell=layout(table.maxwell, phase),
+            velocity=layout(table.velocity, phase),
+            amplitude=layout(table.amplitude, phase),
+            mu_basis=layout(table.mu_basis, (None, "sp", "mu")),
+            volume_basis=layout(table.volume_basis, ("sp", "mu")),
+        )
+
     tensors = result.geom_tensors
     if pre.geom_tensors is not None:
         tensors = replace(
@@ -273,8 +313,14 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
         native=native,
         collisions=collisions,
         ds=ds,
+        sbp=sbp,
         geom_tensors=tensors,
     )
+
+
+def shard_coefficients(pre: GKPre, mesh: Mesh, grid: GridShape) -> GKPre:
+    """Place coefficients built on one device onto the mesh."""
+    return jax.device_put(pre, _coefficient_shardings(pre, mesh, grid))
 
 
 def sharded_coefficients(geometry, params, mesh: Mesh) -> GKPre:

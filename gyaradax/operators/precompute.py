@@ -248,19 +248,28 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
 def stage_coefficients(geometry, params) -> GKPre:
     """Prepare a stage on its velocity mesh, including concrete SBP factors."""
-    from gyaradax.sharding import build_mesh, sharded_coefficients
+    from gyaradax.sharding import (
+        build_mesh,
+        grid_shape_from,
+        shard_coefficients,
+        sharded_coefficients,
+    )
 
     mesh = build_mesh(params.execution)
-    if mesh is not None:
-        return sharded_coefficients(geometry, params, mesh)
-    pre = _linear_coefficients(geometry, params)
     scheme = params.numerics.parallel
-    if isinstance(scheme, SBP):
-        sbp = precompute_sbp_parallel(geometry, params, pre)
-        if scheme.origin == SBPOrigin.CONSTRAINED:
-            sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
-        return replace(pre, sbp=sbp)
-    return pre
+    if not isinstance(scheme, SBP):
+        if mesh is not None:
+            return sharded_coefficients(geometry, params, mesh)
+        return _linear_coefficients(geometry, params)
+    # the SBP tables are assembled on the host from concrete coefficients
+    pre = _linear_coefficients(geometry, params)
+    sbp = precompute_sbp_parallel(geometry, params, pre)
+    if scheme.origin == SBPOrigin.CONSTRAINED:
+        sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
+    pre = replace(pre, sbp=sbp)
+    if mesh is None:
+        return pre
+    return shard_coefficients(pre, mesh, grid_shape_from(params, geometry))
 
 
 def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:
