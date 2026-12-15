@@ -26,7 +26,7 @@ def test_kinetic_fluxes_reuse_gyroaverages(monkeypatch):
         pytest.fail("flux diagnostics rebuilt the gyroaverage after precompute")
 
     monkeypatch.setattr(poisson, "j0", unexpected_call)
-    _, cached_es = get_integrals(df, geom, params=params, pre=pre, adiabatic_electrons=False)
+    _, cached_es = get_integrals(df, geom, params=params, pre=pre)
     cached_em = calculate_em_fluxes(geom, df, apar, params=params, pre=pre)
     np.testing.assert_allclose(cached_es, es, rtol=2e-13, atol=1e-16)
     np.testing.assert_allclose(cached_em, em, rtol=2e-13, atol=1e-16)

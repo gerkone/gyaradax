@@ -128,7 +128,7 @@ def audit(case, out):
     with np.load(ck) as c:
         u = jnp.asarray(c["df"])
         assert u.shape == (2, 32, 12, 18, 191, 32) and u.dtype == jnp.complex128
-        phi, flux = map(np.asarray, get_integrals(u, g, p, pre, False))
+        phi, flux = map(np.asarray, get_integrals(u, g, p, pre))
         t, step = float(c["time"]), int(c["step"])
         z, nz = archive_share(phi)
         record.update(
@@ -560,7 +560,7 @@ def work(u, g, p, pre):
 
 @jax.jit
 def heat(u, g, p, pre):
-    return get_integrals(u, g, p, pre, False)[1][:, 1]
+    return get_integrals(u, g, p, pre)[1][:, 1]
 
 
 def energy_coordinates(u, g, p, pre):

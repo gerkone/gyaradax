@@ -10,7 +10,7 @@ from einops import rearrange
 
 from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.poisson import _phi_adiabatic, calculate_phi, geom_tensors
+from gyaradax.operators.poisson import calculate_phi, geom_tensors
 
 
 @partial(jax.jit, static_argnames=("reduce",))
@@ -168,7 +168,7 @@ def calculate_em_fluxes(
         else:
             bessel = geom_tensors(geometry, params=params).bessel[0]
 
-        speed = params.physics.vthrat if params is not None else geometry.get("vthrat", 1.0)
+        speed = params.physics.vthrat if params is not None else geometry["vthrat"]
         vthrat_val = jnp.asarray(speed, dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
@@ -278,8 +278,6 @@ def get_integrals(
     geometry: Dict[str, jnp.ndarray],
     params: Any = None,
     pre: Optional[GKPre] = None,
-    adiabatic_electrons: bool = True,
-    geom: GeometryTensors | None = None,
 ) -> Tuple[jnp.ndarray, Any]:
     """Potential and fluxes of a distribution.
 
@@ -288,24 +286,24 @@ def get_integrals(
         geometry: Geometry dict.
         params: Run parameters.
         pre: Precomputed coefficients, including the coupled response when B_parallel is active.
-        adiabatic_electrons: Electron model; with False and 6D ``df`` the kinetic path.
-        geom: :func:`~gyaradax.operators.poisson.geom_tensors` result to use, or None.
 
     Returns:
         ``(phi, fluxes)``: fluxes are ``(pflux, eflux, vflux)`` for adiabatic
         electrons and an (nsp, 3) array for kinetic ones.
     """
-    if not adiabatic_electrons and df.ndim == 6:
+    if df.ndim not in (5, 6):
+        raise ValueError("get_integrals expects a 5D or 6D distribution")
+    if params is not None and params.physics.adiabatic_electrons != (df.ndim == 5):
+        raise ValueError("Distribution rank does not match the electron model")
+    if df.ndim == 6:
         phi = calculate_phi(geometry, df, params=params, pre=pre)
         fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
-        gt = geom or (
-            pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
-        )
+        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
         if params is not None and params.constrained_origin:
             phi = calculate_phi(geometry, df, params=params, pre=pre)
         else:
-            phi = _phi_adiabatic(gt, df)
+            phi = calculate_phi(gt, df, params=params)
         fluxes = calculate_fluxes(gt, df, phi)
 
     return phi, fluxes
@@ -316,14 +314,12 @@ def state_integrals(df, geometry, params, pre):
     if params.physics.nlapar:
         _, apar, _ = _compute_fields(df, geometry, params, pre)
         df = g_to_f(df, apar, params, pre)
-    return get_integrals(
-        df, geometry, params=params, pre=pre, adiabatic_electrons=params.physics.adiabatic_electrons
-    )
+    return get_integrals(df, geometry, params, pre)
 
 
 def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
     """Sum the enabled magnetic channels using the physical distribution."""
-    if params is None or pre is None or not (params.physics.nlapar or params.physics.nlbpar):
+    if not (params.physics.nlapar or params.physics.nlbpar):
         return np.zeros(fluxes_shape, dtype=np.float64)
     _, apar, bpar = _compute_fields(df, geometry, params, pre)
     f = g_to_f(df, apar, params, pre)

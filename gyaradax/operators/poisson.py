@@ -513,11 +513,16 @@ def calculate_phi(
             (nsp, nvpar, nmu, ns, nkx, nky) for kinetic ones.
         params: Run parameters, required for a constrained origin. Otherwise
             the electron model defaults to the one implied by ``df.ndim``.
-        pre: Precomputed coefficients, used when given.
+        pre: Stage coefficients. Required for the coupled B_parallel solve.
 
     Returns:
         Potential, (ns, nkx, nky).
     """
+    if params is not None and params.physics.nlbpar:
+        if isinstance(geometry, GeometryTensors) or df.ndim != 6:
+            raise ValueError("B_parallel requires kinetic electrons and full geometry")
+        if pre is None or (pre.fields.bpar_weight is None and pre.fields.bpar_mu_weight is None):
+            raise ValueError("B_parallel potential requires precomputed compression coefficients")
     if pre is None and params is not None and params.constrained_origin:
         from gyaradax.operators.precompute import stage_coefficients
 

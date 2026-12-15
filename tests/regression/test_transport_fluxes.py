@@ -115,6 +115,25 @@ def test_maxwellian_flux_refinement():
     assert errors[-1].max() < 0.002
 
 
+def test_compression_requires_coupled_coefficients():
+    from dataclasses import replace
+
+    from gyaradax.diagnostics.fluxes import get_integrals
+    from gyaradax.operators.poisson import calculate_phi
+
+    g, p = kinetic_slab(16, 8)
+    p = replace(p, nlapar=False)
+    f, _ = _launch(g, [(1, 1, 1.0, 0.0)])
+    with pytest.raises(ValueError, match="electron model"):
+        get_integrals(f[0], g, p)
+    uncoupled = stage_coefficients(g, replace(p, nlbpar=False))
+    for pre in (None, uncoupled):
+        with pytest.raises(ValueError, match="B_parallel potential"):
+            calculate_phi(g, f, p, pre)
+        with pytest.raises(ValueError, match="B_parallel potential"):
+            get_integrals(f, g, p, pre)
+
+
 def test_compression_only_run_output(tmp_path):
     """The initial diagnostic and saved history must use the coupled field solve."""
     from dataclasses import replace
@@ -138,7 +157,7 @@ def test_compression_only_run_output(tmp_path):
         calculate_em_fluxes(g, f, None, p, b)
     _, state = _initial_state(f, g, p, pre)
     assert_allclose(state.window_start_amp, mode_amplitude(phi, g, p.norm_eps), rtol=2e-13)
-    save_dumps(tmp_path, f, initial, flux, state, g, False, p, pre)
+    save_dumps(tmp_path, f, initial, flux, state, g, params=p, pre=pre, save_dumps=False)
     with np.load(tmp_path / "fluxes_em.npz") as data:
         assert_allclose(data["fluxes_em"][0], expected, atol=1e-14, rtol=2e-13)
     assert_allclose(initial, phi, atol=1e-14, rtol=2e-13)
