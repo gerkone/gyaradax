@@ -363,11 +363,8 @@ def test_guards():
     for scheme, ns in zip(SCHEMES, (4, 7)):
         with pytest.raises(ValueError, match="ns >="):
             _case(scheme, "adiabatic", ns=ns, signB=-1.0)
-    geom, params, pre, _ = _case(SCHEMES[0], "adiabatic")
-    with pytest.raises(NotImplementedError, match="multi-GPU"):
-        linear_precompute(geom, replace(params, n_gpus_vp=2))
-    with pytest.raises(NotImplementedError, match="multi-GPU"):
-        JAXOps(pre, mesh=object())
+        with pytest.raises(NotImplementedError, match="multi-GPU"):
+            GKParams(parallel_closure=scheme, n_gpus_vp=2)
 
 
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])
