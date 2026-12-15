@@ -84,3 +84,18 @@ def test_missing_cases_cannot_satisfy_a_required_run(run_suite):
         "--require-complete", "-k", "unmatched", expected=pytest.ExitCode.NO_TESTS_COLLECTED
     )
     assert not empty["complete"]
+
+
+def test_plan_cannot_be_overwritten_or_truncated(run_suite, tmp_path):
+    plan = run_suite("--collect-only", output="plan.json")
+    unchanged = run_suite(
+        "--expect-plan", "./plan.json", output="plan.json", expected=pytest.ExitCode.USAGE_ERROR
+    )
+    assert unchanged == plan
+    del plan["cases"]["test_probe.py::test_missing"]
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    result = run_suite(
+        "--expect-plan", "plan.json", "-k", "record", expected=pytest.ExitCode.USAGE_ERROR
+    )
+    assert result["counts"] == {"planned": 1}
+    assert not result["complete"]

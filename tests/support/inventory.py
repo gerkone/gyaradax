@@ -11,7 +11,9 @@ class Inventory:
     def __init__(self, config):
         self.path = config.getoption("--inventory")
         self.expected = config.getoption("--expect-plan")
-        self.required = config.getoption("--require-complete") or self.expected
+        if self.path and self.expected and Path(self.path).resolve() == Path(self.expected).resolve():
+            raise pytest.UsageError("Use separate paths for --expect-plan and --inventory")
+        self.required = config.getoption("--require-complete") or bool(self.expected)
         self.plan_only = config.getoption("collectonly")
         if self.required and self.plan_only:
             raise pytest.UsageError("A required run needs an execution, omit --collect-only")
@@ -37,9 +39,17 @@ class Inventory:
         if self.expected:
             try:
                 plan = json.loads(Path(self.expected).read_text())
-                if plan.get("mode") != "plan" or plan.get("collection_errors") or not plan["cases"]:
+                cases = plan["cases"]
+                if (
+                    plan["mode"] != "plan"
+                    or plan["collection_errors"] != {}
+                    or not isinstance(cases, dict)
+                    or not cases
+                    or plan["selected"] != len(cases)
+                    or any(row["outcome"] != "planned" for row in cases.values())
+                ):
                     raise ValueError("Expected a nonempty collection plan without errors")
-                expected = set(plan["cases"])
+                expected = set(cases)
             except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise pytest.UsageError(f"Invalid inventory {self.expected}: {exc}") from exc
             missing = sorted(expected - self.cases.keys())
