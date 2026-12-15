@@ -14,6 +14,7 @@ import pytest
 
 from gyaradax import sharding
 from gyaradax.backends import create_ops
+from gyaradax.backends.planning import RKStrategy
 from gyaradax.core.params import GKParams
 from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry
@@ -192,3 +193,81 @@ def test_initial_state_and_diagnostics_trace():
     assert rel_l2(out[1].window_start_amp, ref[1].window_start_amp) < 1e-13
     for a, b in zip(jax.tree.leaves(diag_s), jax.tree.leaves(diag)):
         assert rel_l2(a, b) < 1e-13
+
+
+def _gpus():
+    try:
+        return len(jax.devices("gpu"))
+    except RuntimeError:
+        return 0
+
+
+def _need_gpus(n):
+    return pytest.mark.skipif(_gpus() < n, reason=f"requires >= {n} GPUs")
+
+
+CUDA_CASES = [
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, dict(n_gpus_sp=2)),
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, dict(n_gpus_mu=2)),
+    (("sbp_4_1", "constrained", "kinetic", "b", True), 2, dict(n_gpus_sp=2)),
+    (("sbp_4_1", "constrained", "kinetic", "b", True), 4, dict(n_gpus_mu=2)),
+    (("sbp_4_2", "constrained", "kinetic", "a", False), 4, dict(n_gpus_mu=2)),
+    (("sbp_4_2", "frozen", "adiabatic", "es", False), 2, dict(n_gpus_mu=2)),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, dict(n_gpus_sp=2)),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, dict(n_gpus_mu=2)),
+    (("sbp_4_2_linked", "frozen", "adiabatic", "es", True, "upwind"), 2, dict(n_gpus_mu=2)),
+    (("sbp_4_2_linked", "constrained", "kinetic", "a", True), 4, dict(n_gpus_sp=2, n_gpus_mu=2)),
+]
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    "model,nmu,mesh",
+    [
+        pytest.param(c, n, m, marks=_need_gpus(int(np.prod(list(m.values())))))
+        for c, n, m in CUDA_CASES
+    ],
+    ids=lambda x: _ids(x) if isinstance(x, (tuple, dict)) else f"nmu{x}",
+)
+def test_cuda_sharded_matches_single_device(model, nmu, mesh):
+    """The CUDA sweep on species and mu blocks matches one GPU: stage rate, fields, three RK4 steps."""
+    df, geom, params, state, pre = _case(*model, nmu=nmu, backend="cuda", linear_arith="fp64")
+    stage = create_ops(pre, params).linear_stage(df, geom, params)
+    ref = gksolve(df, geom, params, state, 3, pre=pre)
+
+    df_s, sharded, pre_s = _distribute(df, geom, params, mesh)
+    ops = create_ops(pre_s, sharded)
+    assert ops.plan(df_s, sharded).rk is RKStrategy.SBP
+    stage_s = jax.jit(lambda d: ops.linear_stage(d, geom, sharded))(df_s)
+    out = jax.jit(lambda d, s, p: gksolve(d, geom, sharded, s, n_steps=3, pre=p))(
+        df_s, state, pre_s
+    )
+
+    for a, b in zip(stage_s, stage):
+        if b is not None:
+            assert rel_l2(a, b) < 1e-14
+    assert rel_l2(out[0], ref[0]) < 1e-14
+    assert rel_l2(out[1][0], ref[1][0]) < 1e-14
+
+
+@pytest.mark.cuda
+@_need_gpus(2)
+def test_cuda_rejects_vpar_split():
+    """The CUDA sweep keeps vpar whole and says which splits it supports."""
+    _, geom, params, _, _ = _case(
+        "sbp_4_2", "constrained", "kinetic", "es", True, backend="cuda", linear_arith="fp64"
+    )
+    with pytest.raises(NotImplementedError, match="species and mu splits"):
+        linear_precompute(geom, replace(params, n_gpus_vp=2))
+
+
+@pytest.mark.cuda
+@_need_gpus(2)
+def test_cuda_rejects_face_rank_beyond_mu_block():
+    """A mu split must leave the open-face rank inside each local mu block."""
+    _, geom, params, _, pre = _case(
+        "sbp_4_1", "constrained", "kinetic", "b", True, backend="cuda", linear_arith="fp64"
+    )
+    assert pre.sbp.mu_basis.shape[-1] == 2
+    with pytest.raises(NotImplementedError, match="open-face rank"):
+        linear_precompute(geom, replace(params, n_gpus_mu=2))
