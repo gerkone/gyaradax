@@ -6,11 +6,7 @@ A reference belongs here if it can be obtained independently of a gyrokinetic si
 
 ## Running the suite
 
-Run these commands from the repository root with the project environment active.
-The CLI writes JSON to standard output. Each row identifies the case, section,
-reference method, observable, inputs, prediction, measurement and absolute error.
-Zero targets and weak damping remain visible. The reports have no universal
-pass threshold. The regression tests below enforce specific numerical identities.
+Run these commands from the repository root with the project environment active. The CLI writes JSON to standard output. Each row identifies the case, section, reference method, observable, inputs, prediction, measurement and absolute error. Zero targets and weak damping remain visible. The reports have no universal pass threshold. The regression tests below enforce specific numerical identities.
 
 ```sh
 python -m verification.orbit_scan suite /tmp/orbits
@@ -24,18 +20,11 @@ python -m verification.theory score E1 /tmp/e1.npz
 
 See [collisionless orbit verification](orbits.md) for all 12 orbit experiments, the fixed-step refinement driver and trace definitions.
 
-See [transport, nonlinear interactions and time integration](coupling.md) for
-signed fluxes, N2–N4, rotation, pressure drift, the finite kinetic spectrum and adaptive RK4.
+See [transport, nonlinear interactions and time integration](coupling.md) for signed fluxes, N2–N4, rotation, pressure drift, the finite kinetic spectrum and adaptive RK4.
 
-See [wave experiments](waves.md) for all 13 cases, the K4 threshold scan,
-complex polarization, the collision reference and nonlinear mode transfer.
-The live driver now uses an exactly uniform periodic slab with a prescribed
-parallel harmonic. The archived notebook scans below use near-uniform
-circular geometry and their original scalar fit windows.
+See [wave experiments](waves.md) for all 13 cases, the K4 threshold scan, complex polarization, the collision reference and nonlinear mode transfer. The live driver now uses an exactly uniform periodic slab with a prescribed parallel harmonic. The archived notebook scans below use near-uniform circular geometry and their original scalar fit windows.
 
-Use `score CASE PATH` on NPZ files produced by the [existing drivers](analytical.md)
-or equivalent traces in the same units. The scorer uses the scan coordinates,
-metadata and time series, without reading archived scores.
+Use `score CASE PATH` on NPZ files produced by the [existing drivers](analytical.md) or equivalent traces in the same units. The scorer uses the scan coordinates, metadata and time series, without reading archived scores.
 
 | Case | Trace inputs |
 |---|---|
@@ -46,10 +35,7 @@ metadata and time series, without reading archived scores.
 | S1 | `t` and mean velocity `u` from zero. Compare the first forward difference and every sample of the cold-beam trajectory, including the electron background when specified. |
 | S2 | The three operator-specific moment and distance arrays. Compare maximum absolute moment drift over the trace. Require changing pitch momentum and decreasing distance to the null space for the other operators. |
 
-For the scan format, `y` has one row per point. Time can be shared or per point.
-Use uniformly sampled waves and pad only at the end. S1 and S2 retain the native
-collision models. The constrained origin on this branch evolves a different
-linearized Landau operator. Test its invariants and drag separately.
+For the scan format, `y` has one row per point. Time can be shared or per point. Use uniformly sampled waves and pad only at the end. S1 and S2 retain the native collision models. The constrained origin on this branch evolves a different linearized Landau operator. Test its invariants and drag separately.
 
 ```sh
 python -m pytest -q tests/unit/test_orbit_validation.py

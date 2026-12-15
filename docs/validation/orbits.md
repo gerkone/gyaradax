@@ -4,8 +4,7 @@ These experiments compare the evolution of a complex Fourier coefficient with ch
 
 ## Running and scoring
 
-Run all 12 benchmarks with both closures and write the comparison to
-`/tmp/orbits/suite/comparison.md`.
+Run all 12 benchmarks with both closures and write the comparison to `/tmp/orbits/suite/comparison.md`.
 
 ~~~sh
 python -m verification.orbit_scan suite /tmp/orbits
@@ -145,8 +144,7 @@ with a sine substitution near the turning point. In both tests a separate backwa
 
 ## M3 separatrix controls
 
-The suite and single-case M3 driver default to the smooth M3d perturbation. Run the 16-point separatrix study per closure, or select one control with `--variant`. The two-closure report is written to
-`/tmp/orbits/separatrix/comparison.md`.
+The suite and single-case M3 driver default to the smooth M3d perturbation. Run the 16-point separatrix study per closure, or select one control with `--variant`. The two-closure report is written to `/tmp/orbits/separatrix/comparison.md`.
 
 ~~~sh
 python -m verification.orbit_scan separatrix /tmp/orbits
@@ -157,33 +155,16 @@ python -m verification.theory orbit M3 --variant M3c --pitch 1.05 --ns 192 --nvp
 python -m verification.theory orbit M3 --variant M3d --ns 128 --nvpar 256
 ~~~
 
-Define $m=v_\parallel^2+\sin^2(\pi s)$ and
-$H(r)=\exp(1-1/(1-r^2))$ for $|r|<1$, zero elsewhere.
-All runs have zero volume damping and 40 equal sampling intervals.
-M3a, M3b and M3d end at $t=2$ so that proximity to the separatrix does
-not change the elapsed time. The fourth-order velocity stencil is unchanged.
+Define $m=v_\parallel^2+\sin^2(\pi s)$ and $H(r)=\exp(1-1/(1-r^2))$ for $|r|<1$, zero elsewhere. All runs have zero volume damping and 40 equal sampling intervals. M3a, M3b and M3d end at $t=2$ so that proximity to the separatrix does not change the elapsed time. The fourth-order velocity stencil is unchanged.
 
-* **M3a, stationary.** Use $H((m-1)/0.55)$ on both sides. The exact solution
-  is constant in time. Record maximum pointwise change and distribution error.
-* **M3b, fixed invariant width.** Use $H((m-m_0)/0.05)\exp[3(\cos(2\pi s)-1)](1+\tanh(5v_\parallel))/2$ at pitches 0.8, 0.9, 0.95, 1.05, 1.1 and 1.2 on the same
-  384 × 1024 grid. The velocity width still varies with pitch. Compare
-  leakage at equal physical time, without fitting periods.
+* **M3a, stationary.** Use $H((m-1)/0.55)$ on both sides. The exact solution is constant in time. Record maximum pointwise change and distribution error.
+* **M3b, fixed invariant width.** Use $H((m-m_0)/0.05)\exp[3(\cos(2\pi s)-1)](1+\tanh(5v_\parallel))/2$ at pitches 0.8, 0.9, 0.95, 1.05, 1.1 and 1.2 on the same 384 × 1024 grid. The velocity width still varies with pitch. Compare leakage at equal physical time, without fitting periods.
 * **M3c, refinement.** Use the same fixed-width launch as M3b at 0.95 and 1.05. Double both grid sizes from 192 × 512 through 768 × 2048 at fixed timestep per pitch. Follow 1.25 periods and compare against the elliptic period. Both one-sided controls use a velocity cutoff of 1.5 in the study, which contains their entire support.
-* **M3d, moving.** Multiply the stationary profile by $\cos(2\pi s)$.
-  Integrate characteristics backwards with DOP853 to evaluate this profile
-  at the departure points. M3a and M3d use 64 × 128 and 128 × 256 grids.
+* **M3d, moving.** Multiply the stationary profile by $\cos(2\pi s)$. Integrate characteristics backwards with DOP853 to evaluate this profile at the departure points. M3a and M3d use 64 × 128 and 128 × 256 grids.
 
-For a shell centred at $c$ with half-width $w$, the metadata and report
-give the positive midplane support in velocity intervals,
-$(\sqrt{c+w}-\sqrt{\max(0,c-w)})/\Delta v_\parallel$. M3c spans approximately 8, 16 and 32 intervals. M3b and M3c require at least eight intervals to keep the launch wider than the five-point stencil. This screening rule does not establish convergence or guarantee resolution later in the orbit.
+For a shell centred at $c$ with half-width $w$, the metadata and report give the positive midplane support in velocity intervals, $(\sqrt{c+w}-\sqrt{\max(0,c-w)})/\Delta v_\parallel$. M3c spans approximately 8, 16 and 32 intervals. M3b and M3c require at least eight intervals to keep the launch wider than the five-point stencil. This screening rule does not establish convergence or guarantee resolution later in the orbit.
 
-M3b and M3c report first-sample, peak and final squared amplitude on the
-wrong side divided by the initial total squared amplitude. For M3a and M3d
-both sides are populated initially. Instead compare the squared amplitude
-summed on each side with the independently sampled reference at each time,
-then take the largest absolute discrepancy divided by the initial total.
-These diagnostics measure net changes and can miss compensating errors.
-Always inspect the full distribution error as well.
+M3b and M3c report first-sample, peak and final squared amplitude on the wrong side divided by the initial total squared amplitude. For M3a and M3d both sides are populated initially. Instead compare the squared amplitude summed on each side with the independently sampled reference at each time, then take the largest absolute discrepancy divided by the initial total. These diagnostics measure net changes and can miss compensating errors. Always inspect the full distribution error as well.
 
 ### M3d linked-interface check
 

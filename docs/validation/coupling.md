@@ -12,9 +12,7 @@ These are controlled JAX tests with SBP 4–2 and zero numerical dissipation. Th
 
 ## Signed transport
 
-Let $v=v_\parallel/v_{Ts}$, $w=v_\perp^2/v_{Ts}^2$, $F=\pi^{-3/2}\exp(-v^2-w)$ and $a=0.6$. Prescribe
-$f=A(1+av)F\cos(\mathbf{k}\cdot\mathbf{x}+\alpha)$
-and a field $A\cos(\mathbf{k}\cdot\mathbf{x})$. At unit field strength and `efun=-1`, the radial velocity is $-\partial_y\chi$ where $y$ denotes binormal position. The spatial average supplies $-k_y A^2\sin(\alpha)/2$. The moments in species units are $1$, $v^2+w$ and $v R(B_t/B)\,\mathrm{sign}(B)$. The heat channel here is the kinetic energy moment.
+Let $v=v_\parallel/v_{Ts}$, $w=v_\perp^2/v_{Ts}^2$, $F=\pi^{-3/2}\exp(-v^2-w)$ and $a=0.6$. Prescribe $f=A(1+av)F\cos(\mathbf{k}\cdot\mathbf{x}+\alpha)$ and a field $A\cos(\mathbf{k}\cdot\mathbf{x})$. At unit field strength and `efun=-1`, the radial velocity is $-\partial_y\chi$ where $y$ denotes binormal position. The spatial average supplies $-k_y A^2\sin(\alpha)/2$. The moments in species units are $1$, $v^2+w$ and $v R(B_t/B)\,\mathrm{sign}(B)$. The heat channel here is the kinetic energy moment.
 
 The discrete test multiplies the real waves on an $11\times11$ torus. It checks both signs, zero phase, doubling both amplitudes, opposite radial indices, distinct binormal modes, nonuniform surface weights, per-mode and summed results. Separate $\phi$, $A_\parallel$ and $B_\parallel$ runs check the two species $(m,Z,T)=(1,1,1),(0.16,-1,1.5)$. The maximum absolute residual was $6.7\times10^{-16}$. A separate single-species test checks the flutter diagnostic without cached coefficients. The compression-only run checks the initial coupled field solve and the saved history.
 
