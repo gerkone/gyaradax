@@ -145,9 +145,9 @@ def test_registered_limits_and_decisions():
             assert decide(case, rows)["status"] == "fail"
             rows[-2]["absolute_error"] = 0.2
         if case.name == "T1":
-            rows.append(dict(observable="return_peak_resolved", absolute_error=1))
+            rows.append(dict(observable="return_peak_resolved", measured=0, absolute_error=1))
             assert decide(case, rows)["status"] == "missing"
-            rows[-1]["absolute_error"] = 0
+            rows[-1].update(measured=1, absolute_error=0)
         assert decide(case, rows)["status"] == "pass"
         rows[0]["absolute_error"] = case.limits[rows[0]["observable"]]
         assert decide(case, rows)["status"] == "fail"
@@ -206,6 +206,9 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
         study_io.load(tmp_path, case, dict(version, gyaradax="changed"))
     manifest = tmp_path / "D1.run.json"
     original = manifest.read_text()
+    manifest.write_text("null")
+    with pytest.raises(ValueError, match="invalid run manifest"):
+        study_io.load(tmp_path, case, version)
     changed = json.loads(original)
     changed["resolved"]["dt"] *= 2
     manifest.write_text(json.dumps(changed))
@@ -220,3 +223,11 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit, match="1"):
         study.main(["summary", *args])
     assert "D1 missing" in capsys.readouterr().out
+
+
+def test_passing_orbit_uses_transit_period():
+    from verification.decision import orbit_case
+
+    case = orbit_case("T1", {"geometry": "miller", "pitch": 1.05, "substeps": 54}, 0.68)
+    assert case.limits["transit_period"] > 0
+    assert "bounce_period" not in case.limits

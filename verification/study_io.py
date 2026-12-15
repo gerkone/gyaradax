@@ -43,9 +43,6 @@ def revision():
         "wave_run",
         "wave_theory",
         "sbp_slab",
-        "electromagnetic",
-        "kinetic",
-        "common",
     )
     return dict(
         commit=commit,
@@ -98,6 +95,8 @@ def load(root, case, version):
     trace = root / f"{case.name}.npz"
     record = json.loads((root / f"{case.name}.run.json").read_text())
     producer = "experiments" if isinstance(case, Case) else "linear"
+    if not isinstance(record, dict) or not isinstance(record.get("revision"), dict):
+        raise ValueError(f"{case.name}: invalid run manifest")
     saved = record["revision"]
     if record["case"] != controls(case) or any(
         not saved.get(key) or saved[key] != version[key] for key in ("gyaradax", producer)

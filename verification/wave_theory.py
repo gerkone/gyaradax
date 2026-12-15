@@ -7,9 +7,9 @@ import numpy as np
 from scipy.linalg import expm
 from scipy.special import erf, i0e, i1e, j0, j1, roots_genlaguerre, roots_laguerre
 
+from gyaradax.interop.case import ELECTRON_MASS_DEUTERIUM as ME
 from verification import common as cm
 from verification import kinetic as kn
-from verification.electromagnetic import ME
 
 CASES = ("K1", "K2", "K3", "K4", "K5", "K6", "K7", "E1", "E2", "E3", "E4", "C2", "N1")
 COLLISION_MODES = ((1, 0, -1), (0, 1, 1), (1, 1, 0), (2, 1, -1), (1, 2, 1))

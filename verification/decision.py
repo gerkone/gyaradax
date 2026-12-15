@@ -38,8 +38,11 @@ def orbit_case(model, options, limit):
     if name == "T1":
         from verification.orbit_run import configuration
 
-        period = ot.orbit(configuration(model, geometry=options["geometry"]))[2]
-        limits.update(separatrix_leakage=0.015, bounce_period=float(0.02 * period))
+        config = configuration(model, **{k: v for k, v in options.items() if k != "substeps"})
+        period = ot.orbit(config)[2]
+        limits["separatrix_leakage"] = 0.015
+        key = "transit_period" if config["pitch"] > 1 else "bounce_period"
+        limits[key] = float(0.02 * period)
     if model == "D2":
         limits.update(density_max_error=0.01)
     if model == "D1":
@@ -111,7 +114,7 @@ def decide(case, rows):
                 passed=0 < first <= peak,
             )
         )
-    if errors.get("return_peak_resolved", 0):
+    if any(r["observable"] == "return_peak_resolved" and not r["measured"] for r in rows):
         return dict(status="missing", reason="Unresolved return peak", checks=checks)
     status = "diagnostic"
     if checks:

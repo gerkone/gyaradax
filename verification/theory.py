@@ -36,23 +36,40 @@ def poles(case, section, method, target, fit, **inputs):
         yield result(case, section, method, name, value, measurement, **inputs)
 
 
-def wave(case, t, y, *, kpar, kx=None, tau=None, kde=None, beta=None, me=em.ME):
-    """Compare both components in units of k_parallel v_th,i."""
-    if kpar <= 0 or np.all(y == y[0]):
+def parallel_wavenumber(data, i, case):
+    """GENE slab time is normalized to unit parallel wavenumber."""
+    meta = data["meta"]
+    if str(meta.get("code")).upper() == "GENE":
+        return 1.0
+    if "kpar" in meta:
+        return float(np.broadcast_to(meta["kpar"], (len(data["y"]),))[i])
+    return 1 / float(meta.get("q", kn.K1["q"] if case == "K1" else 1.0))
+
+
+def wave_fit(case, t, y, kpar):
+    """Return frequency and signed damping in units of k_parallel v_th,i."""
+    if not np.isfinite(kpar) or kpar <= 0 or np.all(y == y[0]):
         raise ValueError("Expected positive kpar and a time-dependent wave")
     if case == "K1":
         scaled = t * kpar
         if np.count_nonzero((scaled >= 2) & (scaled <= 20)) < 20:
-            raise ValueError("K1 needs at least 20 samples in the fit window")
+            return None
+        return kn.fit_wave(scaled, y, 2.0, min(scaled[-1], 20.0))
+    if np.count_nonzero((t >= 0.12) & (t <= 0.6)) < 16:
+        return None
+    return np.asarray(em.fit_kaw(t, y)) / kpar
+
+
+def wave(case, t, y, *, kpar, kx=None, tau=None, kde=None, beta=None, me=em.ME):
+    fit = wave_fit(case, t, y, kpar)
+    if fit is None:
+        raise ValueError(f"{case}: insufficient samples in the fit window")
+    if case == "K1":
         root = kn.iaw_root(kx, tau)
-        fit = kn.fit_wave(scaled, y, 2.0, min(scaled[-1], 20.0))
         inputs = dict(kx=kx, tau=tau)
         method = "iaw_root"
     else:
-        if np.count_nonzero((t >= 0.12) & (t <= 0.6)) < 16:
-            raise ValueError("E1 needs at least 16 samples in the initial fit window")
         root = em.kaw_theory_curve([kde], beta, me=me)[0]
-        fit = np.asarray(em.fit_kaw(t, y)) / kpar
         inputs = dict(kde=kde, beta=beta, me=me)
         method = "kaw_theory_curve"
     yield from poles(case, "B.2", method, (root.real, root.imag), fit, kpar=kpar, **inputs)
@@ -148,21 +165,9 @@ def score(case, d):
         yield from invariants(d)
         return
     for i in range(len(d["y"])):
-        t, y = cm.trace(d, i)
-        # Only trailing NaNs are valid padding. Never silently fit around a failed sample.
-        raw = d["y"][i]
-        if (
-            len(t) < 2
-            or not np.isfinite(raw[: len(t)]).all()
-            or not np.isnan(raw[len(t) :]).all()
-            or not np.all(np.diff(t) > 0)
-        ):
-            raise ValueError(f"{case} point {i}: invalid samples")
-        if case in ("K1", "E1", "Z4") and not np.allclose(np.diff(t), t[1] - t[0], rtol=1e-5):
-            raise ValueError("Matrix pencil fits require uniform time sampling")
+        t, y = cm.checked_trace(d, i, case)
         if case in ("K1", "E1"):
-            kp = np.asarray(m["kpar"]) if "kpar" in m else 1 / float(m["q"])
-            kp = float(np.broadcast_to(kp, (len(d["y"]),))[i])
+            kp = parallel_wavenumber(d, i, case)
             if case == "K1":
                 if "kx" not in d and "te_ti" not in d:
                     raise ValueError("K1 needs a kx or te_ti scan")
@@ -170,7 +175,10 @@ def score(case, d):
                 tau = d["te_ti"][i] if "te_ti" in d else m.get("tau", 1.0)
                 yield from wave(case, t, y, kpar=kp, kx=kx, tau=tau)
             else:
-                yield from wave(case, t, y, kpar=kp, kde=d["kde"][i], beta=m["beta"], me=m["me"])
+                beta = np.broadcast_to(d.get("beta", m.get("beta")), (len(d["y"]),))[i]
+                yield from wave(
+                    case, t, y, kpar=kp, kde=d["kde"][i], beta=beta, me=m.get("me", em.ME)
+                )
         elif case == "C1":
             if m["background"] != "ii" or m["collisions"] != co.C1_OPS["c1"]:
                 raise ValueError("C1 requires ion-only pitch scattering with momentum restoration")

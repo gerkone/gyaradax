@@ -6,24 +6,19 @@ from verification import common as cm
 from verification import electromagnetic as em
 from verification import kinetic as kn
 from verification.reports import Score, convergence, load
+from verification.theory import parallel_wavenumber, wave_fit
 
 BETAS = (em.ME, 0.1 * em.ME)
 
 
-def k1_fit(data, i, code):
-    """The archive uses the scan mean k_parallel, or unity in GENE slab units."""
-    meta = data["meta"]
-    if code == "GENE":
-        kp = 1.0
-    elif "kpar" in meta:
-        kp = float(np.mean(meta["kpar"]))
-    else:
-        kp = 1 / float(meta.get("q", kn.K1["q"]))
+def fit_point(data, i, case):
     t, y = cm.trace(data, i)
-    scaled = t * kp
-    if np.count_nonzero((scaled >= 2) & (scaled <= 20)) < 20:
-        return np.nan, np.nan
-    return kn.fit_wave(scaled, y, 2.0, min(scaled[-1], 20.0))
+    fit = wave_fit(case, t, y, parallel_wavenumber(data, i, case))
+    return (np.nan, np.nan) if fit is None else fit
+
+
+def k1_fit(data, i, code):
+    return fit_point(data, i, "K1")
 
 
 def k1_scan(case):
@@ -52,17 +47,14 @@ def k1_scan(case):
 
 
 def e1_fits(data, beta):
-    """Use absolute frequencies at nominal k_parallel=1, including combined reference files."""
+    """Select a beta from a single or combined reference scan."""
     rows = []
     if data is not None:
         betas = data.get("beta", data["meta"].get("beta"))
         for i, b in enumerate(np.broadcast_to(betas, data["kde"].shape)):
             if not np.isclose(float(b), beta, rtol=1e-3, atol=0):
                 continue
-            t, y = cm.trace(data, i)
-            fit = (np.nan, np.nan)
-            if np.count_nonzero((t >= 0.12) & (t <= 0.6)) >= 16:
-                fit = em.fit_kaw(t, y)
+            fit = fit_point(data, i, "E1")
             rows.append((data["kde"][i], *fit))
     return np.asarray(rows).reshape(-1, 3)
 

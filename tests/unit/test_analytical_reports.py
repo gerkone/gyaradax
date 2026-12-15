@@ -26,7 +26,7 @@ def test_read_only_missing_and_incompatible(tmp_path, monkeypatch):
 def test_k1_archive_scaled_window_and_dominant_pole(code, kp):
     x = np.arange(0, 20, 0.05)
     y = np.exp((-0.4 - 1.5j) * x) + 0.002 * np.exp((-0.03 - 3j) * x)
-    data = dict(meta=dict(kpar=[19, 21]), t=x/kp, y=y[None])
+    data = dict(meta=dict(code=code, kpar=[20, 22]), t=x/kp, y=np.stack([y, y]))
     np.testing.assert_allclose(waves.k1_fit(data, 0, code), [1.5, -0.4], atol=1e-8)
 
 
@@ -37,6 +37,11 @@ def test_e1_combined_beta_and_weak_damping():
     data = dict(t=t, y=np.array([y, y*2]), beta=[b, low], kde=np.array([1.0, 0.03]), meta={})
     f = waves.e1_fits(data, b)
     np.testing.assert_allclose(f, [[1.0, 66.26901843, -14.12715247]], atol=1e-7)
+    scaled = dict(data, meta=dict(kpar=[2.0, 3.0]))
+    fits = waves.e1_fits(scaled, b)
+    rows = list(theory.score("E1", scaled))
+    np.testing.assert_allclose(fits[0, 1:], f[0, 1:] / 2)
+    np.testing.assert_allclose(fits[0, 1:], [r["measured"] for r in rows[:2]])
     w, g = waves.e1_scores("GENE", b, f)
     assert w[0].verdict == g[0].verdict == "pass"
     w, g = waves.e1_scores("GENE", low, waves.e1_fits(data, low))

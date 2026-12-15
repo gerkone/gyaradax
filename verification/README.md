@@ -24,14 +24,9 @@ Use separate output directories for different revisions. `run` replaces
 selected traces. `re-score` rebuilds score files from saved traces. `summary`
 checks and scores the same traces in memory, ignoring any cached score files.
 
-Each ID has a compressed NPZ trace, a `.run.json` manifest and a `.json`
-measurement report. The manifest binds the requested controls and resolved
-metadata to SHA-256 digests of the inputs and trace, the Git revision and
-separate hashes of the solver and study Python sources. It records
-JAX, backend, device, arithmetic, grid and timestep. Initial states are
-deterministic, so the seed is null. Replay requires matching sources, revision,
-controls, metadata and trace bytes. Keep the original checkout and manifests
-with published results. Unmanifested traces cannot supply campaign evidence.
+Each ID has a compressed NPZ trace, a `.run.json` manifest and a `.json` measurement report. The manifest records the requested controls, resolved metadata, JAX backend, device, arithmetic, grid and timestep. Initial states are deterministic. Replay verifies the solver and producer source hashes, case controls, resolved inputs and trace checksum. The producer includes the model definitions that determine initial conditions. Git commits are recorded for attribution. A source archive without Git metadata emits a warning and relies on source hashes.
+
+Changing a scoring rule, a limit or documentation allows replay. The measurement report records the scoring revision and limits. Keep the original manifests and sources with published results. Use `verification.campaign --rerun` to replace stale or incomplete traces for a selected shard. The unmanifested GKW examples, Landau and acoustic replay files, transport histories and standalone calibration and refinement outputs are diagnostic only. They cannot supply campaign evidence.
 
 ## Reading the results
 
@@ -91,6 +86,8 @@ uncertainty or physical validation claim is attached to them.
 The notebooks read traces and draw figures. Run the corresponding drivers
 separately. Keep input data, scientific decisions and plots reproducible by
 using the same Python scorers in tests and reports.
+
+The theory CLI and archived reports use the same wave fits and per-point parallel wavenumbers. The GENE slab uses unit parallel wavenumber. The reports apply relative tolerances to scan points, while the CLI records absolute errors. Collision reports measure endpoint changes and fitted trends. The independent invariant checks measure maximum drift over the full trace.
 
 | Reports under `notebooks/` | Inputs and scoring |
 |---|---|

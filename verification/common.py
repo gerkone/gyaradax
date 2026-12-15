@@ -105,6 +105,24 @@ def trace(d, i):
     return t[ok], y[ok]
 
 
+def checked_trace(data, i, case):
+    """Allow trailing NaN padding only. Matrix pencil fits need a uniform time grid."""
+    t, y = trace(data, i)
+    raw = data["y"][i]
+    if (
+        len(t) < 2
+        or not np.isfinite(raw[: len(t)]).all()
+        or not np.isnan(raw[len(t) :]).all()
+        or not np.all(np.diff(t) > 0)
+    ):
+        raise ValueError(f"{case} point {i}: invalid samples")
+    if case.upper() in ("K1", "K1KX", "E1", "Z4") and not np.allclose(
+        np.diff(t), t[1] - t[0], rtol=1e-5
+    ):
+        raise ValueError(f"{case} point {i}: matrix pencil requires uniform sampling")
+    return t, y
+
+
 def matrix_pencil(y, dt, m):
     """Poles w and amplitudes a of y_n = sum_m a_m exp(-i w_m n dt)."""
     # Stack channel Hankel matrices to recover a shared pole set. Rows of

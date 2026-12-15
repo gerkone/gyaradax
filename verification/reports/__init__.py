@@ -20,15 +20,8 @@ def load(group, code, case, tag="", **required):
     ):
         raise ValueError(f"{path}: incompatible code or metadata, expected {code} {required}")
     if "y" in data:
-        for i, raw in enumerate(data["y"]):
-            t, _ = cm.trace(data, i)
-            if (len(t) < 2 or not np.isnan(raw[len(t):]).all() or
-                    not np.all(np.diff(t) > 0)):
-                raise ValueError(f"{path}: invalid samples at point {i}")
-            if case in ("k1", "k1kx", "e1", "z4") and not np.allclose(
-                np.diff(t), t[1] - t[0], rtol=1e-5
-            ):
-                raise ValueError(f"{path}: matrix pencil requires uniform sampling")
+        for i in range(len(data["y"])):
+            cm.checked_trace(data, i, case)
     return data
 
 
