@@ -23,18 +23,18 @@ def _robust_loadtxt(path):
         return np.loadtxt(StringIO("".join(lines)))
 
 
-def _setup_params(gkw_dir, disable_per_ky_norm):
+def _setup_params(gkw_dir):
     from gyaradax.core.params import gkparams_from_input_and_geometry
     from gyaradax.io.gkw import load_geometry
 
     geometry = load_geometry(gkw_dir)
     params = gkparams_from_input_and_geometry(os.path.join(gkw_dir, "input.dat"), geometry)
-    if disable_per_ky_norm and not params.disable_per_ky_norm:
+    if not params.integration.disable_per_ky_norm:
         params = dataclasses.replace(params, disable_per_ky_norm=True)
     return geometry, params
 
 
-def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=None):
+def _harvest(geometry, df, phi, state, *, params, apar, bpar, pre):
     """Compute QL inputs from a linear-sim end-state.
 
     Handles adiabatic (5D df) and kinetic (6D df) transparently, and adds
@@ -51,19 +51,17 @@ def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=No
         calculate_fluxes,
         calculate_fluxes_kinetic,
     )
-    from gyaradax.operators.poisson import geom_tensors
     from gyaradax.operators.prepare.species import species_geometry
 
     is_kinetic = df.ndim == 6
 
     if is_kinetic:
         # calculate_fluxes_kinetic needs raw geometry with per-species arrays
-        geometry_sp = species_geometry(geometry, params) if params is not None else geometry
+        geometry_sp = species_geometry(geometry, params)
         fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False, pre=pre)
     else:
         fluxes_sp = None
-        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry)
-        pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(gt, df, phi, reduce=False)
+        pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(pre.geom_tensors, df, phi, reduce=False)
 
     # em flutter contributions; kinetic returns a stacked (nsp, 3, nkx, nky) array
     if (apar is not None) or (bpar is not None):
@@ -146,8 +144,9 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     from gyaradax.operators.precompute import stage_coefficients
     from gyaradax.io.gkw import load_gkw_dump
 
-    geometry, params = _setup_params(gkw_dir, disable_per_ky_norm=True)
-    n_species = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
+    geometry, params = _setup_params(gkw_dir)
+    physics = params.physics
+    n_species = 1 if physics.adiabatic_electrons else int(jnp.asarray(physics.mas).size)
 
     res = tuple(int(len(geometry[k])) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
     df_raw, _ = load_gkw_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
@@ -167,15 +166,14 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     class _S:
         last_growth_rate = gamma
 
-    em = params.nlapar or params.nlbpar
     out = _harvest(
         geometry,
         df,
         phi,
         _S(),
         params=params,
-        apar=apar if (em and params.nlapar) else None,
-        bpar=bpar if (em and params.nlbpar) else None,
+        apar=apar,
+        bpar=bpar,
         pre=pre,
     )
     out["df"] = df

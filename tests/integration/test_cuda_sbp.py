@@ -11,7 +11,7 @@ from gyaradax.backends import _sbp, create_ops
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends.cuda.library import register_ffi
 from gyaradax.backends.planning import RKStrategy
-from gyaradax.core.config import SBPDamping
+from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_stage_fields
@@ -182,7 +182,8 @@ def test_cuda_sbp_face_tiles(paired):
     dim = 2 * (nv // 2 if paired else nv) * nm
     core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
     correction = jnp.asarray(core + core.mT)
-    stencil = _parallel_stencil("sbp_4_2", block_weights("sbp_4_2", ns), minus, plus)
+    closure = ParallelClosure.SBP_4_2
+    stencil = _parallel_stencil(closure, block_weights(closure, ns), minus, plus)
     unit = jnp.ones_like(g[..., :1, :].real)
     data = SBPCoefficients(
         **vars(stencil),

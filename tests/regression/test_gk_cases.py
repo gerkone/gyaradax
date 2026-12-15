@@ -9,9 +9,8 @@ from gyaradax.core.params import GKParams, gkparams_from_input_and_geometry
 from gyaradax.geometry import compute_geometry, compute_geometry_from_input
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state
+from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import LINEAR_SOLVERS
 
 GKW_CASES_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "gkw_cases")
@@ -67,7 +66,7 @@ def test_rosenbluth_hinton_residual(backend):
     trace = []
     times = []
     for _ in range(500):
-        df, phi, _, state = gk_run(df, geometry, params, state, 20, pre=pre)
+        df, (phi, _), state = gksolve(df, geometry, params, state, 20, pre=pre)
         trace.append(kxspec(phi) / kx0)
         times.append(float(state.time))
 
@@ -121,7 +120,7 @@ def test_adiabat_collisions_weak_1step_parity():
     df0 = init_f(geom, finit=params.finit, amp_init_real=params.amp_init)
     state = default_state(nky=1)
 
-    df, _, _, _ = gk_run(df0, geom, params, state, 1, pre=pre)
+    df, _, _ = gksolve(df0, geom, params, state, 1, pre=pre)
     df_gkw, _ = load_gkw_dump(os.path.join(case_dir, "FDS"), (16, 4, 50, 1, 1), n_species=1)
 
     df_np = np.asarray(df)
@@ -154,7 +153,7 @@ def test_kinetic_collisions_1step_particle_balance(case):
         params = replace(params, non_linear=False, naverage=10**7, mixed_precision=False)
         df0, geom, state = gk_init(geom, params)
         pre = linear_precompute(geom, params)
-        df, _, _, _ = gk_run(df0, geom, params, state, 1, pre=pre)
+        df, _, _ = gksolve(df0, geom, params, state, 1, pre=pre)
         gkw, _ = load_gkw_dump(os.path.join(root, name, "FDS"), res, n_species=2)
         out[name] = (np.asarray(df), np.asarray(gkw))
     weight = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * geom["bn"]
@@ -239,7 +238,7 @@ def test_cbc_linear_itg_peak_growth(backend):
     state = default_state(nky=1)
 
     for _ in range(300):
-        df, _, _, state = gk_run(df, geom, params, state, params.naverage, pre=pre)
+        df, _, state = gksolve(df, geom, params, state, params.naverage, pre=pre)
 
     gamma = float(state.last_growth_rate[0])
     gamma_ref = 0.1785  # GKW (exact, identical parameters and grid)

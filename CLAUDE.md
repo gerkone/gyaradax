@@ -9,7 +9,7 @@ A JAX reimplementation of the GKW gyrokinetic solver (flux tube, adiabatic or ki
 | `gyaradax/core/params.py` | `GKParams`: every run parameter, YAML and input.dat loading |
 | `gyaradax/geometry/` | circular, s-alpha, Miller and loaded geometries; kx connectivity |
 | `gyaradax/operators/` | precompute, stencils, field solves (Poisson, Ampere, Bpar), collisions |
-| `gyaradax/solver/` | RK4 step and driver (`gk_init`, `gk_run`, `gksimulate`), CFL, eigenvalue solver |
+| `gyaradax/solver/` | RK4 step and driver (`prepare_solver`, `gk_init`, `gksolve`, `gksimulate`), CFL, eigenvalue solver |
 | `gyaradax/backends/` | `create_ops`: JAX backend, CUDA FFI backend, kernels in `cuda_kernels/` |
 | `gyaradax/diagnostics/` | fluxes, spectra, growth rates, telemetry, `plot_utils` |
 | `gyaradax/io/` | GKW files, run directories and snapshots |
@@ -18,7 +18,7 @@ A JAX reimplementation of the GKW gyrokinetic solver (flux tube, adiabatic or ki
 | `gyaradax/cli.py` | the `gyaradax` command |
 | `configs/` | ready configs: `adiabatic/`, `kinetic/`, `em/` |
 
-GKW counterparts (GKW source files): `gkstep_single` = `rk4` (exp_integration.F90), `_linear_rhs_core` = `calc_linear_terms` (linear_terms.f90), `_nonlinear_term_iii_core` = `calculate_nonlinear` (non_linear_terms.F90), `_compute_fields` = `calculate_fields` (fields.F90), `g_to_f` = `g2f_correct`, collisions = `collisionop.f90`, `compute_geometry` = `geom.f90`, `estimate_linear_timestep` = `get_estimated_timestep` (matdat.F90), `init_f` = `init_fdisi` (init.f90).
+GKW counterparts (GKW source files): `gkstep_single` = `rk4` (exp_integration.F90), `JAXOps.linear_rhs` = `calc_linear_terms` (linear_terms.f90), `backends.jax.spectral.bracket` = `calculate_nonlinear` (non_linear_terms.F90), `_compute_fields` = `calculate_fields` (fields.F90), `g_to_f` = `g2f_correct`, collisions = `collisionop.f90`, `compute_geometry` = `geom.f90`, `estimate_linear_timestep` = `get_estimated_timestep` (matdat.F90), `init_f` = `init_fdisi` (init.f90).
 
 ## Docs to read before changing things
 

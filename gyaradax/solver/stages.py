@@ -62,7 +62,7 @@ class _Stages:
             return StageResult(acc + c_acc * slope, None, None, fields)
 
         stage = prev + c_stage * slope
-        # Expose the producer to both reductions before the stage barrier.
+        # shared producer for both reductions before the stage barrier
         sums = stage_carry(stage, self.params, self.ops.pre)
         acc, stage, sums = jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums))
         return StageResult(acc, stage, sums, fields)
@@ -100,7 +100,7 @@ def run_stages(
         case RKStrategy.NATIVE:
             update, initial, weight = stages.fused, df, dt6
         case RKStrategy.SBP:
-            # Recover the first increment from the half-step at stage two.
+            # recover the first increment from the stage-two half-step
             update, initial, weight = stages.fused, None, None
         case _:
             raise ValueError(f"Unknown RK strategy {plan.rk!r}")

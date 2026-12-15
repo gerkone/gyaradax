@@ -6,6 +6,7 @@ import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
 
 from gyaradax.core.constants import EPS
+from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre
 from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
@@ -54,7 +55,7 @@ def ampere_gamma_num(
     return gamma_num
 
 
-def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None):
+def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, bessel=None):
     """Static arrays of the Ampere solve for A_par (GKW ``ampere_int`` and ``ampere_dia``).
 
     Solves ``[k_perp^2 + beta sum_s Z^2 n / m Gamma_num] A_par = beta sum_s Z v_R n
@@ -73,7 +74,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     """
 
     def _sp_arr(key):
-        value = getattr(params.physics, key) if params is not None else geometry[key]
+        value = getattr(params.physics, key)
         return jnp.atleast_1d(jnp.asarray(value, dtype=jnp.float64))
 
     mas = _sp_arr("mas")
@@ -99,7 +100,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
 
-    beta = jnp.asarray(params.physics.beta if params is not None else 0.0, dtype=jnp.float64)
+    beta = jnp.asarray(params.physics.beta, dtype=jnp.float64)
 
     krho = jnp.asarray(geometry["krho"], dtype=jnp.float64).reshape(1, 1, 1, 1, 1, -1)
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64).reshape(1, 1, 1, 1, -1, 1)
@@ -114,15 +115,14 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     apar_weight = beta * signz_6d * de_6d * vthrat_6d * vpgr * bessel * bn * intvp * intmu
     apar_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, apar_weight)
 
-    if params is not None and params.constrained_origin:
+    if params.constrained_origin:
         apar_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, apar_weight)
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
     # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
     # use this same discrete moment.
-    dgrid = params.numerics.dgrid if params is not None else 1.0
-    gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel)  # (nsp, ns, nkx, nky)
+    gamma_num = ampere_gamma_num(geom_sp, dgrid=params.numerics.dgrid, bessel=bessel)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
     diag_em = beta * jnp.sum(diag_per_sp, axis=0)
     kperp_sq_3d = kperp_sq.reshape(kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1])
@@ -163,7 +163,7 @@ def apar_response(geometry, params, bessel, fmax):
 def calculate_apar(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
-    params: Any = None,
+    params: GKParams,
     pre: Optional[GKPre] = None,
 ) -> jnp.ndarray:
     """A_par from Ampere's law.
@@ -193,7 +193,7 @@ def calculate_apar(
 
 def precompute_bpar(
     geometry: Dict[str, jnp.ndarray],
-    params: Any,
+    params: GKParams,
     bessel: jnp.ndarray,
 ) -> Dict[str, jnp.ndarray]:
     """Static arrays of the coupled phi and B_par solve (kinetic species).

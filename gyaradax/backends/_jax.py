@@ -192,7 +192,7 @@ class JAXOps(LinearStencils, SolverOps):
                 "collisions": term_collisions,
             }
 
-        # Parallel streaming and Landau terms share the native stencil topology.
+        # parallel streaming and Landau terms share the native stencil topology
         assert self.pre.native is not None
         par_class = self.pre.native.par_stencil_class
         s_t7 = StencilTable(streaming.s_t7_tab, par_class)
@@ -211,10 +211,7 @@ class JAXOps(LinearStencils, SolverOps):
             else self._apply_parallel(gyro_bpar_scaled, s_t7)
         )
 
-        # conservative parallel dissipation (CGYRO trick): subtract from the
-        # dissipation its projection onto the F_M*J0*{1, vpar} components, so
-        # disp_par sources neither Poisson nor Ampere (cures the EM low-ky
-        # numerical instability, GKW issue #201).
+        # subtract the field-sourcing projection from parallel dissipation
         term_disp_proj = jnp.zeros_like(df)
         if streaming.projection is not None:
             projection = streaming.projection
@@ -286,7 +283,7 @@ class JAXOps(LinearStencils, SolverOps):
                 apar=apar,
                 bpar=bpar,
             )
-            # Sum before vmap can reorder the term dictionary by key.
+            # sum in insertion order before vmap sorts the keys
             return reduce(add, terms.values())
 
         apply = jax.vmap(per_species) if df.ndim == 6 else per_species

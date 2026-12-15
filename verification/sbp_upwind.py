@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 from omegaconf import OmegaConf
 
+from gyaradax.core.config import ParallelClosure
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.geometry import compute_geometry, compute_geometry_from_config
@@ -33,9 +34,9 @@ def periodic(ns=18):
     """Unit speed, unit length. Test actual periodic SBP rows, including the SAT."""
     from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
-    w = block_weights("sbp_4_2_linked", ns)
+    w = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
     links = np.zeros((1, 1), dtype=np.int32)
-    s = _parallel_stencil("sbp_4_2_linked", w / ns, links, links)
+    s = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, w / ns, links, links)
     s = jax.tree.map(jnp.asarray, s)
     eye = jnp.eye(ns)[:, :, None, None]
     D = np.asarray(_derivative(eye, s))[:, :, 0, 0].T

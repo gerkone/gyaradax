@@ -6,9 +6,10 @@ import jax
 import numpy as np
 import pytest
 
-from gyaradax import GKPre, gk_run, gkparams_from_config, load_config, prepare_solver
+from gyaradax import GKPre, gk_init, gkparams_from_config, gksolve, load_config, prepare_solver
 from gyaradax.backends.planning import BracketStrategy, LinearStrategy, RKStrategy
 from gyaradax.geometry import compute_geometry_from_config
+from gyaradax.solver.rk4 import mode_amplitude
 from tests.support.cases import config_path, rel_l2
 from tests.support.matrix import FFT_CASES
 
@@ -45,7 +46,7 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch, config, rank, nonlinear, re
     assert initial.df.ndim == rank
     np.testing.assert_array_equal(initial.df, solver.initialize(seed=19).df)
     assert not np.array_equal(initial.df, solver.initialize(seed=20).df)
-    reference = gk_run(initial.df, solver.geometry, params, initial.time_state, 2, pre=solver.pre)
+    reference = gksolve(initial.df, solver.geometry, params, initial.time_state, 2, pre=solver.pre)
 
     def unexpected(*args):
         pytest.fail("A prepared block must use the existing execution plan")
@@ -57,8 +58,8 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch, config, rank, nonlinear, re
     last = solver.run(first.state, steps=1)
     assert last.dt_info is None
     for result in (block, last):
-        actual = result.state.df, result.phi, result.fluxes, vars(result.state.time_state)
-        expected = (*reference[:3], vars(reference[3]))
+        actual = result.state.df, (result.phi, result.fluxes), vars(result.state.time_state)
+        expected = reference[0], reference[1], vars(reference[2])
         assert jax.tree.structure(actual) == jax.tree.structure(expected)
         for (path, x), y in zip(
             jax.tree_util.tree_leaves_with_path(actual), jax.tree.leaves(expected), strict=True
@@ -72,6 +73,30 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch, config, rank, nonlinear, re
                 np.testing.assert_array_equal(x, y)
     with pytest.raises(ValueError, match="Distribution shape"):
         solver.run(initial._replace(df=initial.df[0]), steps=1)
+
+
+def test_frozen_sbp_growth_window_uses_the_coupled_stage_potential():
+    geometry, base = _case("kinetic/nonlinear/benchmark.yaml", nonlinear=False)
+    params = replace(
+        base,
+        parallel_closure="sbp_4_2_linked",
+        sbp_origin="frozen",
+        nlapar=True,
+        nlbpar=True,
+        beta=0.01,
+    )
+    solver = prepare_solver(geometry, params)
+    start = solver.initialize(seed=8)
+    df, _, history = gk_init(geometry, params, seed=8)
+    np.testing.assert_array_equal(df, start.df)
+    phi, _, _ = solver.ops.compute_fields(
+        df, solver.geometry, params, strategy=solver.plan.fields
+    )
+    expected = mode_amplitude(phi, solver.geometry, params.integration.norm_eps)
+    for state in (start.time_state, history):
+        np.testing.assert_allclose(
+            state.window_start_amp, expected, rtol=8 * np.finfo(float).eps, atol=0
+        )
 
 
 def test_coefficient_metadata_and_gradient_are_independent():
@@ -113,7 +138,7 @@ def test_prepared_cuda_matches_standalone(options, strategy, record_property):
     record_property("resolved_plan", str(solver.plan))
     assert solver.plan.linear is strategy
     start = solver.initialize()
-    expected = gk_run(start.df, solver.geometry, params, start.time_state, 2, pre=solver.pre)
+    expected = gksolve(start.df, solver.geometry, params, start.time_state, 2, pre=solver.pre)
     result = solver.run(start, steps=2)
     np.testing.assert_array_equal(result.state.df, expected[0])
 

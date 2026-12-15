@@ -28,8 +28,7 @@ def register_ffi() -> None:
     if _ffi_registered:
         return
 
-    # CMake always builds these together. Resolve every symbol before registering
-    # any of them, since the plane bracket also changed the native RK signatures.
+    # resolve the entire CUDA symbol set before registration
     names = (
         "cufft_graph_bracket_true_fp32_ffi",
         "cufft_graph_bracket_fp64_ffi",

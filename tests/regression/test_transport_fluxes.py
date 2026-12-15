@@ -1,5 +1,7 @@
 """Signed fluxes of prescribed real waves in species thermal units."""
 
+from dataclasses import replace
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -116,8 +118,6 @@ def test_maxwellian_flux_refinement():
 
 
 def test_compression_requires_coupled_coefficients():
-    from dataclasses import replace
-
     from gyaradax.diagnostics.fluxes import get_integrals
     from gyaradax.operators.poisson import calculate_phi
 
@@ -136,8 +136,6 @@ def test_compression_requires_coupled_coefficients():
 
 def test_compression_only_run_output(tmp_path):
     """The initial diagnostic and saved history must use the coupled field solve."""
-    from dataclasses import replace
-
     from gyaradax.diagnostics.fluxes import state_integrals
     from gyaradax.io.rundir import save_dumps
     from gyaradax.operators.fields import _compute_fields
@@ -168,15 +166,19 @@ def test_single_species_flutter_and_disabled_channels():
     g, p = kinetic_slab(16, 8)
     f, a = _launch(g, [(1, 1, 0.8, np.pi / 2)])
     expected = _real_space(g, [(1, 1, 0.8, np.pi / 2)])[1, 1]
-    # Exercise the separate 5D flutter path with non-unit thermal speed.
-    species = dict(g)
-    for key in ("de", "mas", "tmp", "vthrat", "signz"):
-        species[key] = g[key][1:]
+    # isolate the species with non-unit thermal speed in the 5D flutter path
+    keys = ("de", "mas", "tmp", "vthrat", "signz", "rlt", "rln")
+    single = replace(
+        p,
+        adiabatic_electrons=True,
+        nlbpar=False,
+        **{key: getattr(p.physics, key)[1] for key in keys},
+    )
     for reduce in (False, True):
-        got = calculate_em_fluxes(species, f[1], a, reduce=reduce)
+        got = calculate_em_fluxes(g, f[1], a, single, reduce=reduce)
         target = expected.sum(axis=(-2, -1)) if reduce else expected
         assert_allclose(got, target, atol=3e-14, rtol=3e-13)
         empty = calculate_em_fluxes(g, f, None, params=p, reduce=reduce)
         assert_allclose(empty, np.zeros((2, *target.shape)), atol=0)
-        empty = calculate_em_fluxes(species, f[1], None, reduce=reduce)
+        empty = calculate_em_fluxes(g, f[1], None, single, reduce=reduce)
         assert_allclose(empty, np.zeros_like(target), atol=0)

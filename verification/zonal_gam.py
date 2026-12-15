@@ -300,8 +300,7 @@ def zonal_run(
     from gyaradax import interop
     from gyaradax.operators.poisson import calculate_phi
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.driver import gk_run
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     kx = np.atleast_1d(np.asarray(kx, dtype=float))
     nk = len(kx)
@@ -346,7 +345,7 @@ def zonal_run(
     ph = [np.ones(nk, complex)]
     t0 = time.time()
     for _ in range(nsamp):
-        df, phi, _, state = gk_run(df, geom, params, state, nsub, pre=pre)
+        df, (phi, _), state = gksolve(df, geom, params, state, nsub, pre=pre)
         ts.append(float(state.time))
         ph.append(fsa(phi) / phi0)
     return dict(

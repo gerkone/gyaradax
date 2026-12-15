@@ -10,7 +10,7 @@ import pytest
 
 from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
-from gyaradax.core.config import SBPDamping
+from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
@@ -303,7 +303,7 @@ def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
     sbp = pre.sbp
     norm = np.asarray(sbp.norm).ravel()
     ds = float(pre.grid.sgr_dist)
-    np.testing.assert_allclose(norm, block_weights(scheme, ns) * ds, rtol=1e-14)
+    np.testing.assert_allclose(norm, block_weights(ParallelClosure(scheme), ns) * ds, rtol=1e-14)
     # Build dense derivative on a closed zonal line (iy=0, ix=1) and verify skew-symmetry in N
     shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
     D = np.zeros((ns, ns))

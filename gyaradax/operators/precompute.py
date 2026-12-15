@@ -151,8 +151,7 @@ def _precompute_shared(geometry, params, kx, ky):
         else jnp.asarray(params.numerics.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
     )
 
-    # Normalize dissipation on the actual grid. A nominal box size from the
-    # configuration can mis-scale the fourth-order term by (k_grid / k_box)^4.
+    # normalize fourth-order dissipation by the actual grid maxima
     kymax_n = jnp.asarray(geometry["kymax"], dtype=jnp.float64)
     kxmax_n = jnp.asarray(geometry["kxmax"], dtype=jnp.float64)
     hyper = -(
@@ -225,7 +224,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
                 ),
             )
         case SBP():
-            # SBP factors require concrete geometry and are sliced by the CFL map.
+            # concrete SBP factors sliced by the CFL map
             native = None
         case _:
             assert_never(scheme)

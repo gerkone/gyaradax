@@ -10,6 +10,7 @@ from typing import NamedTuple
 import jax
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
+from gyaradax.core.config import Execution
 from gyaradax.core.state import GKPre
 
 
@@ -29,19 +30,19 @@ _AXIS_VP = "vp"
 _AXIS_MU = "mu"
 
 
-def build_mesh(params) -> Mesh | None:
-    """Device mesh with axes (sp, vp, mu) from ``params.n_gpus_{sp,vp,mu}``.
+def build_mesh(execution: Execution) -> Mesh | None:
+    """Device mesh with axes (sp, vp, mu) from ``execution.n_gpus_{sp,vp,mu}``.
 
     Args:
-        params: Run parameters.
+        execution: Device partition settings.
 
     Returns:
         The mesh, or None when all three are 1. Raises when more devices are
         requested than JAX sees.
     """
-    p_sp = int(params.n_gpus_sp)
-    p_vp = int(params.n_gpus_vp)
-    p_mu = int(params.n_gpus_mu)
+    p_sp = int(execution.n_gpus_sp)
+    p_vp = int(execution.n_gpus_vp)
+    p_mu = int(execution.n_gpus_mu)
     total = p_sp * p_vp * p_mu
     if total == 1:
         return None
@@ -182,7 +183,7 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
                 raise ValueError(f"unexpected {axis} dimension in {x.shape} for {grid}")
         return NamedSharding(mesh, PartitionSpec(*dims))
 
-    # Kinetic coefficients retain the species axis even for one species.
+    # kinetic coefficients retain the axis for a single species
     sp = ("sp",) if pre.species.fmaxwl.ndim == 6 else ()
     phase = (*sp, *_VELOCITY)
     values = pre.species
@@ -235,8 +236,7 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
             vsq_weight=layout(collisions.vsq_weight, phase),
         )
 
-    # Packed CUDA tables always include species, drop broadcast dimensions,
-    # and keep the trailing hi/lo pair together.
+    # packed CUDA tables retain the species axis and trailing hi/lo pair
     ds = pre.ds
     if ds is not None:
         ds = replace(
@@ -277,7 +277,7 @@ def sharded_coefficients(geometry, params, mesh: Mesh) -> GKPre:
     """Compile coefficient construction directly onto the mesh, including optional tables."""
     from gyaradax.operators.precompute import _linear_coefficients
 
-    # Keep topology and spacing concrete for the static dataclass metadata.
+    # concrete topology and spacing for static grid metadata
     static = {k: v for k, v in geometry.items() if not getattr(v, "ndim", 0)}
     arrays = {k: v for k, v in geometry.items() if k not in static}
     replicated = NamedSharding(mesh, PartitionSpec())

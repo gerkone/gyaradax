@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import i0e
 
-from gyaradax.core.config import SBPDamping
+from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.sbp import SBPCoefficients, SBPStencil, UpwindFactors
 from gyaradax.core.state import FieldCoefficients, GKPre
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
@@ -27,11 +27,11 @@ from gyaradax.operators.poisson import (
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
 
 
-def block_weights(scheme, ns):
+def block_weights(scheme: ParallelClosure, ns: int):
     """Dimensionless diagonal norm of one cell-centred block."""
-    if scheme == "sbp_4_1":
+    if scheme == ParallelClosure.SBP_4_1:
         end, minimum = np.array([25, 23]) / 24, 5
-    elif scheme in ("sbp_4_2", "sbp_4_2_linked"):
+    elif scheme in (ParallelClosure.SBP_4_2, ParallelClosure.SBP_4_2_LINKED):
         end, minimum = np.array([433, 285, 451, 367]) / 384, 8
     else:
         raise ValueError(f"Unknown SBP scheme {scheme!r}")
@@ -45,9 +45,9 @@ def _centred_upper(n):
     return np.diag(np.full(n - 1, VPAR_D1[3]), 1) + np.diag(np.full(n - 2, VPAR_D1[4]), 2)
 
 
-def _boundary_rows(scheme):
+def _boundary_rows(scheme: ParallelClosure):
     """Left closure rows of Q = S + (t_R t_R^T - t_L t_L^T)/2."""
-    if scheme == "sbp_4_1":
+    if scheme == ParallelClosure.SBP_4_1:
         trace = np.array([3, -1]) / 2
         upper = np.array([5 / 6])
     else:
@@ -70,7 +70,7 @@ def _link_matrix(rows):
     entries to zero for minimum Frobenius distance from FD4.
     """
     x = np.arange(8) - 3.5
-    w = np.roll(block_weights("sbp_4_2_linked", 8), 4)
+    w = np.roll(block_weights(ParallelClosure.SBP_4_2_LINKED, 8), 4)
     root = np.sqrt(w)
     powers = np.vander(x, 4, increasing=True)
     slopes = np.column_stack((np.zeros(8), np.ones(8), 2 * x, 3 * x**2))
@@ -103,12 +103,12 @@ def _link_indices(minus):
     return np.array([ix, previous, iy], dtype=np.int32), slots
 
 
-def _parallel_stencil(scheme, norm, minus, plus) -> SBPStencil[np.ndarray]:
+def _parallel_stencil(scheme: ParallelClosure, norm, minus, plus) -> SBPStencil[np.ndarray]:
     """Assemble the derivative used by streaming, the orbit adjoint and the origin."""
     rows, trace = _boundary_rows(scheme)
     columns, weights = _block_stencil(rows, len(norm))
     matrix = pairs = slots = None
-    if scheme == "sbp_4_2_linked":
+    if scheme == ParallelClosure.SBP_4_2_LINKED:
         matrix = _link_matrix(rows)
         pairs, slots = _link_indices(minus)
     return SBPStencil(
@@ -1139,7 +1139,7 @@ def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
         samples = _sampled_face_geometry(geometry, trace)
     face = {**geometry, **samples}
     for key in ("de", "mas", "signz", "tmp", "vthrat"):
-        face[key] = jnp.atleast_1d(getattr(params, key))
+        face[key] = jnp.atleast_1d(getattr(params.physics, key))
     bessel, b = _species_bessel_and_b(face)
     vp = face["vpgr"].reshape(-1, 1, 1, 1, 1)
     mu = face["mugr"].reshape(-1, 1, 1, 1)
@@ -1260,7 +1260,8 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     ns = len(geometry["ints"])
     paired = _paired_velocity(geometry)
     ds = pre.grid.sgr_dist
-    norm = ds * block_weights(params.parallel_closure, ns)
+    parallel = params.numerics.parallel
+    norm = ds * block_weights(parallel.closure, ns)
     minus, plus = (np.asarray(geometry[key]) for key in ("ixminus", "ixplus"))
     ix, iy = np.indices(plus.shape)
     for link, reverse in ((plus, minus), (minus, plus)):
@@ -1281,10 +1282,10 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     if not np.isfinite(params.numerics.disp_par) or params.numerics.disp_par < 0:
         raise ValueError("SBP damping requires nonnegative disp_par")
 
-    stencil = _parallel_stencil(params.parallel_closure, norm, minus, plus)
+    stencil = _parallel_stencil(parallel.closure, norm, minus, plus)
     sbp: SBPCoefficients[np.ndarray] = SBPCoefficients(
         **vars(stencil),
-        damping=SBPDamping(params.sbp_damping),
+        damping=parallel.damping,
         active=np.asarray(active),
         mass=mass,
         maxwell=fz,
@@ -1323,7 +1324,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     pairs = link_slot = None
     if sbp.link_matrix is not None:
         assert minus is not None and plus is not None
-        # Use local kx as a fixed-width slot and mask open ends.
+        # local kx slots with masked open ends
         ix = jnp.arange(len(minus), dtype=jnp.int32)
         pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
         link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
@@ -1341,7 +1342,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     face_slot = plane(sbp.face_slot)
     if slots.shape[0]:
         assert face_slot is not None
-        # Padded entries are never picked by the local slot map.
+        # the local slot map excludes padding
         match = (face_slot[..., None] == slots) & (slots >= 0)
         face_slot = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
 

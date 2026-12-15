@@ -141,8 +141,7 @@ def uniform_run(
     from gyaradax import interop
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.driver import gk_run
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     ns = grid["ns"]
     case = interop.Case(
@@ -188,7 +187,7 @@ def uniform_run(
         ap.append(complex(jnp.sum(apar[:, 2, 0] * proj)) if apar is not None else 0j)
         if i == nsamp:
             break
-        df, _, _, state = gk_run(df, geom, params, state, nsub, pre=pre)
+        df, _, state = gksolve(df, geom, params, state, nsub, pre=pre)
     kpar = 2 * np.pi * float(np.mean(np.asarray(geom["ffun"])))
     kperp = float(np.sqrt(np.mean(np.asarray(geom["little_g"])[:, 2]))) * kx
     return dict(

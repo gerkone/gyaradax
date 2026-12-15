@@ -7,7 +7,7 @@ import pytest
 from gyaradax.backends import create_ops
 from gyaradax.backends.planning import LinearStrategy, RKStrategy
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import noisy_case
 
 pytestmark = [pytest.mark.cuda, pytest.mark.slow]
@@ -52,7 +52,7 @@ def _run(name, fused, grid):
     assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
     rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df)
-    out, _, _, _ = jax.jit(lambda d, s: gk_run(d, geometry, params, s, 20, pre=pre))(df, state)
+    out, _, _ = jax.jit(lambda d, s: gksolve(d, geometry, params, s, 20, pre=pre))(df, state)
     return np.asarray(rhs), np.asarray(out), plan
 
 

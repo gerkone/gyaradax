@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from gyaradax.core.config import ParallelClosure
 from gyaradax.backends import create_ops
 from gyaradax.core.params import gkparams_from_config, load_config
 from gyaradax.diagnostics.fluxes import get_integrals
@@ -306,7 +307,7 @@ def transfer_matrix(src, dst):
         return np.hstack([np.cos(theta * np.arange(edge)), np.sin(theta * np.arange(1, edge + 1))])
 
     f = basis(src)
-    w = np.tile(block_weights("sbp_4_2_linked", src), 3)
+    w = np.tile(block_weights(ParallelClosure.SBP_4_2_LINKED, src), 3)
     return basis(dst)[dst : 2 * dst] @ np.linalg.solve((f.T * w) @ f, f.T * w)
 
 

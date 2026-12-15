@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
-from gyaradax import gk_init, gk_run
+from gyaradax import gk_init
 from gyaradax.backends import create_ops
 from gyaradax.core.params import (
     gkparams_from_config,
@@ -105,9 +105,9 @@ def test_steps(nonlinear):
     energy, _ = invariants(original)
     initial = energy
     drift = increase = 0.0
-    f0, _, _, frozen_state = gk_run(df, geom, frozen, state, 1, pre=other)
+    f0, _, frozen_state = gksolve(df, geom, frozen, state, 1, pre=other)
     direct, (reported, _), _ = gksolve(df, geom, p, state, 1, pre=pre)
-    df, _, _, state = gk_run(original, geom, p, state, 1, pre=pre)
+    df, _, state = gksolve(original, geom, p, state, 1, pre=pre)
     np.testing.assert_allclose(df, direct, atol=1e-14)
     np.testing.assert_allclose(reported[:, ix, 0], _potential(direct[..., ix, 0], p, o), atol=1e-14)
     mask = np.asarray(pre.sbp.active)
@@ -241,17 +241,11 @@ def test_kinetic_steps(nonlinear, em):
             pressure = (geom["mugr"][:, None] * thermal_weight * velocity_weight * h).sum((0, 1, 2))
             _check("reported_pressure", field + p.beta * pressure, field)
     energy = energy_of(x)
-    for step in range(3):
-        if step == 0:
-            df, _, _, state = gk_run(df, geom, p, state, 1, pre=pre)
-            frozen_df, _, _, frozen_state = gk_run(
-                frozen_df, geom, frozen, frozen_state, 1, pre=other
-            )
-        else:
-            df, _, state = gksolve(df, geom, p, state, 1, pre=pre)
-            frozen_df, _, frozen_state = gksolve(
-                frozen_df, geom, frozen, frozen_state, 1, pre=other
-            )
+    for _ in range(3):
+        df, _, state = gksolve(df, geom, p, state, 1, pre=pre)
+        frozen_df, _, frozen_state = gksolve(
+            frozen_df, geom, frozen, frozen_state, 1, pre=other
+        )
         x = df[..., ix, 0] / fm
         next_energy = energy_of(x)
         assert 0 < next_energy <= energy

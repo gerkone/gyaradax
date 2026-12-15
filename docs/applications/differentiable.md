@@ -21,7 +21,7 @@ df0, geom, state0 = gk_init(geometry, base)  # the start does not depend on the 
 
 def growth_rate(rlt, rln=2.22, n_steps=400):
     p = dataclasses.replace(base, rlt=rlt, rln=rln)
-    _, _, _, state = gk_run(df0, geom, p, state0, n_steps, pre=linear_precompute(geom, p))
+    _, _, state = gksolve(df0, geom, p, state0, n_steps, pre=linear_precompute(geom, p))
     return state.last_growth_rate           # (nky,)
 
 gamma = growth_rate(6.9)
@@ -73,7 +73,7 @@ import optax
 
 def potential(rlt):
     p = dataclasses.replace(base, rlt=rlt)
-    _, phi, _, _ = gk_run(df0, geom, p, state0, 400, pre=linear_precompute(geom, p))
+    _, (phi, _), _ = gksolve(df0, geom, p, state0, 400, pre=linear_precompute(geom, p))
     return phi
 
 phi_target = potential(6.9)

@@ -1,10 +1,9 @@
-import types
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from gyaradax.core.params import GKParams
 from gyaradax.geometry.grids import _build_mode_label
 from gyaradax.quasilinear import calibration, point_eval
 from gyaradax.quasilinear.rules import RULES, dlnpdr_tglf, kx_chain0, ql_flux, ql_flux_per_species
@@ -417,7 +416,9 @@ def test_channels_share_one_intensity(monkeypatch, rule):
         "mode_label": _build_mode_label(NKX, NKY, 1), "kthnorm": 1.0,
         "little_g": np.asarray(spec["little_g"]).T, "bn": np.ones(NS),
     }
-    params = types.SimpleNamespace(adiabatic_electrons=False, tmp=[1.0, 1.0], rlt=[6.0, 6.0], rln=[2.0, 2.0])
+    params = GKParams(
+        adiabatic_electrons=False, tmp=(1.0, 1.0), rlt=(6.0, 6.0), rln=(2.0, 2.0)
+    )
     cal = calibration.load("auto", rule)
     fit = calibration.parameters(cal, "kinetic")
     cn = fit.pop("cn")

@@ -64,7 +64,7 @@ df, phi, fluxes, state = gyx.gksimulate(
 Parameters can also be built directly. The geometry comes from equilibrium parameters ({func}`~gyaradax.geometry.geom.compute_geometry`) and the run parameters are a {class}`~gyaradax.core.params.GKParams`, which needs the geometry's scalars (grid spacings, largest wavenumbers) copied in. The YAML path does this for you:
 
 ```python
-from gyaradax import GKParams, compute_geometry, gk_init, gk_run
+from gyaradax import GKParams, compute_geometry, gk_init, gksolve
 
 geometry = compute_geometry(
     q=1.4, shat=0.78, eps=0.19, geom_type="s-alpha",
@@ -76,7 +76,7 @@ params = GKParams(
     **{k: float(geometry[k]) for k in scalars},
 )
 df, geometry, state = gk_init(geometry, params)
-df, phi, fluxes, state = gk_run(df, geometry, params, state, 2000)
+df, (phi, fluxes), state = gksolve(df, geometry, params, state, 2000)
 gamma = state.last_growth_rate          # per-ky growth rate
 ```
 

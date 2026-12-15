@@ -41,6 +41,8 @@ $$
 
 The linear terms act on the physical $\hat f$ (GKW converts $g \to f$ before the linear operator), the nonlinearity on $g$. Term VI (neoclassical) is not included. Term VIII and Term VII use $\langle\phi\rangle$ only, not $\chi$, as in GKW. $\Omega$ is the Coriolis rotation `vcor`. Centrifugal terms are not implemented. $D$ is the numerical dissipation and $C$ the collision operator.
 
+The pressure-gradient drift uses GKW's antisymmetric $\mathcal{E}$ tensor. Its radial component vanishes because $\mathcal{E}^{\psi\psi}=0$. The geometry stores `efun` as $-\mathcal{E}^{\psi\zeta}$, so the binormal correction uses `-efun`. The velocity factor is $v_\parallel^2$ for `drift_gradp_type=full_drift` and $E_D$ for `curv_only` (GKW `linear_terms.f90`, lines 4186-4197).
+
 ## Phase-space grid
 
 | Coordinate | Grid | Integration weight |

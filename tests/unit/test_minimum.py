@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from gyaradax.core.config import ParallelClosure
 from verification import calibrate as c
 from verification import minimum as m
 from verification import refinement, transport
@@ -44,9 +45,9 @@ def test_marginal_tracks_both_reflections():
 
 def test_open_chain_projection():
     # The first block connects to the last and the middle block is isolated.
-    w = m.sp.block_weights("sbp_4_2_linked", 12)
+    w = m.sp.block_weights(ParallelClosure.SBP_4_2_LINKED, 12)
     sbp = m.sp._parallel_stencil(
-        "sbp_4_2_linked",
+        ParallelClosure.SBP_4_2_LINKED,
         w,
         minus=np.array([[0, -1], [1, -1], [2, 0]]),
         plus=np.array([[0, 2], [1, -1], [2, -1]]),

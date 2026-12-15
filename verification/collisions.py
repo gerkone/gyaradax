@@ -315,8 +315,7 @@ def gyx_s1(gname):
     import jax.numpy as jnp
 
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.driver import gk_run
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     grid = S1["grid"] if gname == "base" else S1["grid_fine"]
     geom, params, pre = _uniform_setup(grid, dict(coll_freq=S1["gamma"], **S1_OPS["test_particle"]))
@@ -352,7 +351,7 @@ def gyx_s1(gname):
             tsnap.append(float(state.time))
         if i * S1["dt_sample"] >= S1["t_end"]:
             break
-        df, _, _, state = gk_run(df, geom, params, state, nsub, pre=pre)
+        df, _, state = gksolve(df, geom, params, state, nsub, pre=pre)
     meta = dict(
         code="gyaradax",
         grid=grid,
@@ -415,8 +414,7 @@ def gyx_s2():
     import jax.numpy as jnp
 
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.driver import gk_run
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     res = {}
     for name, op in S2_OPS.items():
@@ -458,7 +456,7 @@ def gyx_s2():
                 dist.append(np.sqrt(np.sum(w * (f - f_null) ** 2) / np.sum(w * f_null**2)))
             if i * S2["dt_sample"] >= S2["t_end"]:
                 break
-            df, _, _, state = gk_run(df, geom, params, state, nsub, pre=pre)
+            df, _, state = gksolve(df, geom, params, state, nsub, pre=pre)
         res[name] = dict(t=np.array(ts), mom=np.array(mom), dist=np.array(dist))
         print(
             f"  {name}: final dist {dist[-1]:.3e}, moments {np.array(mom[-1]) - np.array(mom[0])}",

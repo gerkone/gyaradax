@@ -194,7 +194,7 @@ def _upwind_project(g, psi, apar, skin, data, links):
 
 def _upwind_zolotarev(hl, hr, up, links):
     """Apply the pole sum and align both masked corrections with their windows."""
-    # Order matches Gram and UpwindCfg.phi_table in sbp_upwind.cu.
+    # table order follows Gram and UpwindCfg.phi_table in sbp_upwind.cu
     phi = [up.phi_e_d2, up.phi_e_sd]
     gram = [up.ge_tab, up.gbe_tab]
     if up.coef_o is not None:

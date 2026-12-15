@@ -1,7 +1,7 @@
 """Simulation drivers: set up a run from a config or a GKW directory and step it in blocks.
 
 :func:`gk_from_config` and :func:`gk_from_gkw_dir` build a prepared solver and its initial state;
-:func:`gk_run` steps without I/O and :func:`gksimulate` adds diagnostics, snapshots and logging.
+:func:`~gyaradax.solver.rk4.gksolve` steps without I/O and :func:`gksimulate` adds diagnostics, snapshots and logging.
 """
 
 import contextlib
@@ -20,7 +20,7 @@ enable_x64()
 
 import gyaradax.diagnostics.telemetry as telemetry_mod
 from gyaradax.core.params import gkparams_from_config, load_config, GKParams
-from gyaradax.core.state import GKPre, GKState
+from gyaradax.core.state import GKState
 from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.io.gkw import load_geometry
@@ -28,7 +28,7 @@ from gyaradax.io.rundir import save_dumps as save_dumps_fn
 from gyaradax.solver.prepare import PreparedSolver, SolverState, prepare_solver
 from gyaradax.backends.ops import SolverOps
 from gyaradax.backends.planning import ExecutionPlan
-from gyaradax.solver.rk4 import advance, gksolve
+from gyaradax.solver.rk4 import advance
 
 
 def _log_step(fluxes, state: GKState, wall_time: float, n_steps: int = 0, label=None):
@@ -43,40 +43,6 @@ def _log_step(fluxes, state: GKState, wall_time: float, n_steps: int = 0, label=
         f"{f'{label}: ' if label else ''}[{int(state.step):>8d}] t {float(state.time):>8.2f} | "
         f"{flx} | growth {growth:>8.4f} | {steps_sec} steps/s"
     )
-
-
-def gk_run(
-    df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
-    params: GKParams,
-    state: GKState,
-    n_steps: int,
-    pre: Optional[GKPre] = None,
-    return_dt_info: bool = False,
-) -> (
-    Tuple[jnp.ndarray, jnp.ndarray, Any, GKState]
-    | Tuple[jnp.ndarray, jnp.ndarray, Any, GKState, Dict[str, Any]]
-):
-    """Advance ``n_steps`` RK4 steps with :func:`~gyaradax.solver.rk4.gksolve`, without I/O.
-
-    Args:
-        df: Distribution function, 5D (adiabatic) or 6D (kinetic).
-        geometry: Geometry dict.
-        params: Run parameters.
-        state: State at the start.
-        n_steps: Number of steps.
-        pre: Precomputed coefficients; built with ``linear_precompute`` when None.
-        return_dt_info: Also return the per-step timestep diagnostics.
-
-    Returns:
-        ``(df, phi, fluxes, state)``, plus ``dt_info`` when ``return_dt_info`` is set.
-    """
-    final_df, (phi, fluxes), final_state, *info = gksolve(
-        df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=return_dt_info
-    )
-    if info:
-        return final_df, phi, fluxes, final_state, info[0]
-    return final_df, phi, fluxes, final_state
 
 
 def gksimulate(

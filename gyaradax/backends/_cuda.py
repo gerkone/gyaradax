@@ -25,8 +25,7 @@ from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
 
 log = logging.getLogger(__name__)
 
-# Native tables are linear combinations of the fixed D1 and D4 stencils.
-# Check the host definitions once, before tracing or sharding any device arrays.
+# native linear tables use the fixed D1 and D4 stencils
 if not set(stencils.PARALLEL_TAPS).issubset(range(2, 7)):
     raise ValueError("CUDA native stencil only sums parallel taps 2 through 6")
 if stencils.VPAR_D1[2] != 0.0:

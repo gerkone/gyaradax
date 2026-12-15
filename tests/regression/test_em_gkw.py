@@ -17,9 +17,8 @@ from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.io.gkw import load_gkw_dump, parse_input_dat, read_gkw_dump_dtim
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state, gkstep_single
+from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
 from tests.support.cases import rel_l2
 from tests.support.em import GKW_CASES_DIR, TEMPLATES, em_case
 
@@ -90,7 +89,7 @@ def _run_flux_windows(case_dir, n_windows, *, magnetic=False):
 
     windows = []
     for _ in range(n_windows):
-        df, _, fluxes, state = gk_run(df, geometry, params, state, n_steps=params.naverage, pre=pre)
+        df, (_, fluxes), state = gksolve(df, geometry, params, state, n_steps=params.naverage, pre=pre)
         if magnetic:
             _, apar, bpar = _compute_fields(df, geometry, params, pre)
             df_f = g_to_f(df, apar, params, pre)

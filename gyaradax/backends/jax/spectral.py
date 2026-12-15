@@ -45,7 +45,7 @@ def _pack_full_z2z(field, kx_vec, ky_vec, jind, rev_jind, mrad, mphi, mphiw3, nk
     valid = (m_src >= 0) & (j_g < nky)
     val = jnp.where(valid, field[..., jnp.clip(m_src, 0, nkx - 1), j_g], 0).astype(dtype)
 
-    # Symmetrize ky=0: F(kx,0) = conj(F(-kx,0))
+    # symmetrize ky=0 with F(kx,0) = conj(F(-kx,0))
     m_src_mir = rev_jind[m_mirror[m_g]]
     val0_mir = jnp.where(
         (j_g == 0) & (m_src_mir >= 0),

@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.linalg import block_diag, eigh, expm
 
+from gyaradax.core.config import ParallelClosure
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.geometry.grids import _build_velocity_grids
@@ -291,9 +292,9 @@ def parallel_mode(ns):
     """Select the fundamental of the actual non-circulant SBP operator."""
     from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
-    norm = block_weights("sbp_4_2_linked", ns) / ns
+    norm = block_weights(ParallelClosure.SBP_4_2_LINKED, ns) / ns
     link = np.zeros((1, 1), dtype=np.int32)
-    sbp = _parallel_stencil("sbp_4_2_linked", norm, link, link)
+    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, norm, link, link)
     d = _derivative(np.eye(ns)[:, :, None, None], sbp)[:, :, 0, 0].T
     values, vec = eigh(-1j * np.sqrt(norm[:, None] / norm) * d / (2 * np.pi))
     i = abs(values - 1).argmin()

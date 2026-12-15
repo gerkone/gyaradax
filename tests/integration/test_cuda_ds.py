@@ -7,7 +7,7 @@ import pytest
 from gyaradax.backends import create_ops
 from gyaradax.backends.planning import LinearStrategy, RKStrategy
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import noisy_case, rel_l2
 
 pytestmark = [pytest.mark.cuda, pytest.mark.slow]
@@ -83,7 +83,7 @@ def test_ds_vmap_matches_single_calls(fused, record_property):
     dfs = jax.numpy.stack([df, 0.5 * df[..., ::-1] + 0.1 * df])
 
     def run(d):
-        return gk_run(d, geometry, params, state, 3, pre=pre)[0]
+        return gksolve(d, geometry, params, state, 3, pre=pre)[0]
 
     batched = np.asarray(jax.jit(jax.vmap(run))(dfs))
     single = np.stack([np.asarray(jax.jit(run)(dfs[i])) for i in range(2)])

@@ -18,9 +18,8 @@ from gyaradax.geometry import compute_geometry_from_input
 from gyaradax.operators.ampere import calculate_apar, precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state, gkstep_single
+from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
 from scripts.generate_em_validation_matrix import materialize_sources_from_matrix
 from tests.support.cases import config_path
 from tests.support.em import TEMPLATES, em_case
@@ -239,6 +238,8 @@ class TestAmpereSolve:
 
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
         direct_apar = calculate_apar(geometry, dg, params=params, pre=pre)
+        rebuilt = calculate_apar(geometry, dg, params)
+        np.testing.assert_array_equal(rebuilt, direct_apar)
 
         assert apar is not None
         assert bpar is None
@@ -327,7 +328,7 @@ class TestBParallel:
         assert float(jnp.max(jnp.abs(terms["X_bpar_par"]))) > 1e-14
         assert float(jnp.max(jnp.abs(terms["XI_curv_bpar"]))) > 1e-14
 
-    def test_kinetic_bpar_only_one_gk_run_step_finite(self):
+    def test_kinetic_bpar_only_one_gksolve_step_finite(self):
         """One solver step with kinetic Bpar-only remains finite."""
         geometry, params, pre, shape = _field_setup(
             "em_bpar_waltz", nlapar=False, nlbpar=True, non_linear=False
@@ -335,7 +336,7 @@ class TestBParallel:
         df = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=shape[0])
         state = default_state(nky=shape[-1])
 
-        df_next, phi, fluxes, state = gk_run(df, geometry, params, state, n_steps=1, pre=pre)
+        df_next, (phi, fluxes), state = gksolve(df, geometry, params, state, n_steps=1, pre=pre)
 
         assert jnp.all(jnp.isfinite(df_next))
         assert jnp.all(jnp.isfinite(phi))
@@ -563,7 +564,7 @@ def test_adiabatic_apar_window_is_finite():
     df = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=nsp)
     state = default_state(nky=len(geometry["krho"]))
 
-    df, phi, fluxes, state = gk_run(df, geometry, params, state, n_steps=params.naverage, pre=pre)
+    df, (phi, fluxes), state = gksolve(df, geometry, params, state, n_steps=params.naverage, pre=pre)
     # smoke test: state propagated, fluxes finite, fields exist
     assert jnp.all(jnp.isfinite(df))
     assert jnp.all(jnp.isfinite(phi))

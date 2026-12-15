@@ -298,7 +298,7 @@ def _find_k_file(data_dir: str | None, resume_from: str | None = None) -> str | 
 
 
 def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None = None) -> RunSetup:
-    """Build (df, geometry, params, state, pre) and metadata for one config.
+    """Prepare the solver, initial state and output settings for one config.
 
     ``run_dir`` (a previous run's directory) resumes from its latest
     ``step_*.npz`` snapshot and keeps writing into it.

@@ -252,7 +252,7 @@ class GKParams(_ConfigViews):
             choice = enum(value)
         except ValueError:
             raise ValueError(f"Unknown {name} {value!r}") from None
-        # OmegaConf serializes enum names, while the external schema uses values.
+        # serialize enum values for the external schema
         if type(value) is not type(choice.value):
             object.__setattr__(self, name, choice.value)
         return choice
@@ -262,7 +262,7 @@ class GKParams(_ConfigViews):
         object.__setattr__(self, name, group(**values, **normalized))
 
     def __post_init__(self):
-        # Normalize static controls without coercing any traced physics values.
+        # normalize static controls only
         self._set_view(
             "execution",
             Execution,
@@ -543,7 +543,7 @@ def gkparams_from_input_and_geometry(
     scalars: dict[str, Any] = {
         key: float(np.asarray(geometry[key]).reshape(-1)[0]) for key in _GEOMETRY if key in geometry
     }
-    # The first num_sp blocks are targets. All blocks contribute to collisions.
+    # the first num_sp blocks are targets and all blocks contribute to collisions
     num_sp = as_int(inp.get("gridsize", {}).get("number_of_species", 1), 1)
     blocks = species_blocks(inp)
     if blocks[:num_sp]:
@@ -591,7 +591,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     physics = getattr(config, "physics", {})
     geometry_cfg = getattr(config, "geometry", {})
     grid_cfg = config.grid
-    # YAML and GKW intentionally differ in their nonlinear CFL and adaptive defaults.
+    # separate YAML and GKW defaults for nonlinear CFL and adaptive stepping
     solver_names = (
         *_CONTROLS,
         "dt",
@@ -666,7 +666,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         case "s-alpha":
             kthnorm = q / (2.0 * math.pi * eps)
         case "circ":
-            # Lapillonne normalization for circular geometry.
+            # circular geometry in the Lapillonne normalization
             kthnorm = (1.0 / (2.0 * math.pi * (1.0 + eps))) * math.sqrt(
                 1.0 + (1.0 - eps**2) * (q / max(eps, 1e-12)) ** 2
             )

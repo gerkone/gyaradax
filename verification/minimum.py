@@ -11,6 +11,7 @@ from scipy.linalg import expm, svdvals
 from scipy.optimize import root
 from scipy.special import i0e, j0
 
+from gyaradax.core.config import ParallelClosure
 from gyaradax.geometry.grids import _build_velocity_grids
 from gyaradax.operators import sbp_parallel as sp
 from verification import wave_theory as wt
@@ -31,9 +32,9 @@ class Kinetic:
 
 def spatial(n):
     """Periodic spatial matrices in the Euclidean representation of the SBP norm."""
-    w = sp.block_weights("sbp_4_2_linked", n)
+    w = sp.block_weights(ParallelClosure.SBP_4_2_LINKED, n)
     link = jnp.zeros((1, 1), dtype=int)
-    block = sp._parallel_stencil("sbp_4_2_linked", w, link, link)
+    block = sp._parallel_stencil(ParallelClosure.SBP_4_2_LINKED, w, link, link)
     basis = jnp.eye(n)[:, :, None, None]
     d = np.asarray(sp._derivative(basis, block))[:, :, 0, 0].T
     third = np.asarray(sp._third(basis, block))[:, :, 0, 0].T
@@ -44,7 +45,7 @@ def spatial(n):
 def gain(n, strengths, crossings=10):
     """Scalar finite-time screen. The horizon is a diagnostic only."""
     d, r = spatial(n)
-    scale = np.sqrt(sp.block_weights("sbp_4_2_linked", n))
+    scale = np.sqrt(sp.block_weights(ParallelClosure.SBP_4_2_LINKED, n))
     theta = 2 * np.pi * np.fft.fftfreq(n)
     waves = scale[:, None] * np.exp(1j * np.outer(np.arange(n), theta))
     high = np.linalg.qr(waves[:, abs(theta) >= TURN])[0]
@@ -141,7 +142,7 @@ def branch(d, r, kinetic, parity, guess, initial_strength, vector):
     freq, eps = fit.x
     matrix, basis = response(d, r, eps, kinetic, parity)
     _, s, vh = np.linalg.svd(matrix(-1j * freq))
-    phi = (basis @ vh[-1].conj()) / np.sqrt(sp.block_weights("sbp_4_2_linked", n))
+    phi = (basis @ vh[-1].conj()) / np.sqrt(sp.block_weights(ParallelClosure.SBP_4_2_LINKED, n))
     power = abs(np.fft.fft(phi)) ** 2
     high = abs(np.fft.fftfreq(n) * 2 * np.pi) >= TURN
     fraction = power[high].sum() / power.sum()
@@ -174,8 +175,9 @@ def marginal(n, kinetic):
     d, r = spatial(n)
     k, eig = np.linalg.eigh(-1j * d * n / (2 * np.pi))
     high = abs(np.fft.fftfreq(n) * 2 * np.pi) >= TURN
+    scale = np.sqrt(sp.block_weights(ParallelClosure.SBP_4_2_LINKED, n))
     for j in np.flatnonzero(k > 1e-8):
-        power = abs(np.fft.fft(eig[:, j] / np.sqrt(sp.block_weights("sbp_4_2_linked", n)))) ** 2
+        power = abs(np.fft.fft(eig[:, j] / scale)) ** 2
         if power[high].sum() > 0.5 * power.sum():
             break
     else:
@@ -232,7 +234,7 @@ def check_rk4(result, kinetic):
             stream = n / (2 * np.pi) * (v * d + eps * abs(v) * r)
             rhs = kinetic.inject[:, None] * phi
             modes = np.linalg.solve(lam * np.eye(n) + stream, rhs[..., None])[..., 0]
-            norm = np.sqrt(sp.block_weights("sbp_4_2_linked", n))
+            norm = np.sqrt(sp.block_weights(ParallelClosure.SBP_4_2_LINKED, n))
             # The omitted mu complement has no charge at any later time.
             coeff = kinetic.lift @ modes / norm
             initial = pre.species.fmaxwl * pre.species.bessel * coeff[:, None, :, None, None]
