@@ -158,3 +158,23 @@ Integrate the passive distribution over velocity at each parallel cell and compa
 | 256 × 512 | 96 | 0.149% | 32.90% |
 
 The moment concerns one passive species. It can remain accurate while unresolved filaments produce large distribution errors. At 128 × 256 the skew link reduced the peak moment error from 1.516% to 0.452%, but at $t=1.5$ the error increased from 0.186% to 0.273%.
+
+## Matched orbit runs
+
+The workflow pairs the native and linked SBP closures at the same timestep and checks the physical inputs before writing a comparison. The separatrix plan includes high-resolution packets. Inspect its memory requirements before launching it.
+
+```sh
+python -m workflows plan suite
+python -m workflows run suite "$OUT/suite"
+python -m workflows report suite "$OUT/suite"
+python -m workflows plan separatrix
+python -m workflows run separatrix "$OUT/separatrix"
+python -m workflows report separatrix "$OUT/separatrix"
+```
+
+Use a model ID to vary one resolution or damping parameter at a time. The base RK4 substep count is required for this plan. The report writes one `errors.csv` per closure.
+
+```sh
+python -m workflows run M4 "$OUT/M4" --substeps 160
+python -m workflows report M4 "$OUT/M4" --substeps 160
+```

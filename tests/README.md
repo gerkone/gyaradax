@@ -33,7 +33,7 @@ For a quick change, use a smaller directory or a single family in both commands.
 - `--require-complete` enforces completion for the selected IDs without a saved plan. For exploratory runs omit both flags and use `-rs` to see skipped cases.
 - `-m verification` selects checks against theory or numerical identities. `slow` marks expensive cases. `optional` flags optional integrations.
 - `gpu` requires JAX on GPU. `cuda` requires the compiled CUDA kernels. Unset `JAX_PLATFORMS` before a GPU run. A static plan test on CPU exercises dispatch only. Use `multi_device` for sharding, including simulated CPU meshes.
-- `reference` flags external inputs. GKW dump fixtures read `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). Missing runs skip unless `--download-test-data` is set. Size or SHA-256 mismatches against [the manifest](data/gkw_reference.json) fail. External EM runs use `GKW_EM_DATA_ROOT`. Live comparisons require `GKW_EXE` and `MPIRUN` or the corresponding executables on PATH.
+- `reference` flags external inputs. GKW dump fixtures read `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). Missing runs skip unless `--download-test-data` is set. Size or SHA-256 mismatches against [the manifest](data/gkw_reference.json) fail. Generated EM runs use the [workflow archive](../workflows/README.md) at `GYARADAX_EM_ROOT`. The external Waltz fixture uses `GKW_EM_DATA_ROOT`. Live comparisons require `GKW_EXE` and `MPIRUN` or the corresponding executables on PATH.
 
 ```sh
 python -m pytest -q tests/unit/test_solver_matrix.py tests/unit/test_execution_plan.py

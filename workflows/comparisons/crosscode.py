@@ -1,16 +1,18 @@
 """Figures of the cross-code comparison in docs/validation/crosscode.md.
 
-Run ``python scripts/validation/crosscode.py`` to redraw the figures from the archived JSON.
+Run ``python -m workflows.comparisons.crosscode`` to redraw the figures from the archived JSON.
 """
 
 import json
-import os
+from pathlib import Path
 
 import numpy as np
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CACHE = os.path.join(REPO, "scripts", "validation", "crosscode_results.json")
-FIGS = os.path.join(REPO, "docs", "_static", "figs", "crosscode")
+from gyaradax.diagnostics.plot_utils import code_style
+
+HERE = Path(__file__).resolve().parent
+CACHE = HERE / "crosscode_results.json"
+FIGS = HERE.parents[1] / "docs/_static/figs/crosscode"
 CODES = ("GENE", "CGYRO", "GX", "GKW")
 DRIFT_TOL = 0.02
 FIG_CASES = ("cbc_ad", "cbc_sa", "cbc_ke")
@@ -21,22 +23,6 @@ def plotted_indices(case, kthrho):
     # the last kinetic mode was still evolving when the runs stopped
     stop = len(kthrho) - 1 if case == "cbc_ke" else len(kthrho)
     return slice(0, stop)
-
-
-def code_style(code):
-    """Marker style of each code: gyaradax filled blue circles, the reference codes open markers."""
-    from gyaradax.diagnostics.plot_utils import JAX_COLORS
-
-    open_marker = dict(mfc="none", ms=7, mew=1.3, ls="none", zorder=5)
-    return {
-        "gyaradax": dict(
-            marker="o", color=JAX_COLORS["blue"], mfc=JAX_COLORS["blue"], ms=6, ls="none", zorder=6
-        ),
-        "GKW": dict(marker="s", color=JAX_COLORS["red"], **open_marker),
-        "CGYRO": dict(marker="^", color=JAX_COLORS["green"], **open_marker),
-        "GENE": dict(marker="D", color=JAX_COLORS["purple"], **open_marker),
-        "GX": dict(marker="v", color=JAX_COLORS["cyan"], **open_marker),
-    }[code]
 
 
 def _arr(v):
@@ -63,7 +49,9 @@ def plot_linear(case, data, code):
         reference = _arr(ref[q])[selected]
         comparison = _arr(oth[q])[selected]
         rel = np.full_like(reference, np.nan)
-        np.divide(100.0 * (comparison - reference), np.abs(reference), out=rel, where=reference != 0.0)
+        np.divide(
+            100.0 * (comparison - reference), np.abs(reference), out=rel, where=reference != 0.0
+        )
         axes[2].plot(
             k,
             rel,
@@ -84,7 +72,7 @@ def plot_linear(case, data, code):
     axes[0].legend(frameon=False, fontsize=8)
     axes[2].legend(frameon=False, fontsize=8)
     fig.tight_layout()
-    fig.savefig(os.path.join(FIGS, f"{case}_{code.lower()}.png"), dpi=130)
+    fig.savefig(FIGS / f"{case}_{code.lower()}.png", dpi=130)
     plt.close(fig)
 
 
@@ -105,7 +93,7 @@ def plot_nonlinear(data, code):
     ax.grid(alpha=0.3)
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.tight_layout()
-    fig.savefig(os.path.join(FIGS, f"cbc_nl_{code.lower()}.png"), dpi=130)
+    fig.savefig(FIGS / f"cbc_nl_{code.lower()}.png", dpi=130)
     plt.close(fig)
 
 
@@ -126,13 +114,18 @@ def print_tables(cache):
     rerun = cache["kinetic_miller_rerun"]
     mass_check = rerun["electron_mass_check"]
     print(f"\nkinetic Miller rerun on {rerun['stack_revision']} at t = {rerun['t_end']:.1f}")
-    print(f"  electron mass: {mass_check['control_mass_ratio']:.7g} (control), {mass_check['test_mass_ratio']:.7g} (test)")
+    print(
+        f"  electron mass: {mass_check['control_mass_ratio']:.7g} (control), {mass_check['test_mass_ratio']:.7g} (test)"
+    )
     print("  kthrho  archived   control      test      mass effect   gap after mass change")
     archived = cache["linear"]["cbc_ke"]["gyaradax"]["gamma"]
     selected = plotted_indices("cbc_ke", rerun["kthrho"])
     for k, old, control, test in zip(
-        rerun["kthrho"][selected], archived[selected], rerun["stack_gamma"][selected],
-        mass_check["gamma"][selected], strict=True,
+        rerun["kthrho"][selected],
+        archived[selected],
+        rerun["stack_gamma"][selected],
+        mass_check["gamma"][selected],
+        strict=True,
     ):
         print(
             f"  {k:6.3f}    {old:.4f}    {control:.4f}       {test:.4f}       "
@@ -158,7 +151,7 @@ def main():
     with open(CACHE, encoding="utf-8") as f:
         cache = json.load(f)
     print_tables(cache)
-    os.makedirs(FIGS, exist_ok=True)
+    FIGS.mkdir(parents=True, exist_ok=True)
     for case, data in cache["linear"].items():
         for code in CODES:
             if code in data and case in FIG_CASES:

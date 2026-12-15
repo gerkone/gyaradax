@@ -118,6 +118,7 @@ validation/orbits
 validation/waves
 validation/coupling
 validation/relaxation
+validation/minimum
 validation/analytical
 validation/verification
 validation/crosscode

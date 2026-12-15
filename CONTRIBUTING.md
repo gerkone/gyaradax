@@ -21,7 +21,7 @@ CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false python -m pytest test
 
 The external dump regressions compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)). They restart from early, mid and late dumps of each run and compare with the next dump about 120 steps later. The runs are read from `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). The tests download the cases they use when `--download-test-data`, `GYARADAX_DOWNLOAD_TEST_DATA=1` or the ini option `download_test_data = true` is set, and skip them otherwise. The full set is 15 GB; `hf download gerkone/gyaradax-tests --repo-type dataset --local-dir ~/.cache/gyaradax/test_data` fetches it at once.
 
-CUDA tests need the compiled kernels, sharding tests multiple JAX devices, and the generated electromagnetic cases a local GKW checkout (`$GKW_EM_DATA_ROOT`).
+CUDA tests need the compiled kernels, sharding tests multiple JAX devices, and generated electromagnetic cases the archive described in `workflows/README.md` at `$GYARADAX_EM_ROOT`.
 
 ## Showing parity
 

@@ -27,24 +27,25 @@ import argparse
 import datetime as _dt
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from gyaradax.io.gkw import parse_input_dat, species_blocks
+from workflows.comparisons.registry import EM_ROOT, structured_paths
+from workflows.core import write_json
 
 DEFAULT_INPUT_DIR = Path("gkw_ref/em_validation_inputs")
 DEFAULT_TEMPLATE_DIR = Path("tests/data/em_validation/templates")
 DEFAULT_MATRIX = Path("tests/data/em_validation/matrix.json")
 DEFAULT_SETTINGS_DIR = Path("gkw_ref/em_validation_cases")
-DEFAULT_DATA_ROOT = Path("/local00/bioinf/volkmann/gyrokinetics/em_validation")
 TEMPLATE_SUFFIX = ".input.dat"
 REQUIRED_STAGES = ("window_001", "rollout_short", "rollout_full")
 SOURCE_PRIORITY = ("source", "rollout_full", "rollout", "window_001", "fixed_steps")
 DEFAULT_SHORT_NTIME = 10
-
-SECTION_RE = re.compile(r"^\s*&([A-Za-z0-9_]+)\s*$")
-ASSIGN_RE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*,?\s*$")
-
 
 @dataclass(frozen=True)
 class TemplateInfo:
@@ -53,83 +54,7 @@ class TemplateInfo:
     stage: str
     path: Path
     ntime: int | None
-    naverage: int | None
     setting: str
-
-
-def _strip_comment(line: str) -> str:
-    return line.split("!", 1)[0].strip()
-
-
-def _parse_scalar(raw: str) -> Any:
-    value = raw.strip().rstrip(",").strip()
-    if not value:
-        return ""
-    lower = value.lower()
-    if lower in {".true.", "true", "t"}:
-        return True
-    if lower in {".false.", "false", "f"}:
-        return False
-    if (value.startswith("'") and value.endswith("'")) or (
-        value.startswith('"') and value.endswith('"')
-    ):
-        return value[1:-1]
-    if "," in value:
-        parts = [part.strip() for part in value.split(",") if part.strip()]
-        if len(parts) > 1:
-            return [_parse_scalar(part) for part in parts]
-    number = value.replace("D", "E").replace("d", "e")
-    try:
-        if re.fullmatch(r"[+-]?\d+", number):
-            return int(number)
-        return float(number)
-    except ValueError:
-        return value
-
-
-def _parse_input_dat(path: Path) -> dict[str, Any]:
-    sections: dict[str, Any] = {}
-    current: str | None = None
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = _strip_comment(raw_line)
-        if not line:
-            continue
-        if line == "/":
-            current = None
-            continue
-        match = SECTION_RE.match(line)
-        if match:
-            current = match.group(1).lower()
-            if current == "species":
-                sections.setdefault(current, []).append({})
-            else:
-                sections.setdefault(current, {})
-            continue
-        section_name = current
-        if section_name is None:
-            section_name = "_top"
-            current = section_name
-            sections.setdefault(section_name, {})
-        assert section_name is not None
-        assign = ASSIGN_RE.match(line)
-        if not assign:
-            continue
-        key = assign.group(1).lower()
-        value = _parse_scalar(assign.group(2))
-        target: dict[str, Any]
-        if section_name == "species":
-            target = sections[section_name][-1]
-        else:
-            target = sections.setdefault(section_name, {})
-        if key in target:
-            old = target[key]
-            if isinstance(old, list):
-                old.append(value)
-            else:
-                target[key] = [old, value]
-        else:
-            target[key] = value
-    return sections
 
 
 def _case_name(path: Path) -> str:
@@ -218,41 +143,16 @@ def _field_set(control: dict[str, Any]) -> str:
     return "electrostatic"
 
 
-def _legacy_gkw_dir(data_root: Path, case: str) -> Path:
-    if "_steps_" in case:
-        prefix, steps = case.rsplit("_steps_", 1)
-        return data_root / prefix / f"steps_{steps}"
-    if case.endswith("_window_001"):
-        return data_root / "observables_window" / case
-    if case.endswith("_rollout_full"):
-        return data_root / "observables_rollout_full" / case
-    if case.endswith("_rollout_short"):
-        return data_root / "observables_rollout_short" / case
-    if case.startswith(("linear_", "nonlinear_")):
-        return data_root / "observables" / case
-    return data_root / case
-
-
-def _structured_paths(data_root: Path, regime: str, stage: str, case: str) -> dict[str, str]:
-    base = data_root / regime
-    return {
-        "gkw": str(base / "gkw" / stage / case),
-        "gyaradax": str(base / "gyaradax" / stage / case),
-        "checkpoint_comparison": str(base / "comparisons" / "checkpoints" / f"{case}.json"),
-        "rollout_comparison": str(base / "comparisons" / "rollouts" / f"{case}.json"),
-    }
-
-
 def _case_record(input_path: Path, data_root: Path) -> dict[str, Any]:
     case = _case_name(input_path)
-    parsed = _parse_input_dat(input_path)
+    parsed = parse_input_dat(input_path)
     control = parsed.get("control", {})
     gridsize = parsed.get("gridsize", {})
     mode = parsed.get("mode", {})
     geom = parsed.get("geom", {})
     spcgeneral = parsed.get("spcgeneral", {})
     rotation = parsed.get("rotation", {})
-    species = parsed.get("species", [])
+    species = species_blocks(parsed)
     diagnostic = parsed.get("diagnostic", {})
 
     stage = _stage(case)
@@ -269,10 +169,7 @@ def _case_record(input_path: Path, data_root: Path) -> dict[str, Any]:
         "stage": stage,
         "setting": _setting(case),
         "field_set": field_set,
-        "paths": {
-            "legacy_gkw": str(_legacy_gkw_dir(data_root, case)),
-            "structured": _structured_paths(data_root, regime, stage, case),
-        },
+        "paths": {k: str(v) for k, v in structured_paths(data_root, regime, stage, case).items()},
         "physics": {
             "nonlinear": bool(control.get("non_linear", False)),
             "nlapar": bool(control.get("nlapar", False)),
@@ -337,7 +234,7 @@ def _template_infos(input_dir: Path) -> list[TemplateInfo]:
     infos: list[TemplateInfo] = []
     for path in sorted(input_dir.glob(f"*{TEMPLATE_SUFFIX}")):
         case = _case_name(path)
-        parsed = _parse_input_dat(path)
+        parsed = parse_input_dat(path)
         infos.append(
             TemplateInfo(
                 case=case,
@@ -345,7 +242,6 @@ def _template_infos(input_dir: Path) -> list[TemplateInfo]:
                 stage=_stage(case),
                 path=path,
                 ntime=_read_int(parsed, "control", "ntime"),
-                naverage=_read_int(parsed, "control", "naverage"),
                 setting=_setting(case),
             )
         )
@@ -584,27 +480,12 @@ def build_registry(input_dir: Path, data_root: Path) -> dict[str, Any]:
 
 
 def write_registry(registry: dict[str, Any], output_dir: Path) -> None:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    cases_dir = output_dir / "cases"
-    groups_dir = output_dir / "groups"
-    cases_dir.mkdir(exist_ok=True)
-    groups_dir.mkdir(exist_ok=True)
-
-    (output_dir / "index.json").write_text(
-        json.dumps(registry, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_json(output_dir / "index.json", registry)
     for record in registry["cases"]:
-        (cases_dir / f"{record['case']}.json").write_text(
-            json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-    for group_name, group in registry["groups"].items():
-        (groups_dir / f"{group_name}.json").write_text(
-            json.dumps(group, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-    (output_dir / "stage_completeness.json").write_text(
-        json.dumps(registry["stage_completeness"], indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+        write_json(output_dir / "cases" / f"{record['case']}.json", record)
+    for name, group in registry["groups"].items():
+        write_json(output_dir / "groups" / f"{name}.json", group)
+    write_json(output_dir / "stage_completeness.json", registry["stage_completeness"])
 
 
 def print_summary(registry: dict[str, Any], input_dir: Path) -> None:
@@ -633,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--template-dir", type=Path, default=DEFAULT_TEMPLATE_DIR)
     parser.add_argument("--matrix", type=Path, default=DEFAULT_MATRIX)
     parser.add_argument("--settings-dir", type=Path, default=DEFAULT_SETTINGS_DIR)
-    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
+    parser.add_argument("--data-root", type=Path, default=EM_ROOT)
     parser.add_argument(
         "--materialize", action="store_true", help="create missing matrix templates"
     )

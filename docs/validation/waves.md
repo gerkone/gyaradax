@@ -97,3 +97,19 @@ $$
 $$
 
 The two tertiary modes $(2,1,-1)$ and $(1,2,1)$ follow by integrating the product of the secondary and each primary in the two Elsässer components. The vorticity forcing factor is $(2-1)/5$ from the squared perpendicular wavenumbers. The reference keeps the resonant term linear in time. Compare complex fields through one period and measure powers by repeating at $P/2$. The saved array has axes amplitude, time, mode and field. Keep $k^2 P/v_A\ll1$ and check convergence toward the long-wavelength, small electron inertia limit. Finite gyroradius, initial kinetic transients and higher-order terms all contribute to the difference.
+
+## Matched wave scans
+
+Run these commands from the checkout root. The full plan contains 336 runs. Use a fresh output directory for each solver revision.
+
+```sh
+python -m workflows plan wave --group K4-critical
+python -m workflows run wave "$OUT/wave"
+python -m workflows report wave "$OUT/wave"
+```
+
+Each of the 16 groups has 21 configurations. K4 growth and marginality are separate groups, as are E2 at beta 0.1, 1 and 10. Compare zero damping with upwind and curvature damping at strengths 0.1 and 0.3 on 12, 24 and 36 parallel cells. At 24 cells and upwind strength 0.1, vary parallel velocity resolution, magnetic moment resolution and RK4 step size independently. The fixed substep counts in `workflows/waves.py` keep physical timesteps matched within spatial comparisons. Recheck stability when changing the plan.
+
+Workers can use distinct zero-based `--shard` values and a common `--count`. Use `resume` to continue a partial plan. The complete report checks common sample times and writes absolute errors and signed changes from the controls in `scores.csv`. For single-point dispersion runs, `fit_windows.csv` repeats the fit with the first 12.5% and 25% of the original interval omitted. An unresolved late pole leaves a blank measurement and a diagnostic.
+
+For E2 at beta of at least one, require less than 0.1 radian of fitted phase advance across the window to identify the nonpropagating branch. K7 is a parallel null control. Equal strength parameters can yield different grid-scale attenuation. A smaller shift from the control shows less contamination of a resolved wave. It leaves damping of unresolved modes an open question.
