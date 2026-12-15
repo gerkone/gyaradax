@@ -5,8 +5,8 @@
 Usage:
     python scripts/animate_sim.py output_dir/ -o torus.mp4 --fps 12
 
-Reads step_*.npz snapshots. Converts spectral phi/df to real space using
-the same ifftshift+ifftn convention as warm_restart_eval.ipynb.
+Reads the potential from step_*.npz snapshots. MP4 and GIF also show
+velocity-averaged distribution slices for the first species.
 
 MP4/GIF output: matplotlib 3D rendering.
 """
@@ -41,69 +41,31 @@ def frame_diagnostics(diag_dir, snapshots, times):
     return heat, clock, spectrum("ky_spec", (0, 1)), spectrum("kx_spec", (0, 2))
 
 
-def load_snapshots(output_dir, last_only=False):
+def load_snapshots(output_dir, *, last_only, distribution):
     files = sorted(glob.glob(os.path.join(output_dir, "step_*.npz")))
     if not files:
-        print(f"No step_*.npz in {output_dir}")
-        sys.exit(1)
-    if last_only:
-        snapshots = [dict(np.load(files[-1]))]
-        print(f"Loaded last snapshot: {os.path.basename(files[-1])}")
-    else:
-        snapshots = [dict(np.load(f)) for f in files]
-        print(f"Loaded {len(snapshots)} snapshots")
+        sys.exit(f"No step_*.npz in {output_dir}")
+    snapshots = []
+    for path in files[-1:] if last_only else files:
+        with np.load(path) as data:
+            snap = {"time": float(data["time"]), "phi": data["phi"]}
+            if distribution:
+                df = data["df"]
+                if df.ndim == 6:
+                    df = df[0]
+                snap["df_vavg"] = np.mean(np.abs(df), axis=(0, 1))
+            snapshots.append(snap)
+    print(f"Loaded {len(snapshots)} snapshots")
     return snapshots
 
 
-def spectral_to_real(field_spectral):
-    """Convert spectral (kx, ky) to real-space (x, y).
-
-    Same convention as warm_restart_eval.ipynb:
-      ifftshift on kx axis, then ifftn on (kx, ky), take real part.
-
-    Input shape:  (..., nkx, nky) complex
-    Output shape: (..., nkx, nky) real
-    """
-    shifted = np.fft.ifftshift(field_spectral, axes=-2)
-    return np.fft.ifftn(shifted, axes=(-2, -1), norm="forward").real
-
-
-def extract_frames(snapshots, dry_run=False):
-    """Extract per-frame 2D real-space data from snapshots.
-
-    Returns: list of (n_theta, n_zeta) arrays, list of times,
-             and (ns, nkx, nky) shapes for info display.
-    """
-    frames_phi_real = []  # real-space phi(x, y) for torus coloring
-    frames_s_kx_ky = []  # velocity-averaged |df|(s, kx, ky)
-    times = []
-    info = {}
-
-    if dry_run:
-        snapshots = [snapshots[-1]]
-
+def extract_frames(snapshots):
+    """Average phi over s and transform (kx, ky) to real space for the torus."""
+    frames = []
     for snap in snapshots:
-        t = float(snap["time"])
-        times.append(t)
-
-        phi = snap["phi"]  # (ns, nkx, nky) complex
-        ns, nkx, nky = phi.shape
-        info["ns"], info["nkx"], info["nky"] = ns, nkx, nky
-
-        # real-space phi for torus surface coloring:
-        # average over s, then spectral -> real on (kx, ky)
-        phi_avg_s = np.mean(phi, axis=0)  # (nkx, nky)
-        phi_real = spectral_to_real(phi_avg_s)  # (nkx, nky) real
-        frames_phi_real.append(phi_real)
-
-        # velocity-averaged |df|(s, kx, ky) for info panel
-        df = snap["df"]  # (nvpar, nmu, ns, nkx, nky) or (nsp, nvpar, nmu, ns, nkx, nky)
-        if df.ndim == 6:
-            df = df[0]  # take first species
-        df_vavg = np.mean(np.abs(df), axis=(0, 1))  # (ns, nkx, nky)
-        frames_s_kx_ky.append(df_vavg)
-
-    return frames_phi_real, frames_s_kx_ky, times, info
+        shifted = np.fft.ifftshift(snap["phi"].mean(axis=0), axes=-2)
+        frames.append(np.fft.ifftn(shifted, axes=(-2, -1), norm="forward").real)
+    return frames, [s["time"] for s in snapshots]
 
 
 def generate_mp4(
@@ -114,14 +76,14 @@ def generate_mp4(
     import matplotlib.animation as animation
     from matplotlib.colors import Normalize, LightSource
 
-    frames_phi, frames_skk, times, info = extract_frames(snapshots, dry_run=dry_run)
+    frames_phi, times = extract_frames(snapshots)
     nx, ny = frames_phi[0].shape
-    ns, nkx, nky = info["ns"], info["nkx"], info["nky"]
+    ns, nkx, nky = snapshots[0]["phi"].shape
 
     vmax_phi = max(np.max(np.abs(f)) for f in frames_phi)
     if vmax_phi < 1e-30:
         vmax_phi = 1.0
-    vmax_skk = max(np.max(f) for f in frames_skk)
+    vmax_skk = max(np.max(s["df_vavg"]) for s in snapshots)
     if vmax_skk < 1e-30:
         vmax_skk = 1.0
 
@@ -292,8 +254,8 @@ def generate_mp4(
         )
 
         # 2d projections
-        im_skx.set_data(np.sum(frames_skk[fi], axis=-1))
-        im_sky.set_data(np.sum(frames_skk[fi], axis=-2))
+        im_skx.set_data(np.sum(snapshots[fi]["df_vavg"], axis=-1))
+        im_sky.set_data(np.sum(snapshots[fi]["df_vavg"], axis=-2))
 
         # diagnostics — animated axes that grow with data
         di = np.argmin(np.abs(diag_times - times[fi]))
@@ -347,12 +309,12 @@ def generate_mp4(
     plt.close(fig)
 
 
-def generate_html_viewer(snapshots, output_path, R0=3.0, a=1.0, diag_dir=".", dry_run=False):
+def generate_html_viewer(snapshots, output_path, R0=3.0, a=1.0, diag_dir="."):
     """Generate a self-contained HTML viewer with Three.js torus and SVG diagnostics."""
     import json as _json
 
-    frames_phi, frames_skk, times, info = extract_frames(snapshots, dry_run=dry_run)
-    ns, nkx, nky = info["ns"], info["nkx"], info["nky"]
+    frames_phi, times = extract_frames(snapshots)
+    ns, nkx, nky = snapshots[0]["phi"].shape
     nx, ny = frames_phi[0].shape
 
     vmax = max(np.max(np.abs(f)) for f in frames_phi)
@@ -630,8 +592,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="last frame only (no video)")
     args = parser.parse_args()
 
-    snapshots = load_snapshots(args.output_dir, last_only=args.dry_run)
     ext = os.path.splitext(args.output)[1].lower()
+    snapshots = load_snapshots(args.output_dir, last_only=args.dry_run, distribution=ext != ".html")
 
     if ext == ".html":
         generate_html_viewer(
@@ -640,7 +602,6 @@ def main():
             R0=args.R0,
             a=args.a,
             diag_dir=args.output_dir,
-            dry_run=args.dry_run,
         )
     else:
         generate_mp4(

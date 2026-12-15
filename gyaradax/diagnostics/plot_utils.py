@@ -701,7 +701,6 @@ def plot_nd(
     aggregate: str = "mean",
     aspect: float = 1.0,
     mark_bad: bool = False,
-    **kwargs,
 ):
     """Grid of 2D slices for every pair of dimensions; ``y`` is drawn next to ``x``.
 
@@ -714,7 +713,6 @@ def plot_nd(
             ``"slice"`` (middle index).
         aspect: Panel aspect ratio.
         mark_bad: Blank cells whose values do not vary.
-        kwargs: Accepted and ignored.
 
     Returns:
         The figure.
@@ -736,11 +734,6 @@ def plot_nd(
     if labels is None:
         labels = GK_LABELS.get(ndim, [f"d_{i}" for i in range(ndim)])
 
-    comb = []
-    for i in range(ndim):
-        for j in range(i + 1, ndim):
-            comb.append([i, j])
-
     fig, axes = plt.subplots(
         ndim,
         ndim,
@@ -754,7 +747,7 @@ def plot_nd(
     for i in range(ndim):
         for j in range(ndim):
             ax = axes[i, j]
-            if [i, j] not in comb:
+            if j <= i:
                 ax.remove()
                 continue
 
@@ -798,7 +791,6 @@ def plot_nd(
 
             if j == i + 1:
                 ax.set_ylabel(rf"${labels[i]}$", labelpad=2)
-            if i == j - 1:
                 ax.set_xlabel(rf"${labels[j]}$", labelpad=2)
 
             ax.set_xticks([])
