@@ -117,3 +117,7 @@ An interval wholly outside the margin indicates a difference. Overlap with a
 boundary, missing stationarity evidence or insufficient information produces
 an inconclusive result. Only equivalence returns a successful exit code.
 Spectral discrepancies are diagnostics.
+
+### Archive inputs
+
+The [kinetic refinement experiments](sbp_calibration.md) read `GYARADAX_UKAEA_ROOT`. Set `GYARADAX_SBP_MODES` to the saved mode directory for the upwind 534 and cutoff runs and `GYARADAX_SBP_3559` to the run directory with the 3559 configuration and checkpoint. The scalar SBP experiment requires no archive.

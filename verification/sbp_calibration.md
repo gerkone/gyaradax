@@ -2,7 +2,7 @@
 
 Run `sbp_calibration.py` from the repository root with the project's JAX interpreter
 and one assigned GPU. The three kinetic electrostatic decks and their checkpoints
-live under `/restricteddata/ukaea/gyrokinetics`. The output contains distribution
+live under the directory specified by `GYARADAX_UKAEA_ROOT` (the parent of `kinetic_rv1_datagen` and `preprocessed_v2`). The output contains distribution
 data derived from those files. Use private storage outside the checkout.
 The commands below assume `OUT` names a new directory and `CUDA_VISIBLE_DEVICES`
 already selects the GPU.

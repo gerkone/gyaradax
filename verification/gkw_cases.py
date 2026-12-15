@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scripts.compare_em_rollouts import _load_gkw_table
+from verification.rollouts import load_gkw_table
 
 ROOT = Path(__file__).resolve().parents[1] / "tests/data/gkw_cases"
 WINDOWS = {"eiv_simple": 1000, "slab_itg": 50, "geom_circ": 10}
@@ -50,7 +50,7 @@ def reference_data(name):
         return {
             k: float(np.mean(np.loadtxt(directory / f"{k}_es.dat"))) for k in ("eflux", "vflux")
         }
-    return {k: _load_gkw_table(directory / f"{k}.dat") for k in ("time", "fluxes")}
+    return {k: load_gkw_table(directory / f"{k}.dat") for k in ("time", "fluxes")}
 
 
 def growth_summary(growth, ref_time):

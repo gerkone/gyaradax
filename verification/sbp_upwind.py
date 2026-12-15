@@ -1,4 +1,4 @@
-"""Small FP64 production-stage tests for the characteristic SBP pair on wasp."""
+"""Small FP64 production-stage tests for the characteristic SBP pair."""
 
 import argparse
 import os
@@ -25,11 +25,8 @@ from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.operators.sbp_parallel import _gyro_field, _third, _upwind_flux
 from gyaradax.solver.cfl import linear_stability_limit
 from gyaradax.solver.krylov import slice_ky_geometry
-from verification.sbp_calibration import central_chain, grid, replay, save
+from verification.sbp_calibration import central_chain, data_directory, grid, replay, save
 from verification.sbp_slab import evolve
-
-DATA = Path("/system/user/publicwork/volkmann")
-RUN = DATA / "issue201.I85RLq/issue201/out_3559"
 
 
 def periodic(ns=18):
@@ -61,14 +58,15 @@ def setup(case, ns):
     if case == "534":
         geo, p = grid(case, ns, "sbp_4_2_linked", 13)
         geo, ix = central_chain(geo)
-        path = DATA / f"sbp_calibration_20261211/534-sbp_4_2-branch13-d0-{ns}.npz"
+        path = data_directory("GYARADAX_SBP_MODES") / f"534-sbp_4_2-branch13-d0-{ns}.npz"
         with np.load(path) as mode:
             np.testing.assert_array_equal(mode["ix"], ix)
             return geo, p, jnp.asarray(mode["v"])
     if case == "3559":
-        cfg = OmegaConf.load(RUN / "config.yaml")
+        run = data_directory("GYARADAX_SBP_3559")
+        cfg = OmegaConf.load(run / "config.yaml")
         geo = load_geometry(str(cfg.run.data_dir))
-        with np.load(RUN / "step_008000.npz") as checkpoint:
+        with np.load(run / "step_008000.npz") as checkpoint:
             u = jnp.asarray(checkpoint["df"])
     else:
         archive_path = "gkw_ref/benchmarks/beta/beta_bench.tar.gz"
@@ -327,7 +325,7 @@ if __name__ == "__main__":
     if args.case == "cutoff":
         replay(
             args.out,
-            source_dir=DATA / "sbp_calibration_20261211",
+            source_dir=data_directory("GYARADAX_SBP_MODES"),
             damping=args.form,
             strengths=args.strength,
         )

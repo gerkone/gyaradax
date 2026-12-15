@@ -9,11 +9,11 @@ external root for side-by-side analysis with GKW diagnostics.
 Examples:
 
     python scripts/generate_em_gyaradax_rollouts.py \
-      --case-dirs /local00/bioinf/volkmann/gyrokinetics/em_validation/observables_window/linear_apar_b01_window_001 \
+      --case-dirs em_validation/observables_window/linear_apar_b01_window_001 \
       --n-windows 1 --device 0 --overwrite
 
     python scripts/generate_em_gyaradax_rollouts.py \
-      --gkw-root /local00/bioinf/volkmann/gyrokinetics/em_validation \
+      --gkw-root em_validation \
       --cases nonlinear_apar_b01 nonlinear_apar_bpar_b01 \
       --n-windows 1 --device 0 --overwrite
 """
@@ -23,17 +23,24 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
-import re
+import os
 import shutil
+import sys
 from dataclasses import replace
-from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from _runtime_config_loader import configure_runtime_env
 
+from verification.rollouts import (
+    load_gkw_table,
+    load_registry,
+    select_registry_records,
+)
 
 # Runtime flags must be applied before importing JAX or gyaradax modules.
 _runtime_parser = argparse.ArgumentParser(add_help=False)
@@ -54,17 +61,16 @@ enable_x64()
 import jax.numpy as jnp
 
 from gyaradax import load_geometry
-from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
 from gyaradax.core.params import gkparams_from_input_and_geometry
+from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
+from gyaradax.io.gkw import parse_input_dat
+from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.driver import gk_run
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state
-from gyaradax.io.gkw import parse_input_dat
 
-
-DEFAULT_GKW_ROOT = Path("/local00/bioinf/volkmann/gyrokinetics/em_validation")
+DEFAULT_GKW_ROOT = Path(os.getenv("GKW_EM_DATA_ROOT", "../em_validation"))
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
 DEFAULT_OUTPUT_ROOT = DEFAULT_GKW_ROOT / "gyaradax_rollouts"
 
@@ -86,34 +92,8 @@ def _normalization_disabled_by_gkw(case_dir: Path) -> bool:
     )
 
 
-def _load_gkw_table(path: Path) -> np.ndarray | None:
-    """Load a GKW ASCII table with correct one-column row shape.
-
-    ``np.atleast_2d(np.loadtxt(...))`` turns an N-row one-column file into
-    ``(1, N)``.  GKW ``time.dat`` can be exactly such a file, so use the
-    number of non-empty data lines to distinguish one row from one column.
-    Also accept GKW ``es13.5`` overflow exponents such as ``1.14010+100``.
-    """
-    if not path.exists():
-        return None
-    raw_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if not raw_lines:
-        return None
-    text = "\n".join(raw_lines)
-    text = re.sub(r"(?<=[0-9.])([+-][0-9]{2,})(?=\s|$)", r"E\1", text)
-    data = np.loadtxt(StringIO(text))
-    arr = np.asarray(data)
-    if arr.ndim == 0:
-        return arr.reshape(1, 1)
-    if arr.ndim == 1:
-        if len(raw_lines) == 1:
-            return arr.reshape(1, -1)
-        return arr.reshape(-1, 1)
-    return arr
-
-
 def _time_rows(case_dir: Path) -> np.ndarray | None:
-    data = _load_gkw_table(case_dir / "time.dat")
+    data = load_gkw_table(case_dir / "time.dat")
     if data is None or data.size == 0:
         return None
     return np.asarray(data[:, 0], dtype=np.float64)
@@ -151,40 +131,6 @@ def _candidate_case_dirs(gkw_root: Path, case: str) -> list[Path]:
         prefix, steps = case.rsplit("_steps_", 1)
         candidates.append(gkw_root / prefix / f"steps_{steps}")
     return candidates
-
-
-def _load_registry(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _select_registry_records(
-    registry: dict[str, Any],
-    *,
-    cases: list[str],
-    regime: str | None,
-    stage: str | None,
-    setting: str | None,
-) -> list[dict[str, Any]]:
-    requested = set(cases)
-    records: list[dict[str, Any]] = []
-    for record in registry.get("cases", []):
-        if requested and record.get("case") not in requested:
-            continue
-        if regime is not None and record.get("regime") != regime:
-            continue
-        if stage is not None and record.get("stage") != stage:
-            continue
-        if setting is not None and record.get("setting") != setting:
-            continue
-        if not requested and record.get("stage") == "source":
-            continue
-        records.append(record)
-    if requested:
-        matched = {record["case"] for record in records}
-        missing = sorted(requested - matched)
-        if missing:
-            raise FileNotFoundError("missing registry cases: " + ", ".join(missing))
-    return records
 
 
 def _registry_dirs(record: dict[str, Any]) -> tuple[Path, Path]:
@@ -370,7 +316,6 @@ def main() -> None:
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--no-registry", action="store_true")
-    parser.add_argument("--legacy-paths", action="store_true")
     parser.add_argument("--regime", choices=("linear", "nonlinear"), default=None)
     parser.add_argument("--setting", default=None, help="Registry setting name to select")
     parser.add_argument(
@@ -393,11 +338,11 @@ def main() -> None:
     parser.add_argument("--preallocate", choices=("true", "false"), default="false")
     args = parser.parse_args()
 
-    use_registry = not args.no_registry and args.registry.exists() and not args.legacy_paths
+    use_registry = not args.no_registry and args.registry.exists()
     case_pairs: list[tuple[Path, Path]] = []
     if use_registry:
-        registry = _load_registry(args.registry)
-        records = _select_registry_records(
+        registry = load_registry(args.registry, args.gkw_root)
+        records = select_registry_records(
             registry,
             cases=args.cases,
             regime=args.regime,

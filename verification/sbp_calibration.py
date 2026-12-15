@@ -3,6 +3,7 @@
 import argparse
 import itertools
 import json
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -21,18 +22,28 @@ from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.solver.krylov import slice_ky_geometry
 from verification.sbp_slab import evolve
 
-ROOT = Path("/restricteddata/ukaea/gyrokinetics")
-STUDY = ROOT / "kinetic_rv1_datagen/studies/s_banding"
-RV2 = ROOT / "preprocessed_v2/kinetic/archive/kv2_00000"
 TOLERANCES = np.array([0.05, 0.10, 0.05, 0.05])  # distribution, potential, ion and electron heat
 CASES = {"534": "k534_d1", "749": "k749_d4", "rv2": "rv2_000"}
 
 
+def data_directory(variable):
+    value = os.environ.get(variable)
+    if not value:
+        raise ValueError(f"Set {variable} to the directory containing the requested data")
+    return Path(value).expanduser()
+
+
+def study_directory():
+    return data_directory("GYARADAX_UKAEA_ROOT") / "kinetic_rv1_datagen/studies/s_banding"
+
+
 def source(case):
     if case == "rv2":
-        return RV2 / "config.yaml", RV2 / "checkpoint/step_261516.npz"
+        archive = data_directory("GYARADAX_UKAEA_ROOT") / "preprocessed_v2/kinetic/archive/kv2_00000"
+        return archive / "config.yaml", archive / "checkpoint/step_261516.npz"
     name = CASES[case]
-    return STUDY / f"configs/eval/{name}.yaml", STUDY / f"runs_eval/{name}/ckpt.npz"
+    study = study_directory()
+    return study / f"configs/eval/{name}.yaml", study / f"runs_eval/{name}/ckpt.npz"
 
 
 def grid(case, n, scheme, ky=None):
@@ -172,7 +183,7 @@ def save(path, data):
 
 
 def archived(ky):
-    stem = STUDY / "runs_lin/cause534_ns18_d1"
+    stem = study_directory() / "runs_lin/cause534_ns18_d1"
     df = np.load(str(stem) + "_df.npy", mmap_mode="r")
     return jnp.asarray(df[..., ky : ky + 1], dtype=jnp.complex128)
 
@@ -237,7 +248,7 @@ def spectrum(case, args):
             assert n == 18 and case == "534"
             u = archived(ky)
             phi = calculate_phi(g, u, params=p, pre=pre)
-            ref = np.load(STUDY / "runs_lin/cause534_ns18_d1_phi.npy")[..., ky : ky + 1]
+            ref = np.load(study_directory() / "runs_lin/cause534_ns18_d1_phi.npy")[..., ky : ky + 1]
             print("native phi mismatch", relative(np.asarray(phi), ref))
         else:
             u = probe(g, pre, "cutoff") + probe(g, pre, "smooth")

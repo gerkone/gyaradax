@@ -3,12 +3,12 @@
 
 This script runs a GKW executable against the small input templates in
 ``gkw_ref/em_validation_inputs`` and stores generated outputs under an external
-root such as ``/local00/bioinf/volkmann/gyrokinetics/em_validation``.
+root such as ``em_validation``.
 
 Example:
 
     python scripts/generate_em_gkw_validation_data.py \
-      --cases apar_only_steps_001 apar_bpar_steps_001 bpar_only_steps_001
+      --gkw-exe /path/to/gkw --cases apar_only_steps_001 apar_bpar_steps_001 bpar_only_steps_001
 
 The generated data is intentionally not written into the repository. Tests can
 consume it via ``GKW_EM_DATA_ROOT=<output-root>``.
@@ -24,15 +24,18 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 
-DEFAULT_GKW_ROOT = Path("/system/user/galletti/git/gkw")
-DEFAULT_GKW_EXE = DEFAULT_GKW_ROOT / "gkw_pike_stable.x"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from verification.rollouts import load_registry, select_registry_records
+
 DEFAULT_INPUT_DIR = Path("gkw_ref/em_validation_inputs")
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
-DEFAULT_OUTPUT_ROOT = Path("/local00/bioinf/volkmann/gyrokinetics/em_validation")
+DEFAULT_OUTPUT_ROOT = Path(os.getenv("GKW_EM_DATA_ROOT", "../em_validation"))
 DEFAULT_MPIRUN = Path("/usr/lib64/openmpi/bin/mpirun")
 DEFAULT_MPI_ARGS = ["--mca", "btl", "^openib", "--mca", "mtl", "^ofi"]
 
@@ -250,40 +253,6 @@ def _resolve_inputs(input_dir: Path, cases: list[str]) -> list[Path]:
     return paths
 
 
-def _load_registry(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _select_registry_records(
-    registry: dict[str, Any],
-    *,
-    cases: list[str],
-    regime: str | None,
-    stage: str | None,
-    setting: str | None,
-) -> list[dict[str, Any]]:
-    requested = set(cases)
-    records: list[dict[str, Any]] = []
-    for record in registry.get("cases", []):
-        if requested and record.get("case") not in requested:
-            continue
-        if regime is not None and record.get("regime") != regime:
-            continue
-        if stage is not None and record.get("stage") != stage:
-            continue
-        if setting is not None and record.get("setting") != setting:
-            continue
-        if not requested and record.get("stage") == "source":
-            continue
-        records.append(record)
-    if requested:
-        matched = {record["case"] for record in records}
-        missing = sorted(requested - matched)
-        if missing:
-            raise FileNotFoundError("missing registry cases: " + ", ".join(missing))
-    return records
-
-
 def _registry_input_path(record: dict[str, Any], input_dir: Path) -> Path:
     template = Path(str(record.get("template", "")))
     if template.exists():
@@ -300,7 +269,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--no-registry", action="store_true")
-    parser.add_argument("--legacy-paths", action="store_true")
     parser.add_argument("--regime", choices=("linear", "nonlinear"), default=None)
     parser.add_argument("--setting", default=None, help="Registry setting name to select")
     parser.add_argument(
@@ -309,8 +277,8 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
     )
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
-    parser.add_argument("--gkw-root", type=Path, default=DEFAULT_GKW_ROOT)
-    parser.add_argument("--gkw-exe", type=Path, default=DEFAULT_GKW_EXE)
+    parser.add_argument("--gkw-root", type=Path, default=os.getenv("GKW_ROOT"))
+    parser.add_argument("--gkw-exe", type=Path, default=os.getenv("GKW_EXE"))
     parser.add_argument("--mpirun", type=Path, default=DEFAULT_MPIRUN)
     parser.add_argument(
         "--mpi-arg",
@@ -331,8 +299,10 @@ def main(argv: list[str] | None = None) -> int:
 
     input_dir = args.input_dir.resolve()
     output_root = args.output_root.resolve()
-    gkw_exe = args.gkw_exe.resolve()
-    gkw_root = args.gkw_root.resolve()
+    if args.gkw_exe is None and args.gkw_root is None:
+        parser.error("Specify --gkw-exe, GKW_EXE or a GKW source root with --gkw-root")
+    gkw_exe = (args.gkw_exe or args.gkw_root / "gkw_pike_stable.x").resolve()
+    gkw_root = (args.gkw_root or gkw_exe.parent).resolve()
     mpirun = args.mpirun.resolve()
     mpi_args = args.mpi_arg if args.mpi_arg is not None else DEFAULT_MPI_ARGS
 
@@ -349,9 +319,9 @@ def main(argv: list[str] | None = None) -> int:
 
     manifests = []
     use_registry = not args.no_registry and args.registry.exists()
-    if use_registry and not args.legacy_paths:
-        registry = _load_registry(args.registry)
-        records = _select_registry_records(
+    if use_registry:
+        registry = load_registry(args.registry, output_root)
+        records = select_registry_records(
             registry,
             cases=args.cases,
             regime=args.regime,
