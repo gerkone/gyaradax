@@ -46,7 +46,11 @@ def revision():
     )
     return dict(
         commit=commit,
-        gyaradax=source_digest((ROOT / "gyaradax").rglob("*.py")),
+        gyaradax=source_digest(
+            path
+            for path in (ROOT / "gyaradax").rglob("*.py")
+            if "cuda_kernels" not in path.relative_to(ROOT).parts
+        ),
         experiments=source_digest(folder / f"{name}.py" for name in drivers),
         linear=digest(folder / "linear_run.py"),
         verification=source_digest(folder.rglob("*.py")),
