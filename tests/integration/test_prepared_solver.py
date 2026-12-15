@@ -51,15 +51,25 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch, config, rank, nonlinear, re
         pytest.fail("A prepared block must use the existing execution plan")
 
     monkeypatch.setattr(type(solver.ops), "plan", unexpected)
+    block = solver.run(initial, steps=2)
     first = solver.run(initial, steps=1, return_dt_info=True)
     assert first.dt_info["dt_used"].shape == (1,)
     last = solver.run(first.state, steps=1)
-    actual = last.state.df, last.phi, last.fluxes, last.state.time_state
     assert last.dt_info is None
-    assert jax.tree.structure(actual) == jax.tree.structure(reference)
-    for x, y in zip(jax.tree.leaves(actual), jax.tree.leaves(reference), strict=True):
-        assert np.isfinite(x).all()
-        np.testing.assert_array_equal(x, y)
+    for result in (block, last):
+        actual = result.state.df, result.phi, result.fluxes, vars(result.state.time_state)
+        expected = (*reference[:3], vars(reference[3]))
+        assert jax.tree.structure(actual) == jax.tree.structure(expected)
+        for (path, x), y in zip(
+            jax.tree_util.tree_leaves_with_path(actual), jax.tree.leaves(expected), strict=True
+        ):
+            assert np.isfinite(x).all()
+            if result is last and path[-1] == jax.tree_util.DictKey("last_growth_rate"):
+                # split scans round the log-amplitude ratio before division by elapsed time
+                elapsed = float(last.state.time_state.time)
+                np.testing.assert_allclose(x, y, rtol=0, atol=4 * np.finfo(float).eps / elapsed)
+            else:
+                np.testing.assert_array_equal(x, y)
     with pytest.raises(ValueError, match="Distribution shape"):
         solver.run(initial._replace(df=initial.df[0]), steps=1)
 
