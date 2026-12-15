@@ -125,7 +125,7 @@ The [recurrence loss estimate](../numerics/sbp-upwind.md#a-prediction-for-artifi
 | Existing material | Reason |
 |---|---|
 | C1 full collision operator | The decay formula in B.1 assumes a different collision model. |
-| Drift-wave example in `notebooks/kinetic_analytical.ipynb` | The diamagnetic frequency is a limiting scale. The finite-geometry scan lacks a validated closed-form eigenfrequency for its parameters. |
+| Finite-geometry drift-wave scan | The diamagnetic frequency is a limiting scale. The finite-geometry scan lacks a validated closed-form eigenfrequency for its parameters. |
 | Checkpoint replays, code-to-code reference runs, matrix exponentials of a measured generator and turbulent statistics | Their target comes from a numerical solution. Keep these in separate regression and convergence studies. |
 
 ## Open coverage

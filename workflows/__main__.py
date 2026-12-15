@@ -11,6 +11,7 @@ import numpy as np
 
 from verification import cases, orbit_theory
 from workflows import linear, orbits, physics, waves
+from workflows.linear_run import EM
 
 
 def points(name, substeps=None):
@@ -43,7 +44,7 @@ def select(args):
     for case in points(args.plan, args.substeps):
         if args.group:
             if args.plan == "linear":
-                families = {"kinetic": linear.KINETIC, "em": linear.EM}
+                families = {"kinetic": linear.KINETIC, "em": EM}
                 if case.name == "smoke" or case.scan not in families.get(args.group, (args.group,)):
                     continue
             elif case.name.partition("/")[0] != args.group:

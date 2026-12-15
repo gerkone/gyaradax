@@ -6,11 +6,7 @@ are the ``nonlinear.json`` / ``linear.json`` diagnostics of the dataset, runs ar
 gyaradax output directories.
 """
 
-import json
-import os
-import re
 import warnings
-from pathlib import Path
 
 import numpy as np
 from scipy import stats
@@ -297,8 +293,8 @@ def flux_comparison(sim_ts, ref_ts):
     -------
     dict with sim_mean, sim_se, ref_mean, ref_se, z_score, z_pval, rel_diff.
     """
-    sim_mu, sim_se, sim_tau, sim_neff = standard_error(sim_ts)
-    ref_mu, ref_se, ref_tau, ref_neff = standard_error(ref_ts)
+    sim_mu, sim_se, _, _ = standard_error(sim_ts)
+    ref_mu, ref_se, _, _ = standard_error(ref_ts)
 
     # SE of the difference and Z-test
     se_diff = float(np.sqrt(sim_se**2 + ref_se**2))
@@ -331,42 +327,6 @@ def flux_comparison(sim_ts, ref_ts):
 
 FLUX_NAMES = ("particle", "heat", "momentum")
 FLUX_KEYS = ("pflux", "eflux", "vflux")
-
-
-def reference_cases(root):
-    """(label, directory) of every case of the dataset under root that has JSON diagnostics."""
-    manifest = json.loads((Path(root) / "manifest.json").read_text())
-    cases = [
-        (f"{kind}/{name}", os.path.join(root, kind, name))
-        for kind, v in manifest["cases"].items()
-        for name in v
-    ]
-    index = os.path.join(root, "long_horizon", "index.json")
-    if os.path.exists(index):
-        cases += [
-            (f"long_horizon/{n}", os.path.join(root, "long_horizon", n))
-            for n in json.loads(Path(index).read_text())["cases"]
-        ]
-    return [(label, d) for label, d in cases if os.path.isdir(d)]
-
-
-def reference_configs(repo_root):
-    """Map each dataset JSON (``<label>/<kind>.json``) to its config in configs/, from the config headers."""
-    out = {}
-    for dirpath, _, files in os.walk(os.path.join(repo_root, "configs")):
-        for f in files:
-            if f.endswith(".yaml"):
-                path = os.path.join(dirpath, f)
-                with open(path) as fh:
-                    m = re.match(r"# reference: ([^;]+);", fh.readline())
-                for ref in m.group(1).split(", ") if m else []:
-                    out[ref] = os.path.relpath(path, repo_root)
-    return out
-
-
-def load_reference(case_dir, kind="nonlinear"):
-    path = os.path.join(case_dir, f"{kind}.json")
-    return json.loads(Path(path).read_text()) if os.path.exists(path) else None
 
 
 def run_window(run_time, ref):
@@ -498,185 +458,3 @@ def compare_linear(sim_dir, ref, min_fraction=0.25):
         "max_rel_diff": float(rel[mask].max()) if mask.any() else float("nan"),
         "t_end": end,
     }
-
-
-# ---------------------------------------------------------------------------
-# Aggregation across configurations
-# ---------------------------------------------------------------------------
-
-
-def aggregate_results(all_config_results):
-    """Aggregate per-config results across all trajectories.
-
-    Parameters
-    ----------
-    all_config_results : dict[str, dict]
-        Mapping config_name -> compare_config() output.
-
-    Returns
-    -------
-    dict with mean +/- std of each metric across configs.
-    """
-    valid = {k: v for k, v in all_config_results.items() if v is not None}
-    if not valid:
-        return {}
-
-    agg = {}
-
-    # stationarity
-    stat_vals = [v["stationarity"] for v in valid.values() if "stationarity" in v]
-    if stat_vals:
-        n_stationary = sum(1 for s in stat_vals if s.get("is_stationary"))
-        n_tested = sum(1 for s in stat_vals if s.get("is_stationary") is not None)
-        agg["stationarity"] = {"n_stationary": n_stationary, "n_tested": n_tested}
-
-    spectra = ("ks_stat", "pearson_r", "pearson_p", "log_rel_l2")
-    fluxes = (
-        "sim_mean",
-        "sim_se",
-        "ref_mean",
-        "ref_se",
-        "se_diff",
-        "z_score",
-        "z_pval",
-        "rel_diff",
-    )
-    growth = ("sim_scalar_mean", "sim_scalar_std", "ref_scalar_mean", "ref_scalar_std")
-    groups = {
-        "ky_spec": spectra,
-        "kx_spec": spectra,
-        "growth": growth,
-        **dict.fromkeys(FLUX_KEYS, fluxes),
-    }
-    for group, metrics in groups.items():
-        rows = [v[group] for v in valid.values() if group in v]
-        if not rows:
-            continue
-        agg[group] = {}
-        for metric in metrics:
-            values = np.asarray([row[metric] for row in rows if metric in row])
-            if group.endswith("_spec"):
-                values = values[~np.isnan(values)]
-            if values.size:
-                stats = dict(mean=float(values.mean()), std=float(values.std()))
-                if group != "growth":
-                    stats["n"] = values.size
-                agg[group][metric.replace("_scalar", "")] = stats
-    agg["n_configs"] = len(valid)
-    return agg
-
-
-# ---------------------------------------------------------------------------
-# Markdown table generation
-# ---------------------------------------------------------------------------
-
-
-def _mfmt(mean, std, precision=3):
-    """Format mean +/- std for markdown."""
-    if np.isnan(mean):
-        return "--"
-    if np.isnan(std) or std < 10 ** (-precision - 1):
-        return f"{mean:.{precision}f}"
-    return f"{mean:.{precision}f} +/- {std:.{precision}f}"
-
-
-def _metric(row, key, precision=3):
-    entry = row.get(key)
-    if not entry:
-        return "--"
-    if key == "pearson_p":
-        if entry["mean"] < 0.001:
-            return "< 0.001"
-        precision = 2
-    return _mfmt(entry["mean"], entry["std"], precision)
-
-
-def results_to_markdown(aggregated):
-    """Generate a markdown table from aggregated results."""
-    n = aggregated.get("n_configs", 0)
-
-    lines = []
-    lines.append(
-        f"**Cross-code comparison: gyaradax vs reference** (aggregated over {n} trajectories)\n"
-    )
-
-    # ---- Stationarity ----
-    st = aggregated.get("stationarity", {})
-    if st:
-        ns, nt = st["n_stationary"], st["n_tested"]
-        lines.append(f"**Stationarity (ADF+KPSS):** {ns}/{nt} trajectories stationary\n")
-
-    # ---- Spectra ----
-    lines.append("| | KS stat | Pearson r (p) | Log rel. L2 |")
-    lines.append("|---|---|---|---|")
-
-    for spec_key, label in [("ky_spec", "ky spectrum"), ("kx_spec", "kx spectrum")]:
-        d = aggregated.get(spec_key, {})
-        if not d:
-            lines.append(f"| {label} | -- | -- | -- |")
-            continue
-        ks, pr, pr_p, l2 = [
-            _metric(d, key) for key in ("ks_stat", "pearson_r", "pearson_p", "log_rel_l2")
-        ]
-        lines.append(f"| {label} | {ks} | {pr} ({pr_p}) | {l2} |")
-
-    lines.append("")
-
-    # ---- Growth rate ----
-    lines.append("| | gamma_sim +/- std | gamma_ref +/- std |")
-    lines.append("|---|---|---|")
-    gd = aggregated.get("growth", {})
-
-    def growth(side):
-        if side + "_mean" not in gd:
-            return "--"
-        return f"{_metric(gd, side + '_mean', 4)} ({_metric(gd, side + '_std', 4)})"
-
-    lines.extend([f"| Growth rate | {growth('sim')} | {growth('ref')} |", ""])
-
-    # ---- Fluxes ----
-    lines.append("| | sim mean +/- SE | ref mean +/- SE | SE(diff) | rel. diff |")
-    lines.append("|---|---|---|---|---|")
-    flux_labels = {"pflux": "Gamma_p", "eflux": "Q", "vflux": "Pi"}
-    for fk, fl in flux_labels.items():
-        fd = aggregated.get(fk, {})
-        if not fd:
-            lines.append(f"| {fl} | -- | -- | -- | -- |")
-            continue
-        sm, sse, rm, rse, sed, rd = [
-            _metric(fd, key, 4)
-            for key in ("sim_mean", "sim_se", "ref_mean", "ref_se", "se_diff", "rel_diff")
-        ]
-        lines.append(f"| {fl} | {sm} (+/-{sse}) | {rm} (+/-{rse}) | {sed} | {rd} |")
-
-    return "\n".join(lines)
-
-
-def report_cases(root, runs, repo_root):
-    """Match saved diagnostics to reference headers, including paired long runs."""
-    configs = reference_configs(repo_root)
-    cases, missing = [], []
-    for label, directory in reference_cases(root):
-        group = label.split("/")[0]
-        case = {"label": label}
-        for kind, prefix, filename in (
-            ("nonlinear", "nl", "fluxes.npz"),
-            ("linear", "lin", "growth.npz"),
-        ):
-            ref = load_reference(directory, kind)
-            relative = Path(label) / kind if group == "long_horizon" else Path(label)
-            path = Path(runs) / relative
-            available = (path / filename).is_file() and (
-                group == "long_horizon" or (group == "linear") == (kind == "linear")
-            )
-            case[prefix + "_ref"] = ref
-            case[prefix + "_dir"] = str(path) if available and ref is not None else None
-            if ref is not None and not available:
-                config = configs.get(f"{label}/{kind}.json")
-                missing.append(
-                    f"gyaradax run {config} --output-dir $RUNS/{relative}"
-                    if config
-                    else f"No config for {label}/{kind}"
-                )
-        cases.append(case)
-    return cases, missing

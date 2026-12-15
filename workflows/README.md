@@ -18,7 +18,7 @@ python -m workflows run linear "$out/linear" --case smoke
 | Plan | What it measures | Complete report |
 |---|---|---|
 | `rk` | Analytic regressions at declared limits | `summary` gives pass, fail or missing |
-| `linear` | Drift, TEM, CBC, Waltz and eigenmode scans | `summary` and the kinetic and EM example notebooks |
+| `linear` | Drift, TEM, CBC, Waltz and eigenmode scans | `summary` checks the traces and `re-score` writes the measurements to each case’s JSON file |
 | `wave` | Damping, drive, resolution and time-step sensitivity | `report` writes signed shifts in `scores.csv` and repeats fits in `fit_windows.csv` |
 | `suite`, `separatrix` | Native and linked SBP orbits at matched inputs | `report` writes `comparison.md` |
 | An orbit ID such as `M4` | Refinement of a single model with a required `--substeps` | `report` writes `errors.csv` per closure |
@@ -28,6 +28,8 @@ The [archive](core.py) stores arrays in `ID.npz`, resolved inputs, source digest
 The linear smoke point runs eight windows and contributes to no scan. EM linear examples require `$GKW_EM_DATA_ROOT/em_apar_waltz/input.dat`. The differentiable examples share [one linear solve](differentiation.py). Set device visibility before starting the notebook kernel.
 
 ## External comparisons
+
+Use `python -m workflows.comparisons.gkw_cases OUT --case geom_circ` to generate geometry and solver traces for a standard GKW input. Omit `--case` to generate all standard cases.
 
 Generate the EM registry and its input decks outside the checkout. The commands below assume `OUT` names a writable directory and `GKW_EXE` points to a GKW executable.
 
@@ -42,7 +44,7 @@ python scripts/compare_em_rollouts.py --cases apar_only_steps_001 --write-case-j
 
 The last three commands accept the same `--registry`, `--data-root`, `--regime`, `--stage`, `--setting`, `--cases` and `--dry-run` options. [Registry selection](comparisons/registry.py) resolves each code's directory as `ROOT/REGIME/CODE/STAGE/CASE`. Comparisons interpolate onto observed GKW times within the overlap and record partial datasets. A case with no comparable channels exits unsuccessfully.
 
-For a nonlinear reference, use `python -m workflows.comparisons.saturation RUN nonlinear.json --margin M`. Choose an absolute heat-flux margin in physical diagnostic units before viewing results. Each species needs full coverage and sufficient stationary samples. Spectral shape scores are descriptive. See [the comparison notebook](../notebooks/validation.ipynb) for pooled statistics.
+For a nonlinear reference, use `python -m workflows.comparisons.saturation RUN nonlinear.json --margin M`. Choose an absolute heat-flux margin in physical diagnostic units before viewing results. Each species needs full coverage and sufficient stationary samples. Spectral shape scores are descriptive. See [Production cases](../docs/applications/production.md) for the published comparisons and figures.
 
 ## Specialized runs
 

@@ -8,7 +8,7 @@ import sys
 import numpy as np
 
 from tests.support.cases import REPO_ROOT
-from workflows.comparisons.em_rollout import rollout_cases, summary
+from workflows.comparisons.registry import records
 
 
 def test_relocated_rollout_uses_physical_time(tmp_path):
@@ -17,17 +17,17 @@ def test_relocated_rollout_uses_physical_time(tmp_path):
         json.dumps(
             {
                 "cases": [
-                    dict(
-                        case="one",
-                        regime="linear",
-                        stage="fixed_steps",
-                        setting="scan",
-                    )
+                    {
+                        "case": "one",
+                        "regime": "linear",
+                        "stage": "fixed_steps",
+                        "setting": "scan",
+                    }
                 ]
             }
         )
     )
-    (case,) = rollout_cases(registry, "fixed_steps", tmp_path)
+    (case,) = records(registry, tmp_path, stage="fixed_steps")
     paths = case["paths"]
     gy, gkw = paths["gyaradax"], paths["gkw"]
     gy.mkdir(parents=True)
@@ -56,12 +56,11 @@ def test_relocated_rollout_uses_physical_time(tmp_path):
     assert set(result["datasets"]) == {"fluxes"}
     fluxes = result["datasets"]["fluxes"]
     assert fluxes["rows_compared"] == 4
-    assert fluxes["max_rel_diff"] == next(summary([case]))["max_rel"] == 0
+    assert fluxes["max_rel_diff"] == 0
 
 
 def test_registry_drives_all_three_commands(tmp_path):
     from scripts.generate_em_validation_matrix import main
-    from workflows.comparisons.registry import records
 
     registry = tmp_path / "registry"
     root = tmp_path / "data"

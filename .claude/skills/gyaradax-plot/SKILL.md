@@ -5,7 +5,7 @@ description: Plot and summarise gyaradax results (flux traces, averaged fluxes, 
 
 # Plotting gyaradax results
 
-References: `docs/getting_started/examples.md` (Plotting, Animations), `gyaradax/diagnostics/plot_utils.py`, `notebooks/validation.ipynb`.
+References: `docs/getting_started/examples.md` (Plotting, Animations), `gyaradax/diagnostics/plot_utils.py`, `docs/applications/production.md`.
 
 ## Runs against a reference
 

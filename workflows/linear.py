@@ -11,10 +11,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from workflows.core import ROOT, Archive
-from workflows.linear_run import EM, run
+from workflows.core import Archive
+from workflows.linear_run import run
 
-OUTPUT = ROOT / "notebooks/data/linear_examples"
 # Archived gkw_debug3.x, em_apar_waltz, 200 windows of 50 steps at dt=0.001.
 # Columns are beta, growth and frequency. No interpolation across branches.
 GKW = np.array(
@@ -92,7 +91,7 @@ def score(point, data):
         "end": float(t[-1]),
     }
     if point.scan == "drift":
-        # Preserve the notebook's positive diamagnetic guide at R/L_n=1.
+        # Use the positive diamagnetic guide at R/L_n=1.
         result.update(guide=point.coordinate, omega_minus_guide=omega - point.coordinate)
     elif point.scan == "waltz":
         (ref,) = GKW[GKW[:, 0] == point.coordinate]
@@ -102,44 +101,8 @@ def score(point, data):
     return result
 
 
-def load_scan(scan, root=OUTPUT):
-    """Replay a complete scan in planned order. Smoke data cannot fill missing points."""
-    if scan not in KINETIC + EM:
-        raise ValueError(f"Unknown scan {scan}")
-    store = archive(root)
-    rows = []
-    profiles = []
-    hashes = set()
-    for point in plan():
-        if point.scan != scan or point.name == "smoke":
-            continue
-        data = store.load(point)
-        if scan in EM:
-            hashes.add(data["meta"]["input_sha256"])
-        values = score(point, data)
-        if scan == "eigenmode":
-            profiles.append(eigenmode(data))
-        rows.append(dict(coordinate=point.coordinate, **values))
-    if len(hashes) > 1:
-        raise ValueError("Mixed Waltz inputs")
-    columns = {key: np.array([row[key] for row in rows]) for key in rows[0]}
-    if profiles:
-        columns["fields"] = profiles
-    return columns
-
-
-def cbc_growth_ratio(adiabatic, kinetic):
-    """Compare matched wavenumbers only where the adiabatic mode grows."""
-    if not np.array_equal(adiabatic["coordinate"], kinetic["coordinate"]):
-        raise ValueError("Mismatched CBC wavenumbers")
-    baseline = adiabatic["gamma"]
-    return np.divide(
-        kinetic["gamma"], baseline, out=np.full(baseline.shape, np.nan), where=baseline > 0
-    )
-
-
 def archive(root):
     def evaluate(point, data):
-        return dict(case=point.name, status="diagnostic", results=score(point, data))
+        return {"case": point.name, "status": "diagnostic", "results": score(point, data)}
 
     return Archive(root, run, evaluate, ["workflows/linear_run.py"])

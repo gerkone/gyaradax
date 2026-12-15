@@ -1,7 +1,7 @@
 """Production-case figures of the docs: ``python make_production.py REFERENCE_ROOT RUNS_DIR``.
 
 REFERENCE_ROOT holds the gerkone/gyaradax-tests diagnostics (``--include "*.json"`` is enough),
-RUNS_DIR the ``gyaradax run`` output directories laid out as in ``notebooks/validation.ipynb``.
+RUNS_DIR holds the ``gyaradax run`` outputs at the relative paths in NONLINEAR and LINEAR.
 The kinetic figures use the dataset alone.
 """
 

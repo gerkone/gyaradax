@@ -68,12 +68,3 @@ def test_common_complex_eigenmode_normalization():
     data["phi"][2] = 0
     with pytest.raises(ValueError, match="midplane"):
         linear.eigenmode(data)
-
-
-def test_cbc_ratio_requires_matched_unstable_baseline():
-    adiabatic = {"coordinate": [0.1, 0.2, 0.3], "gamma": np.array([0.0, -1.0, 0.5])}
-    kinetic = {"coordinate": [0.1, 0.2, 0.3], "gamma": np.array([1.0, 2.0, 0.75])}
-    np.testing.assert_equal(linear.cbc_growth_ratio(adiabatic, kinetic), [np.nan, np.nan, 1.5])
-    kinetic["coordinate"].reverse()
-    with pytest.raises(ValueError, match="Mismatched"):
-        linear.cbc_growth_ratio(adiabatic, kinetic)

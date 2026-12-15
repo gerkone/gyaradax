@@ -30,7 +30,7 @@ Turbulence is chaotic: two codes that differ by rounding separate after a few te
 - **Bitwise identical results**, for refactors and optimisations: restart a saturated adiabatic and a kinetic run from a snapshot, step both codes for thousands of steps and compare the distribution functions.
 - **The same statistics**, for everything else: time-averaged fluxes per species over a saturated window, with an autocorrelation-corrected error, the time-averaged $k_y$ and $k_x$ spectra, and the converged linear growth rates, for adiabatic and kinetic cases, against the old code.
 
-The dataset holds references for the second kind as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. [`notebooks/validation.ipynb`](https://github.com/gerkone/gyaradax/blob/master/notebooks/validation.ipynb) compares a set of runs with them. A rerun should reproduce the averages within their errors, not the trajectory.
+The dataset holds references for the second kind as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. Use the [comparison workflows](https://github.com/gerkone/gyaradax/blob/master/workflows/README.md#external-comparisons) to check agreement over the reference averaging window. A rerun should reproduce the averages within their errors.
 
 ## Documentation
 
