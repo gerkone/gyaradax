@@ -10,6 +10,7 @@ from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
 from gyaradax.backends.cuda.native import pack_shift_maps
+from gyaradax.backends.cuda.tables import SpeciesLayout
 from gyaradax.core.state import GKPre
 from gyaradax.operators import stencils
 
@@ -38,28 +39,16 @@ def linear_rhs(
         nsp = 1
         nv, nmu, ns, nkx, nky = df.shape
 
-    def sp6(x):
-        x = jnp.asarray(x)
-        return x if kinetic else x[None]
-
-    def table(value, shape, out_shape):
-        return jnp.broadcast_to(sp6(value), shape).reshape(out_shape)
-
     if pre.native is None:
         raise ValueError("CUDA linear_rhs needs the stencil class tables of linear_precompute")
     n_class = int(pre.native.streaming.s_upar_tab.shape[-2])
 
-    def class_table(value):
-        # ([nsp,] nv, 1, ns, n_class, 9) -> (nsp, nv, ns, n_class, 9)
-        c = sp6(value)
-        if c.shape[2] != 1:
-            raise ValueError(f"CUDA linear_rhs expects mu-independent stencil, got {c.shape}")
-        return jnp.broadcast_to(c, (nsp, nv, 1, ns, n_class, 9)).reshape(nsp, nv, ns, n_class, 9)
-
+    layout = SpeciesLayout(kinetic, nsp)
+    table = layout.table
     v_mu_s = (nsp, nv, nmu, ns, 1, 1)
     mu_s = (nsp, 1, nmu, ns, 1, 1)
     bessel = table(pre.species.bessel, (nsp, 1, nmu, ns, nkx, nky), (nsp, nmu, ns, nkx, nky))
-    s_upar_tab = class_table(pre.native.streaming.s_upar_tab)
+    s_upar_tab = layout.parallel(layout.expand(pre.native.streaming.s_upar_tab), nv, ns, n_class)
     s_t7_tab = table(
         pre.native.streaming.s_t7_tab,
         (nsp, nv, nmu, ns, n_class, 9),
@@ -79,11 +68,8 @@ def linear_rhs(
     packed_maps = pack_shift_maps(pre).reshape(9, ns, nkx, nky, 2)
 
     # signz0/tmp0 are per-species buffer args (F64) in the kernel, not scalar attrs
-    def per_species(value):
-        return jnp.broadcast_to(jnp.asarray(value, dtype=jnp.float64).reshape(-1), (nsp,))
-
-    signz0 = per_species(pre.species.signz0)
-    tmp0 = per_species(pre.species.tmp0)
+    signz0 = layout.per_species(pre.species.signz0)
+    tmp0 = layout.per_species(pre.species.tmp0)
 
     dummy_c = jnp.zeros((1,), dtype=jnp.complex128)
     dummy_r = jnp.zeros((1,), dtype=jnp.float64)
@@ -123,7 +109,9 @@ def linear_rhs(
     if dproj is not None:
         assert pre.native.streaming.projection is not None
         full = (nsp, nv, nmu, ns, nkx, nky)
-        s_disp_tab = class_table(pre.native.streaming.projection.s_disp_par_tab)
+        s_disp_tab = layout.parallel(
+            layout.expand(pre.native.streaming.projection.s_disp_par_tab), nv, ns, n_class
+        )
         dproj_m0, dproj_m1 = dproj
         dproj_e0 = table(pre.native.streaming.projection.dproj_e0, full, full)
         dproj_e1 = table(pre.native.streaming.projection.dproj_e1, full, full)

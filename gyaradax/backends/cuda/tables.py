@@ -1,4 +1,4 @@
-"""Real coefficient tables shared by native electrostatic CUDA kernels."""
+"""Real coefficient tables shared by native CUDA kernels."""
 
 from dataclasses import dataclass
 
@@ -25,22 +25,40 @@ class ElectrostaticTables:
     coll_stencil: jax.Array | None
 
 
+@dataclass(frozen=True, slots=True)
+class SpeciesLayout:
+    """Broadcast coefficient tables to the explicit species axis required by CUDA."""
+
+    kinetic: bool
+    nsp: int
+    dtype: object = None
+
+    def expand(self, value):
+        x = jnp.asarray(value, dtype=self.dtype)
+        return x if self.kinetic else x[None]
+
+    def table(self, value, shape, out_shape):
+        return jnp.broadcast_to(self.expand(value), shape).reshape(out_shape)
+
+    def per_species(self, value):
+        return jnp.broadcast_to(jnp.asarray(value, dtype=jnp.float64).reshape(-1), (self.nsp,))
+
+    def parallel(self, c, nv, ns, n_class):
+        if c.shape[2] != 1:
+            raise ValueError(f"CUDA linear_rhs expects mu-independent stencil, got {c.shape}")
+        return jnp.broadcast_to(c, (self.nsp, nv, 1, ns, n_class, 9)).reshape(
+            self.nsp, nv, ns, n_class, 9
+        )
+
+
 def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> ElectrostaticTables:
     """Fold the vpar stencil and drive in FP64 before any double-single conversion."""
     kinetic = len(shape) == 6
     nsp = shape[0] if kinetic else 1
     nv, nmu, ns, nkx, nky = shape[-5:]
 
-    def sp6(x):
-        x = jnp.asarray(x, dtype=jnp.float64)
-        return x if kinetic else x[None]
-
-    def table(value, shape, out_shape):
-        return jnp.broadcast_to(sp6(value), shape).reshape(out_shape)
-
-    def per_species(value):
-        return jnp.broadcast_to(jnp.asarray(value, dtype=jnp.float64).reshape(-1), (nsp,))
-
+    layout = SpeciesLayout(kinetic, nsp, jnp.float64)
+    table = layout.table
     inv_dvp = 1.0 / float(pre.grid.dvp)
     d1 = jnp.asarray(stencils.VPAR_D1, dtype=jnp.float64)
     d4 = jnp.asarray(stencils.VPAR_D4, dtype=jnp.float64)
@@ -51,24 +69,20 @@ def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> E
     wvp = utrap * inv_dvp * d1 + disp_vp * abs_vp * inv_dvp * d4
 
     fmaxwl = table(pre.species.fmaxwl, v_mu_s, (nsp, nv, nmu, ns))
-    signz0 = per_species(pre.species.signz0)[:, None, None, None]
-    tmp0 = per_species(pre.species.tmp0)[:, None, None, None]
+    signz0 = layout.per_species(pre.species.signz0)[:, None, None, None]
+    tmp0 = layout.per_species(pre.species.tmp0)[:, None, None, None]
     dmaxwel = table(pre.species.dmaxwel_fm_ek, (nsp, nv, nmu, ns, 1, nky), (nsp, nv, nmu, ns, nky))
 
-    s_upar = sp6(pre.native.streaming.s_upar_tab)
-    if s_upar.shape[2] != 1:
-        raise ValueError(f"CUDA linear_rhs expects mu-independent s_upar_tab, got {s_upar.shape}")
+    s_upar = layout.expand(pre.native.streaming.s_upar_tab)
     n_class = s_upar.shape[-2]
     coll = None
     if with_collisions:
-        coll = jnp.broadcast_to(sp6(pre.collisions.stencil), (nsp, 9, nv, nmu, ns))
+        coll = jnp.broadcast_to(layout.expand(pre.collisions.stencil), (nsp, 9, nv, nmu, ns))
     return ElectrostaticTables(
         bessel=table(pre.species.bessel, (nsp, 1, nmu, ns, nkx, nky), (nsp, nmu, ns, nkx, nky)),
-        s_upar_tab=jnp.broadcast_to(s_upar, (nsp, nv, 1, ns, n_class, 9)).reshape(
-            nsp, nv, ns, n_class, 9
-        ),
+        s_upar_tab=layout.parallel(s_upar, nv, ns, n_class),
         s_t7_tab=jnp.broadcast_to(
-            sp6(pre.native.streaming.s_t7_tab), (nsp, nv, nmu, ns, n_class, 9)
+            layout.expand(pre.native.streaming.s_t7_tab), (nsp, nv, nmu, ns, n_class, 9)
         ),
         wvp=wvp,
         drift_x=table(pre.species.drift_x, v_mu_s, (nsp, nv, nmu, ns)),
