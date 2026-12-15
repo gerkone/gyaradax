@@ -151,13 +151,10 @@ def _precompute_shared(geometry, params, kx, ky):
         else jnp.asarray(params.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
     )
 
-    # hyper-dissipation is normalized to the grid maxima so disp_x/y are
-    # grid-independent; the geometry's own kxmax/kymax are the truth (params
-    # carries the config-derived value as fallback for legacy dicts). With
-    # the 1.0 defaults of direct-GKParams users the dissipation is
-    # misnormalized by (kmax)^4: catastrophic for wide-kx boxes.
-    kymax_n = jnp.asarray(geometry.get("kymax", params.kymax), dtype=jnp.float64)
-    kxmax_n = jnp.asarray(geometry.get("kxmax", params.kxmax), dtype=jnp.float64)
+    # Normalize dissipation on the actual grid. A nominal box size from the
+    # configuration can mis-scale the fourth-order term by (k_grid / k_box)^4.
+    kymax_n = jnp.asarray(geometry["kymax"], dtype=jnp.float64)
+    kxmax_n = jnp.asarray(geometry["kxmax"], dtype=jnp.float64)
     hyper = -(
         jnp.abs(params.disp_y)
         * (ky_b / jnp.maximum(kymax_n, EPS)) ** jnp.where(params.disp_y < 0.0, 2.0, 4.0)

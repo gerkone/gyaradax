@@ -36,6 +36,14 @@ INT8 tensor cores are 22x slower than FP8 on B300 (the 5th-generation
 integer MMA path is not exposed on sm_103a), so INT8 Ozaki is the wrong
 substrate here. `tensor_core_rates.py`, `pint.cu`.
 
+## Repeating the slice experiments
+
+Run `python slice_accuracy_int8.py` and `python slice_accuracy_fp8.py` from
+this directory with gyaradax installed. Both scripts use the same seeded
+kinetic benchmark on a small grid and advance it 300 steps with JAX. The
+historical measurements below used a separate benchmark checkout. Expect the
+roundoff levels to vary with the grid and initial distribution.
+
 ## What was tried, in order
 
 **1. Slice accuracy, INT8 (`slice_accuracy_int8.py`).** Ozaki-I on the real
