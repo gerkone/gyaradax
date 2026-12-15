@@ -15,6 +15,7 @@ from scipy.stats import t
 
 from verification.statistics import (
     load_run,
+    run_window,
     spectrum_scores,
     standard_error,
     stationarity_test,
@@ -72,17 +73,8 @@ def compare_saturation(run, ref, margin):
     if run is None:
         return dict(result, reason="missing fluxes.npz")
     rt, st = np.asarray(ref["time"]), np.asarray(run["time"])
-    for times in (rt, st):
-        if (
-            times.ndim != 1
-            or not times.size
-            or not np.isfinite(times).all()
-            or np.any(np.diff(times) <= 0)
-            or not window[0] < window[1]
-            or times[0] > window[0] + 1e-6
-            or times[-1] < window[1] - 1e-6
-        ):
-            return dict(result, reason="invalid or incomplete physical time window")
+    if any(run_window(t, ref) is None for t in (rt, st)):
+        return dict(result, reason="invalid or incomplete physical time window")
     rm, sm = window_mask(rt, window), window_mask(st, window)
     species = ref["species"]
     if (
@@ -111,11 +103,12 @@ def compare_saturation(run, ref, margin):
             or not np.isfinite(sim[sm]).all()
             or not np.isfinite(reference[rm]).all()
         ):
-            return dict(result, reason=f"missing or incompatible {axis} spectra")
+            result["spectra"][axis] = dict(status="incomplete", reason="missing or incompatible")
+            continue
         scores = spectrum_scores(sim[sm].mean(0), reference[rm].mean(0))
         result["spectra"][axis] = scores
         if not np.isfinite(scores["ks_stat"]):
-            return dict(result, reason=f"undefined {axis} spectral shape")
+            scores.update(status="incomplete", reason="undefined spectral shape")
     statuses = {score["status"] for score in result["heat"].values()}
     if "inconclusive" not in statuses:
         result["status"] = "different" if "different" in statuses else "equivalent"

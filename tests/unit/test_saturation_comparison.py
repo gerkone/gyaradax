@@ -50,6 +50,10 @@ def test_every_species_must_resolve_the_margin(monkeypatch):
     flux[:, :, 1] = -series[:, None]
     run = dict(time=times, fluxes=flux, kx_spec=spec, ky_spec=spec)
     assert saturation.compare_saturation(run, ref, 1)["status"] == "equivalent"
+    del run["ky_spec"]
+    result = saturation.compare_saturation(run, ref, 1)
+    assert result["status"] == "equivalent"
+    assert result["spectra"]["ky"]["status"] == "incomplete"
     flux[:, 1, 1] += 1
     assert saturation.compare_saturation(run, ref, 1)["status"] == "inconclusive"
     flux[:, 1, 1] += 1

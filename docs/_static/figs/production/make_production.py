@@ -57,7 +57,10 @@ def main(root, runs):
             ax.legend(frameon=False, fontsize=9)
         rt = np.asarray(ref["time"])
         rmask = (rt >= t0) & (rt <= t1)
-        s0, s1 = run_window(run["time"], ref)
+        window = run_window(run["time"], ref)
+        if window is None:
+            raise ValueError("Simulation does not span the reference window")
+        s0, s1 = window
         smask = (run["time"] >= s0) & (run["time"] <= s1)
         for row, (key, rkey, k, xl) in enumerate(
             (("ky_spec", "ky_spectrum", "ky", r"$k_y\rho_i$"), ("kx_spec", "kx_spectrum", "kx", r"$k_x\rho_i$"))

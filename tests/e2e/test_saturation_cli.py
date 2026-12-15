@@ -41,6 +41,6 @@ def test_saved_saturation_cli(tmp_path, monkeypatch, capsys):
     assert report["spectra"]["kx"]["log_rel_l2"] == 0
     run = saturation.load_run(tmp_path)
     run["ky_spec_time"] = times + 1
-    assert "ky" in saturation.compare_saturation(run, ref, 1)["reason"]
+    assert saturation.compare_saturation(run, ref, 1)["spectra"]["ky"]["status"] == "incomplete"
     run["time"] = times - 1
     assert "incomplete" in saturation.compare_saturation(run, ref, 1)["reason"]

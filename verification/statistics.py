@@ -380,12 +380,21 @@ def load_run(out_dir):
 
 
 def run_window(run_time, ref):
-    """The reference window, or the same fraction at the end of a run that does not reach it."""
+    """Return the physical reference interval only when the run spans it."""
     t0, t1 = ref["average"]["window"]
-    if run_time[-1] >= t1 - 1e-6:
-        return t0, t1
-    frac = (t1 - t0) / (ref["time"][-1] - ref["time"][0])
-    return run_time[-1] - frac * (run_time[-1] - run_time[0]), run_time[-1]
+    t = np.asarray(run_time)
+    if (
+        t.ndim != 1
+        or not t.size
+        or not np.isfinite(t).all()
+        or np.any(np.diff(t) <= 0)
+        or not t0 < t1
+        or t[0] > t0 + 1e-6
+        or t[-1] < t1 - 1e-6
+        or not window_mask(t, (t0, t1)).any()
+    ):
+        return None
+    return t0, t1
 
 
 def window_mask(t, window):
@@ -418,20 +427,30 @@ def compare_config(sim_dirs, ref, species=0):
     -------
     dict with all comparison results, or None when no run reaches the reference window.
     """
-    t_start = ref["average"]["window"][0]
-    runs = [r for r in (load_run(d) for d in sim_dirs) if r is not None and r["time"][-1] >= t_start]
-    if not runs:
-        return None
     rt = np.asarray(ref["time"])
-    rwin = ref["average"]["window"]
+    rwin = run_window(rt, ref)
+    runs = [
+        r for r in map(load_run, sim_dirs)
+        if r is not None and run_window(r["time"], ref) is not None
+    ]
+    if not runs or rwin is None:
+        return None
     rmask = window_mask(rt, rwin)
     results = {}
 
     if "ky_spec" in runs[0]:
         results["stationarity"] = stationarity_test(np.sum(runs[0]["ky_spec"], axis=1))
 
+    def samples(key):
+        for run in runs:
+            if key not in run:
+                continue
+            t = run.get(key + "_time", run["time"])
+            if run_window(t, ref) is not None and len(t) == len(run[key]):
+                yield run[key][window_mask(t, rwin)]
+
     def sim_avg(key):
-        per_run = [np.mean(r[key][window_mask(r["time"], run_window(r["time"], ref))], axis=0) for r in runs if key in r]
+        per_run = [np.mean(values, axis=0) for values in samples(key)]
         return np.mean(per_run, axis=0) if per_run else None
 
     sim_ky_avg = sim_avg("ky_spec")
@@ -442,7 +461,7 @@ def compare_config(sim_dirs, ref, species=0):
         if sim_spec is not None and len(sim_spec) == len(ref_spec):
             results[key] = spectrum_scores(sim_spec, ref_spec)
 
-    growth_runs = [r["growth"][window_mask(r["time"], run_window(r["time"], ref))] for r in runs if "growth" in r]
+    growth_runs = list(samples("growth"))
     if growth_runs and "growth" in ref:
         n = min(len(g) for g in growth_runs)
         ref_growth = np.asarray(ref["growth"])[rmask]
@@ -456,7 +475,7 @@ def compare_config(sim_dirs, ref, species=0):
         )
 
     sp = ref["species"][species]
-    sim_windows = np.concatenate([r["fluxes"][window_mask(r["time"], run_window(r["time"], ref)), species] for r in runs])
+    sim_windows = np.concatenate([r["fluxes"][window_mask(r["time"], rwin), species] for r in runs])
     for i, (name, key) in enumerate(zip(FLUX_NAMES, FLUX_KEYS)):
         ref_ts = np.asarray(ref["fluxes"][sp][name])[rmask]
         # zero by construction, e.g. the particle flux with adiabatic electrons

@@ -102,7 +102,13 @@ def test_saved_long_horizon_windows_and_species(tmp_path):
     assert "pflux" not in scores
     assert scores["growth"]["sim_scalar_mean"] == 2.5
     assert scores["ky_spec"]["ks_stat"] == 0
-    assert run_window([0, 3], ref) == (1.5, 3)
+    assert run_window([0, 3], ref) is None
+    assert run_window([3, 5], ref) is None
+    assert run_window([0, 3, 2, 4], ref) is None
+    np.savez(nl / "growth.npz", time=time - 1, growth=spec)
+    assert "growth" not in compare_config([nl], ref, species=1)
+    np.savez(nl / "fluxes.npz", time=time - 1, fluxes=flux)
+    assert compare_config([nl], ref, species=1) is None
     # Archived effective count for uncorrelated samples is N/(2 tau).
     mean, se, tau, n = standard_error(np.tile([1.0, -1.0], 10))
     assert (mean, tau, n) == (0, 1, 10)
