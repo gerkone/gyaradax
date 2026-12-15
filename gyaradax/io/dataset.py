@@ -620,7 +620,8 @@ def mark_final(traj: str, stopped: str, message: str = "", drop_frames: bool = F
     """Mark a trajectory that ends early by design (e.g. ``decayed``) as final: ``outcome.final``.
 
     A run stopped before its end has no statistics yet: they are computed here, from the stored frames
-    and the ``dataset.stats_from`` of its last leg's config, or from the accumulator of its restart state.
+    and the ``dataset.stats_from`` of its last leg's config (none when no frame is at or after it), or from the
+    accumulator of its restart state.
     With ``drop_frames`` the frame files are deleted after the statistics, as for stable runs; the per-frame
     values stay in ``diagnostics.npz`` and the flags ``frames_dropped`` and ``frames_dropped_count`` are set.
 
@@ -644,7 +645,9 @@ def mark_final(traj: str, stopped: str, message: str = "", drop_frames: bool = F
             meta.update(_acc_moments(_acc_from(z)))
     else:
         section = (_read_config(os.path.join(traj, RESUME_DIR, "config.yaml")) or {}).get("dataset") or {}
-        meta = write_statistics(traj, float(section.get("stats_from") or 0.0))
+        stats_from = float(section.get("stats_from") or 0.0)
+        if times[-1] >= stats_from:
+            meta = write_statistics(traj, stats_from)
     old = meta.get("outcome") if isinstance(meta.get("outcome"), dict) else {}
     meta["outcome"] = {**old, "final": True, "stopped": str(stopped), "message": str(message),
                        "frames": int(len(times)), "t": float(times[-1]),

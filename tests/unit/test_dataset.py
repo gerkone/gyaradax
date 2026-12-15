@@ -487,6 +487,24 @@ def test_final_mark_drops_the_frames_of_a_stable_run_and_keeps_its_statistics(tm
     assert all(not f["stored"] for f in _manifest(traj)["frames"])
 
 
+def test_without_statistics_frames_can_leave_while_the_run_goes_on_and_a_final_mark_still_works(tmp_path):
+    root = str(tmp_path / "data")
+    case = _tiny_kinetic(tmp_path, "kv9_00001")
+    cfg = OmegaConf.load(case)
+    cfg.dataset = {**(cfg.get("dataset") or {}), "stats_from": float("inf")}
+    OmegaConf.save(cfg, case)
+    common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
+    assert main(["run", case, *common, "--t-end", "0.039", "--output-dir", str(tmp_path / "run")]) == 0
+    traj = ds.trajectory_path(root, "kv9_00001")
+    meta = ds.load_metadata(traj)
+    assert "phi_mean" not in meta and "df_mean" not in meta
+    shutil.rmtree(os.path.join(traj, "fields"))
+
+    assert main(["dataset-final", traj, "--stopped", "stable", "--drop-frames"]) == 0
+    meta = ds.load_metadata(traj)
+    assert meta["outcome"]["final"] and meta["frames_dropped_count"] == 3 and "phi_mean" not in meta
+
+
 def test_a_trajectory_without_flux_spectra_extends_with_nan_for_its_old_frames(tmp_path):
     root = str(tmp_path / "data")
     common = ["--from-scratch", "--backend", "jax", "--dump-dt", "0.013", "--dataset", root]
