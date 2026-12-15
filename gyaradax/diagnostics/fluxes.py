@@ -308,6 +308,28 @@ def get_integrals(
     return phi, fluxes
 
 
+def heat_flux_spectrum(df, phi, geometry, params, pre=None) -> jnp.ndarray:
+    """Electrostatic heat flux of the physical f per species and ky, summed over kx.
+
+    Args:
+        df: Evolved distribution (g in EM runs), 5D or 6D.
+        phi: Potential of ``df``, (ns, nkx, nky).
+        geometry: Geometry dict.
+        params: Run parameters.
+        pre: Precomputed coefficients, or None.
+
+    Returns:
+        (nsp, nky); its sum over ky is the ``eflux`` of the fluxes.
+    """
+    if params.nlapar:
+        _, apar, _ = _compute_fields(df, geometry, params, pre)
+        df = g_to_f(df, apar, params, pre)
+    if not params.adiabatic_electrons and df.ndim == 6:
+        return calculate_fluxes_kinetic(geometry, df, phi, reduce=False)[:, 1].sum(-2)
+    gt = pre["geom_tensors"] if pre is not None and pre.get("geom_tensors") is not None else geom_tensors(geometry, params=params)
+    return calculate_fluxes(gt, df, phi, reduce=False)[1].sum(-2)[None]
+
+
 def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
     """Compute magnetic-flutter EM fluxes as a numpy array shaped like the ES
     fluxes array. Returns zeros when nlapar is off, params/pre missing, or
