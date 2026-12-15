@@ -112,12 +112,14 @@ def _coulomb_log_pair(signz_a, signz_b, tmp_a, tmp_b, mas_a, mas_b, de_a, de_b, 
     )
 
 
-def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b, ne19, L_ref):
-    """Γ^(a/b) species-pair prefactor.
+def _pair_frequency(params, a, b, ne19, L_ref):
+    """Return the Γ^(a/b) prefactor and its Coulomb logarithm.
 
     freq_override=True: Γ = Z_a² Z_b² coll_freq de_b (L_ab/L_ref) / T_a²
     freq_override=False: Γ = 6.5141e-5 (R_ref n_ref / T_ref²) de_b Z_a² Z_b² L_ab / T_a²
     """
+    mas_a, signz_a, tmp_a, de_a, _ = a
+    mas_b, signz_b, tmp_b, de_b, _ = b
     L_ab = _coulomb_log_pair(
         signz_a,
         signz_b,
@@ -134,9 +136,18 @@ def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b
     z2 = signz_a**2 * signz_b**2
     tmp_a_safe = jnp.maximum(tmp_a, EPS)
     if params.physics.coll_freq_override:
-        return z2 * params.physics.coll_freq * de_b * (L_ab / jnp.maximum(L_ref, EPS)) / tmp_a_safe**2
-    c = 6.5141e-5 * params.physics.coll_rref * params.physics.coll_nref / params.physics.coll_tref**2
-    return c * de_b * z2 * L_ab / tmp_a_safe**2
+        gamma = (
+            z2 * params.physics.coll_freq * de_b * (L_ab / jnp.maximum(L_ref, EPS)) / tmp_a_safe**2
+        )
+    else:
+        c = (
+            6.5141e-5
+            * params.physics.coll_rref
+            * params.physics.coll_nref
+            / params.physics.coll_tref**2
+        )
+        gamma = c * de_b * z2 * L_ab / tmp_a_safe**2
+    return gamma, L_ab
 
 
 def _pitch_stencil(z, r, dz, dr, gamma_pref, vtb_scale, mass_conserve):
@@ -336,58 +347,6 @@ def _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19):
     return jnp.maximum(L_ref, EPS)
 
 
-def collision_frequencies(params: GKParams):
-    """Coulomb logarithms and collision prefactors of every species pair.
-
-    The same numbers as GKW's ``CoulombLog`` and ``CollFreqs`` outputs
-    (``collision_init``); the first index is the scattered species, the second the
-    scattering one.
-
-    Args:
-        params: Run parameters (species, collision backgrounds and references).
-
-    Returns:
-        ``(L, Gamma)``, each (n_target, n_background).
-    """
-    (
-        tgt_mas,
-        tgt_signz,
-        tgt_tmp,
-        tgt_de,
-        _,
-        bg_mas,
-        bg_signz,
-        bg_tmp,
-        bg_de,
-        _,
-        ne19,
-    ) = _collect_species_arrays(params)
-    L_ref = _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19)
-
-    def pair(mas_a, signz_a, tmp_a, de_a, mas_b, signz_b, tmp_b, de_b):
-        L = _coulomb_log_pair(
-            signz_a,
-            signz_b,
-            tmp_a,
-            tmp_b,
-            mas_a,
-            mas_b,
-            de_a,
-            de_b,
-            ne19,
-            params.physics.coll_nref,
-            params.physics.coll_tref,
-        )
-        g = _gamma_pair(
-            params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b, ne19, L_ref
-        )
-        return L, g
-
-    over_bg = jax.vmap(pair, in_axes=(None,) * 4 + (0,) * 4)
-    over_tgt = jax.vmap(over_bg, in_axes=(0,) * 4 + (None,) * 4)
-    return over_tgt(tgt_mas, tgt_signz, tgt_tmp, tgt_de, bg_mas, bg_signz, bg_tmp, bg_de)
-
-
 def _collision_pairs(params):
     """Collect target and background species and bind their common Coulomb reference."""
     species = _collect_species_arrays(params)
@@ -395,10 +354,7 @@ def _collision_pairs(params):
     reference = _reference_log(params, *backgrounds[:4], ne19)
 
     def coefficients(a, b):
-        ma, za, ta, da, va = a
-        mb, zb, tb, db, vb = b
-        gamma = _gamma_pair(params, za, ma, ta, da, zb, mb, tb, db, ne19, reference)
-        return gamma, va / jnp.maximum(vb, EPS), ma / jnp.maximum(mb, EPS)
+        return _pair_frequency(params, a, b, ne19, reference)
 
     return targets, backgrounds, coefficients
 
@@ -440,7 +396,9 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> CollisionCoeffici
     tgt, bg, coefficients = _collision_pairs(params)
 
     def pair_stencil(a, b):
-        gp, vtb_scale, mrat = coefficients(a, b)
+        gp, _ = coefficients(a, b)
+        vtb_scale = a[4] / jnp.maximum(b[4], EPS)
+        mrat = a[0] / jnp.maximum(b[0], EPS)
         return _build_stencil(vpgr, mugr, bn, dvp, dvperp, gp, a[4], vtb_scale, mrat, *flags)
 
     def stencil_for_target(*a):

@@ -15,9 +15,10 @@ from gyaradax.core.params import (
 )
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.geometry import compute_geometry_from_input
-from gyaradax.operators.ampere import calculate_apar, precompute_bpar
+from gyaradax.operators.ampere import precompute_apar, precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
+from gyaradax.sharding import grid_shape_from
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
 from scripts.generate_em_validation_matrix import materialize_sources_from_matrix
@@ -32,23 +33,12 @@ def _random_complex(shape, seed=0, scale=1e-4):
     ) * scale
 
 
-def _field_shape(geometry, params):
-    base = (
-        len(geometry["vpgr"]),
-        len(geometry["mugr"]),
-        len(geometry["sgrid"]),
-        len(geometry["kxrh"]),
-        len(geometry["krho"]),
-    )
-    if params.adiabatic_electrons:
-        return base
-    return (len(np.atleast_1d(np.asarray(params.mas))),) + base
-
-
 def _field_setup(name, **changes):
     geometry, params = em_case(name)
     params = replace(params, **changes)
-    return geometry, params, linear_precompute(geometry, params), _field_shape(geometry, params)
+    grid = grid_shape_from(params, geometry)
+    shape = grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons)
+    return geometry, params, linear_precompute(geometry, params), shape
 
 
 class TestEMInputs:
@@ -210,7 +200,7 @@ class TestAmpereSolve:
 
         geometry, params, pre, shape = em_full_setup
         df = jnp.zeros(shape, dtype=jnp.complex128)
-        apar = calculate_apar(geometry, df, params=params, pre=pre)
+        apar = _compute_fields(df, geometry, params, pre)[1]
         expected_shape = shape[3:]  # (ns, nkx, nky)
         assert apar.shape == expected_shape
 
@@ -219,7 +209,7 @@ class TestAmpereSolve:
 
         geometry, params, pre, shape = em_full_setup
         df = jnp.zeros(shape, dtype=jnp.complex128)
-        apar = calculate_apar(geometry, df, params=params, pre=pre)
+        apar = _compute_fields(df, geometry, params, pre)[1]
         assert jnp.allclose(apar, 0.0, atol=1e-30)
 
     def test_apar_dtype_complex128(self, em_full_setup):
@@ -227,7 +217,7 @@ class TestAmpereSolve:
 
         geometry, params, pre, shape = em_full_setup
         df = jnp.ones(shape, dtype=jnp.complex128) * 1e-4
-        apar = calculate_apar(geometry, df, params=params, pre=pre)
+        apar = _compute_fields(df, geometry, params, pre)[1]
         assert apar.dtype == jnp.complex128
 
     def test_compute_fields_apar_uses_mixed_g_source(self):
@@ -237,24 +227,25 @@ class TestAmpereSolve:
         dg = _random_complex(shape, seed=101)
 
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
-        direct_apar = calculate_apar(geometry, dg, params=params, pre=pre)
-        rebuilt = calculate_apar(geometry, dg, params)
-        np.testing.assert_array_equal(rebuilt, direct_apar)
+        weight, diag, _ = precompute_apar(geometry, params)
+        np.testing.assert_array_equal(weight, pre.fields.apar_weight)
+        np.testing.assert_array_equal(diag, pre.fields.apar_diag)
+        direct_apar = jnp.einsum("avmjkl,avmjkl->jkl", weight, dg) / diag
 
         assert apar is not None
         assert bpar is None
         assert float(jnp.max(jnp.abs(phi))) > 1e-10
         assert float(jnp.max(jnp.abs(apar))) > 1e-10
-        np.testing.assert_allclose(np.asarray(apar), np.asarray(direct_apar), rtol=0.0, atol=0.0)
+        np.testing.assert_array_equal(apar, direct_apar)
 
     def test_apar_from_physical_f_differs_from_mixed_g_source(self):
         """Passing physical f into Ampere double-counts g2f and changes A_parallel."""
 
         geometry, params, pre, shape = self._a_only_setup("em_cbc_apar")
         dg = _random_complex(shape, seed=202)
-        correct_apar = calculate_apar(geometry, dg, params=params, pre=pre)
+        correct_apar = _compute_fields(dg, geometry, params, pre)[1]
         df = g_to_f(dg, correct_apar, params, pre)
-        wrong_apar = calculate_apar(geometry, df, params=params, pre=pre)
+        wrong_apar = _compute_fields(df, geometry, params, pre)[1]
 
         diff = float(jnp.max(jnp.abs(wrong_apar - correct_apar)))
         assert float(jnp.max(jnp.abs(correct_apar))) > 1e-10
@@ -372,7 +363,7 @@ class TestBParallel:
 
         geometry, params, pre, shape = _field_setup("em_bpar_waltz")
         dg = _random_complex(shape, seed=404)
-        apar = calculate_apar(geometry, dg, params=params, pre=pre)
+        apar = _compute_fields(dg, geometry, params, pre)[1]
         df = g_to_f(dg, apar, params, pre)
 
         phi_from_g = calculate_phi(geometry, dg, params=params, pre=pre)
@@ -507,16 +498,15 @@ class TestG2FTransform:
 
     def test_g2f_roundtrip(self):
         """f -> g -> f should be identity."""
-        from gyaradax.operators.fields import f_to_g
 
         _, params, pre, shape = _field_setup("em_bpar_waltz")
 
         df_orig = jnp.ones(shape, dtype=jnp.complex128) * 1e-4
         apar = jnp.ones(shape[-3:], dtype=jnp.complex128) * 1e-6
 
-        dg = f_to_g(df_orig, apar, params, pre)
+        dg = df_orig - pre.fields.g2f_factor * apar
         df_back = g_to_f(dg, apar, params, pre)
-        assert jnp.allclose(df_back, df_orig, rtol=1e-12)
+        np.testing.assert_allclose(df_back, df_orig, rtol=1e-12, atol=0.0)
 
 
 class TestAlfvenCFL:

@@ -59,7 +59,7 @@ def init_f(
         mesh = build_mesh(params.execution)
         kinetic = not params.physics.adiabatic_electrons
         grid = grid_shape_from(params, geometry)
-    shape = tuple(grid) if kinetic else grid[1:]
+    shape = grid.distribution_shape(kinetic=kinetic)
     iy0 = _zonal_index(geometry) if grid.nky > 1 or finit == "zonal" else 0
     ix0 = int(np.argmin(np.abs(np.asarray(geometry["kxrh"])))) if finit == "zonal" else 0
 

@@ -232,7 +232,8 @@ def test_landau_adiabatic_background(nv, nr, tolerance):
     o = precompute_sbp_origin(geom, p, coeff)
     k = _dense_landau(o.landau - ion.landau, nv, nr, 9)
     targets, backgrounds, coefficients = _collision_pairs(p)
-    gamma, scale, _ = coefficients(next(zip(*targets)), list(zip(*backgrounds))[1])
+    gamma, _ = coefficients(next(zip(*targets)), list(zip(*backgrounds))[1])
+    scale = p.vthrat / p.coll_bg_vthrat[1]
     v = np.asarray(geom["vpgr"])[:, None, None]
     r = np.sqrt(2 * np.asarray(geom["mugr"])[:, None] * geom["bn"])
     mass = np.asarray(o.mass)

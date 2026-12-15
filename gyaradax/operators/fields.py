@@ -45,28 +45,6 @@ def g_to_f(dg, apar, params, pre):
     return dg + g2f * apar_b
 
 
-def f_to_g(df, apar, params, pre):
-    """Mixed variable g from the physical distribution f, the inverse of :func:`g_to_f`.
-
-    Args:
-        df: Distribution f, 5D or 6D.
-        apar: A_par, (ns, nkx, nky).
-        params: Run parameters.
-        pre: Precomputed coefficients with ``g2f_factor``.
-
-    Returns:
-        g, same shape as ``df``.
-    """
-    if not params.physics.nlapar:
-        return df
-    g2f = pre.fields.g2f_factor
-    if df.ndim == 5:
-        apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
-    else:
-        apar_b = apar[jnp.newaxis, jnp.newaxis, jnp.newaxis, :, :, :]
-    return df - g2f * apar_b
-
-
 def _compute_phi(df, geometry, params, pre):
     """Compute phi via the appropriate solver.
 
@@ -95,12 +73,15 @@ def _compute_phi(df, geometry, params, pre):
         return calculate_phi(geometry, df, params=params, pre=pre)
 
 
+def _apar_current(dg, pre):
+    """Contract mixed g. The g-to-f correction is already in the Ampère diagonal."""
+    g = dg[None] if dg.ndim == 5 else dg
+    return jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, g)
+
+
 def sbp_carry(dg, params, pre):
     """Contract the evolved g once: SBP moments and, with A_parallel, the Ampère current."""
-    current = None
-    if params.physics.nlapar:
-        g = dg[None] if dg.ndim == 5 else dg
-        current = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, g)
+    current = _apar_current(dg, pre) if params.physics.nlapar else None
     return sbp_moments(dg, pre), current
 
 
@@ -191,10 +172,7 @@ def _compute_fields(dg, geometry, params, pre):
 
     apar = None
     if params.physics.nlapar:
-        apar_weight = pre.fields.apar_weight
-        apar_diag = pre.fields.apar_diag
-        apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg_6d)
-        apar = apar_num / apar_diag
+        apar = _apar_current(dg_6d, pre) / pre.fields.apar_diag
         df_6d = g_to_f(dg_6d, apar, params, pre)
     else:
         df_6d = dg_6d

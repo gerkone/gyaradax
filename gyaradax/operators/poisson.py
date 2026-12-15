@@ -376,40 +376,10 @@ def _kinetic_phi_weights(geometry, bessel, b):
     return weight, diag
 
 
-def _velocity_moment(weight, df, keep_species):
+def _velocity_moment(weight, df):
     if weight.shape == df.shape:
-        return jnp.einsum(f"avmjkl,avmjkl->{'ajkl' if keep_species else 'jkl'}", weight, df)
-    return jnp.sum(weight * df, axis=(-5, -4) if keep_species else (-6, -5, -4))
-
-
-def charge_density(
-    geometry: Dict[str, jnp.ndarray],
-    df: jnp.ndarray,
-    phi_weight: Optional[jnp.ndarray] = None,
-) -> jnp.ndarray:
-    """Per-species gyrocenter charge density c_s = Z_s n_s int J0 f_s d^3v.
-
-    Its species sum is the numerator of the kinetic quasineutrality solve::
-
-        sum_s Z_s n_s int J0 f_s d^3v = -sum_s Z_s^2 n_s (Gamma0_s - 1) / T_s * phi
-
-    with the right-hand diagonal set to 1 at (kx, ky) = (0, 0).
-
-    Args:
-        geometry: geometry dict with per-species mas, signz, tmp, de, vthrat.
-        df: (nsp, nvpar, nmu, ns, nkx, nky) distribution.
-        phi_weight: Poisson weight Z_s n_s J0 B intvp intmu, dense shape
-            (nsp, nvpar, nmu, ns, nkx, nky) or any shape broadcastable to it,
-            e.g. (nsp, 1, nmu, ns, nkx, nky) on the uniform vpar grid. Defaults
-            to ``precompute_phi_kinetic(geometry)[0]``; ``pre.fields.phi_weight`` is
-            the coupled phi-B_par weight when nlbpar is on.
-
-    Returns:
-        (nsp, ns, nkx, nky) charge density.
-    """
-    if phi_weight is None:
-        phi_weight, _ = precompute_phi_kinetic(geometry)
-    return _velocity_moment(phi_weight, df, keep_species=True)
+        return jnp.einsum("avmjkl,avmjkl->jkl", weight, df)
+    return jnp.sum(weight * df, axis=(-6, -5, -4))
 
 
 def calculate_phi_kinetic(
@@ -429,7 +399,7 @@ def calculate_phi_kinetic(
     if phi_weight is None or phi_diag is None:
         phi_weight, phi_diag = precompute_phi_kinetic(geometry)
 
-    return -_velocity_moment(phi_weight, df, keep_species=False) / phi_diag
+    return -_velocity_moment(phi_weight, df) / phi_diag
 
 
 def parallel_moment(df, weight):
@@ -485,7 +455,7 @@ def phi_from_moment(q, df, params, pre):
             pre.fields.phi_iyzero,
         )
     else:
-        phi = -_velocity_moment(pre.fields.phi_mu_weight, q, keep_species=False) / pre.fields.phi_diag
+        phi = -_velocity_moment(pre.fields.phi_mu_weight, q) / pre.fields.phi_diag
     origin = pre.origin
     if origin is not None:
         from gyaradax.operators.sbp_origin import reported_origin_phi

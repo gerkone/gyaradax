@@ -51,7 +51,7 @@ class PreparedSolver:
 
     @property
     def shape(self) -> tuple[int, ...]:
-        return self.grid[1:] if self.params.physics.adiabatic_electrons else tuple(self.grid)
+        return self.grid.distribution_shape(kinetic=not self.params.physics.adiabatic_electrons)
 
     def initialize(self, *, seed: int = 42) -> SolverState:
         """Create a fresh distribution and its initial mode amplitudes."""
@@ -88,7 +88,7 @@ def prepare_solver(geometry: dict[str, jax.Array], params: GKParams) -> Prepared
     grid = grid_shape_from(params, geometry)
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
-    shape = grid[1:] if params.physics.adiabatic_electrons else tuple(grid)
+    shape = grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons)
     plan = ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params)
     return PreparedSolver(geometry, params, grid, ops, plan)
 

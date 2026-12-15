@@ -7,7 +7,6 @@ from jax.scipy.special import i0e, i1e
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
-from gyaradax.core.state import GKPre
 from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
 
@@ -158,37 +157,6 @@ def apar_response(geometry, params, bessel, fmax):
         "g2f_vfac": gfac,
         "apar_chi_vfac": vfac,
     }
-
-
-def calculate_apar(
-    geometry: Dict[str, jnp.ndarray],
-    df: jnp.ndarray,
-    params: GKParams,
-    pre: Optional[GKPre] = None,
-) -> jnp.ndarray:
-    """A_par from Ampere's law.
-
-    The source is the evolved mixed variable g, not the physical f: GKW keeps the
-    g-to-f correction in the diagonal, so passing f would count it twice.
-
-    Args:
-        geometry: Geometry dict.
-        df: Mixed variable g, (nsp, nvpar, nmu, ns, nkx, nky).
-        params: Run parameters; used when ``pre`` lacks the weights.
-        pre: Precomputed coefficients with ``apar_weight`` and ``apar_diag``.
-
-    Returns:
-        A_par, (ns, nkx, nky).
-    """
-    dg = df
-    if pre is not None and pre.fields.apar_weight is not None:
-        apar_weight = pre.fields.apar_weight
-        apar_diag = pre.fields.apar_diag
-        assert apar_diag is not None
-    else:
-        apar_weight, apar_diag, _ = precompute_apar(geometry, params)
-    apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg)
-    return apar_num / apar_diag
 
 
 def precompute_bpar(

@@ -7,7 +7,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from gyaradax.operators.collisions import collision_rhs, collision_term, precompute_collisions
+from gyaradax.operators.collisions import (
+    _collision_pairs,
+    collision_rhs,
+    collision_term,
+    precompute_collisions,
+)
 from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
 
 
@@ -220,8 +225,6 @@ def test_xu_conservation_zeroes_deltas():
 
 def test_coulomb_log_path_runs_and_scales():
     """freq_override=False yields gamma_pref = 6.5e-5 * L_ii for default refs."""
-    from gyaradax.operators.collisions import collision_frequencies
-
     geom = _geom()
     p = _base_params(
         geom,
@@ -231,9 +234,10 @@ def test_coulomb_log_path_runs_and_scales():
         coll_tref=1.0,
     )
     assert precompute_collisions(geom, p) is not None
-    logs, frequencies = collision_frequencies(p)
-    expected = 6.5141e-5 * float(logs[0, 0])
-    gp = float(frequencies[0, 0])
+    targets, backgrounds, coefficients = _collision_pairs(p)
+    gamma, log = coefficients(tuple(x[0] for x in targets), tuple(x[0] for x in backgrounds))
+    expected = 6.5141e-5 * float(log)
+    gp = float(gamma)
     assert abs(gp - expected) / expected < 1e-13, f"rel = {abs(gp - expected) / expected:.4e}"
 
 
@@ -308,8 +312,6 @@ GKW_COLL_REFERENCE = [
 @pytest.mark.parametrize("case, coulomb_log, freqs", GKW_COLL_REFERENCE)
 def test_collision_frequencies_match_gkw(case, coulomb_log, freqs):
     """Coulomb logs (e-e, e-i low/high T, i-e, i-i) and Gamma^(a/b) as GKW collision_init."""
-    from gyaradax.operators.collisions import collision_frequencies
-
     p = _kinetic_params(
         te=case["te"],
         mi=case["mi"],
@@ -319,7 +321,9 @@ def test_collision_frequencies_match_gkw(case, coulomb_log, freqs):
         coll_nref=case["nref"],
         coll_tref=case["tref"],
     )
-    L, gamma = collision_frequencies(p)
+    targets, backgrounds, coefficients = _collision_pairs(p)
+    over_backgrounds = jax.vmap(coefficients, in_axes=(None, 0))
+    gamma, L = jax.vmap(over_backgrounds, in_axes=(0, None))(targets, backgrounds)
     np.testing.assert_allclose(np.asarray(L), coulomb_log, rtol=1e-13)
     np.testing.assert_allclose(np.asarray(gamma), freqs, rtol=1e-13)
 

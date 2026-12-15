@@ -14,7 +14,6 @@ from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
-from gyaradax.operators.ampere import calculate_apar
 from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
 from gyaradax.operators.precompute import (
@@ -671,7 +670,10 @@ def _direct_stage(g, geom, params, pre, ops):
     """Stage slope and fields with every contraction taken on physical f."""
     apar = None
     if params.nlapar:
-        apar = calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
+        mixed = g[None] if g.ndim == 5 else g
+        apar = (
+            jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, mixed) / pre.fields.apar_diag
+        )
     f = g_to_f(g, apar, params, pre)
     q = parallel_moment(f, pre.fields.field_vp)
     phi = phi_from_moment(q, f, params, pre)
@@ -703,9 +705,6 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
     sbp = pre.sbp
     g = _state(pre)
     moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
-    np.testing.assert_array_equal(
-        apar, calculate_apar(geom, g[None] if g.ndim == 5 else g, params, pre)
-    )
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
     assert (direct[2] is None) == (abs(idisp) != 1) == (sbp.skin_speed_q is None)
@@ -718,7 +717,8 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
     correction = np.linalg.norm(sbp.skin_t * apar) / np.linalg.norm(direct[1])
     assert correction > 1e-4
 
-    rhs, direct_phi, _ = _direct_stage(g, geom, params, pre, ops)
+    rhs, direct_phi, direct_apar = _direct_stage(g, geom, params, pre, ops)
+    np.testing.assert_array_equal(apar, direct_apar)
     _assert_close(phi, direct_phi, 1e-14)
     slope = ops.linear_stage(g, geom, params)[0]
     _assert_close(slope, rhs, 2e-13)

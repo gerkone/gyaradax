@@ -24,6 +24,10 @@ class GridShape(NamedTuple):
     nkx: int
     nky: int
 
+    def distribution_shape(self, *, kinetic: bool) -> tuple[int, ...]:
+        """Retain the species axis for kinetic runs even with a single species."""
+        return tuple(self) if kinetic else self[1:]
+
 
 _AXIS_SP = "sp"
 _AXIS_VP = "vp"
