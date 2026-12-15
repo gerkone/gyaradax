@@ -38,10 +38,10 @@ def runtime_parser(*, default_device=-1, multi_device=False):
 COMPONENT_CONFIG = "configs/adiabatic/nonlinear/itg_high_shear.yaml"
 
 
-def component_parser(*, baseline=False):
+def component_parser(*, precision=False):
     """Common options for standalone components and the benchmark runner."""
     parser = runtime_parser(default_device=1)
     parser.add_argument("--config", default=COMPONENT_CONFIG)
-    if not baseline:
+    if precision:
         parser.add_argument("--mp", action="store_true", help="Enable mixed precision")
     return parser

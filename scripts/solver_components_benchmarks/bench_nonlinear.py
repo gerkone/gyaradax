@@ -16,118 +16,33 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from common import (
-    load_setup,
-    BenchTimer,
-    roofline_report,
-    check_accuracy,
-    analyze_cost,
-    BASELINES_DIR,
-)
+from common import BASELINES_DIR, load_setup, check_accuracy, measure_component, backend_cases
+from gyaradax.operators.fields import _compute_phi
 
 
-def run(
-    config=COMPONENT_CONFIG, mixed_precision=False, test_z2z=False
-):
-    """Benchmark nonlinear_term_iii.
+def run(config=COMPONENT_CONFIG, test_z2z=False):
+    """Measure both precisions and compare only completed runs."""
+    df, geom, params, pre = load_setup(config)
+    phi = _compute_phi(df, geom, params, pre)
+    for precision, mp in (("mp", True), ("fp64", False)):
+        times = {}
+        for backend, mode, _, ops in backend_cases(
+            pre, replace(params, mixed_precision=mp), z2z=test_z2z
+        ):
 
-    Args:
-        test_z2z: If True, test both R2C and Z2Z FFT modes.
-                 If False, use R2C only (default).
-    """
-    print(f"\n{'=' * 60}")
-    print("C4: nonlinear_term_iii  (FFT Poisson bracket)")
-    print(f"{'=' * 60}")
+            @jax.jit
+            def fn(f, p):
+                return ops.nonlinear_term_iii(f, p, geom)
 
-    df, phi, geom, params, pre = load_setup(config, mixed_precision)
-    field = df
-    baseline = BASELINES_DIR / "nonlinear.npz"
+            check_accuracy(fn(df, phi), BASELINES_DIR / "nonlinear.npz", f"output_{precision}")
+            label = f"nonlinear ({backend}, {mode}, {precision})"
+            times[backend, mode] = measure_component(label, fn, df, phi)
 
-    from gyaradax.backends import create_ops
-
-    results = {}
-    z2z_values = [False, True] if test_z2z else [False]
-
-    for z2z in z2z_values:
-        z2z_label = "Z2Z" if z2z else "R2C"
-        if len(z2z_values) > 1:
-            print(f"\n{'#' * 60}")
-            print(f"#  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"{'#' * 60}")
-
-        for backend in ["jax", "cuda"]:
-            print(f"\n{'=' * 40}")
-            print(f"Backend: {backend.upper()} ({z2z_label})")
-            print(f"{'=' * 40}")
-
-            backend_results = {}
-            for label, mp, bkey in [
-                ("mixed_precision=True  (default)", True, "output_mp"),
-                ("mixed_precision=False (full FP64)", False, "output_fp64"),
-            ]:
-                print(f"\n  -- {label}")
-
-                try:
-                    ops = create_ops(
-                        pre, replace(params, backend=backend, use_z2z=z2z, mixed_precision=mp)
-                    )
-                except Exception as e:
-                    print(f"  [SKIP] {backend} ({label}) not available: {e}")
-                    continue
-
-                @jax.jit
-                def fn(f, p):
-                    return ops.nonlinear_term_iii(f, p, geom)
-
-                out = fn(field, phi)
-
-                rel_l2 = check_accuracy(out, baseline, bkey)
-                print("  [XLA] Analyzing cost...")
-                flops, bytes_rw = analyze_cost(fn, field, phi)
-
-                mean_ms, std_ms = BenchTimer(
-                    lambda f=field, p=phi: fn(f, p).block_until_ready()
-                ).run()
-
-                print(f"  timing: {mean_ms:.3f} ± {std_ms:.3f} ms")
-                r = roofline_report(
-                    f"nonlinear ({backend}, {z2z_label}, {('mp' if mp else 'fp64')})",
-                    mean_ms,
-                    flops,
-                    bytes_rw,
-                )
-                r["rel_l2"] = rel_l2
-                backend_results[(mp, z2z)] = r
-
-            results[(backend, z2z)] = backend_results
-
-    if len(z2z_values) > 1:
-        print(f"\n{'#' * 60}")
-        print("#  FFT Mode Comparison (Z2Z vs R2C)")
-        print(f"{'#' * 60}")
-        for backend in ["jax", "cuda"]:
-            if (backend, True) in results and (backend, False) in results:
-                print(f"\n  {backend.upper()}:")
-                for mp_val in [True, False]:
-                    mp_label = "MP" if mp_val else "FP64"
-                    t_r2c = results[(backend, False)][(mp_val, False)]["mean_ms"]
-                    t_z2z = results[(backend, True)][(mp_val, True)]["mean_ms"]
-                    speedup = t_r2c / t_z2z if t_z2z > 0 else float("inf")
-                    print(
-                        f"    {mp_label:6s}: Z2Z vs R2C = {speedup:.2f}x (R2C: {t_r2c:.3f} ms, Z2Z: {t_z2z:.3f} ms)"
-                    )
-
-    if any(b == "jax" for (b, _) in results) and any(b == "cuda" for (b, _) in results):
-        print("\nSpeedups (CUDA vs JAX):")
-        for z2z in z2z_values:
-            z2z_label = "Z2Z" if z2z else "R2C"
-            for mp_val in [True, False]:
-                label = f"{'Z2Z' if z2z else 'R2C'}-{('MP' if mp_val else 'FP64')}"
-                t_jax = results[("jax", z2z)][(mp_val, z2z)]["mean_ms"]
-                t_cuda = results[("cuda", z2z)][(mp_val, z2z)]["mean_ms"]
-                print(f"  {label:10s}: {t_jax / t_cuda:.2f}x")
-
-    return results
+        reference = times["jax", "R2C"]
+        if ("jax", "Z2Z") in times:
+            print(f"{precision} JAX Z2Z vs R2C: {reference / times['jax', 'Z2Z']:.2f}x")
+        if ("cuda", "R2C") in times:
+            print(f"{precision} CUDA vs JAX R2C: {reference / times['cuda', 'R2C']:.2f}x")
 
 
 if __name__ == "__main__":
@@ -139,4 +54,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    run(args.config, args.mp, args.z2z)
+    run(args.config, args.z2z)

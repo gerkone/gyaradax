@@ -21,8 +21,8 @@ from gyaradax.backends import create_ops
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
 
 
-def run(config=COMPONENT_CONFIG, mixed_precision=False):
-    df, _, _, params, pre = load_setup(config, mixed_precision)
+def run(config=COMPONENT_CONFIG):
+    df, _, params, pre = load_setup(config)
     ops = create_ops(pre, replace(params, backend="jax"))
     baseline = BASELINES_DIR / "apply_vpar.npz"
     d1, d4 = tuple(VPAR_D1), tuple(VPAR_D4)
@@ -40,4 +40,4 @@ def run(config=COMPONENT_CONFIG, mixed_precision=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
-    run(args.config, args.mp)
+    run(args.config)

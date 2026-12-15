@@ -15,23 +15,16 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from common import (
-    load_setup,
-    BenchTimer,
-    roofline_report,
-    check_accuracy,
-    analyze_cost,
-    BASELINES_DIR,
-)
+from common import BASELINES_DIR, load_setup, check_accuracy, measure_component
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
 
 
-def run(config=COMPONENT_CONFIG, mixed_precision=False):
+def run(config=COMPONENT_CONFIG):
     print(f"\n{'=' * 60}")
     print("C6: pack_half_spectrum / unpack_half_spectrum")
     print(f"{'=' * 60}")
 
-    df, phi, geom, params, pre = load_setup(config, mixed_precision)
+    df, _, _, pre = load_setup(config)
 
     jind = pre.spectral.jind
     mrad = int(pre.spectral.mrad)
@@ -55,26 +48,12 @@ def run(config=COMPONENT_CONFIG, mixed_precision=False):
     out_pack = fn_pack(spec_in)
     check_accuracy(out_pack, baseline, "output_packed")
 
-    print("  [XLA] Analyzing cost...")
-    flops_p, bytes_p = analyze_cost(fn_pack, spec_in)
-
-    mean_ms, std_ms = BenchTimer(lambda s=spec_in: fn_pack(s).block_until_ready()).run()
-    print(f"  timing: {mean_ms:.3f} ± {std_ms:.3f} ms")
-    roofline_report("pack_half_spectrum", mean_ms, flops_p, bytes_p)
-
-    print("\n  -- unpack_half_spectrum")
-    out_unpack = fn_unpack(out_pack)
-    check_accuracy(out_unpack, baseline, "output_unpacked")
-
-    print("  [XLA] Analyzing cost...")
-    flops_u, bytes_u = analyze_cost(fn_unpack, out_pack)
-
-    mean_ms2, std_ms2 = BenchTimer(lambda p=out_pack: fn_unpack(p).block_until_ready()).run()
-    print(f"  timing: {mean_ms2:.3f} ± {std_ms2:.3f} ms")
-    roofline_report("unpack_half_spectrum", mean_ms2, flops_u, bytes_u)
+    measure_component("pack_half_spectrum", fn_pack, spec_in)
+    check_accuracy(fn_unpack(out_pack), baseline, "output_unpacked")
+    measure_component("unpack_half_spectrum", fn_unpack, out_pack)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
-    run(args.config, args.mp)
+    run(args.config)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run all solver component benchmarks and print a summary table.
+"""Run the seven single-operation component benchmarks.
 
 Usage:
     PYTHONPATH=. JAX_COMPILATION_CACHE_DIR=/tmp/jax_cache \
-      python solver_components_benchmarks/run_all.py --device 1
+      python scripts/solver_components_benchmarks/run_all.py --device 1
 """
 
 import argparse
@@ -14,11 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _runtime_config_loader import component_parser
 
-_runtime_parser = component_parser()
-
-from gyaradax.core.jax_config import enable_x64
-
-enable_x64()
+_runtime_parser = component_parser(precision=True)
 
 
 COMPONENTS = [
@@ -49,7 +45,7 @@ def main():
             "--config",
             args.config,
         ]
-        if args.mp:
+        if args.mp and module_name == "bench_rk4_step":
             cmd.append("--mp")
 
         env = os.environ.copy()

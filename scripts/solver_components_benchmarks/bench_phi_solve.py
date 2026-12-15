@@ -15,23 +15,16 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from common import (
-    load_setup,
-    BenchTimer,
-    roofline_report,
-    check_accuracy,
-    analyze_cost,
-    BASELINES_DIR,
-)
+from common import BASELINES_DIR, load_setup, check_accuracy, measure_component
 from gyaradax.operators.fields import _compute_phi
 
 
-def run(config=COMPONENT_CONFIG, mixed_precision=False):
+def run(config=COMPONENT_CONFIG):
     print(f"\n{'=' * 60}")
     print("C5: _compute_phi  (phi solve)")
     print(f"{'=' * 60}")
 
-    df, phi, geom, params, pre = load_setup(config, mixed_precision)
+    df, geom, params, pre = load_setup(config)
 
     baseline = BASELINES_DIR / "phi_solve.npz"
 
@@ -40,20 +33,11 @@ def run(config=COMPONENT_CONFIG, mixed_precision=False):
     def fn(d, pr):
         return _compute_phi(d, geom, params, pr)
 
-    out = fn(df, pre)
-    rel_l2 = check_accuracy(out, baseline, "output")
-
-    print("  [XLA] Analyzing cost...")
-    flops, bytes_rw = analyze_cost(fn, df, pre)
-
-    mean_ms, std_ms = BenchTimer(lambda d=df, pr=pre: fn(d, pr).block_until_ready()).run()
-    print(f"  timing: {mean_ms:.3f} ± {std_ms:.3f} ms")
-    roofline_report("_compute_phi", mean_ms, flops, bytes_rw)
-
-    return {"mean_ms": mean_ms, "rel_l2": rel_l2}
+    check_accuracy(fn(df, pre), baseline, "output")
+    measure_component("_compute_phi", fn, df, pre)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
-    run(args.config, args.mp)
+    run(args.config)

@@ -22,6 +22,7 @@ from _runtime_config_loader import runtime_parser
 
 _runtime_parser = runtime_parser(default_device=None)
 
+from _benchmark import time_calls
 import numpy as np
 
 import jax
@@ -121,26 +122,6 @@ def collect_gkw_timing(data_dir: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def bench_fn(fn, n_warmup=2, n_iters=10, label=""):
-    """Benchmark a JAX function. Returns mean_ms, std_ms."""
-    for _ in range(n_warmup):
-        result = fn()
-        jax.block_until_ready(result)
-
-    times = []
-    for _ in range(n_iters):
-        t0 = time.time()
-        result = fn()
-        jax.block_until_ready(result)
-        times.append((time.time() - t0) * 1000)
-
-    mean_ms = np.mean(times)
-    std_ms = np.std(times)
-    if label:
-        print(f"  {label:35s}: {mean_ms:8.2f} +/- {std_ms:5.2f} ms")
-    return mean_ms, std_ms
-
-
 def get_device_info() -> dict[str, Any]:
     """Get JAX device info."""
     dev = jax.devices()[0]
@@ -175,7 +156,7 @@ def get_memory_usage() -> dict[str, float]:
     return {}
 
 
-def estimate_flops_per_step(grid_shape, non_linear=True, n_species=1):
+def estimate_flops_per_step(grid_shape):
     """
     Rough FLOP estimate per RK4 step.
 
@@ -186,7 +167,7 @@ def estimate_flops_per_step(grid_shape, non_linear=True, n_species=1):
         nsp, nvp, nmu, ns, nkx, nky = grid_shape
     else:
         nvp, nmu, ns, nkx, nky = grid_shape
-        nsp = n_species
+        nsp = 1
 
     N = nsp * nvp * nmu * ns * nkx * nky  # total grid points
 
@@ -196,12 +177,8 @@ def estimate_flops_per_step(grid_shape, non_linear=True, n_species=1):
     # - nonlinear: 4 FFTs per s-slice * O(5 * nkx*nky*log(nkx*nky)) each
     linear_flops = 30 * N
     phi_flops = 10 * ns * nkx * nky  # reduction + division
-    if non_linear:
-        fft_size = nkx * nky
-        nl_flops = ns * 4 * 5 * fft_size * max(1, np.log2(fft_size))  # per species
-        nl_flops *= nsp
-    else:
-        nl_flops = 0
+    fft_size = nkx * nky
+    nl_flops = nsp * ns * 4 * 5 * fft_size * max(1, np.log2(fft_size))
 
     rhs_flops = linear_flops + phi_flops + nl_flops
     step_flops = 4 * rhs_flops  # RK4 = 4 RHS evals
@@ -263,24 +240,14 @@ def benchmark_gyaradax(config_path: str, args: argparse.Namespace) -> dict[str, 
 
     phi = _compute_phi(df, geometry, params, pre)
 
-    phi_ms, phi_std = bench_fn(
-        lambda: _compute_phi(df, geometry, params, pre),
-        label="phi solve",
-    )
-    results["phi_ms"] = phi_ms
-
-    lin_ms, lin_std = bench_fn(
-        lambda: ops.linear_rhs(df, phi, geometry, params),
-        label="linear rhs",
-    )
-    results["linear_rhs_ms"] = lin_ms
-
-    if params.non_linear:
-        nl_ms, nl_std = bench_fn(
-            lambda: ops.nonlinear_term_iii(df, phi, geometry),
-            label="nonlinear rhs (term iii)",
-        )
-        results["nonlinear_rhs_ms"] = nl_ms
+    for key, label, fn, inputs in (
+        ("phi_ms", "phi solve", _compute_phi, (df, geometry, params, pre)),
+        ("linear_rhs_ms", "linear rhs", ops.linear_rhs, (df, phi, geometry, params)),
+        ("nonlinear_rhs_ms", "nonlinear rhs (term iii)", ops.nonlinear_term_iii, (df, phi, geometry)),
+    ):
+        mean, std = time_calls(fn, *inputs, warmup=2, trials=10)
+        print(f"  {label:35s}: {mean:8.2f} +/- {std:5.2f} ms")
+        results[key] = mean
 
     # full solver: warmup
     print(f"\nfull solver: {n_steps} steps/block, {n_blocks} blocks")
@@ -326,7 +293,7 @@ def benchmark_gyaradax(config_path: str, args: argparse.Namespace) -> dict[str, 
                 pass
 
         t0 = time.time()
-        df_cur, (phi_out, fluxes), state_cur = gksolve(
+        df_cur, _, state_cur = gksolve(
             df_cur, geometry, params, state_cur, n_steps=n_steps, pre=pre
         )
         jax.block_until_ready(df_cur)
@@ -373,7 +340,7 @@ def benchmark_gyaradax(config_path: str, args: argparse.Namespace) -> dict[str, 
         results["vram_peak_mb"] = float(np.max(block_peaks))
 
     # FLOP estimate
-    est_flops = estimate_flops_per_step(grid_shape, non_linear=params.non_linear)
+    est_flops = estimate_flops_per_step(grid_shape)
     achieved_flops = est_flops * mean_sps
     results["est_flops_per_step"] = est_flops
     results["est_gflops"] = achieved_flops / 1e9

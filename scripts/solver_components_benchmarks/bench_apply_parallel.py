@@ -21,8 +21,8 @@ from common import BASELINES_DIR, full_stencil, check_accuracy, load_setup, meas
 from gyaradax.backends import create_ops
 
 
-def run(config=COMPONENT_CONFIG, mixed_precision=False):
-    df, _, _, params, pre = load_setup(config, mixed_precision)
+def run(config=COMPONENT_CONFIG):
+    df, _, params, pre = load_setup(config)
     ops = create_ops(pre, replace(params, backend="jax"))
     single = jax.jit(ops._apply_parallel)
     dual = jax.jit(ops._apply_parallel_dual)
@@ -45,4 +45,4 @@ def run(config=COMPONENT_CONFIG, mixed_precision=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
-    run(args.config, args.mp)
+    run(args.config)

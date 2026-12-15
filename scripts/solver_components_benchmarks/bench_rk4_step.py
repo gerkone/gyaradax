@@ -1,203 +1,100 @@
 #!/usr/bin/env python3
-"""C7: gkstep_single — full RK4 time step (linear and nonlinear).
-
-Benchmarks CUDA vs JAX ops backends with proper warmup, full
-synchronisation, statistical reporting, and roofline analysis.
-
-"""
+"""Benchmark RK4 steps and optionally compare compiled scans."""
 
 import argparse
+from dataclasses import replace
 import sys
 from pathlib import Path
-from dataclasses import replace
-from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _runtime_config_loader import COMPONENT_CONFIG, component_parser
+from _runtime_config_loader import component_parser
 
-_runtime_parser = component_parser()
+parser = argparse.ArgumentParser(parents=[component_parser(precision=True)], description=__doc__)
+parser.add_argument("--backend", choices=["jax", "cuda"], help="Run only this backend")
+parser.add_argument("--z2z", action="store_true", help="Also test the JAX nonlinear Z2Z FFT")
+parser.add_argument("--nsteps", type=int, help="Number of RK4 steps in the scan")
+parser.add_argument("--sweep", action="store_true", help="Also measure a range of scan lengths")
 
-import jax  # noqa: E402
-from gyaradax.core.jax_config import enable_x64  # noqa: E402
+import jax
+import jax.numpy as jnp
 
-enable_x64()
-
-from common import (  # noqa: E402
-    load_setup,
-    BenchTimer,
-    roofline_report,
-    check_accuracy,
-    analyze_cost,
+from _benchmark import time_calls
+from common import (
     BASELINES_DIR,
+    analyze_cost,
+    backend_cases,
+    check_accuracy,
+    load_setup,
+    measure_component,
 )
-from gyaradax.solver.rk4 import gkstep_single, default_state  # noqa: E402
-from gyaradax.backends import create_ops  # noqa: E402
-
-# ---------------------------------------------------------------------------
-# Number of warmup iterations before timing
-# ---------------------------------------------------------------------------
-N_WARMUP = 3
+from gyaradax.solver.rk4 import default_state, gkstep_single
 
 
-# ---------------------------------------------------------------------------
-# Core benchmark helper — eliminates duplication between phases
-# ---------------------------------------------------------------------------
-def _bench_phase(
-    phase_name: str,
-    *,
-    df,
-    geom,
-    params,
-    state,
-    pre,
-    baseline_path: Path,
-    baseline_key_df: str,
-    baseline_key_phi: str,
-    backend_forced: str | None,
-    test_z2z: bool = False,
-    mixed_precision: bool = True,
-):
-    """Run one benchmark phase (linear or nonlinear) across backends.
+def benchmark_scan(label, step, df, state, single_ms, phase, lengths):
+    def body(carry, _):
+        new_df, (phi, _), new_state = step(*carry)
+        return (new_df, new_state), jnp.linalg.norm(phi.ravel())
 
-    Args:
-        test_z2z: If True, test both R2C and Z2Z FFT modes (nonlinear only).
-                  If False, use R2C only (linear or default).
-        mixed_precision: Use mixed precision (FP32 FFTs) for nonlinear bracket.
-    """
+    def run(d, s, n):
+        return jax.lax.scan(body, (d, s), xs=None, length=n)
 
-    print(f"\n[PHASE] {phase_name}")
-
-    z2z_values = [False, True] if test_z2z else [False]
-
-    for z2z in z2z_values:
-        z2z_label = "Z2Z" if z2z else "R2C"
-        if len(z2z_values) > 1:
-            print(f"\n  {'#' * 50}")
-            print(f"  #  FFT Mode: {z2z_label} (use_z2z={z2z})")
-            print(f"  {'#' * 50}")
-
-        for bname in ["jax", "cuda"]:
-            if backend_forced and bname != backend_forced:
-                continue
-
-            print(f"\n  -- Backend: {bname.upper()} ({z2z_label})")
-
-            # --- create backend ops -------------------------------------------
-            try:
-                ops = create_ops(
-                    pre,
-                    replace(params, backend=bname, use_z2z=z2z, mixed_precision=mixed_precision),
-                )
-            except Exception as e:
-                print(f"     [SKIP] {bname} not available: {e}")
-                continue
-
-            # --- build jitted function ----------------------------------------
-            @jax.jit
-            def fn(d, s):
-                return gkstep_single(d, geom, params, s, ops)
-
-            # --- warmup -------------------------------------------------------
-            for _ in range(N_WARMUP):
-                jax.block_until_ready(fn(df, state))
-
-            # --- accuracy check -----------------------------------------------
-            out_df, (out_phi, _), _ = fn(df, state)
-            jax.block_until_ready((out_df, out_phi))
-            check_accuracy(out_df, baseline_path, baseline_key_df)
-            check_accuracy(out_phi, baseline_path, baseline_key_phi)
-
-            # --- timing -------------------------------------------------------
-            timer = BenchTimer(lambda: jax.block_until_ready(fn(df, state)))
-            mean_ms, std_ms = timer.run()
-            print(f"     timing: {mean_ms:.3f} ± {std_ms:.3f} ms")
-
-            # --- cost / roofline ----------------------------------------------
-            print("     [XLA] Analyzing cost...")
-            flops, bytes_rw = analyze_cost(fn, df, state)
-            roofline_report(f"{phase_name} ({bname}, {z2z_label})", mean_ms, flops, bytes_rw)
-
-    # Print comparison if both modes were tested
-    if len(z2z_values) > 1 and not backend_forced:
-        print(f"\n  {'=' * 50}")
-        print("  FFT Mode Comparison (Z2Z vs R2C)")
-        print(f"  {'=' * 50}")
+    scan = jax.jit(run, static_argnums=2)
+    (first, _), _ = scan(df, state, 1)
+    check_accuracy(first, BASELINES_DIR / "rk4_step.npz", f"out_df_{phase}")
+    for n in lengths:
+        _, norms = scan(df, state, n)
+        finite = int(jnp.isfinite(norms).sum())
+        mean, std = time_calls(scan, df, state, n)
+        naive = n * single_ms
+        print(
+            f"  {n} steps: {mean:.3f} ± {std:.3f} ms total, {mean / n:.3f} ± {std / n:.3f} ms/step"
+        )
+        print(
+            f"  {finite}/{n} finite phi norms, {naive:.3f} ms for {n} single steps, "
+            f"speedup {naive / mean:.2f}x"
+        )
+        flops, size = analyze_cost(scan, df, state, n)
+        # XLA may count a loop body only once. Report its estimate without
+        # interpreting it as total traffic over all iterations.
+        print(f"  {label} scan/{n} XLA estimate: {flops:.3g} FLOPs, {size:.3g} bytes")
 
 
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
-def run(
-    config: str = COMPONENT_CONFIG,
-    mixed_precision: bool = False,
-    backend_forced: str | None = None,
-    nonlinear_z2z: bool = False,
-):
-    """Benchmark RK4 step.
-
-    Args:
-        nonlinear_z2z: If True, test nonlinear phase with both R2C/Z2Z modes.
-                      If False, use R2C only for nonlinear (linear never uses Z2Z).
-    """
-    print(f"\n{'=' * 60}")
-    print("C7: gkstep_single  (Full RK4 Step)")
-    print(f"{'=' * 60}")
-
-    df, phi, geom, params, pre = load_setup(config, mixed_precision)
-    state = default_state(nky=df.shape[-1])
+def run(args, lengths):
+    """Check and time the same single step for the standalone and scan benchmarks."""
 
     baseline = BASELINES_DIR / "rk4_step.npz"
     if not baseline.exists():
-        sys.exit(
-            f"[ERROR] Baseline file not found: {baseline}\n"
-            f"        Run the baseline generator first."
-        )
+        raise SystemExit(f"Missing {baseline}. Run generate_baselines.py first.")
+    df, geom, params, pre = load_setup(args.config, args.mp)
+    state = default_state(nky=df.shape[-1])
+    for phase in ("linear", "nonlinear"):
+        nonlinear = phase == "nonlinear"
+        for backend, mode, settings, ops in backend_cases(
+            pre,
+            replace(params, non_linear=nonlinear),
+            backend=args.backend,
+            z2z=args.z2z and nonlinear,
+        ):
+            label = f"{phase} RK4 ({backend}{', ' + mode if nonlinear else ''})"
+            print(f"\n{label}")
 
-    shared: dict[str, Any] = dict(
-        df=df,
-        geom=geom,
-        state=state,
-        pre=pre,
-        baseline_path=baseline,
-        backend_forced=backend_forced,
-        mixed_precision=mixed_precision,
-    )
+            def step(d, s):
+                return gkstep_single(d, geom, settings, s, ops)
 
-    # Phase 1 — Linear RK4 (no Z2Z, linear doesn't use it)
-    _bench_phase(
-        "Linear RK4 Step",
-        params=replace(params, non_linear=False),
-        baseline_key_df="out_df_linear",
-        baseline_key_phi="out_phi_linear",
-        test_z2z=False,
-        **shared,
-    )
-
-    # Phase 2 — Nonlinear RK4 (optionally test Z2Z vs R2C)
-    _bench_phase(
-        "Nonlinear RK4 Step",
-        params=replace(params, non_linear=True),
-        baseline_key_df="out_df_nonlinear",
-        baseline_key_phi="out_phi_nonlinear",
-        test_z2z=nonlinear_z2z,
-        **shared,
-    )
+            single = jax.jit(step)
+            out_df, (out_phi, _), _ = single(df, state)
+            check_accuracy(out_df, baseline, f"out_df_{phase}")
+            check_accuracy(out_phi, baseline, f"out_phi_{phase}")
+            mean = measure_component(label, single, df, state)
+            if lengths:
+                benchmark_scan(label, step, df, state, mean, phase, lengths)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(parents=[_runtime_parser], description="Benchmark gkstep_single: CUDA vs JAX backends")
-    parser.add_argument(
-        "--backend",
-        type=str,
-        default=None,
-        choices=["jax", "cuda"],
-        help="Run only this backend (default: both)",
-    )
-    parser.add_argument(
-        "--z2z",
-        action="store_true",
-        help="Test nonlinear phase with both R2C/Z2Z modes (default: R2C only)",
-    )
     args = parser.parse_args()
-
-    run(args.config, args.mp, args.backend, args.z2z)
+    if args.nsteps is not None and args.nsteps < 1:
+        parser.error("--nsteps must be positive")
+    lengths = [args.nsteps] if args.nsteps else []
+    if args.sweep:
+        lengths.extend(n for n in (1, 5, 10, 25, 50, 100, 200) if n != args.nsteps)
+    run(args, lengths)
