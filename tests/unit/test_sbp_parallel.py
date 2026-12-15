@@ -14,7 +14,7 @@ from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.cuda.library import is_available, register_ffi
 from gyaradax.backends.planning import RKStrategy
-from gyaradax.core.config import SBPDamping
+from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
@@ -466,7 +466,7 @@ def test_sbp_identity_and_cycle_skewness(scheme, ns, order):
     sbp = pre.sbp
     norm = np.asarray(sbp.norm).ravel()
     ds = float(pre.grid.sgr_dist)
-    np.testing.assert_allclose(norm, block_weights(scheme, ns) * ds, rtol=1e-14)
+    np.testing.assert_allclose(norm, block_weights(ParallelClosure(scheme), ns) * ds, rtol=1e-14)
     # Build dense derivative on a closed zonal line (iy=0, ix=1) and verify skew-symmetry in N
     shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
     D = np.zeros((ns, ns))
@@ -1117,7 +1117,8 @@ def test_cuda_sbp_face_tiles(paired):
     dim = 2 * (nv // 2 if paired else nv) * nm
     core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
     correction = jnp.asarray(core + core.mT)
-    stencil = _parallel_stencil("sbp_4_2", block_weights("sbp_4_2", ns), minus, plus)
+    closure = ParallelClosure.SBP_4_2
+    stencil = _parallel_stencil(closure, block_weights(closure, ns), minus, plus)
     unit = jnp.ones_like(g[..., :1, :].real)
     data = SBPCoefficients(
         **vars(stencil),
@@ -1289,8 +1290,8 @@ def test_linked_polynomials_and_open_work(ns):
     order = np.array([2, 0, 1])
     minus = np.array([[2], [0], [-1]])
     plus = np.array([[1], [-1], [0]])
-    weights = block_weights("sbp_4_2_linked", ns)
-    sbp = _parallel_stencil("sbp_4_2_linked", weights, minus, plus)
+    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
+    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, minus, plus)
     n = len(order) * ns
     eye = np.eye(n).reshape(n, len(order), ns)
     probes = eye[:, np.argsort(order)].transpose(0, 2, 1)[..., None]
@@ -1330,9 +1331,9 @@ def test_linked_polynomials_and_open_work(ns):
 
 def test_periodic_link_spectrum():
     ns = 128
-    weights = block_weights("sbp_4_2_linked", ns)
+    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
     link = np.zeros((1, 1), dtype=int)
-    sbp = _parallel_stencil("sbp_4_2_linked", weights, link, link)
+    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, link, link)
     eye = jnp.eye(ns)[:, :, None, None]
     d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
     skew = np.sqrt(weights[:, None] / weights) * d
@@ -1421,8 +1422,8 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
 def test_third_transpose_across_links(ns):
     """Include a closed chain, open ends and a twisted link with arbitrary flux."""
     sbp = _parallel_stencil(
-        "sbp_4_2",
-        block_weights("sbp_4_2", ns),
+        ParallelClosure.SBP_4_2,
+        block_weights(ParallelClosure.SBP_4_2, ns),
         jnp.array([[0, -1], [1, 0], [2, 1]]),
         jnp.array([[0, 1], [1, 2], [2, -1]]),
     )
@@ -1435,10 +1436,10 @@ def test_third_transpose_across_links(ns):
 
 def test_upwind_pair():
     ns = 18
-    weights = block_weights("sbp_4_2_linked", ns)
+    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
     norm = np.diag(weights / ns)
     link = jnp.zeros((1, 1), dtype=int)
-    sbp = _parallel_stencil("sbp_4_2_linked", weights / ns, link, link)
+    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights / ns, link, link)
     eye = jnp.eye(ns)[:, :, None, None]
     d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
     l3 = np.asarray(_third(eye, sbp))[:, :, 0, 0].T

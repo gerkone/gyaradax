@@ -318,8 +318,7 @@ def gyx_s1(gname):
     import jax.numpy as jnp
 
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.rk4 import gksolve
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     grid = S1["grid"] if gname == "base" else S1["grid_fine"]
     geom, params, pre = _uniform_setup(grid, dict(coll_freq=S1["gamma"], **S1_OPS["test_particle"]))
@@ -418,8 +417,7 @@ def gyx_s2():
     import jax.numpy as jnp
 
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.rk4 import gksolve
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     res = {}
     for name, op in S2_OPS.items():

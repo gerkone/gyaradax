@@ -6,8 +6,6 @@ The optional kinetic integration test reads the last dump of a GKW kinetic-elect
 """
 
 
-import types
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,6 +13,7 @@ import pytest
 
 from conftest import reference_dir, reference_dumps  # type: ignore[import-not-found]
 from gyaradax.quasilinear import calibration, point_eval
+from gyaradax.core.params import GKParams
 from gyaradax.geometry.grids import _build_mode_label
 from gyaradax.quasilinear.rules import (
     RULES,
@@ -474,7 +473,9 @@ def test_channels_share_one_intensity(monkeypatch, rule):
         "mode_label": _build_mode_label(NKX, NKY, 1), "kthnorm": 1.0,
         "little_g": np.asarray(spec["little_g"]).T, "bn": np.ones(NS),
     }
-    params = types.SimpleNamespace(adiabatic_electrons=False, tmp=[1.0, 1.0], rlt=[6.0, 6.0], rln=[2.0, 2.0])
+    params = GKParams(
+        adiabatic_electrons=False, tmp=(1.0, 1.0), rlt=(6.0, 6.0), rln=(2.0, 2.0)
+    )
     cal = calibration.load("auto", rule)
     fit = calibration.parameters(cal, "kinetic")
     cn = fit.pop("cn")

@@ -30,8 +30,7 @@ from gyaradax.core.params import (
 from gyaradax.geometry import compute_geometry_from_input
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state, gkstep_single
-from gyaradax.solver.rk4 import gksolve
+from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.operators.ampere import precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
@@ -647,6 +646,8 @@ class TestAmpereSolve:
 
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
         direct_apar = calculate_apar(geometry, dg, params=params, pre=pre)
+        rebuilt = calculate_apar(geometry, dg, params)
+        np.testing.assert_array_equal(rebuilt, direct_apar)
 
         assert apar is not None
         assert bpar is None

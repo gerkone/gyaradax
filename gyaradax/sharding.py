@@ -10,6 +10,7 @@ from typing import NamedTuple
 import jax
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
+from gyaradax.core.config import Execution
 from gyaradax.core.state import GKPre
 
 
@@ -29,19 +30,19 @@ _AXIS_VP = "vp"
 _AXIS_MU = "mu"
 
 
-def build_mesh(params) -> Mesh | None:
-    """Device mesh with axes (sp, vp, mu) from ``params.n_gpus_{sp,vp,mu}``.
+def build_mesh(execution: Execution) -> Mesh | None:
+    """Device mesh with axes (sp, vp, mu) from ``execution.n_gpus_{sp,vp,mu}``.
 
     Args:
-        params: Run parameters.
+        execution: Device partition settings.
 
     Returns:
         The mesh, or None when all three are 1. Raises when more devices are
         requested than JAX sees.
     """
-    p_sp = int(params.n_gpus_sp)
-    p_vp = int(params.n_gpus_vp)
-    p_mu = int(params.n_gpus_mu)
+    p_sp = int(execution.n_gpus_sp)
+    p_vp = int(execution.n_gpus_vp)
+    p_mu = int(execution.n_gpus_mu)
     total = p_sp * p_vp * p_mu
     if total == 1:
         return None

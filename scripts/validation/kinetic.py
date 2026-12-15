@@ -145,8 +145,7 @@ def uniform_run(
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.operators.precompute import linear_precompute
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.rk4 import gksolve
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     ns = grid["ns"]
     case = interop.Case(

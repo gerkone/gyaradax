@@ -304,8 +304,7 @@ def zonal_run(
     from gyaradax import interop
     from gyaradax.operators.poisson import calculate_phi
     from gyaradax.solver.cfl import estimate_linear_timestep
-    from gyaradax.solver.rk4 import gksolve
-    from gyaradax.solver.rk4 import default_state
+    from gyaradax.solver.rk4 import default_state, gksolve
 
     kx = np.atleast_1d(np.asarray(kx, dtype=float))
     nk = len(kx)

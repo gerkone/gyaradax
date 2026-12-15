@@ -58,9 +58,8 @@ from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import gksolve
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state
+from gyaradax.solver.rk4 import default_state, gksolve
 from gyaradax.io.gkw import parse_input_dat
 
 

@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
 
+from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import _phi_adiabatic, calculate_phi, geom_tensors
@@ -107,7 +108,7 @@ def calculate_em_fluxes(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
     apar: Optional[jnp.ndarray],
-    params: Any = None,
+    params: GKParams,
     bpar: Optional[jnp.ndarray] = None,
     pre: Optional[GKPre] = None,
     reduce: bool = True,
@@ -164,7 +165,7 @@ def calculate_em_fluxes(
         else:
             bessel = jnp.asarray(geom_tensors(geometry, params=params).bessel, dtype=jnp.float64)
 
-        vthrat_val = jnp.asarray(params.physics.vthrat if params is not None else 1.0, dtype=jnp.float64).reshape(())
+        vthrat_val = jnp.asarray(params.physics.vthrat, dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
         bn_b = bn.reshape(1, 1, -1, 1, 1)
@@ -210,12 +211,7 @@ def calculate_em_fluxes(
         for isp in range(nsp):
             sp_geom = dict(geometry)
             for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
-                if params is not None:
-                    vals = jnp.asarray(getattr(params.physics, k), dtype=jnp.float64).reshape(-1)
-                elif k in geometry:
-                    vals = jnp.asarray(geometry[k], dtype=jnp.float64).reshape(-1)
-                else:
-                    continue
+                vals = jnp.asarray(getattr(params.physics, k), dtype=jnp.float64).reshape(-1)
                 idx = isp if vals.shape[0] == nsp else 0
                 sp_geom[k] = vals[idx : idx + 1]
             vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]

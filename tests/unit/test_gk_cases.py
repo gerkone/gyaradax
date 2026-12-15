@@ -17,8 +17,7 @@ from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state
-from gyaradax.solver.rk4 import gksolve
+from gyaradax.solver.rk4 import default_state, gksolve
 from gyaradax.operators.poisson import calculate_phi
 
 

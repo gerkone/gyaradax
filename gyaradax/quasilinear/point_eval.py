@@ -12,6 +12,7 @@ import jax.numpy as jnp
 
 from gyaradax.diagnostics.fluxes import calculate_fluxes
 from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.solver.rk4 import default_state, gksolve
 
 from .rules import (
@@ -211,17 +212,6 @@ def ql_at_point(
     return out
 
 
-def _species_geom(geom, params):
-    """geom with the per-species arrays from params, as calculate_fluxes_kinetic wants."""
-    out = dict(geom)
-    for key in ("mas", "signz", "tmp", "de", "vthrat", "rlt", "rln"):
-        if hasattr(params, key):
-            v = getattr(params, key)
-            if v is not None:
-                out[key] = jnp.atleast_1d(jnp.asarray(v, dtype=jnp.float64))
-    return out
-
-
 def _linear_harvest(
     params,
     geom,
@@ -234,8 +224,8 @@ def _linear_harvest(
 ):
     """Linear solve -> the (gamma, spectra, geometry) kwargs every rule consumes."""
     nv, nmu, ns, nkx, nky = grid_shape
-    kinetic = not bool(getattr(params, "adiabatic_electrons", True))
-    nsp = jnp.asarray(params.mas).size if kinetic else 0
+    kinetic = not params.physics.adiabatic_electrons
+    nsp = jnp.asarray(params.physics.mas).size if kinetic else 0
     df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp) if df0 is None else jnp.asarray(df0, jnp.complex128)
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
@@ -253,7 +243,7 @@ def _linear_harvest(
         n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
 
     diag_df = df_final
-    if params.nlapar or params.nlbpar:
+    if params.physics.nlapar or params.physics.nlbpar:
         from gyaradax.operators.fields import _compute_fields, g_to_f
         from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 
@@ -264,12 +254,12 @@ def _linear_harvest(
         from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 
         flux_kxy_sp = calculate_fluxes_kinetic(
-            _species_geom(geom, params), diag_df, phi, reduce=False, pre=pre
+            species_geometry(geom, params), diag_df, phi, reduce=False, pre=pre
         )
         eflux_kxy = flux_kxy_sp[0, 1]
     else:
         _p, eflux_kxy, _v = calculate_fluxes(pre.geom_tensors, diag_df, phi, reduce=False)
-    if params.nlapar or params.nlbpar:
+    if params.physics.nlapar or params.physics.nlbpar:
         flutter = calculate_em_fluxes(
             geom, diag_df, apar, params=params, bpar=bpar, pre=pre, reduce=False
         )
@@ -298,11 +288,11 @@ def _linear_harvest(
 def _dlnpdr_from_params(params):
     """TGLF dlnpdr for the rules that want it; see rules.dlnpdr_tglf."""
     # traced under the plugin's vmap: jnp only, branching only on static fields
-    adiabatic = bool(params.adiabatic_electrons)
-    tmp = jnp.atleast_1d(jnp.asarray(params.tmp, dtype=jnp.float64))
+    adiabatic = params.physics.adiabatic_electrons
+    tmp = jnp.atleast_1d(jnp.asarray(params.physics.tmp, dtype=jnp.float64))
     te_ti = 1.0 if adiabatic or tmp.shape[0] < 2 else tmp[1] / tmp[0]
-    rlt = jnp.atleast_1d(jnp.asarray(params.rlt, dtype=jnp.float64))
-    rln = jnp.atleast_1d(jnp.asarray(params.rln, dtype=jnp.float64))
+    rlt = jnp.atleast_1d(jnp.asarray(params.physics.rlt, dtype=jnp.float64))
+    rln = jnp.atleast_1d(jnp.asarray(params.physics.rln, dtype=jnp.float64))
     if adiabatic:
         rlt, rln = rlt[0], rln[0]
     return dlnpdr_tglf(rlt, rln, te_ti=te_ti, adiabatic=adiabatic)
@@ -346,13 +336,13 @@ def nl_at_point(
         params, non_linear=True, disable_per_ky_norm=False, adaptive_dt=True
     )
     nv, nmu, ns, nkx, nky = grid_shape
-    kinetic = not bool(getattr(params, "adiabatic_electrons", True))
-    nsp = jnp.asarray(params.mas).size if kinetic else 0
+    kinetic = not params.physics.adiabatic_electrons
+    nsp = jnp.asarray(params.physics.mas).size if kinetic else 0
     warm = df_init is not None
     df = jnp.asarray(df_init) if warm else initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
-    sp_geom = _species_geom(geom, params) if kinetic else None
+    sp_geom = species_geometry(geom, params) if kinetic else None
 
     def fluxes(df_n, phi_n):
         if kinetic:
