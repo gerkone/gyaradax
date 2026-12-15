@@ -4,7 +4,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from gyaradax.diagnostics.diag import term_iii_fft_pack_roundtrip
 from gyaradax.operators.precompute import (
     build_jind,
     extended_firstdim_fft_size,
@@ -33,5 +32,6 @@ def test_real_spectrum_packing(nkx, nky):
         padded = pack(jnp.asarray(modes), indices, mrad, width)
         np.testing.assert_array_equal(padded, expected)
         np.testing.assert_array_equal(unpack_half_spectrum(padded, indices, nky), modes)
-    actual = term_iii_fft_pack_roundtrip(jnp.asarray(modes), {"kxrh": kx})
-    np.testing.assert_allclose(actual, modes, rtol=2e-14, atol=2e-14)
+        real = jnp.fft.irfft2(padded, s=(mrad, mphi))
+        actual = unpack_half_spectrum(jnp.fft.rfft2(real), indices, nky)
+        np.testing.assert_allclose(actual, modes, rtol=2e-14, atol=2e-14)

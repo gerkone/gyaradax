@@ -4,8 +4,13 @@ import hashlib
 import json
 import os
 from functools import cache
+from typing import NamedTuple
 
 import pytest
+
+from gyaradax.core.params import GKParams
+from gyaradax.io.gkw import run_inputs
+from gyaradax.sharding import grid_shape_from
 
 REPO_ID = "gerkone/gyaradax-tests"
 DATA_ROOT = os.path.abspath(
@@ -92,3 +97,19 @@ def reference_pair(path, phase):
 def reference_dumps(path):
     """All dump names of a case, in time order."""
     return [name for phase in PHASES for name in reference_pair(path, phase)]
+
+
+class ReferenceRun(NamedTuple):
+    geometry: dict
+    params: GKParams
+    shape: tuple[int, ...]
+
+
+def reference_run(directory):
+    """Use the solver's GKW loader and check its grid against the dump manifest."""
+    geometry, params, _ = run_inputs(directory)
+    grid = grid_shape_from(params, geometry)
+    expected = reference_case(directory)["grid"]
+    assert grid.nsp == expected["n_species"]
+    assert grid[1:] == tuple(expected[key] for key in grid._fields[1:])
+    return ReferenceRun(geometry, params, grid[1:])

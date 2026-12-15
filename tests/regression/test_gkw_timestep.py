@@ -2,7 +2,6 @@ import os
 
 import pytest
 
-from gyaradax.core.params import gkparams_from_input_dat
 from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
 from gyaradax.operators.precompute import linear_precompute
@@ -12,7 +11,7 @@ from tests.support.references import reference_pair
 pytestmark = pytest.mark.reference
 
 
-def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_geom, kinetic_shape):
+def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_run):
     """Combined CFL estimate should be in the same ballpark as GKW's adaptive dtim.
 
     GKW runs CFL adaptation and records the actual dtim in dump metadata.
@@ -24,14 +23,10 @@ def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_geom, kinetic
 
     gkw_dtim = dump_scalar(dat_path, "DTIM")
 
-    df, _ = load_gkw_dump(os.path.join(kinetic_dir, first), kinetic_shape, n_species=2)
-    params = gkparams_from_input_dat(
-        os.path.join(kinetic_dir, "input.dat"),
-        non_linear=True,
-        adiabatic_electrons=False,
-    )
-    pre = linear_precompute(kinetic_geom, params)
-    phi = calculate_phi_kinetic(kinetic_geom, df)
+    df, _ = load_gkw_dump(os.path.join(kinetic_dir, first), kinetic_run.shape, n_species=2)
+    params = kinetic_run.params
+    pre = linear_precompute(kinetic_run.geometry, params)
+    phi = calculate_phi_kinetic(kinetic_run.geometry, df)
 
     dt_combined = float(estimate_timestep(phi, pre, float(params.dt), params=params))
 

@@ -2,7 +2,6 @@
 
 import pytest
 
-from gyaradax import load_geometry
 from gyaradax.core.jax_config import enable_x64
 from tests.support.inventory import Inventory
 from tests.support.references import (
@@ -11,6 +10,7 @@ from tests.support.references import (
     NONLINEAR_CASES,
     REPO_ID,
     reference_dir,
+    reference_run,
 )
 
 enable_x64()
@@ -81,36 +81,6 @@ def nonlin_dir(request):
     return reference_dir(request, "nonlinear", request.param)
 
 
-@pytest.fixture
-def lin_geom(lin_dir):
-    return load_geometry(lin_dir)
-
-
-@pytest.fixture
-def nonlin_geom(nonlin_dir):
-    return load_geometry(nonlin_dir)
-
-
-def _get_shape(geom):
-    return (
-        len(geom["intvp"]),
-        len(geom["intmu"]),
-        len(geom["ints"]),
-        len(geom["kxrh"]),
-        len(geom["krho"]),
-    )
-
-
-@pytest.fixture
-def lin_shape(lin_geom):
-    return _get_shape(lin_geom)
-
-
-@pytest.fixture
-def nonlin_shape(nonlin_geom):
-    return _get_shape(nonlin_geom)
-
-
 @pytest.fixture(params=KINETIC_CASES)
 def kinetic_dir(request):
     """kinetic-electron reference case."""
@@ -118,10 +88,15 @@ def kinetic_dir(request):
 
 
 @pytest.fixture
-def kinetic_geom(kinetic_dir):
-    return load_geometry(kinetic_dir)
+def lin_run(lin_dir):
+    return reference_run(lin_dir)
 
 
 @pytest.fixture
-def kinetic_shape(kinetic_geom):
-    return _get_shape(kinetic_geom)
+def nonlin_run(nonlin_dir):
+    return reference_run(nonlin_dir)
+
+
+@pytest.fixture
+def kinetic_run(kinetic_dir):
+    return reference_run(kinetic_dir)

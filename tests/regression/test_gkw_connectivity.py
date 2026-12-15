@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from gyaradax.geometry import compute_geometry_from_input
+from gyaradax.io.gkw import load_gkw_table
 
 GKW_CASES = Path(__file__).resolve().parents[1] / "data/gkw_cases/geometry_parity"
 
@@ -28,6 +29,6 @@ def test_mode_label_matches_gkw(case, tmp_path):
     path = GKW_CASES / case
     deck = copyfile(path / "input.dat", tmp_path / "input.dat")
     predicted = compute_geometry_from_input(str(deck))["mode_label"]
-    reference = np.loadtxt(path / "mode_label")
+    reference = load_gkw_table(path / "mode_label")
     assert predicted.shape == reference.shape
     assert _chain_partition(predicted) == _chain_partition(reference)

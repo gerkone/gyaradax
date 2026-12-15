@@ -527,19 +527,20 @@ def test_fused_bracket_matches_unfused(monkeypatch, mrad):
 @pytest.mark.usefixtures("bracket_v6")
 @pytest.mark.parametrize("mixed_precision", [False, True], ids=("fp64", "mixed"))
 def test_term_iii_diagnostic_fusion(monkeypatch, mixed_precision):
-    from gyaradax.diagnostics.diag import term_iii_rhs
-
     monkeypatch.setenv("GYARADAX_BRACKET", "auto")
-    df, geometry, params, _, _ = _setup(
+    df, geometry, params, _, pre = _setup(
         "adiabatic_collisions", mixed_precision=mixed_precision, backend="cuda", fused_bracket=True
     )
-    diagnostic = jax.jit(lambda d: term_iii_rhs(d, geometry, params))
-    hlo = diagnostic.lower(df).as_text()
+    phi, _, _ = _fields(df, geometry, params, pre)
+    ops = create_ops(pre, params)
+    diagnostic = jax.jit(lambda d, p: ops.nonlinear_term_iii(d, p, geometry))
+    hlo = diagnostic.lower(df, phi).as_text()
     precision = "fp32" if mixed_precision else "fp64"
     assert f"@cufft_bracket_v6_{precision}_ffi" in hlo
     assert f"fused = {int(mixed_precision)} : i32" in hlo
-    ref = term_iii_rhs(df, geometry, replace(params, backend="jax", mixed_precision=False))
-    assert rel_l2(diagnostic(df), ref) < (1e-5 if mixed_precision else 1e-12)
+    reference = create_ops(pre, replace(params, backend="jax", mixed_precision=False))
+    ref = reference.nonlinear_term_iii(df, phi, geometry)
+    assert rel_l2(diagnostic(df, phi), ref) < (1e-5 if mixed_precision else 1e-12)
 
 
 @pytest.mark.parametrize(

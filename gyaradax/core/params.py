@@ -1,7 +1,6 @@
 """Run parameters: the :class:`GKParams` pytree and its builders from YAML and GKW input."""
 
 import math
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from enum import IntEnum, StrEnum
@@ -32,7 +31,6 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.io.gkw import (
     ParsedInput,
     as_int,
-    load_scalars,
     parse_input_dat,
     runtime_params,
     species_arrays,
@@ -510,28 +508,12 @@ def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams
     return GKParams(**(values | overrides))
 
 
-def gkparams_from_input_dat(input_dat_path: str, **overrides: Any) -> GKParams:
-    """Load all runtime, physics, and geometry scalars from a GKW run directory.
-
-    Args:
-        input_dat_path: Path to the GKW input.dat file.
-        overrides: Manual parameter overrides.
-
-    Returns:
-        Configured GKParams instance.
-    """
-    directory = os.path.dirname(input_dat_path)
-    scalars = load_scalars(directory, parse_input_dat(input_dat_path))
-    return gkparams_from_runtime(scalars, **overrides)
-
-
 def gkparams_from_input_and_geometry(
     input_dat_path: str | ParsedInput, geometry: dict[str, Any], **overrides: Any
 ) -> GKParams:
     """Build GKParams from a GKW ``input.dat`` and a computed geometry dict.
 
-    Unlike :func:`gkparams_from_input_dat` this needs no ``geom.dat`` or other
-    GKW output: the geometry scalars come from ``geometry``. Adiabatic runs keep
+    Geometry scalars come from ``geometry``. Adiabatic runs keep
     only the ion species; every species block becomes a collision background.
 
     Args:
