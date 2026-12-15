@@ -72,15 +72,9 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
         ``k_perp^2``, (1, 1, 1, ns, nkx, nky).
     """
 
-    # Use species arrays from params when available (multi-species from input.dat),
-    # falling back to geometry arrays (which may be single-species defaults).
-    def _sp_arr(key, geom_key=None):
-        if geom_key is None:
-            geom_key = key
-        if params is not None and hasattr(params, key):
-            v = getattr(params, key)
-            return jnp.atleast_1d(jnp.asarray(v, dtype=jnp.float64))
-        return jnp.atleast_1d(jnp.asarray(geometry[geom_key], dtype=jnp.float64))
+    def _sp_arr(key):
+        value = getattr(params.physics, key) if params is not None else geometry[key]
+        return jnp.atleast_1d(jnp.asarray(value, dtype=jnp.float64))
 
     mas = _sp_arr("mas")
     signz = _sp_arr("signz")
@@ -120,14 +114,14 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     apar_weight = beta * signz_6d * de_6d * vthrat_6d * vpgr * bessel * bn * intvp * intmu
     apar_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, apar_weight)
 
-    if getattr(params, "sbp_origin", None) == "constrained":
+    if params is not None and params.constrained_origin:
         apar_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, apar_weight)
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
     # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
     # use this same discrete moment.
-    dgrid = getattr(params, "dgrid", 1.0) if params is not None else 1.0
+    dgrid = params.numerics.dgrid if params is not None else 1.0
     gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel)  # (nsp, ns, nkx, nky)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
     diag_em = beta * jnp.sum(diag_per_sp, axis=0)

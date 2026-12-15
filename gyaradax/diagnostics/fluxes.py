@@ -164,7 +164,7 @@ def calculate_em_fluxes(
         else:
             bessel = jnp.asarray(geom_tensors(geometry, params=params).bessel, dtype=jnp.float64)
 
-        vthrat_val = jnp.asarray(getattr(params, "vthrat", 1.0), dtype=jnp.float64).reshape(())
+        vthrat_val = jnp.asarray(params.physics.vthrat if params is not None else 1.0, dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
         bn_b = bn.reshape(1, 1, -1, 1, 1)
@@ -210,8 +210,8 @@ def calculate_em_fluxes(
         for isp in range(nsp):
             sp_geom = dict(geometry)
             for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
-                if params is not None and hasattr(params, k):
-                    vals = jnp.asarray(getattr(params, k), dtype=jnp.float64).reshape(-1)
+                if params is not None:
+                    vals = jnp.asarray(getattr(params.physics, k), dtype=jnp.float64).reshape(-1)
                 elif k in geometry:
                     vals = jnp.asarray(geometry[k], dtype=jnp.float64).reshape(-1)
                 else:
@@ -307,7 +307,7 @@ def get_integrals(
         gt = geom or (
             pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
         )
-        if getattr(params, "sbp_origin", None) == "constrained":
+        if params is not None and params.constrained_origin:
             phi = calculate_phi(geometry, df, params=params, pre=pre)
         else:
             phi = _phi_adiabatic(gt, df)
@@ -322,7 +322,7 @@ def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
     apar/bpar are unavailable.
     """
     zero = np.zeros(fluxes_shape, dtype=np.float64)
-    if params is None or pre is None or not getattr(params, "nlapar", False):
+    if params is None or pre is None or not params.physics.nlapar:
         return zero
     _, apar, bpar = _compute_fields(df, geometry, params, pre)
     if apar is None:
