@@ -287,6 +287,32 @@ def test_linear_frames_are_spectral_with_a_species_axis(tmp_path):
     assert meta["linear_poten_shape"] == (2, 3, 6, 5) and meta["linear_space"] == "spectral"
 
 
+def test_a_linear_run_without_a_dataset_attaches_later_like_one_with_a_dataset(tmp_path):
+    case = _tiny_kinetic(tmp_path, "kv9_00002")
+    common = ["--from-scratch", "--backend", "jax"]
+    for root in ("a", "b"):
+        assert main(["run", case, *common, "--dump-dt", "0.013", "--t-end", "0.026", "--dataset", str(tmp_path / root),
+                     "--output-dir", str(tmp_path / f"nl_{root}")]) == 0
+    cfg = OmegaConf.load(case)
+    cfg.solver.non_linear = False
+    lin_case = str(tmp_path / "lin.yaml")
+    OmegaConf.save(cfg, lin_case)
+    out = str(tmp_path / "lin")
+    assert main(["run", lin_case, *common, "--dump-dt", "0.013", "--t-end", "0.026", "--output-dir", out,
+                 "--dataset", str(tmp_path / "a"), "--dataset-name", "kv9_00002"]) == 0
+    out2 = str(tmp_path / "lin2")
+    assert main(["run", lin_case, *common, "--dump-dt", "0.013", "--t-end", "0.026", "--output-dir", out2]) == 0
+    assert main(["dataset-linear", ds.trajectory_path(str(tmp_path / "b"), "kv9_00002"), out2]) == 0
+
+    a, b = (ds.trajectory_path(str(tmp_path / r), "kv9_00002") for r in ("a", "b"))
+    for name in ds.LINEAR_FILES:
+        assert open(os.path.join(a, "linear", name), "rb").read() == open(os.path.join(b, "linear", name), "rb").read()
+    ma, mb = ds.load_metadata(a), ds.load_metadata(b)
+    keys = [k for k in ma if k.startswith("linear_")]
+    assert keys and all(np.array_equal(np.asarray(ma[k]), np.asarray(mb[k])) for k in keys if k != "linear_source")
+    assert mb["linear_source"] == os.path.abspath(out2)
+
+
 def test_metadata_keys_need_a_place_in_the_schema(tmp_path):
     with pytest.raises(KeyError, match="odd_key"):
         write_run(str(tmp_path), {"timesteps": np.zeros(1), "n_species": 1, "odd_key": 1}, {})

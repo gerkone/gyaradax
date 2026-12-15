@@ -985,19 +985,22 @@ def _nothing_to_run(setup: RunSetup) -> None:
 
 
 def _write_linear(setup: RunSetup, df: Any, phi: Any, state: Any) -> None:
-    """A linear run with a dataset leaves its final state, the eigenmode, in ``linear/`` of the run folder."""
-    ds = setup["dataset"]
-    if ds is None or setup["params"].non_linear:
-        return
-    if os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
+    """A linear run keeps its final state, the eigenmode, in ``eigenmode/`` of its output folder and, with a
+    dataset, in ``linear/`` of the run folder."""
+    if setup["params"].non_linear or os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
         return
     import numpy as np
 
-    from gyaradax.io.dataset import attach_linear, linear_frames, trajectory_path
+    from gyaradax.io.dataset import attach_linear, linear_frames, save_linear, trajectory_path
 
-    traj = trajectory_path(ds["dir"], ds["name"])
     t = float(np.ravel(np.asarray(state.time))[0])
-    attach_linear(traj, linear_frames(df, phi), os.path.abspath(setup["output_dir"]), t)
+    frames = linear_frames(df, phi)
+    save_linear(setup["output_dir"], frames, t)
+    ds = setup["dataset"]
+    if ds is None:
+        return
+    traj = trajectory_path(ds["dir"], ds["name"])
+    attach_linear(traj, frames, os.path.abspath(setup["output_dir"]), t)
     print(f"  dataset: linear eigenmode in {traj}/linear")
 
 
@@ -1314,6 +1317,15 @@ def _cmd_dataset_final(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dataset_linear(args: argparse.Namespace) -> int:
+    """Attach the eigenmode kept by a linear run without a dataset to a run folder."""
+    from gyaradax.io.dataset import attach_saved_linear
+
+    attach_saved_linear(args.trajectory, args.linear_output)
+    print(f"{args.trajectory}: linear eigenmode from {args.linear_output}")
+    return 0
+
+
 def _cmd_dataset_cut(args: argparse.Namespace) -> int:
     """Move the frames before a time of finished trajectories to their removed frames."""
     from gyaradax.io.dataset import cut_head
@@ -1624,6 +1636,11 @@ def build_parser() -> argparse.ArgumentParser:
     final_p.add_argument("--message", default="", help="free text, e.g. what the decision rests on")
     final_p.add_argument("--drop-frames", action="store_true", help="delete the frame files after the statistics (stable runs)")
     final_p.set_defaults(func=_cmd_dataset_final)
+
+    lin_p = sub.add_parser("dataset-linear", help="attach the eigenmode of a linear run output folder to a run folder")
+    lin_p.add_argument("trajectory", metavar="RUN_FOLDER", help="run folder of the nonlinear run")
+    lin_p.add_argument("linear_output", metavar="LINEAR_OUTPUT_DIR", help="output folder of the linear run")
+    lin_p.set_defaults(func=_cmd_dataset_linear)
 
     cut_p = sub.add_parser("dataset-cut", help="move the first frames of finished trajectories to the removed frames")
     cut_p.add_argument("trajectories", nargs="+", metavar="TRAJECTORY", help="trajectory directories")

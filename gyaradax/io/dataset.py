@@ -31,6 +31,7 @@ by design (``outcome.final``).
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import shutil
@@ -51,6 +52,7 @@ RESUME_DIR = "restart"
 STATE_FIELDS = ("time", "step", "accumulated_norm_factor", "window_start_amp", "last_growth_rate")
 RESUME_DTYPES = {"f32": np.complex64, "f64": np.complex128}
 LINEAR_FILES = ("linear.bin", "linear_poten.bin")
+LINEAR_SAVED = "eigenmode"
 
 # zstd16 shard layout (neugk_jax.dataset.zframe v1)
 MAGIC, VERSION, ALIGN, CHUNK_BYTES = b"NGKZ", 1, 4096, 4 << 20
@@ -764,6 +766,24 @@ def attach_linear(traj: str, frames, source: str, t: float) -> None:
         raise FileNotFoundError(f"{traj} is not a run folder yet; attach the linear solve after the nonlinear run")
     write_linear_frames(os.path.join(traj, "linear"), frames)
     write_metadata(traj, {**meta, **linear_metadata(frames, source, t)})
+
+
+def save_linear(output_dir: str, frames, t: float) -> None:
+    """Keep a linear eigenmode in ``eigenmode/`` of a linear run's output folder, for :func:`attach_saved_linear`."""
+    folder = os.path.join(output_dir, LINEAR_SAVED)
+    write_linear_frames(folder, frames)
+    info = {"t": float(t), "shapes": [[int(n) for n in a.shape] for a in frames]}
+    _atomic_write(os.path.join(folder, "eigenmode.json"), json.dumps(info).encode())
+
+
+def attach_saved_linear(traj: str, output_dir: str) -> None:
+    """Attach the eigenmode kept by :func:`save_linear` to a run folder, as a linear run with a dataset does."""
+    folder = os.path.join(output_dir, LINEAR_SAVED)
+    with open(os.path.join(folder, "eigenmode.json")) as fh:
+        info = json.load(fh)
+    frames = tuple(np.fromfile(os.path.join(folder, name), np.float32).reshape(shape)
+                   for name, shape in zip(LINEAR_FILES, info["shapes"]))
+    attach_linear(traj, frames, os.path.abspath(output_dir), info["t"])
 
 
 def quantization_summary(meta: dict) -> str:
