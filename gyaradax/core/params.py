@@ -289,16 +289,12 @@ class GKParams(_ConfigViews):
             disp_par_conserve=self._choice(DissipationProjection, "disp_par_conserve"),
         )
 
-        physics, execution = self.physics, self.execution
+        physics = self.physics
         if self.constrained_origin:
             if physics.nlbpar and not physics.nlapar:
                 raise ValueError("sbp_origin with nlbpar requires nlapar")
             if physics.nlapar and physics.adiabatic_electrons:
                 raise ValueError("sbp_origin with nlapar requires kinetic electrons")
-        if isinstance(self.numerics.parallel, SBP) and (
-            execution.n_gpus_sp * execution.n_gpus_vp * execution.n_gpus_mu > 1
-        ):
-            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
 
     @property
     def constrained_origin(self) -> bool:

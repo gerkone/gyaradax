@@ -33,6 +33,7 @@ from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.operators.sbp_origin import project_origin
+from gyaradax.sharding import distributed
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_stage_timestep, estimate_timestep
 from gyaradax.solver.stages import run_stages, stage_carry
 
@@ -304,7 +305,9 @@ def advance(df, geometry, params, state, n_steps, ops, return_dt_info, plan):
     """Project once per block. A prepared solver supplies bound ops and a static plan."""
     origin = ops.pre.origin
     if origin is not None:
-        df = project_origin(df, params, origin)
+        # one program instead of op by op on a distribution spanning several devices
+        project = jax.jit(project_origin) if distributed(df) else project_origin
+        df = project(df, params, origin)
     return _gksolve(df, geometry, params, state, n_steps, ops, return_dt_info, plan)
 
 

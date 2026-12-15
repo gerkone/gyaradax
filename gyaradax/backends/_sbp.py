@@ -8,13 +8,42 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import ffi
+from jax.sharding import PartitionSpec
 
+from gyaradax import sharding
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.collisions import collision_term, collisions_on
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
+
+
+def check_mesh(pre, mesh):
+    """Reject a vpar split and an open-face rank larger than the local mu block."""
+    if mesh.shape["vp"] > 1:
+        raise NotImplementedError(
+            "CUDA SBP closure supports species and mu splits only; use the JAX backend to split vpar"
+        )
+    basis = pre.sbp.mu_basis
+    if basis.shape[-1] > basis.shape[2] // mesh.shape["mu"]:
+        raise NotImplementedError(
+            f"CUDA SBP closure needs the open-face rank {basis.shape[-1]} within the local mu "
+            f"block ({basis.shape[2]} // {mesh.shape['mu']}); use fewer mu devices or the JAX backend"
+        )
+
+
+# accumulator and spectrum positions in the operand order of sbp_volume.cu
+_ACC, _EXTRA = 9, 10
+
+
+def _cell(ndim):
+    # adiabatic tables have no species axis
+    return ("sp", None, "mu") if ndim == 6 else (None, "mu")
+
+
+def _local_axes(args, axes):
+    return [() if x.size == 0 else ax for x, ax in zip(args, axes)]
 
 
 def _adjoint_weights(data, nv):
@@ -224,15 +253,47 @@ def _upwind_zolotarev(hl, hr, up, links):
     )
 
 
-def _field_lifts(q, t, psi, pre, curvature, links):
-    """Contract both local responses before applying the common surface maps."""
+def _upwind_corrections(g, psi, apar, skin, data, links, mesh=None):
+    """Project the third differences and apply the pole sum.
+
+    On a mesh each device projects its species and mu block; the projections
+    are summed over mu and gathered over species, and every device applies
+    the pole sum, which couples species and vpar, to the reduced values.
+    """
+    if mesh is None:
+        hl, hr = _upwind_project(g, psi, apar, skin, data, links)
+        return _upwind_zolotarev(hl, hr, data.volume_upwind, links)
+
+    def local(g, psi, apar, skin, amplitude, maxwell, basis, links):
+        block = replace(data, amplitude=amplitude, maxwell=maxwell, volume_basis=basis)
+        hl, hr = _upwind_project(g, psi, apar, skin, block, links)
+        if mesh.shape["mu"] > 1:
+            hl, hr = jax.lax.psum((hl, hr), "mu")
+        if mesh.shape["sp"] > 1:
+            hl, hr = jax.lax.all_gather((hl, hr), "sp", axis=0, tiled=True)
+        return _upwind_zolotarev(hl, hr, data.volume_upwind, links)
+
+    cell = _cell(psi.ndim)
+    args = (g, psi, _complex(apar), _real(skin), data.amplitude, data.maxwell)
+    args += (data.volume_basis, links)
+    axes = [("sp", None, "mu"), cell, (), cell, cell, cell, ("sp", "mu"), ()]
+    whole = PartitionSpec()
+    return sharding.velocity_map(local, mesh, args, _local_axes(args, axes), (whole, whole))
+
+
+def _field_lifts(q, t, psi, pre, curvature, links, mesh=None):
+    """Contract both local responses before applying the common surface maps.
+
+    On a mesh each device contracts its species and mu block and the field
+    components are summed across devices.
+    """
     data = pre.sbp
     ns, nx, ny = psi.shape[-3:]
     field = _result((len(data.inverse_rows), ns, nx, ny))
     cur = curvature is not None
     outputs = (field, _result(field.shape, cur))
     contract = ffi.ffi_call("sbp_fields_ffi", outputs, vmap_method="sequential")
-    dual, projected = contract(
+    args = (
         _complex(q if cur else None),
         _complex(t),
         _complex(psi),
@@ -243,16 +304,51 @@ def _field_lifts(q, t, psi, pre, curvature, links):
         _real(curvature),
         links if cur else jnp.empty(0, jnp.int32),
     )
+    if mesh is None:
+        dual, projected = contract(*args)
+    else:
+        cell = _cell(t.ndim)
+        axes = [cell] * 6 + [(None, *cell)] * 2 + [()]
+
+        def local(*x):
+            return tuple(jax.lax.psum(y, ("sp", "mu")) for y in contract(*x))
+
+        whole = PartitionSpec()
+        dual, projected = sharding.velocity_map(
+            local, mesh, args, _local_axes(args, axes), (whole, whole)
+        )
     return sbp._adjoint_lift(dual, data), sbp._project_lift(projected, pre) if cur else None
 
 
-def _face_response(g, psi, apar, skin, data):
-    """Return C B^T x only on open faces, with adjacent slots for the volume lift."""
+def _face_traces(g, psi, apar, skin, data):
+    """Open-face response from the JAX traces and characteristic core, as the faces kernel."""
+    if skin is not None:
+        skin = jnp.broadcast_to(skin, g.shape)
+
+    def sample(i):
+        row = g[..., i, :, :]
+        if skin is not None:
+            row = row + skin[..., i, :, :] * apar[i]
+        amplitude, maxwell = data.amplitude[..., i, :, :], data.maxwell[..., i, :, :]
+        return amplitude * (row + maxwell * psi[..., i, :, :])
+
+    values = sbp._face_values(*sbp._traces(sample, data.trace), data)
+    return jnp.moveaxis(sbp._face_correction(values, data), 0, -1)
+
+
+def _face_response(g, psi, apar, skin, data, mesh=None):
+    """Return C B^T x only on open faces, with adjacent slots for the volume lift.
+
+    On a mesh the traces are reduced to the mu span on each device and only
+    the reduced face values cross devices, as in the JAX closure.
+    """
     nsp, nv = g.shape[:2]
     basis = data.mu_basis
     nf, rank = basis.shape[0], basis.shape[-1]
     if not rank:
         return jnp.empty((nsp, nv, rank, nf), jnp.complex128)
+    if mesh is not None:
+        return _face_traces(g, psi, apar, skin, data)
     x = _result((nf, nsp, nv, rank))
     y = _result((nsp, nv, rank, nf))
     faces = ffi.ffi_call("sbp_faces_ffi", (x, y), vmap_method="sequential")
@@ -342,12 +438,15 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
     )
 
 
-def volume(g, fields, moments, params, pre, *, mixed, rk=None):
+def volume(g, fields, moments, params, pre, *, mixed, rk=None, mesh=None):
     """Apply the SBP volume operator or advance one RK stage with outgoing moments.
 
     The stencil reads physical f. For mixed inputs the sweep converts g on
-    load and the open-face solve converts only the rows in the trace.
+    load and the open-face solve converts only the rows in the trace. On a
+    mesh split over species and mu the sweep runs on each local block.
     """
+    if mesh is not None:
+        check_mesh(pre, mesh)
     phi, apar, bpar = fields
     tables = prepare_volume(g.shape, params, pre)
     data, links = tables.data, tables.links
@@ -364,7 +463,8 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     skin = pre.fields.g2f_factor if mixed and apar is not None else None
     coll = None
     if collisions_on(params, pre):
-        coll = collision_term(g_to_f(g, apar, params, pre) if mixed else g, params, pre.collisions)
+        f = g_to_f(g, apar, params, pre) if mixed else g
+        coll = collision_term(f, params, pre.collisions, mesh)
 
     prev = acc = extra = None
     plane_scale = c_acc = c_stage = 0.0
@@ -376,74 +476,97 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         c_acc = 0.0
 
     if data.damping == SBPDamping.UPWIND:
-        hl, hr = _upwind_project(g6, psi, apar, skin, data, links)
-        ol, on = _upwind_zolotarev(hl, hr, data.volume_upwind, links)
+        ol, on = _upwind_corrections(g6, psi, apar, skin, data, links, mesh)
         up = (data.volume_basis, ol, on)
     else:
         up = (_real(None), _complex(None), _complex(None))
     adjoint, projected = _field_lifts(
-        q if speed_q is None else speed_q, t, psi, pre, tables.curvature, links
+        q if speed_q is None else speed_q, t, psi, pre, tables.curvature, links, mesh
     )
-    response = _face_response(g6, psi, apar, skin, data)
-    moment = q.shape
-    out = (
-        _result(g.shape, not defer),
-        _result(g.shape, prev is not None),
-        _result(moment, rk is not None),
-        _result(moment, rk is not None),
-        _result(moment, rk is not None and speed_q is not None),
-        _result(moment, rk is not None and apar is not None),
+    response = _face_response(g6, psi, apar, skin, data, mesh)
+    # leading mesh axes of each operand; the 6D view of g always has a species axis
+    full, none = ("sp", None, "mu"), ()
+    cell = _cell(g.ndim)
+    operands = (
+        (g6, full),
+        (_complex(psi), cell),
+        (_complex(_streaming_fields(psi, data, tables.damping)), (None, *cell)),
+        (_complex(adjoint), cell),
+        (_complex(projected), cell),
+        (_complex(apar), none),
+        (response, ("sp",)),
+        (_complex(coll), cell),
+        (_complex(prev), cell),
+        (_complex(acc), cell),
+        (extra if plane_scale else _complex(extra), cell),
+        (_real(skin), cell),
+        (_real(pre.fields.apar_chi_factor if apar is not None else None), cell),
+        (_real(pre.fields.apar_weight if apar is not None and rk is not None else None), full),
+        (tables.coeff, cell),
+        (tables.taps, cell),
+        (tables.spatial, (None, *cell)),
+        (data.velocity_envelope, ("sp",) if g.ndim == 6 else none),
+        (_real(data.speed_v), none),
+        (data.trace, none),
+        (_real(pre.fields.field_vp if rk is not None else None), none),
+        (tables.kx, none),
+        (tables.ky, none),
+        (pre.grid.hyper, none),
+        (jnp.asarray([tables.volume_damping, c_acc, c_stage], jnp.float64), none),
+        (links, none),
+        (tables.active, none),
+        (tables.wide, none),
+        (tables.peer, cell),
+        (data.mu_basis, (None, "sp", "mu")),
+        (_complex(rate), cell),
+        (data.face_slot, none),
+        (up[0], ("sp", "mu")),
+        (up[1], ("sp",)),
+        (up[2], ("sp",)),
     )
-    inputs = (
-        g6,
-        _complex(psi),
-        _complex(_streaming_fields(psi, data, tables.damping)),
-        _complex(adjoint),
-        _complex(projected),
-        _complex(apar),
-        response,
-        _complex(coll),
-        _complex(prev),
-    )
+    values = [x for x, _ in operands]
     # only pointwise inputs may be overwritten, never the distribution read by halos
     aliases = {}
     # stage four writes directly into the scan result
     if prev is not None and acc is not None and acc is not g:
-        aliases[len(inputs)] = 0
+        aliases[_ACC] = 0
     # the unscaled complex64 spectrum cannot alias a complex128 stage
     if not plane_scale and extra is not None and prev is not None and extra is not g:
-        aliases[len(inputs) + 1] = 1
-    call = ffi.ffi_call(
-        "sbp_volume_ffi", out, vmap_method="sequential", input_output_aliases=aliases
+        aliases[_EXTRA] = 1
+    enabled = (
+        not defer,
+        prev is not None,
+        rk is not None,
+        rk is not None,
+        rk is not None and speed_q is not None,
+        rk is not None and apar is not None,
     )
-    total, stage, charge, dual, speed, current = call(
-        *inputs,
-        _complex(acc),
-        extra if plane_scale else _complex(extra),
-        _real(skin),
-        _real(pre.fields.apar_chi_factor if apar is not None else None),
-        _real(pre.fields.apar_weight if apar is not None and rk is not None else None),
-        tables.coeff,
-        tables.taps,
-        tables.spatial,
-        data.velocity_envelope,
-        _real(data.speed_v),
-        data.trace,
-        _real(pre.fields.field_vp if rk is not None else None),
-        tables.kx,
-        tables.ky,
-        pre.grid.hyper,
-        jnp.asarray([tables.volume_damping, c_acc, c_stage], jnp.float64),
-        links,
-        tables.active,
-        tables.wide,
-        tables.peer,
-        data.mu_basis,
-        _complex(rate),
-        data.face_slot,
-        *up,
-        plane_scale=plane_scale,
-    )
+    shapes = (g.shape, g.shape) + (q.shape,) * 4
+
+    def local(n, axis):
+        return n // mesh.shape[axis] if mesh is not None and axis is not None and n > 1 else n
+
+    def sweep(*x):
+        out = tuple(
+            _result(tuple(local(n, a) for n, a in zip(dims, cell + (None,) * len(dims))), on)
+            for dims, on in zip(shapes, enabled)
+        )
+        call = ffi.ffi_call(
+            "sbp_volume_ffi", out, vmap_method="sequential", input_output_aliases=aliases
+        )
+        return call(*x, plane_scale=plane_scale)
+
+    if mesh is None:
+        total, stage, charge, dual, speed, current = sweep(*values)
+    else:
+        specs = tuple(
+            PartitionSpec(*(a if n > 1 else None for n, a in zip(dims, cell)) if on else ())
+            for dims, on in zip(shapes, enabled)
+        )
+        axes = _local_axes(values, [ax for _, ax in operands])
+        total, stage, charge, dual, speed, current = sharding.velocity_map(
+            sweep, mesh, values, axes, specs
+        )
     if rk is None:
         return total
     sums = (charge, dual, speed if speed_q is not None else None)

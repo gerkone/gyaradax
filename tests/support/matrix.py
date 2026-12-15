@@ -54,7 +54,8 @@ def feasible_cases():
     for case in starmap(PlanCase, domain):
         if case.fields in ("bpar", "full-em") and case.electrons != "kinetic":
             continue
-        if case.closure != "native" and case.mesh != "single":
+        # the CUDA SBP sweep keeps vpar whole
+        if (case.backend, case.closure, case.mesh) == ("cuda", "sbp_4_2_linked", "vp2"):
             continue
         # Both optimizations target CUDA's native electrostatic stencil.
         if case.arithmetic == "ds" or case.fusion == "fused":
