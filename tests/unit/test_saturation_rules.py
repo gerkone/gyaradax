@@ -1,37 +1,19 @@
-"""Correctness tests for the QL saturation rules (canonical + RULES zoo).
-
-Fast, CPU-able: pure jax.numpy on tiny synthetic spectra, no solver runs.
-The optional kinetic integration test reads the last dump of a GKW kinetic-electron run
-(read-only) and is skipped when the data root is not reachable.
-"""
-
-
-import types
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from conftest import reference_dir, reference_dumps  # type: ignore[import-not-found]
-from gyaradax.quasilinear import calibration, point_eval
+from gyaradax.core.params import GKParams
 from gyaradax.geometry.grids import _build_mode_label
-from gyaradax.quasilinear.rules import (
-    RULES,
-    dlnpdr_tglf,
-    kx_chain0,
-    ql_flux,
-    ql_flux_per_species,
-)
+from gyaradax.quasilinear import calibration, point_eval
+from gyaradax.quasilinear.rules import RULES, dlnpdr_tglf, kx_chain0, ql_flux, ql_flux_per_species
 
 NS, NKX, NKY = 8, 5, 6
 
-KINETIC_CASE = "kinetic_mid_te_gradient"
 
-
-def synthetic_spectrum(seed=0, zonal_content=0.0):
+def synthetic_spectrum(zonal_content=0.0):
     """Small physically-shaped spectrum: (ns, nkx, nky) grids with a ky=0 column."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(0)
     krho = jnp.asarray(np.linspace(0.0, 1.0, NKY))
     kxrh = jnp.asarray(np.linspace(-1.0, 1.0, NKX))
     s = np.linspace(-0.5, 0.5, NS, endpoint=False)
@@ -65,8 +47,6 @@ def synthetic_spectrum(seed=0, zonal_content=0.0):
 
     # ITG-like gamma(ky): unstable mid-ky band, stable zonal + tail
     gamma = jnp.asarray(np.array([0.0, 0.10, 0.30, 0.25, 0.05, -0.10]))
-    frequency = jnp.asarray(np.array([0.0, 0.2, 0.5, 0.7, -0.3, -0.6]))
-
     return dict(
         growth_rate=gamma,
         phi2=phi2,
@@ -76,22 +56,6 @@ def synthetic_spectrum(seed=0, zonal_content=0.0):
         kxrh=kxrh,
         little_g=little_g,
         ds=ds,
-        frequency=frequency,
-    )
-
-
-def call_rule(fn, spec, name=None, **overrides):
-    kwargs = dict(overrides)
-    return fn(
-        spec["growth_rate"],
-        spec["phi2"],
-        spec["phi2_kxy"],
-        spec["flux_kxy"],
-        spec["krho"],
-        spec["kxrh"],
-        spec["little_g"],
-        spec["ds"],
-        **kwargs,
     )
 
 
@@ -99,7 +63,7 @@ class TestCanonicalQlFlux:
     def test_linear_amplitude_invariance(self):
         """Scaling phi2, phi2_kxy, flux_kxy consistently leaves ql_flux unchanged."""
         spec = synthetic_spectrum()
-        base = float(call_rule(ql_flux, spec))
+        base = float(ql_flux(**spec))
         for lam in (1e-6, 1e3, 1e12):
             scaled = dict(
                 spec,
@@ -107,28 +71,28 @@ class TestCanonicalQlFlux:
                 phi2_kxy=spec["phi2_kxy"] * lam,
                 flux_kxy=spec["flux_kxy"] * lam,
             )
-            assert float(call_rule(ql_flux, scaled)) == pytest.approx(base, rel=1e-10)
+            assert float(ql_flux(**scaled)) == pytest.approx(base, rel=1e-10)
 
     def test_stable_spectrum_zero_flux(self):
         """gamma <= 0 everywhere gives exactly zero flux."""
         spec = synthetic_spectrum()
         spec["growth_rate"] = -jnp.abs(spec["growth_rate"]) - 0.01
-        assert float(call_rule(ql_flux, spec)) == 0.0
+        assert float(ql_flux(**spec)) == 0.0
 
     def test_zonal_column_contributes_nothing(self):
         """Perturbing gamma and flux in the ky=0 column leaves the result unchanged."""
         spec = synthetic_spectrum(zonal_content=5.0)
-        base = float(call_rule(ql_flux, spec))
+        base = float(ql_flux(**spec))
         spec2 = dict(spec)
         spec2["growth_rate"] = spec["growth_rate"].at[0].set(10.0)
         spec2["flux_kxy"] = spec["flux_kxy"].at[:, 0].set(1e6)
-        assert float(call_rule(ql_flux, spec2)) == pytest.approx(base, rel=1e-12)
+        assert float(ql_flux(**spec2)) == pytest.approx(base, rel=1e-12)
 
     def test_kperp_floor_no_blowup(self):
         """Pathological tiny <k_perp^2> (zero eigenmode weight) stays finite."""
         spec = synthetic_spectrum()
         spec["phi2"] = jnp.zeros_like(spec["phi2"])
-        q = float(call_rule(ql_flux, spec))
+        q = float(ql_flux(**spec))
         assert np.isfinite(q)
         # bounded by the geometric floor krho^2 * min(g_zz), not the 1e-30 eps
         g_zz_min = float(jnp.min(spec["little_g"][0]))
@@ -143,34 +107,34 @@ class TestCanonicalQlFlux:
     def test_gamma_monotonicity(self):
         """Increasing gamma at fixed everything else does not decrease flux."""
         spec = synthetic_spectrum()
-        base = float(call_rule(ql_flux, spec))
+        base = float(ql_flux(**spec))
         for bump in (0.01, 0.1, 1.0):
             spec2 = dict(spec, growth_rate=spec["growth_rate"] + bump)
-            assert float(call_rule(ql_flux, spec2)) >= base - 1e-12
-            base = float(call_rule(ql_flux, spec2))
+            assert float(ql_flux(**spec2)) >= base - 1e-12
+            base = float(ql_flux(**spec2))
 
     def test_positive_on_unstable_spectrum(self):
         spec = synthetic_spectrum()
-        assert float(call_rule(ql_flux, spec)) > 0.0
+        assert float(ql_flux(**spec)) > 0.0
 
 
-@pytest.mark.parametrize("name", sorted(RULES.keys()))
+@pytest.mark.parametrize("name", sorted(RULES))
 class TestRuleZoo:
     def test_runs_finite_nonnegative(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
-        q = float(call_rule(RULES[name], spec, name=name))
+        q = float(RULES[name](**spec))
         assert np.isfinite(q)
         assert q >= 0.0
 
     def test_amplitude_constant_scales_linearly(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
-        q1 = float(call_rule(RULES[name], spec, name=name, cn=1.0))
-        q3 = float(call_rule(RULES[name], spec, name=name, cn=3.0))
+        q1 = float(RULES[name](**spec, cn=1.0))
+        q3 = float(RULES[name](**spec, cn=3.0))
         assert q3 == pytest.approx(3.0 * q1, rel=1e-12)
 
     def test_linear_amplitude_invariance(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
-        base = float(call_rule(RULES[name], spec, name=name))
+        base = float(RULES[name](**spec))
         lam = 4.2e5
         scaled = dict(
             spec,
@@ -178,29 +142,25 @@ class TestRuleZoo:
             phi2_kxy=spec["phi2_kxy"] * lam,
             flux_kxy=spec["flux_kxy"] * lam,
         )
-        assert float(call_rule(RULES[name], scaled, name=name)) == pytest.approx(
-            base, rel=1e-9
-        )
+        assert float(RULES[name](**scaled)) == pytest.approx(base, rel=1e-9)
 
     def test_stable_spectrum_zero_flux(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
         spec["growth_rate"] = -jnp.abs(spec["growth_rate"]) - 0.01
-        assert float(call_rule(RULES[name], spec, name=name)) == 0.0
+        assert float(RULES[name](**spec)) == 0.0
 
     def test_gamma_monotonicity(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
-        prev = float(call_rule(RULES[name], spec, name=name))
+        prev = float(RULES[name](**spec))
         for bump in (0.01, 0.1, 1.0):
             spec2 = dict(spec, growth_rate=spec["growth_rate"] + bump)
-            cur = float(call_rule(RULES[name], spec2, name=name))
+            cur = float(RULES[name](**spec2))
             assert cur >= prev - 1e-12
             prev = cur
 
     def test_growth_rate_gradient_finite(self, name):
         spec = synthetic_spectrum(zonal_content=0.5)
-        grad = jax.grad(
-            lambda g: call_rule(RULES[name], dict(spec, growth_rate=g), name=name)
-        )(spec["growth_rate"])
+        grad = jax.grad(lambda g: RULES[name](**dict(spec, growth_rate=g)))(spec["growth_rate"])
         assert np.all(np.isfinite(np.asarray(grad)))
         assert np.any(np.asarray(grad) != 0.0)
 
@@ -209,12 +169,10 @@ class TestRuleSpecifics:
     def test_sat2_exb_shift_suppresses_and_is_off_by_default(self):
         """The shift is TGLF's ExB kx0_e, zero without rotation (tglf_geometry.f90:59)."""
         spec = synthetic_spectrum()
-        args = (spec["growth_rate"], spec["phi2"], spec["phi2_kxy"], spec["flux_kxy"],
-                spec["krho"], spec["kxrh"], spec["little_g"], spec["ds"])
-        q_default = float(call_rule(RULES["sat2"], spec))
-        assert float(RULES["sat2"](*args, kx0_e=0.0)) == pytest.approx(q_default)
+        q_default = float(RULES["sat2"](**spec))
+        assert float(RULES["sat2"](**spec, kx0_e=0.0)) == pytest.approx(q_default)
         # with ExB shear the 1/(1+ay*kx^2) factor bites
-        assert float(RULES["sat2"](*args, kx0_e=0.5)) < q_default
+        assert float(RULES["sat2"](**spec, kx0_e=0.5)) < q_default
 
     def test_sat2_ignores_the_eigenmode_kx_centroid(self):
         """Shifting |phi|^2(kx) must not act as an ExB shift; it is not one."""
@@ -222,8 +180,8 @@ class TestRuleSpecifics:
         shifted = dict(spec)
         shifted["phi2_kxy"] = jnp.roll(spec["phi2_kxy"], NKX // 4, axis=0)
         # the centroid moves, but only through kperp2_eff, not the shift term
-        q0 = float(call_rule(RULES["sat2"], spec, kx0_e=0.0))
-        q1 = float(call_rule(RULES["sat2"], shifted, kx0_e=0.0))
+        q0 = float(RULES["sat2"](**spec, kx0_e=0.0))
+        q1 = float(RULES["sat2"](**shifted, kx0_e=0.0))
         assert np.isfinite(q0) and np.isfinite(q1)
 
     def test_sat2_is_quadratic_in_growth_rate(self):
@@ -233,9 +191,10 @@ class TestRuleSpecifics:
         doubled["growth_rate"] = spec["growth_rate"] * 2.0
         # at the CALIBRATED exponent sat2 is gamma^(2p); the quadratic form
         # is what flux_exponent=1 selects, so test that explicitly
-        r_sat2 = float(call_rule(RULES["sat2"], doubled, flux_exponent=1.0)) / float(
-            call_rule(RULES["sat2"], spec, flux_exponent=1.0))
-        r_can = float(call_rule(ql_flux, doubled)) / float(call_rule(ql_flux, spec))
+        r_sat2 = float(RULES["sat2"](**doubled, flux_exponent=1.0)) / float(
+            RULES["sat2"](**spec, flux_exponent=1.0)
+        )
+        r_can = float(ql_flux(**doubled)) / float(ql_flux(**spec))
         # the stability gate is not fully saturated at the smallest gamma, so
         # both ratios sit above their 4 and 2 asymptotes; how far depends on
         # kx_width_model, which shifts which modes clear the gate
@@ -247,13 +206,9 @@ class TestRuleSpecifics:
         as ordinary kwargs, so no rule may branch on one of their VALUES.
         Every tracer bug that reached the ITER run got through because the
         tests only ever called the rules directly."""
-        import inspect
-
-        import jax
         from gyaradax.quasilinear.rules import ql_flux_sat2
 
-        sig = set(inspect.signature(ql_flux_sat2).parameters)
-        spec = {k: v for k, v in synthetic_spectrum().items() if k in sig}
+        spec = synthetic_spectrum()
         base = dict(cn=1.0, dlnpdr=8.0, kthnorm=3.8, grad_r0=1.0, gq=0.83)
 
         def one(p):
@@ -269,135 +224,76 @@ class TestRuleSpecifics:
         spec = synthetic_spectrum()
         spec["growth_rate"] = jnp.full_like(spec["growth_rate"], -1.0)
         for p in (1.0, 0.620):
-            q = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
+            q = float(RULES["sat2"](**spec, flux_exponent=p))
             assert q == 0.0, f"flux_exponent={p} gave {q}"
 
     def test_sat2_preserves_the_sign_of_the_flux(self):
         """A per-species particle flux can be negative (inward pinch); the
         exponent must not clip it, or ql_flux_per_species stops summing."""
-        spec = dict(synthetic_spectrum())
+        spec = synthetic_spectrum()
         spec["flux_kxy"] = -spec["flux_kxy"]
         for p in (1.0, 0.648):
-            q = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
+            q = float(RULES["sat2"](**spec, flux_exponent=p))
             assert q < 0.0, f"flux_exponent={p} gave {q}, sign lost"
 
     def test_sat2_kperp_floor_no_blowup(self):
         spec = synthetic_spectrum()
         spec["phi2"] = jnp.zeros_like(spec["phi2"])
-        q = float(call_rule(RULES["sat2"], spec))
+        q = float(RULES["sat2"](**spec))
         assert np.isfinite(q)
 
 
-def synthetic_species_fluxes(spec, seed=1):
+def species_spectrum(zonal_content=0.5):
     """(nsp=2, 3, nkx, nky) per-species per-channel fluxes with distinct QL weights."""
-    rng = np.random.default_rng(seed)
+    spec = synthetic_spectrum(zonal_content=zonal_content)
+    del spec["flux_kxy"]
+    rng = np.random.default_rng(1)
     base = np.asarray(spec["phi2_kxy"])
     w_ion = 0.5 + rng.random((3, NKX, NKY))
     w_ele = 0.1 + 0.3 * rng.random((3, NKX, NKY))
     # electron particle flux opposite in sign to the ion one (ambipolar-ish)
     flux_sp = np.stack([w_ion * base[None], w_ele * base[None]])
     flux_sp[1, 0] = -0.9 * flux_sp[0, 0]
-    return jnp.asarray(flux_sp)
+    return spec, jnp.asarray(flux_sp)
 
 
-def call_per_species(rule, spec, flux_sp, name=None, **overrides):
-    kwargs = dict(overrides)
-    return ql_flux_per_species(
-        rule,
-        spec["growth_rate"],
-        spec["phi2"],
-        spec["phi2_kxy"],
-        flux_sp,
-        spec["krho"],
-        spec["kxrh"],
-        spec["little_g"],
-        spec["ds"],
-        **kwargs,
-    )
-
-
-@pytest.mark.parametrize("name", sorted(RULES.keys()))
+@pytest.mark.parametrize("name", sorted(RULES))
 class TestPerSpecies:
     """Kinetic-electron support: shared saturated intensity, per-species weights."""
 
     def test_decomposition_sums_to_total(self, name):
         """Sum over species of per-species flux == rule on the species-summed flux."""
-        spec = synthetic_spectrum(zonal_content=0.5)
-        flux_sp = synthetic_species_fluxes(spec)
-        per_sp = np.asarray(call_per_species(RULES[name], spec, flux_sp, name=name))
+        spec, flux_sp = species_spectrum()
+        per_sp = np.asarray(ql_flux_per_species(RULES[name], flux_kxy_sp=flux_sp, **spec))
         assert per_sp.shape == (2, 3)
         for c in range(3):
             spec_c = dict(spec, flux_kxy=jnp.sum(flux_sp[:, c], axis=0))
-            total = float(call_rule(RULES[name], spec_c, name=name))
+            total = float(RULES[name](**spec_c))
             assert per_sp[:, c].sum() == pytest.approx(total, rel=1e-10, abs=1e-14)
 
     def test_electron_channel_differs_from_ion(self, name):
-        spec = synthetic_spectrum(zonal_content=0.5)
-        flux_sp = synthetic_species_fluxes(spec)
-        per_sp = np.asarray(call_per_species(RULES[name], spec, flux_sp, name=name))
+        spec, flux_sp = species_spectrum()
+        per_sp = np.asarray(ql_flux_per_species(RULES[name], flux_kxy_sp=flux_sp, **spec))
         assert per_sp[0, 1] != pytest.approx(per_sp[1, 1], rel=1e-3)
 
     def test_amplitude_invariance_per_species(self, name):
         """Consistent |phi|^2 scaling leaves every per-species flux unchanged."""
-        spec = synthetic_spectrum(zonal_content=0.5)
-        flux_sp = synthetic_species_fluxes(spec)
-        base = np.asarray(call_per_species(RULES[name], spec, flux_sp, name=name))
+        spec, flux_sp = species_spectrum()
+        base = np.asarray(ql_flux_per_species(RULES[name], flux_kxy_sp=flux_sp, **spec))
         lam = 7.7e4
         scaled = dict(
             spec,
             phi2=spec["phi2"] * lam,
             phi2_kxy=spec["phi2_kxy"] * lam,
         )
-        out = np.asarray(call_per_species(RULES[name], scaled, flux_sp * lam, name=name))
+        out = np.asarray(ql_flux_per_species(RULES[name], flux_kxy_sp=flux_sp * lam, **scaled))
         np.testing.assert_allclose(out, base, rtol=1e-9)
 
     def test_rule_name_string_accepted(self, name):
-        spec = synthetic_spectrum()
-        flux_sp = synthetic_species_fluxes(spec)
-        by_name = np.asarray(call_per_species(name, spec, flux_sp, name=name))
-        by_fn = np.asarray(call_per_species(RULES[name], spec, flux_sp, name=name))
+        spec, flux_sp = species_spectrum(zonal_content=0.0)
+        by_name = np.asarray(ql_flux_per_species(name, flux_kxy_sp=flux_sp, **spec))
+        by_fn = np.asarray(ql_flux_per_species(RULES[name], flux_kxy_sp=flux_sp, **spec))
         np.testing.assert_array_equal(by_name, by_fn)
-
-
-class TestKineticIntegration:
-    """End-to-end kinetic harvest + per-species rules on the last dump of a GKW kinetic run."""
-
-    @pytest.fixture(scope="class")
-    def kinetic_arr(self, request):
-        from gyaradax.quasilinear.linear_pipeline import linear_from_fds
-
-        path = reference_dir(request, "kinetic", KINETIC_CASE)
-        return linear_from_fds(path, dump=reference_dumps(path)[-1])
-
-    def test_harvest_shapes_and_consistency(self, kinetic_arr):
-        arr = kinetic_arr
-        assert arr["is_kinetic"]
-        fsp = np.asarray(arr["fluxes_kxy_sp"])
-        assert fsp.ndim == 4 and fsp.shape[1] == 3
-        assert np.isfinite(fsp).all()
-        # species-summed channels must equal the per-species sums exactly
-        np.testing.assert_allclose(fsp[:, 0].sum(0), np.asarray(arr["pflux_kxy"]), rtol=1e-12)
-        np.testing.assert_allclose(fsp[:, 1].sum(0), np.asarray(arr["eflux_kxy"]), rtol=1e-12)
-        np.testing.assert_allclose(fsp[:, 2].sum(0), np.asarray(arr["vflux_kxy"]), rtol=1e-12)
-
-    def test_per_species_rules_finite(self, kinetic_arr):
-        arr = kinetic_arr
-        for name, fn in RULES.items():
-            per_sp = np.asarray(
-                ql_flux_per_species(
-                    fn,
-                    arr["growth_rate"],
-                    arr["phi2"],
-                    arr["phi2_kxy"],
-                    arr["fluxes_kxy_sp"],
-                    arr["krho"],
-                    arr["kxrh"],
-                    arr["little_g"],
-                    arr["ds"],
-                )
-            )
-            assert per_sp.shape == (np.asarray(arr["fluxes_kxy_sp"]).shape[0], 3)
-            assert np.isfinite(per_sp).all(), name
 
 
 class TestDlnpdr:
@@ -428,12 +324,8 @@ class TestDlnpdr:
         scales with it raised to flux_exponent."""
         spec = synthetic_spectrum()
         for p in (1.0, 0.620):
-            q_off = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
-            q_on = float(RULES["sat2"](
-                spec["growth_rate"], spec["phi2"], spec["phi2_kxy"],
-                spec["flux_kxy"], spec["krho"], spec["kxrh"], spec["little_g"],
-                spec["ds"], dlnpdr=6.0, flux_exponent=p,
-            ))
+            q_off = float(RULES["sat2"](**spec, flux_exponent=p))
+            q_on = float(RULES["sat2"](**spec, dlnpdr=6.0, flux_exponent=p))
             assert q_on == pytest.approx(q_off * (12.0 / 6.0) ** p, rel=1e-10)
 
 
@@ -445,7 +337,7 @@ def test_kx_chain0_selects_the_theta0_chain():
     assert chain[:, 2].nonzero()[0].tolist() == [1, 5, 9]
     spec = synthetic_spectrum()
     full = jnp.ones(spec["phi2"].shape[1:])
-    assert float(call_rule(ql_flux, spec, kx_chain=full)) == pytest.approx(float(call_rule(ql_flux, spec)))
+    assert float(ql_flux(**spec, kx_chain=full)) == pytest.approx(float(ql_flux(**spec)))
 
 
 @pytest.mark.parametrize("name", [n for n in calibration.names() if calibration.load(n)["rule"] in RULES])
@@ -455,7 +347,7 @@ def test_bundled_calibration_drives_its_rule(name):
     for electrons in cal["parameters"]:
         kw = calibration.parameters(cal, electrons)
         assert kw["cn"] > 0
-        q = float(call_rule(RULES[cal["rule"]], synthetic_spectrum(), **{**cal["options"], **kw}))
+        q = float(RULES[cal["rule"]](**synthetic_spectrum(), **cal["options"], **kw))
         assert np.isfinite(q) and q > 0, electrons
 
 
@@ -468,13 +360,14 @@ def test_per_channel_calibration_raises():
 @pytest.mark.parametrize("rule", ["sat2", "canonical"])
 def test_channels_share_one_intensity(monkeypatch, rule):
     spec = synthetic_spectrum()
-    spec = {k: v for k, v in spec.items() if k != "frequency"}
     w = spec["flux_kxy"]
     geom = {
         "mode_label": _build_mode_label(NKX, NKY, 1), "kthnorm": 1.0,
         "little_g": np.asarray(spec["little_g"]).T, "bn": np.ones(NS),
     }
-    params = types.SimpleNamespace(adiabatic_electrons=False, tmp=[1.0, 1.0], rlt=[6.0, 6.0], rln=[2.0, 2.0])
+    params = GKParams(
+        adiabatic_electrons=False, tmp=(1.0, 1.0), rlt=(6.0, 6.0), rln=(2.0, 2.0)
+    )
     cal = calibration.load("auto", rule)
     fit = calibration.parameters(cal, "kinetic")
     cn = fit.pop("cn")

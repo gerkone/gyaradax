@@ -1,19 +1,21 @@
 """Shared utilities for solver component benchmarks.
 
 Usage in each bench_*.py:
-    from common import load_setup, BenchTimer, roofline_report, check_accuracy
+    from common import load_setup, measure_component, check_accuracy
 """
 
 import os
-import time
+from dataclasses import replace
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
+from _runtime_config_loader import COMPONENT_CONFIG
 
 # ── must be imported after CUDA_VISIBLE_DEVICES is set by the caller ────────
 import jax
 import jax.numpy as jnp
+from _benchmark import time_calls
+from gyaradax.backends import create_ops
 
 # ── GPU Hardware Specs ────────────────────────────────────────────────────────
 
@@ -69,13 +71,15 @@ BASELINES_DIR = Path(__file__).parent / "baselines"
 # ── Setup ────────────────────────────────────────────────────────────────────
 
 
-def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precision: bool = False):
+def load_setup(
+    config_path: str = COMPONENT_CONFIG,
+    mixed_precision: bool = False,
+):
     """Load real solver state from config + K-file checkpoint.
 
     Returns
     -------
     df   : jnp.ndarray  (nv, nmu, ns, nkx, nky) complex128, adiabatic 5D slice
-    phi  : jnp.ndarray  (ns, nkx, nky) complex128
     geom : dict
     params : GKParams
     pre  : GKPre  (linear_precompute output)
@@ -83,9 +87,8 @@ def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.ya
     from gyaradax import load_config, load_geometry
     from gyaradax.core.params import gkparams_from_config
     from gyaradax.geometry import compute_geometry_from_config
-    from gyaradax.operators.fields import _compute_phi
-    from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.io.gkw import load_gkw_k_dump, read_gkw_dump_time, K_files
+    from gyaradax.solver.prepare import prepare_solver
+    from gyaradax.io.gkw import K_files
 
     cfg = load_config(config_path)
     params = gkparams_from_config(cfg, mixed_precision=mixed_precision)
@@ -96,28 +99,10 @@ def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.ya
     else:
         geom = compute_geometry_from_config(cfg)
 
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
-
-    # load K-file checkpoint
-    k_path = None
-    if data_dir:
-        ks = K_files(data_dir)
-        if ks:
-            k_path = os.path.join(data_dir, ks[0])
-
-    if k_path is not None:
-        shape = tuple(len(geom[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-        df = load_gkw_k_dump(k_path, shape, n_species=n_species)
-        read_gkw_dump_time(k_path + ".dat") if os.path.exists(k_path + ".dat") else 0.0
-    else:
-        from gyaradax.solver.driver import gk_init
-
-        df, geom, _ = gk_init(geom, params, n_species=n_species)
-
-    pre = linear_precompute(geom, params)
-    phi = _compute_phi(df, geom, params, pre)
+    solver = prepare_solver(geom, params)
+    dumps = K_files(data_dir) if data_dir and os.path.isdir(data_dir) else []
+    state = solver.load_gkw(os.path.join(data_dir, dumps[0])) if dumps else solver.initialize()
+    df, geom, pre = state.df, solver.geometry, solver.pre
 
     print(f"  device   : {DEVICE_KIND} (detected as {DEVICE_MODEL})")
     print(f"  peak BW  : {DEFAULT_BW_GBS:.0f} GB/s")
@@ -126,37 +111,33 @@ def load_setup(config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.ya
     # for adiabatic: df is 5D (nv, nmu, ns, nkx, nky)
     # for kinetic:   df is 6D (nsp, nv, nmu, ns, nkx, nky); squeeze species=0 when needed
     print(f"  df shape : {df.shape}  dtype: {df.dtype}")
-    print(f"  phi shape: {phi.shape}  dtype: {phi.dtype}")
-    return df, phi, geom, params, pre
+    return df, geom, params, pre
 
 
-# ── Timing ───────────────────────────────────────────────────────────────────
+def backend_cases(pre, params, *, backend=None, z2z=False):
+    """Only JAX supports the alternate FFT layout."""
+    for name in (backend,) if backend else ("jax", "cuda"):
+        for alternate in (False, True) if z2z and name == "jax" else (False,):
+            settings = replace(params, backend=name, use_z2z=alternate)
+            try:
+                ops = create_ops(pre, settings)
+            except RuntimeError as exc:
+                if backend or name != "cuda":
+                    raise
+                print(f"  [SKIP] CUDA unavailable: {exc}")
+                continue
+            yield name, "Z2Z" if alternate else "R2C", settings, ops
 
 
-class BenchTimer:
-    """Warm-up then time a JIT-compiled function, returning mean ± std ms."""
-
-    def __init__(self, fn: Callable, n_warmup: int = 3, n_trials: int = 15):
-        self.fn = fn
-        self.n_warmup = n_warmup
-        self.n_trials = n_trials
-
-    def run(self) -> tuple[float, float]:
-        for _ in range(self.n_warmup):
-            jax.block_until_ready(self.fn())
-        times = []
-        for _ in range(self.n_trials):
-            t0 = time.perf_counter()
-            jax.block_until_ready(self.fn())
-            times.append((time.perf_counter() - t0) * 1e3)
-        arr = np.array(times)
-        return float(arr.mean()), float(arr.std())
+def measure_component(label, fn, *args):
+    """Time one jitted component and report its compiled cost."""
+    mean, std = time_calls(fn, *args)
+    print(f"  timing: {mean:.3f} ± {std:.3f} ms")
+    roofline_report(label, mean, *analyze_cost(fn, *args))
+    return mean
 
 
-# ── Cost Analysis ────────────────────────────────────────────────────────────
-
-
-def analyze_cost(fn: Callable, *args) -> tuple[float, float]:
+def analyze_cost(fn, *args) -> tuple[float, float]:
     """Dynamically evaluate FLOPs and memory footprint (bytes accessed) using XLA AOT.
 
     Returns
@@ -164,7 +145,7 @@ def analyze_cost(fn: Callable, *args) -> tuple[float, float]:
     flops    : float
     bytes_rw : float
     """
-    lowered = jax.jit(fn).lower(*args)
+    lowered = fn.lower(*args)
     compiled = lowered.compile()
     cost = compiled.cost_analysis()
 
@@ -188,17 +169,15 @@ def roofline_report(
     mean_ms: float,
     flops: float,
     bytes_rw: float,
-    bw_gbs: float = DEFAULT_BW_GBS,
-    fp64_tflops: float = DEFAULT_FP64_TFLOPS,
-) -> dict:
-    """Print roofline stats and return a result dict.
+) -> None:
+    """Print roofline stats.
 
     Parameters
     ----------
     flops    : total FLOPs for one call (0 for pure-memory kernels)
     bytes_rw : total bytes read + written for one call
-    bw_gbs   : peak memory bandwidth of the target device (GB/s)
     """
+    bw_gbs, fp64_tflops = DEFAULT_BW_GBS, DEFAULT_FP64_TFLOPS
     achieved_gbs = bytes_rw / 1e9 / (mean_ms / 1e3)
     pct_bw = 100.0 * achieved_gbs / bw_gbs if bw_gbs > 0 else float("nan")
     if flops > 0:
@@ -220,30 +199,29 @@ def roofline_report(
             f"{achieved_gbs:6.1f} GB/s ({pct_bw:.0f}% BW)  "
             f"AI=0 (pure memory)"
         )
-    return {
-        "label": label,
-        "mean_ms": mean_ms,
-        "achieved_gbs": achieved_gbs,
-        "pct_bw": pct_bw,
-    }
 
 
-# per-class stencil table (..., s, class, 9) -> (9, ..., s, kx, ky)
-def full_stencil(pre, key: str) -> jnp.ndarray:
-    cls = pre["par_stencil_class"]
+def measure_stencil(label, fn, *inputs):
+    """Time one or both JAX outputs. CUDA applies these stencils inside the fused RHS."""
+    mean_ms, _ = time_calls(fn, *inputs)
+    print(f"  {label} [JAX] {mean_ms:7.3f} ms")
+
+
+def full_stencil(pre, table) -> jnp.ndarray:
+    """Expand a per-class stencil table to (9, ..., s, kx, ky)."""
+    cls = pre.native.par_stencil_class
     s_idx = jnp.arange(cls.shape[0])[:, None, None]
-    return jnp.moveaxis(pre[key][..., s_idx, cls, :], -1, 0)
+    return jnp.moveaxis(table[..., s_idx, cls, :], -1, 0)
 
 
-def check_accuracy(out: jnp.ndarray, baseline_path: str | Path, key: str) -> float:
-    """Compare output against saved baseline; print and return rel_l2."""
+def check_accuracy(out: jnp.ndarray, baseline_path: str | Path, key: str) -> None:
+    """Compare output against saved baseline; print rel_l2."""
     path = Path(baseline_path)
     if not path.exists():
         print(f"  [SKIP] baseline not found: {path} — run generate_baselines.py first")
-        return float("nan")
-    data = np.load(path)
-    ref = jnp.array(data[key])
+        return
+    with np.load(path) as data:
+        ref = jnp.array(data[key])
     rel_l2 = float(jnp.linalg.norm(out - ref) / jnp.linalg.norm(ref))
     status = "OK" if rel_l2 < 1e-10 else "FAIL"
     print(f"  accuracy [{status}] rel_l2 = {rel_l2:.3e}  (vs {path.name}:{key})")
-    return rel_l2

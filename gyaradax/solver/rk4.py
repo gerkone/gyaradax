@@ -11,7 +11,6 @@ every ``naverage`` steps and track per-ky growth rates.
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from gyaradax.core.jax_config import enable_x64
 
@@ -21,23 +20,21 @@ import functools
 from typing import Any, Dict, Tuple, Optional
 
 from gyaradax.backends import create_ops
+from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.backends.ops import SolverOps
-from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
-from gyaradax.core.state import GKPre, GKState, Precompute
-from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.core.state import GKPre, GKState
+from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.operators.fields import (
-    _compute_fields,
-    g_to_f,
-    sbp_carry,
     sbp_projected_carry,
     sbp_stage_fields,
 )
 from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute, pack_half_spectrum_gather
+from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.operators.sbp_origin import project_origin
-from gyaradax.sharding import build_mesh
-from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
+from gyaradax.solver.cfl import estimate_linear_timestep, estimate_stage_timestep, estimate_timestep
+from gyaradax.solver.stages import run_stages, stage_carry
 
 
 def default_state(nky: int = 1) -> GKState:
@@ -54,6 +51,7 @@ def default_state(nky: int = 1) -> GKState:
         step=jnp.array(0, dtype=jnp.int32),
         accumulated_norm_factor=jnp.ones(nky, dtype=jnp.float64),
         window_start_amp=jnp.ones(nky, dtype=jnp.float64),
+        window_elapsed=jnp.array(0.0, dtype=jnp.float64),
         last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
     )
 
@@ -84,7 +82,7 @@ def normalize_per_ky(
     df: jnp.ndarray,
     geometry: Dict[str, jnp.ndarray],
     params: GKParams,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Scale every connected kx chain of every ky to unit amplitude (linear runs).
 
@@ -101,8 +99,8 @@ def normalize_per_ky(
     phi = calculate_phi(geometry, df, params=params, pre=pre)
     # per-ky amplitude over the kx=0 chain (GKW diagnos_growth_freq convention);
     # returned for the growth-rate bookkeeping in advance_state, so gamma is unchanged
-    amp_per_ky = mode_amplitude(phi, geometry, params.norm_eps)
-    active = amp_per_ky > jnp.sqrt(params.norm_eps)
+    amp_per_ky = mode_amplitude(phi, geometry, params.integration.norm_eps)
+    active = amp_per_ky > jnp.sqrt(params.integration.norm_eps)
     inv = jnp.where(active, 1.0 / amp_per_ky, 1.0)
     # normalize EACH connected-kx chain to unit amplitude, not just the kx=0 chain.
     # each ky holds ikxspace independent eigenmode chains; pinning only kx=0 lets the
@@ -112,207 +110,16 @@ def normalize_per_ky(
     mode_label = jnp.asarray(geometry["mode_label"], dtype=jnp.int32)  # (nkx, nky)
     pxy = ds * jnp.sum(jnp.abs(phi) ** 2, axis=0)  # (nkx, nky) power per mode, summed over s
     same = (mode_label[:, None, :] == mode_label[None, :, :]).astype(pxy.dtype)  # (nkx,nkx,nky)
-    chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.norm_eps))
-    active_xy = chain_amp > jnp.sqrt(params.norm_eps)
+    chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.integration.norm_eps))
+    active_xy = chain_amp > jnp.sqrt(params.integration.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
-    if params.sbp_origin == "constrained":
+    if params.constrained_origin:
         zonal = jnp.abs(geometry["krho"]) < 1e-10
         origin = (geometry["kxrh"][:, None] == 0) & zonal
         inv_xy = jnp.where(origin, 1, inv_xy)
         inv = jnp.where(jnp.any(origin, axis=0), 1, inv)
     inv_shape = (1,) * (df.ndim - 2) + inv_xy.shape
     return df * jnp.reshape(inv_xy, inv_shape), inv, amp_per_ky
-
-
-def init_f(
-    geometry: Dict[str, jnp.ndarray],
-    finit: str = "cosine2",
-    amp_init_real: float = 1.0e-4,
-    amp_init_imag: float = 0.0,
-    normalize_per_toroidal_mode: bool = False,
-    norm_eps: float = 1.0e-14,
-    n_species: int = 1,
-    seed: int = 42,
-    *,
-    params=None,
-    out_sharding=None,
-) -> jnp.ndarray:
-    """Initial distribution function, as GKW ``init_fdis``.
-
-    ``finit`` modes: ``cosine2`` (default, ``amp (cos 2 pi s + 1)``, flat in
-    velocity), ``cosine`` (``amp cos 2 pi s``), ``cosine3`` (as ``cosine2`` times
-    the Maxwellian), ``sine`` (``amp de (sin 2 pi s + 1)``), ``noise`` (uniform in
-    [-1, 1]), ``gnoise`` (Gaussian) and ``zonal`` (Rosenbluth-Hinton test:
-    ky = 0, kx = +-1, Maxwellian weight). The zonal mode is zeroed except for ``zonal``,
-    which also ignores the sharding and normalisation options.
-
-    Args:
-        geometry: Geometry dict.
-        finit: Initial condition.
-        amp_init_real: Real part of the amplitude.
-        amp_init_imag: Imaginary part of the amplitude.
-        normalize_per_toroidal_mode: Normalise every ky to unit amplitude.
-        norm_eps: Amplitude floor of that normalisation.
-        n_species: Number of species; 6D output when above 1.
-        seed: Seed of the noise modes.
-        params: Run parameters; a multi-GPU mesh in them shards the output.
-        out_sharding: Sharding of the output; overrides the one from ``params``.
-
-    Returns:
-        The distribution, 5D or 6D, complex128.
-    """
-    # auto-detect multi-GPU sharding when params indicates it (don't override explicit)
-    if out_sharding is None and params is not None:
-        n_gpus_sp = int(getattr(params, "n_gpus_sp", 1))
-        n_gpus_vp = int(getattr(params, "n_gpus_vp", 1))
-        n_gpus_mu = int(getattr(params, "n_gpus_mu", 1))
-        if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-            import gyaradax.sharding as sharding
-            from jax.sharding import NamedSharding, PartitionSpec
-
-            mesh = sharding.build_mesh(params)
-            if mesh is not None:
-                if n_species > 1:
-                    spec = PartitionSpec(
-                        sharding._AXIS_SP, sharding._AXIS_VP, sharding._AXIS_MU, None, None, None
-                    )
-                else:
-                    spec = PartitionSpec(sharding._AXIS_VP, sharding._AXIS_MU, None, None, None)
-                out_sharding = NamedSharding(mesh, spec)
-
-    nv, nmu, ns, nkx, nky = (
-        len(geometry["intvp"]),
-        len(geometry["intmu"]),
-        len(geometry["ints"]),
-        len(geometry["kxrh"]),
-        len(geometry["krho"]),
-    )
-    sgrid = jnp.asarray(geometry.get("sgrid", jnp.linspace(-0.5, 0.5, ns)), dtype=jnp.float64)
-    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
-    mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
-    bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
-
-    amp = jnp.asarray(amp_init_real, dtype=jnp.float64) + 1j * jnp.asarray(
-        amp_init_imag, dtype=jnp.float64
-    )
-
-    shape_5d = (nv, nmu, ns, nkx, nky)
-    shape_6d = (n_species, nv, nmu, ns, nkx, nky)
-    full_shape = shape_6d if n_species > 1 else shape_5d
-
-    # velocity-space Maxwellian (GKW components.f90, dens=dref=tref=1):
-    # (n/n_grid) * exp(-(vpar^2 + 2*mu*B)/T) / (sqrt(T*pi))^3
-    vp2 = vpgr**2
-    tmp_val = jnp.asarray(geometry.get("tmp", jnp.ones(1)), dtype=jnp.float64)
-    if tmp_val.ndim > 0:
-        tmp_val = tmp_val[0]
-    tgrid_val = jnp.asarray(geometry.get("tgrid", jnp.ones(1)), dtype=jnp.float64)
-    if tgrid_val.ndim > 0:
-        tgrid_val = tgrid_val[0]
-    t_rat = tmp_val / tgrid_val
-    energy = vp2[:, None, None] + 2.0 * mugr[None, :, None] * bn[None, None, :]
-    maxwellian_env = jnp.exp(-energy / t_rat) / (jnp.sqrt(t_rat * jnp.pi) ** 3)
-
-    if finit in ("noise", "gnoise"):
-        key = jax.random.PRNGKey(seed)
-        k1, k2 = jax.random.split(key)
-        if finit == "gnoise":
-            noise_real = jax.random.normal(k1, full_shape)
-            noise_imag = jax.random.normal(k2, full_shape)
-        else:
-            noise_real = jax.random.uniform(k1, full_shape, minval=-1.0, maxval=1.0)
-            noise_imag = jax.random.uniform(k2, full_shape, minval=-1.0, maxval=1.0)
-        df = amp * (noise_real + 1j * noise_imag)
-
-    elif finit == "cosine2":
-        prof_s = amp * (jnp.cos(2.0 * jnp.pi * sgrid) + 1.0)
-        df = _broadcast_profile(prof_s, None, n_species, nv, nmu, ns, nkx, nky)
-
-    elif finit == "cosine":
-        prof_s = amp * jnp.cos(2.0 * jnp.pi * sgrid)
-        df = _broadcast_profile(prof_s, None, n_species, nv, nmu, ns, nkx, nky)
-
-    elif finit == "cosine3":
-        prof_s = amp * (jnp.cos(2.0 * jnp.pi * sgrid) + 1.0)
-        df = _broadcast_profile(prof_s, maxwellian_env, n_species, nv, nmu, ns, nkx, nky)
-
-    elif finit == "sine":
-        de = jnp.asarray(geometry.get("de", jnp.ones(max(n_species, 1))), dtype=jnp.float64)
-        prof_s = amp * (jnp.sin(2.0 * jnp.pi * sgrid) + 1.0)
-        if n_species > 1 and de.ndim >= 1 and de.shape[0] > 1:
-            prof_2d = prof_s[None, :] * de[:, None]
-            df = jnp.broadcast_to(prof_2d[:, None, None, :, None, None], shape_6d)
-        else:
-            de_val = float(de) if de.ndim == 0 else float(de[0])
-            prof_s = prof_s * de_val
-            df = _broadcast_profile(prof_s, None, n_species, nv, nmu, ns, nkx, nky)
-
-    elif finit == "zonal":
-        # Rosenbluth-Hinton: spectral kx = ±1 around kx=0 with ±i*amp*fmaxwl/2,
-        # ions only (signz > 0). GKW init.f90:1471-1514.
-        ixzero = int(np.argmin(np.abs(np.asarray(geometry["kxrh"]))))
-        if "iyzero" in geometry:
-            iy0 = int(np.asarray(geometry["iyzero"]))
-        else:
-            iy0 = int(np.argmin(np.abs(np.asarray(geometry["krho"]))))
-
-        df = jnp.zeros(full_shape, dtype=jnp.complex128)
-
-        if n_species > 1:
-            signz = jnp.asarray(geometry.get("signz", jnp.ones(n_species)), dtype=jnp.float64)
-            for isp in range(n_species):
-                if float(signz[isp]) > 0:
-                    if ixzero > 0:
-                        df = df.at[isp, :, :, :, ixzero - 1, iy0].set(
-                            -1j * amp * maxwellian_env / 2.0
-                        )
-                    if ixzero < nkx - 1:
-                        df = df.at[isp, :, :, :, ixzero + 1, iy0].set(
-                            1j * amp * maxwellian_env / 2.0
-                        )
-        else:
-            if ixzero > 0:
-                df = df.at[:, :, :, ixzero - 1, iy0].set(-1j * amp * maxwellian_env / 2.0)
-            if ixzero < nkx - 1:
-                df = df.at[:, :, :, ixzero + 1, iy0].set(1j * amp * maxwellian_env / 2.0)
-        return df.astype(jnp.complex128)
-
-    else:
-        raise ValueError(f"unknown finit: {finit}")
-
-    df = df.astype(jnp.complex128)
-
-    # zero out the zonal mode (ky=0): not for zonal init which IS the zonal mode
-    if nky > 1:
-        if "iyzero" in geometry:
-            iy0 = int(np.asarray(geometry["iyzero"]))
-        else:
-            iy0 = int(np.argmin(np.abs(np.asarray(geometry["krho"]))))
-        df = df.at[..., iy0].set(0.0)
-
-    if normalize_per_toroidal_mode:
-        df, _, _ = normalize_per_ky(df, geometry, GKParams(norm_eps=norm_eps))
-
-    if out_sharding is not None:
-        df = jax.device_put(df, out_sharding)
-    return df
-
-
-def _broadcast_profile(prof_s, vel_env, n_species, nv, nmu, ns, nkx, nky):
-    """Broadcast a parallel profile (and optional velocity envelope) to full shape."""
-    if vel_env is not None:
-        base = vel_env * prof_s[None, None, :]
-        if n_species > 1:
-            return jnp.broadcast_to(
-                base[None, :, :, :, None, None], (n_species, nv, nmu, ns, nkx, nky)
-            )
-        return jnp.broadcast_to(base[:, :, :, None, None], (nv, nmu, ns, nkx, nky))
-    if n_species > 1:
-        prof = jnp.broadcast_to(prof_s[None, :], (n_species, ns))
-        return jnp.broadcast_to(
-            prof[:, None, None, :, None, None], (n_species, nv, nmu, ns, nkx, nky)
-        )
-    return jnp.broadcast_to(prof_s[None, None, :, None, None], (nv, nmu, ns, nkx, nky))
 
 
 def advance_state(
@@ -339,14 +146,13 @@ def advance_state(
     Returns:
         The new GKState.
     """
-    dt = dt_used if dt_used is not None else jnp.array(params.dt, dtype=jnp.float64)
+    dt = dt_used if dt_used is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     new_time = state.time + dt
     valid_growth = jnp.logical_and(
-        state.window_start_amp > params.norm_eps, per_mode_amp > params.norm_eps
+        state.window_start_amp > params.integration.norm_eps, per_mode_amp > params.integration.norm_eps
     )
-    steps_in_window = jnp.mod(new_step - 1, params.naverage) + 1
-    growth_dt = dt * steps_in_window
+    growth_dt = state.window_elapsed + dt
     growth_rate = jnp.where(
         valid_growth,
         jnp.log(per_mode_amp / state.window_start_amp) / growth_dt,
@@ -361,6 +167,7 @@ def advance_state(
         step=new_step,
         accumulated_norm_factor=state.accumulated_norm_factor * per_mode_norm_fac,
         window_start_amp=new_window_start_amp,
+        window_elapsed=jnp.where(is_window_end, 0.0, growth_dt),
         last_growth_rate=growth_rate,
     )
 
@@ -370,8 +177,7 @@ def gkstep_single(
     geometry: Dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
-    pre: GKPre,
-    ops: Optional[SolverOps] = None,
+    ops: SolverOps,
     dt_override: Optional[jnp.ndarray] = None,
 ) -> Tuple[
     jnp.ndarray,
@@ -380,9 +186,7 @@ def gkstep_single(
 ]:
     """One RK4 step.
 
-    The four stages use a running sum. CUDA SBP and native
-    ``fused_linear`` stages fuse the volume operator and update. The SBP
-    kernel also accumulates outgoing moments. Nonlinear runs also return
+    The four stages use a running sum. Nonlinear runs also return
     the CFL estimate ``2 / m``, with ``m`` the largest over the four stages of
     ``max|grad phi|`` and ``2 vthrat_max vpar_max max|grad A_par|``. Linear runs
     renormalise at the end of every ``naverage`` window.
@@ -392,169 +196,50 @@ def gkstep_single(
         geometry: Geometry dict.
         params: Run parameters.
         state: State at the start of the step.
-        pre: Precomputed coefficients.
-        ops: Backend operations; built from ``params`` when None.
+        ops: Backend operations bound to the stage coefficients.
         dt_override: Timestep to use instead of ``params.dt``.
 
     Returns:
         ``(next_df, (phi, (0, 0, dt_nl_estimate)), next_state)``.
     """
-    if ops is None:
-        ops = create_ops(
-            pre,
-            backend=params.backend,
-            use_z2z=params.use_z2z,
-            mixed_precision=params.mixed_precision,
-            mesh=build_mesh(params),
-            fused_bracket=params.fused_bracket,
-        )
+    dt = dt_override if dt_override is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
 
-    dt = dt_override if dt_override is not None else jnp.array(params.dt, dtype=jnp.float64)
-
-    carry = _stage_carry(prev_df, params, pre)
-    next_df, out, next_state, _ = _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry)
+    carry = stage_carry(prev_df, params, ops.pre)
+    next_df, out, next_state, _ = _rk_step(
+        prev_df, geometry, params, state, ops, dt, carry, ops.plan(prev_df, params)
+    )
     return next_df, out, next_state
 
 
-def _stage_carry(dg, params, pre):
-    return sbp_carry(dg, params, pre) if "sbp" in pre else None
-
-
-def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
+def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
     """Advance the distribution and its private scan carry in lockstep."""
 
-    def _rhs(dg, sums):
-        kwargs = {} if sums is None else {"carry": sums}
-        rhs, phi_local, apar_local, bpar_local = ops.linear_stage(
-            dg, geometry, params, pre, **kwargs
-        )
-        if params.non_linear:
-            # the bracket advects g with chi = J0*phi - 2*vR*vpar*J0*apar + bpar term
-            rhs = rhs + ops.nonlinear_term_iii(
-                dg, phi_local, geometry, apar=apar_local, bpar=bpar_local
-            )
-        return rhs, phi_local, apar_local
+    pre = ops.pre
+    stages = run_stages(prev_df, geometry, params, ops, dt, carry, plan)
+    next_df_raw, final_carry = stages.df, stages.carry
 
-    # rk4 as a running sum in the closed form's association
-    dt6 = dt / 6.0
-    dt3 = dt / 3.0
-    final_carry = None
-    if getattr(ops, "supports_rk_fused", lambda *a: False)(prev_df, params, pre):
-
-        def _stage(dg, acc, sums, c_acc, c_stage, prev):
-            if sums is None:
-                moments, fields = None, ops.compute_fields(dg, geometry, params, pre)
-            else:
-                moments, fields = sbp_stage_fields(dg, params, pre, sums)
-            phi_l, apar_l, _ = fields
-            acc, stage, sums = ops.rk_stage(
-                dg, fields, params, pre, prev, acc, c_acc, c_stage, moments
-            )
-            return acc, stage, sums, phi_l, apar_l
-
-        # CUDA SBP recovers the first increment from the half-step at stage two.
-        initial, weight = (None, None) if "sbp" in pre else (prev_df, dt6)
-        acc, stage, sums, phi1, apar1 = _stage(prev_df, initial, carry, weight, 0.5 * dt, prev_df)
-        acc, stage, sums, phi2, apar2 = _stage(stage, acc, sums, dt3, 0.5 * dt, prev_df)
-        acc, stage, sums, phi3, apar3 = _stage(stage, acc, sums, dt3, dt, prev_df)
-        next_df_raw, _, final_carry, phi4, apar4 = _stage(stage, acc, sums, dt6, 0.0, None)
-    else:
-
-        def update(acc, slope, c_acc, c_stage):
-            stage = prev_df + c_stage * slope
-            # Expose the producer to both reductions before the stage barrier.
-            sums = _stage_carry(stage, params, pre)
-            return jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums))
-
-        k1, phi1, apar1 = _rhs(prev_df, carry)
-        acc, stage, sums = update(prev_df, k1, dt6, 0.5 * dt)
-        k2, phi2, apar2 = _rhs(stage, sums)
-        acc, stage, sums = update(acc, k2, dt3, 0.5 * dt)
-        k3, phi3, apar3 = _rhs(stage, sums)
-        acc, stage, sums = update(acc, k3, dt3, dt)
-        k4, phi4, apar4 = _rhs(stage, sums)
-        next_df_raw = acc + dt6 * k4
-
-    if not params.adiabatic_electrons and pre.get("sbp", {}).get("origin") is not None:
-        next_df_raw = project_origin(next_df_raw, params, pre["sbp"]["origin"])
+    if not params.physics.adiabatic_electrons and pre.origin is not None:
+        next_df_raw = project_origin(next_df_raw, params, pre.origin)
         if final_carry is not None:
             final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
 
-    # inline NL CFL: max grad across all RK4 substages (GKW non_linear_terms.F90:1538)
-    if params.non_linear:
-        _ycorr = pre["nl_mrad"] * pre["nl_mrad"] * pre["nl_mphi"] * pre["nl_lxinv"]
-        _xcorr = pre["nl_mrad"] * pre["nl_mphi"] * pre["nl_mphi"] * pre["nl_lyinv"]
-
-        def _max_grad_inline(p):
-            def _per_s(ps):
-                gy = jnp.fft.irfft2(
-                    pack_half_spectrum_gather(
-                        (1j * pre["nl_ky2d"] * ps)[None, None],
-                        pre["nl_jind"],
-                        pre["nl_mrad"],
-                        pre["nl_mphiw3"],
-                    ),
-                    s=(pre["nl_mrad"], pre["nl_mphi"]),
-                    axes=(-2, -1),
-                    norm="backward",
-                )
-                gx = jnp.fft.irfft2(
-                    pack_half_spectrum_gather(
-                        (1j * pre["nl_kx2d"] * ps)[None, None],
-                        pre["nl_jind"],
-                        pre["nl_mrad"],
-                        pre["nl_mphiw3"],
-                    ),
-                    s=(pre["nl_mrad"], pre["nl_mphi"]),
-                    axes=(-2, -1),
-                    norm="backward",
-                )
-                return jnp.maximum(
-                    jnp.max(jnp.abs(gy)) * _ycorr,
-                    jnp.max(jnp.abs(gx)) * _xcorr,
-                )
-
-            return jnp.max(jax.vmap(_per_s)(p))
-
-        mg_phi = jnp.maximum(
-            jnp.maximum(_max_grad_inline(phi1), _max_grad_inline(phi2)),
-            jnp.maximum(_max_grad_inline(phi3), _max_grad_inline(phi4)),
-        )
-        # em: 2*vthrat_max * max grad(apar) * vpmax (non_linear_terms.F90:1241,1790)
-        mg_apar = jnp.array(0.0, dtype=jnp.float64)
-        if params.nlapar:
-            vpmax = pre["vpmax"]
-            vthrat_max = pre.get("vthrat_max", jnp.asarray(1.0, dtype=jnp.float64))
-            apar_fac = 2.0 * vthrat_max * vpmax
-            _apar_grads = [
-                _max_grad_inline(a) * apar_fac
-                for a in [apar1, apar2, apar3, apar4]
-                if a is not None
-            ]
-            if _apar_grads:
-                mg_apar = jnp.maximum(mg_apar, jnp.stack(_apar_grads).max())
-        mg_total = jnp.maximum(mg_phi, mg_apar)
-        substage_dt_est = jnp.where(
-            mg_total > EPS, 2.0 / mg_total, jnp.array(1e10, dtype=jnp.float64)
-        )
-    else:
-        substage_dt_est = jnp.array(1e10, dtype=jnp.float64)
+    substage_dt_est = estimate_stage_timestep(stages.fields, pre, params)
 
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
-    is_window_end = jnp.equal(jnp.mod(new_step, params.naverage), 0)
+    is_window_end = jnp.equal(jnp.mod(new_step, params.integration.naverage), 0)
 
     def final_fields(x, sums=None):
         if sums is None:
-            sums = _stage_carry(x, params, pre)
+            sums = stage_carry(x, params, pre)
         if sums is None:
-            phi, _, _ = ops.compute_fields(x, geometry, params, pre)
+            phi, _, _ = ops.compute_fields(x, geometry, params, strategy=plan.fields)
         else:
             phi = sbp_stage_fields(x, params, pre, sums)[1][0]
         return phi, sums
 
     def unscaled(x):
         phi, sums = final_fields(x, final_carry)
-        amp = mode_amplitude(phi, geometry, params.norm_eps)
+        amp = mode_amplitude(phi, geometry, params.integration.norm_eps)
         return x, jnp.ones_like(state.accumulated_norm_factor), amp, phi, sums
 
     def normalized(x):
@@ -564,7 +249,7 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry):
         phi, sums = final_fields(x)
         return x, factor, amp, phi, sums
 
-    if params.non_linear or params.disable_per_ky_norm:
+    if params.physics.non_linear or params.integration.disable_per_ky_norm:
         result = unscaled(next_df_raw)
     else:
         result = jax.lax.cond(is_window_end, normalized, unscaled, next_df_raw)
@@ -608,59 +293,50 @@ def gksolve(
     Returns:
         ``(df, (phi, fluxes), state)``, plus the ``dt_info`` dict when requested.
     """
+    geometry = species_geometry(geometry, params)
     if pre is None:
         pre = linear_precompute(geometry, params)
-    origin = pre.get("sbp", {}).get("origin")
+    ops = create_ops(pre, params)
+    return advance(df, geometry, params, state, n_steps, ops, return_dt_info, ops.plan(df, params))
+
+
+def advance(df, geometry, params, state, n_steps, ops, return_dt_info, plan):
+    """Project once per block. A prepared solver supplies bound ops and a static plan."""
+    origin = ops.pre.origin
     if origin is not None:
         df = project_origin(df, params, origin)
-    return _gksolve(
-        df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=return_dt_info
-    )
+    return _gksolve(df, geometry, params, state, n_steps, ops, return_dt_info, plan)
 
 
-@functools.partial(jax.jit, static_argnames=("n_steps", "return_dt_info"))
+@functools.partial(jax.jit, static_argnames=("n_steps", "return_dt_info", "plan"))
 def _gksolve(
     df: jnp.ndarray,
     geometry: Dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
     n_steps: int,
-    pre: GKPre,
+    ops: SolverOps,
     return_dt_info: bool,
+    plan: ExecutionPlan,
 ) -> (
     Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState]
     | Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState, Dict[str, Any]]
 ):
-    # ensure multi-species arrays are present for downstream flux calculations
-    if not params.adiabatic_electrons:
-        geometry = dict(geometry)
-        for k in ("mas", "signz", "tmp", "de", "vthrat"):
-            v = getattr(params, k, None)
-            if v is not None:
-                geometry[k] = jnp.atleast_1d(jnp.asarray(v, dtype=jnp.float64))
+    pre = ops.pre
 
-    ops = create_ops(
-        pre,
-        backend=params.backend,
-        use_z2z=params.use_z2z,
-        mixed_precision=params.mixed_precision,
-        mesh=build_mesh(params),
-        fused_bracket=params.fused_bracket,
-    )
+    dt_input_scalar = jnp.array(params.integration.dt, dtype=jnp.float64)
 
-    dt_input_scalar = jnp.array(params.dt, dtype=jnp.float64)
-
-    initial_carry = _stage_carry(df, params, pre)
+    initial_carry = stage_carry(df, params, pre)
     dt_lin = estimate_linear_timestep(pre, params)
-    if params.adaptive_dt and params.non_linear:
+    if params.integration.adaptive_dt and params.physics.non_linear:
         # adaptive CFL path: carry dt as part of scan state
         dt_input = dt_input_scalar
-        cfl_safety = jnp.array(params.fac_dtim_nl, dtype=jnp.float64)
+        cfl_safety = jnp.array(params.integration.fac_dtim_nl, dtype=jnp.float64)
 
         def _scan_body(carry, _):
             curr_df, curr_state, curr_dt, sums = carry
             next_df, out, next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, pre, ops, curr_dt, sums
+                curr_df, geometry, params, curr_state, ops, curr_dt, sums, plan
             )
             # inline substage CFL from gkstep_single + linear CFL
             substage_dt = out[1][2]
@@ -676,7 +352,9 @@ def _gksolve(
         # to avoid resetting dt at every block boundary when gksolve is called
         # in a block loop with growing NL fields (blow-up observed at β=0.01).
         if initial_carry is None:
-            phi_init, apar_init, _ = ops.compute_fields(df, geometry, params, pre)
+            phi_init, apar_init, _ = ops.compute_fields(
+                df, geometry, params, strategy=plan.fields
+            )
         else:
             phi_init, apar_init, _ = sbp_stage_fields(df, params, pre, initial_carry)[1]
         init_dt = estimate_timestep(phi_init, pre, dt_input, params, apar=apar_init)
@@ -697,7 +375,7 @@ def _gksolve(
         def _scan_body_fixed(carry, _):
             curr_df, curr_state, sums = carry
             next_df, _, next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, pre, ops, dt_fixed, sums
+                curr_df, geometry, params, curr_state, ops, dt_fixed, sums, plan
             )
             return (next_df, next_state, sums), None
 
@@ -711,20 +389,7 @@ def _gksolve(
             "dt_input": dt_input_scalar,
         }
 
-    # diagnostics use the physical distribution f, not the evolved mixed variable g
-    # (GKW diagnos_fluxes_vspace.F90:444 applies get_f_from_g before fluxes/fields)
-    diag_df = final_df
-    if params.nlapar:
-        _, apar_final, _ = _compute_fields(final_df, geometry, params, pre)
-        diag_df = g_to_f(final_df, apar_final, params, pre)
-
-    phi, fluxes = get_integrals(
-        diag_df,
-        geometry,
-        params=params,
-        pre=pre,
-        adiabatic_electrons=params.adiabatic_electrons,
-    )
+    phi, fluxes = state_integrals(final_df, geometry, params, pre)
     if return_dt_info:
         return final_df, (phi, fluxes), final_state, dt_info
     return final_df, (phi, fluxes), final_state

@@ -6,7 +6,7 @@ Long nonlinear runs and converged linear runs of the reference dataset ([gerkone
 gyaradax run configs/adiabatic/nonlinear/itg_high_shear.yaml
 ```
 
-Averages are over the last 30% of each run, with autocorrelation-corrected errors. [`notebooks/validation.ipynb`](https://github.com/gerkone/gyaradax/blob/master/notebooks/validation.ipynb) makes the comparison, `docs/_static/figs/production/make_production.py` the figures.
+Averages are over the last 30% of each run, with autocorrelation-corrected errors. Run `python docs/_static/figs/production/make_production.py REFERENCE_ROOT RUNS_DIR` to print the comparisons and regenerate the figures.
 
 ## Parameters
 

@@ -13,6 +13,7 @@ __device__ __forceinline__ void operator*=(C& a, C b)
     a = {a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x};
 }
 constexpr int ny = 96, nky = 32, lanes = 16, batch = nky;
+constexpr int max_grid_y = 65535;
 constexpr int y_rows = lanes * batch / 8;
 constexpr int y_scratch = y_rows * 8 * 4;  // Four complex values per lane.
 
@@ -30,10 +31,10 @@ using Large = Plane<288, 191>;
 
 struct Args {
     const double2 *df, *pot;
-    const double *kx, *ky, *dum;
+    const double *kx, *ky, *dum, *vfac;
     C* gradients;
     C* out;
-    int inner, groups, ns, mask_x, mask_y;
+    int inner, groups, ns, mask_x, mask_y, base_planes;
 };
 
 // A half warp visits all 32 shared banks whether it walks x or ky.
@@ -364,8 +365,7 @@ __device__ __forceinline__ void tail16(C* v, int lane, const C* ph)
     }
 }
 
-// C++17 has no constexpr sin/cos. Reduce to [0, pi/2] and sum in
-// double precision before rounding to the FP32 table entries.
+// reduce to [0, pi/2] before rounding the sine table to FP32
 constexpr double root_sine(int k, int n)
 {
     k %= n;
@@ -470,15 +470,15 @@ __device__ __forceinline__ void transform_x(C* a, const C* ph)
         local_fft();
         twiddle();
     } else across_lanes();
-    // Transpose 16x16, or two interleaved 8x8 tiles preserving lane parity.
-    // XOR keeps both walks bank aligned. Each half warp owns one ky.
+    // transpose one 16x16 tile or two interleaved 8x8 tiles per warp
+    const int column = Inv || N == 128 ? j : (j ^ 1);
     constexpr int size = N == 128 ? 8 : 16, step = 16 / size;
     __syncwarp();
     #pragma unroll
-    for (int e = 0; e < size; ++e) a[slot(16 * e + (lane ^ (step * e)), j)] = v[e];
+    for (int e = 0; e < size; ++e) a[slot(16 * e + (lane ^ (step * e)), column)] = v[e];
     __syncwarp();
     #pragma unroll
-    for (int e = 0; e < size; ++e) v[e] = a[slot(16 * (lane / step) + (lane ^ (step * e)), j)];
+    for (int e = 0; e < size; ++e) v[e] = a[slot(16 * (lane / step) + (lane ^ (step * e)), column)];
     if constexpr (Inv) across_lanes();
     else {
         twiddle();
@@ -490,8 +490,40 @@ __device__ __forceinline__ void transform_x(C* a, const C* ph)
         if (Inv || e < kept || e >= n - kept) a[slot(lane + 16 * e, j)] = v[e];
 }
 
-// On Hopper two small blocks fit per SM, but only one large block fits.
-template<class P, bool Potential>
+// four rows per warp in permuted Y order
+template<class P>
+struct GradientTile {
+    static constexpr int width = P::nx == Large::nx ? 2 : 1;
+    C* samples;
+
+    __device__ static void load_pair(const C* src, C* dst) {
+        const float4 z = __ldg(reinterpret_cast<const float4*>(src));
+        dst[0] = {z.x, z.y};
+        dst[1] = {z.z, z.w};
+    }
+
+    __device__ __forceinline__ void load(C (&dst)[12], size_t offset = 0) const {
+        const C* src = samples + offset;
+        #pragma unroll
+        for (int e = 0; e < 12; e += width) {
+            if constexpr (width == 2) {
+                load_pair(src + 32 * e, dst + e);
+            } else dst[e] = __ldg(src + 32 * e);
+        }
+    }
+
+    __device__ __forceinline__ void store(const C (&v)[12]) const {
+        #pragma unroll
+        for (int e = 0; e < 12; e += width) {
+            if constexpr (width == 2) {
+                *reinterpret_cast<float4*>(samples + 32 * e) =
+                    {v[e].x, v[e].y, v[e + 1].x, v[e + 1].y};
+            } else samples[32 * e] = v[e];
+        }
+    }
+};
+
+template<class P, bool Potential, bool EM = false>
 __global__ __launch_bounds__(lanes * batch, P::nx == Small::nx ? 2 : 1)
 void plane_kernel(Args args)
 {
@@ -500,10 +532,13 @@ void plane_kernel(Args args)
     C* a = reinterpret_cast<C*>(storage);
     C* scratch = a + 2 * half_plane;
 
-    // Put blocks sharing a potential next to each other for L2 reuse.
-    const int pb = Potential ? blockIdx.x : blockIdx.x / args.groups;
-    const int gb = (pb / args.inner * args.groups + blockIdx.x % args.groups) * args.inner
-                   + pb % args.inner;
+    // Put adjacent velocities in grid.x for gradient reuse. Swap axes when
+    // the inner batch (including any explicit velocity correction) exceeds grid.y.
+    const bool wide = args.inner > max_grid_y;
+    const int pb = (Potential || wide) ? blockIdx.x : blockIdx.y;
+    // In the separable case sv flattens the local (species, v_parallel) pair.
+    const int sv = blockIdx.z * args.groups + (wide ? blockIdx.y : blockIdx.x);
+    const int gb = sv * args.inner + pb;
     const double2* src = Potential ? args.pot + (size_t)pb * nkx * nky
                                    : args.df + (size_t)gb * nkx * nky;
     const int tid = threadIdx.y * lanes + threadIdx.x;
@@ -525,14 +560,24 @@ void plane_kernel(Args args)
     // eight whole warps, keeping all warp collectives converged.
     static_assert(nx % 32 == 0);
     const unsigned row = (threadIdx.y / 8) * 16 + threadIdx.y % 8 + (threadIdx.x / 8) * 8;
-    C* gradients = args.gradients + (size_t)pb * nx * ny;
+    C* gradients = args.gradients + (size_t)(pb + blockIdx.z * args.inner) * nx * ny;
     constexpr float norm = 1.f / float(nx * ny * nx * ny);
-    const float scale = Potential ? 1.f : norm * (float)args.dum[gb % args.ns];
+    const float scale = Potential ? 1.f : norm * (float)args.dum[pb % args.ns];
+    const float velocity_factor = EM ? (float)args.vfac[sv] : 0.f;
     const unsigned warp = tid / 32;
     const unsigned rounds = nx / y_rows + (warp < (nx % y_rows) / 4);
     #pragma unroll 1
     for (unsigned r = 0; r < rounds; ++r) {
         const unsigned i = row + r * y_rows;
+        const unsigned group = r * (y_rows / 4) + warp;
+        GradientTile<P> grad{gradients + group * (4 * ny) + GradientTile<P>::width * (tid % 32)};
+        // Issue the independent loads before the inverse Y transform.
+        C base[12], apar[12];
+        if constexpr (!Potential) {
+            grad.load(base);
+            if constexpr (EM) grad.load(apar, size_t(args.base_planes) * nx * ny);
+        }
+
         C v[12];
         #pragma unroll
         for (int e = 0; e < 12; ++e) {
@@ -547,18 +592,17 @@ void plane_kernel(Args args)
         transpose_y(v, scratch, lane);
         inverse8(v, lane);
 
-        // Store each group of four rows in warp order. The gradient
-        // buffer is private to the two kernels and needs no reordering.
-        const unsigned group = r * (y_rows / 4) + warp;
-        C* grad = gradients + group * (4 * ny) + tid % 32;
         if constexpr (Potential) {
-            #pragma unroll
-            for (int e = 0; e < 12; ++e) grad[32 * e] = v[e];
+            grad.store(v);
         } else {
             float bracket[12];
             #pragma unroll
             for (int e = 0; e < 12; ++e) {
-                const C p = grad[32 * e];
+                C p = base[e];
+                if constexpr (EM) {
+                    const C q = apar[e];
+                    p = {fmaf(velocity_factor, q.x, p.x), fmaf(velocity_factor, q.y, p.y)};
+                }
                 bracket[e] = scale * (p.x * v[e].y - p.y * v[e].x);
             }
             forward8(bracket, v, lane);
@@ -589,11 +633,11 @@ void plane_kernel(Args args)
 }
 
 template<class P>
-cudaError_t launch(const Args& args, int npot, int ndf, cudaStream_t stream)
+cudaError_t launch(const Args& args, int npot, bool em, cudaStream_t stream)
 {
     constexpr int smem_bytes = P::smem_bytes;
     auto pot = plane_kernel<P, true>;
-    auto df = plane_kernel<P, false>;
+    auto df = em ? plane_kernel<P, false, true> : plane_kernel<P, false>;
     const auto attr = cudaFuncAttributeMaxDynamicSharedMemorySize;
     cudaError_t err = cudaFuncSetAttribute(pot, attr, smem_bytes);
     if (err != cudaSuccess) return err;
@@ -603,7 +647,11 @@ cudaError_t launch(const Args& args, int npot, int ndf, cudaStream_t stream)
     pot<<<npot, block, smem_bytes, stream>>>(args);
     err = cudaGetLastError();
     if (err != cudaSuccess) return err;
-    df<<<ndf, block, smem_bytes, stream>>>(args);
+    const int species = args.base_planes / args.inner;
+    const dim3 grid = args.inner > max_grid_y
+        ? dim3(args.inner, args.groups, species)
+        : dim3(args.groups, args.inner, species);
+    df<<<grid, block, smem_bytes, stream>>>(args);
     return cudaGetLastError();
 }
 
@@ -612,24 +660,30 @@ using Real = ffi::BufferR1<ffi::DataType::F64>;
 using Complex32 = ffi::BufferR3<ffi::DataType::C64>;
 
 ffi::Error bracket(cudaStream_t stream, Complex df, Complex pot, Real kx, Real ky, Real dum,
-                   ffi::Result<Complex32> out, ffi::Result<Complex32> gradients,
-                   int32_t inner, int32_t mask_x, int32_t mask_y)
+                   Real vfac, ffi::Result<Complex32> out, ffi::Result<Complex32> gradients,
+                   int32_t inner, int32_t mask_x, int32_t mask_y, int32_t em)
 {
     const int nkx = df.dimensions()[1], nx = gradients->dimensions()[1];
     if (!((nkx == Small::nkx && nx == Small::nx) || (nkx == Large::nkx && nx == Large::nx)))
         return ffi::Error::InvalidArgument("Unsupported plane size");
     const int npot = pot.dimensions()[0], ndf = df.dimensions()[0], ns = dum.dimensions()[0];
-    if (npot <= 0 || ndf <= 0 || ndf % npot || ns <= 0 || inner <= 0 || npot % inner || inner % ns ||
+    // Only the base batch indexes distribution planes. The optional second
+    // batch has the same (species, mu, s) order, including on a velocity shard.
+    const int base = em ? npot / 2 : npot;
+    if ((em != 0 && em != 1) || base <= 0 || (em && npot % 2) ||
+        ndf <= 0 || ndf % base || ns <= 0 || inner <= 0 || base % inner || inner % ns ||
+        vfac.dimensions()[0] != (em ? ndf / inner : 1) ||
         df.dimensions()[2] != nky || gradients->dimensions()[2] != ny ||
         pot.dimensions()[1] != nkx || pot.dimensions()[2] != nky ||
         kx.dimensions()[0] != nkx || ky.dimensions()[0] != nky ||
         out->element_count() != df.element_count() || gradients->element_count() != (size_t)npot * nx * ny)
         return ffi::Error::InvalidArgument("Invalid plane bracket dimensions");
     const Args args = {(const double2*)df.typed_data(), (const double2*)pot.typed_data(),
-                       kx.typed_data(), ky.typed_data(), dum.typed_data(), (C*)gradients->typed_data(),
-                       (C*)out->typed_data(), inner, ndf / npot, ns, mask_x, mask_y};
-    const cudaError_t err = nx == Small::nx ? launch<Small>(args, npot, ndf, stream)
-                                               : launch<Large>(args, npot, ndf, stream);
+                       kx.typed_data(), ky.typed_data(), dum.typed_data(), vfac.typed_data(),
+                       (C*)gradients->typed_data(), (C*)out->typed_data(),
+                       inner, ndf / base, ns, mask_x, mask_y, base};
+    const cudaError_t err = nx == Small::nx ? launch<Small>(args, npot, em, stream)
+                                            : launch<Large>(args, npot, em, stream);
     if (err != cudaSuccess) return ffi::Error::Internal(cudaGetErrorString(err));
     return ffi::Error::Success();
 }
@@ -650,8 +704,9 @@ extern "C" int gyaradax_bracket_plane_mrad(int nkx)
     return 0;
 }
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(bracket_plane_ffi, bracket,
+XLA_FFI_DEFINE_HANDLER_SYMBOL(bracket_plane_fp32_ffi, bracket,
     ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
-        .Arg<Complex>().Arg<Complex>().Arg<Real>().Arg<Real>().Arg<Real>()
+        .Arg<Complex>().Arg<Complex>().Arg<Real>().Arg<Real>().Arg<Real>().Arg<Real>()
         .Ret<Complex32>().Ret<Complex32>()
-        .Attr<int32_t>("b_inner").Attr<int32_t>("ixzero").Attr<int32_t>("iyzero"));
+        .Attr<int32_t>("b_inner").Attr<int32_t>("ixzero").Attr<int32_t>("iyzero")
+        .Attr<int32_t>("em"));

@@ -8,6 +8,8 @@
 
 **Documentation:** installation, usage, performance guide, numerics and verification are in [`docs/`](docs/index.md) (build with `pip install -e ".[docs]" && sphinx-build docs docs/_build`). The [paper](https://arxiv.org/abs/2604.06085) describes the code and its validation.
 
+See [analytic verification](verification/README.md) for individual reference cases and [research workflows](workflows/README.md) for parameter scans and statistical comparisons.
+
 <p align="center">
   <img src="docs/figs/torus.gif" width="700" alt="Nonlinear ITG turbulence on a torus">
 </p>
@@ -23,9 +25,16 @@ gyaradax info                                         # devices and backends
 
 ```python
 import gyaradax as gyx
+from gyaradax.geometry import compute_geometry_from_config
 
-df, geometry, params, state, pre = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
-df, phi, fluxes, state = gyx.gk_run(df, geometry, params, state, 400, pre=pre)
+cfg = gyx.load_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
+params = gyx.gkparams_from_config(cfg)
+solver = gyx.prepare_solver(compute_geometry_from_config(cfg), params)
+print(solver.plan)
+
+state = solver.initialize(seed=42)
+result = solver.run(state, steps=400)
+pflux, eflux, vflux = result.fluxes
 ```
 
 The optional CUDA kernels are built from `gyaradax/backends/cuda_kernels/` with CMake; see the installation page of the docs.
@@ -36,7 +45,9 @@ The optional CUDA kernels are built from `gyaradax/backends/cuda_kernels/` with 
 python -m pytest tests/ -x -q
 ```
 
-Most tests compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)) and skip unless downloaded: `pip install -e ".[test]"`, then add `--download-test-data`. The files go to `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, how to show that a change keeps long runs unchanged, and the open work.
+The [suite guide](tests/README.md) explains test scope, generated cases and how to require every planned case to pass. Use the [verification guide](verification/README.md) to run analytic cases and score saved traces.
+
+External dump regressions compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)) and skip unless downloaded: `pip install -e ".[test]"`, then add `--download-test-data`. The files go to `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, how to show that a change keeps long runs unchanged, and the open work.
 
 ## Development
 

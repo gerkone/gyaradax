@@ -18,7 +18,7 @@ import dataclasses
 import jax
 import jax.numpy as jnp
 import gyaradax as gyx
-from gyaradax import GKParams, compute_geometry, gk_init, gk_run
+from gyaradax import GKParams, compute_geometry, gk_init, gksolve
 from gyaradax.operators.precompute import linear_precompute
 
 geometry = compute_geometry(

@@ -1,5 +1,11 @@
 # Performance
 
+```{toctree}
+:maxdepth: 1
+
+sbp-gpu-design
+```
+
 ## Recommended settings
 
 | Use | Settings |
@@ -153,21 +159,21 @@ The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 
 ### SBP volume update
 
-The CUDA backend uses one FP64 volume kernel for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
+The CUDA backend uses specialized FP64 volume kernels for all three SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
 
-Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips of at most 18 rows, keeping the wide closure columns within the end strips. Threads cooperatively load two halo rows at each internal cut. At a physical link they load the peer trace support, two rows for SBP 4-1 or three for SBP 4-2. The curvature stencil reuses those samples.
+Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses two peer cells for SBP 4-1, three for SBP 4-2 and four for the optimized 4-2 closure.
 
-Each thread sweeps parallel velocity. Each spatial row stores five velocity planes together, with the Fourier index contiguous. Only the current plane crosses threads, so one barrier per velocity suffices. The standalone RHS needs no moment storage. RK stages accumulate charge and the adjoint moment, plus speed-weighted charge and current when required.
+Each thread sweeps parallel velocity with five velocity planes per spatial row. The standalone RHS needs no moment storage. RK stages accumulate charge and the adjoint moment, plus speed-weighted charge and current when required.
 
-For a strip height $h$ and $m$ outgoing moments, the launch requests $16[5(h+6)+mh]$ complex FP64 values in shared memory. The six halo rows reserve the widest trace on both sides. A 19-row column splits into strips of 10 and 9 rows. Both blocks use 25 KiB for two moments, compared with the maximum of 48 KiB for 18 rows and four moments. With CUDA 13.4 the kernel uses 56 registers per thread without spilling on H200.
+For a strip height $h$, $m$ outgoing moments and halo depth $b$, the launch requests $16[5(h+2b)+mh]$ complex FP64 values in shared memory. The halo depth is four for the optimized links and three otherwise. Upwinding adds $2 \times 16(h+3)$ values for two correction buffers. The sweep prepares the next velocity in one buffer while reading the other. Curvature uses up to 18 rows for standard links and 16 for optimized links. Upwinding uses up to 14 rows within 48 KiB, or 18 rows with the larger shared memory allocation on SM90 and newer builds.
 
-JAX solves for the stage fields from the carried moments. One CUDA kernel contracts the adjoint response and projected curvature over species and magnetic moment at each spatial and Fourier point. It applies the curvature stencil directly to the charge or speed-weighted charge. JAX then applies the same surface maps and lifts as the reference operator.
+JAX solves for the stage fields from the carried moments. The CUDA field kernel contracts the adjoint response over species and magnetic moment at each spatial and Fourier point. With curvature damping it also applies the curvature stencil to the charge or speed-weighted charge and contracts the projected response. JAX then applies the surface maps and lifts. [Characteristic upwinding](../numerics/sbp-upwind.md) uses separate projection and pole kernels before the volume sweep.
 
 The face kernel projects the physical trace onto the magnetic moment basis at each active open end. The characteristic kernel applies the symmetric core in mirrored sums and differences on paired grids and in the full reduced basis on asymmetric grids. Only the reduced response $y=C B^T x$ passes to the volume kernel, which evaluates $-B y$ on the receiving rows. A fully linked grid skips both kernels.
 
 The local SAT cancels the signed endpoint term of the streaming operator. With outward normal $n$ and signed velocity $V$, this leaves $-|V|/2$ on the local trace at open ends and $nV/2$ on the peer trace at links. The packed difference stencil includes the modified row sum. The field contribution uses two velocity signs and the source gyroaverage at links. The lift and outgoing adjoint weights share the same two link classes. The drive is stored per unit $k_y$, so the velocity-dependent tables omit both Fourier axes.
 
-The volume kernel reads the unscaled plane spectrum before the spatial barrier and applies the FFT scale in FP64 after the linear mask. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three can overwrite the running sum, and stage four leaves the result buffer free for XLA to place directly in the scan output. The scan seeds the moments at entry and refreshes them after normalization.
+The volume kernel applies the FFT scale in FP64 after the linear mask. Curvature prefetches the spectrum before the spatial barrier. Upwinding loads it at the update to limit register pressure. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three can overwrite the running sum, and stage four leaves the result buffer free for XLA to place directly in the scan output. The scan seeds the moments at entry and refreshes them after normalization.
 
 The kinetic origin projection changes only $k_x=k_y=0$. After the fused fourth stage, the solver recomputes the projected moments at that point and keeps the CUDA sums elsewhere. Those sums accumulate in velocity order, so the result can differ at roundoff from recomputing the full grid with paired velocities.
 
@@ -190,7 +196,7 @@ The v5 and v6 brackets.
 
 ### Experimental plane bracket
 
-Set `GYARADAX_BRACKET=plane` to try the mixed-precision, single-potential
+Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM
 bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes
 it independently of cuFFTDx. Each block keeps one padded plane on chip
 through both FFT axes and the pointwise product. Potential gradients are
@@ -198,9 +204,17 @@ prepared once and reused across velocity planes. Both fields share the FFTs’
 internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB
 and 163 KiB of shared memory per block, respectively.
 
+With $A_\parallel$ enabled, the first kernel transforms two potential
+gradients per species, magnetic moment and parallel position. The first
+includes the $B_\parallel$ correction when present. The second comes from
+$J_0 A_\parallel$. The distribution kernel combines them with the signed
+parallel velocity coefficient in real space. On the kinetic grid this
+uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB)
+for a potential evaluated at every parallel velocity.
+
 The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX
 update widens it to `complex128` and applies the FFT scale in the RHS
-expression. Both SBP closures consume the raw spectrum directly in the
+expression. All SBP closures consume the raw spectrum directly in the
 CUDA volume kernel. Native electrostatic runs do the same with
 `fused_linear`. All three paths keep the RK4 accumulation in FP64.
 The SBP kernel can reuse a full-precision cuFFT result as stage storage.

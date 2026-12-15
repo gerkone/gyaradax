@@ -7,8 +7,9 @@ import jax.numpy as jnp
 from einops import rearrange
 from jax.scipy.special import i0e
 
+from gyaradax.core.config import SBP
 from gyaradax.core.constants import EPS
-from gyaradax.core.state import Precompute
+from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.bessel import j0
 
 # The precomputed adiabatic surface solve replaces smaller diagonals by one.
@@ -25,7 +26,7 @@ def _gamma0_minus_one(b):
 
 def geom_tensors(
     geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None
-) -> Dict[str, jnp.ndarray]:
+) -> GeometryTensors:
     """Geometry arrays broadcast to 6D, with the single-species J0 and Gamma_0.
 
     Species scalars are reshaped to (1, 1, 1, 1, 1, 1); the leading axis is the
@@ -37,99 +38,118 @@ def geom_tensors(
         bessel: Optional precomputed J0 for this species, with a singleton species axis.
 
     Returns:
-        Dict of broadcast arrays (``krho``, ``ints``, ``bn``, ...) plus ``bessel``,
+        Broadcast arrays (``krho``, ``ints``, ``bn``, ...) plus ``bessel``,
         ``gamma``, ``has_zonal``, ``ixzero`` and ``iyzero``.
     """
-    geom_ = {}
-    geom_["krho"] = rearrange(geometry["krho"], "y -> 1 1 1 1 1 y")
-    geom_["ints"] = rearrange(geometry["ints"], "s -> 1 1 1 s 1 1")
-    geom_["intmu"] = rearrange(geometry["intmu"], "mu -> 1 1 mu 1 1 1")
-    geom_["intvp"] = rearrange(geometry["intvp"], "par -> 1 par 1 1 1 1")
-    geom_["vpgr"] = rearrange(geometry["vpgr"], "par -> 1 par 1 1 1 1")
-    geom_["mugr"] = rearrange(geometry["mugr"], "mu -> 1 1 mu 1 1 1")
-    geom_["bn"] = rearrange(geometry["bn"], "s -> 1 1 1 s 1 1")
-    geom_["ffun"] = rearrange(geometry["ffun"], "s -> 1 1 1 s 1 1")
-    if getattr(params, "parallel_closure", "native") != "native":
+    zonal_weights = None
+    krho = rearrange(geometry["krho"], "y -> 1 1 1 1 1 y")
+    ints = rearrange(geometry["ints"], "s -> 1 1 1 s 1 1")
+    intmu = rearrange(geometry["intmu"], "mu -> 1 1 mu 1 1 1")
+    intvp = rearrange(geometry["intvp"], "par -> 1 par 1 1 1 1")
+    vpgr = rearrange(geometry["vpgr"], "par -> 1 par 1 1 1 1")
+    mugr = rearrange(geometry["mugr"], "mu -> 1 1 mu 1 1 1")
+    bn = rearrange(geometry["bn"], "s -> 1 1 1 s 1 1")
+    ffun = rearrange(geometry["ffun"], "s -> 1 1 1 s 1 1")
+    if params is not None and isinstance(params.numerics.parallel, SBP):
         from gyaradax.operators.sbp_parallel import block_weights
 
-        norm = block_weights(params.parallel_closure, len(geometry["ints"]))[:, None, None]
-        measure = norm / (geom_["bn"] * jnp.abs(geom_["ffun"]))
-        geom_["zonal_weights"] = measure / jnp.sum(measure)
-    geom_["efun"] = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")
-    geom_["rfun"] = rearrange(geometry["rfun"], "s -> 1 1 1 s 1 1")
-    geom_["bt_frac"] = rearrange(geometry["bt_frac"], "s -> 1 1 1 s 1 1")
-    geom_["parseval"] = rearrange(geometry["parseval"], "y -> 1 1 1 1 1 y")
+        norm = block_weights(params.numerics.parallel.closure, len(geometry["ints"]))[:, None, None]
+        measure = norm / (bn * jnp.abs(ffun))
+        zonal_weights = measure / jnp.sum(measure)
+    efun = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")
+    rfun = rearrange(geometry["rfun"], "s -> 1 1 1 s 1 1")
+    bt_frac = rearrange(geometry["bt_frac"], "s -> 1 1 1 s 1 1")
+    parseval = rearrange(geometry["parseval"], "y -> 1 1 1 1 1 y")
 
-    for k in ["mas", "tmp", "de", "d2X", "signz", "signB"]:
-        if params is not None and hasattr(params, k):
-            val = getattr(params, k)
+    def scalar(name):
+        if params is not None:
+            val = getattr(params.physics, name)
         else:
-            val = geometry[k]
-            if val.ndim > 0:
+            val = jnp.asarray(geometry[name])
+            if val.ndim:
                 val = val[0]
-        geom_[k] = jnp.reshape(jnp.asarray(val, dtype=jnp.float64), (1, 1, 1, 1, 1, 1))
+        return jnp.reshape(jnp.asarray(val, dtype=jnp.float64), (1, 1, 1, 1, 1, 1))
 
+    mas, tmp, de = scalar("mas"), scalar("tmp"), scalar("de")
+    d2X, signz, signB = scalar("d2X"), scalar("signz"), scalar("signB")
+    vthrat = scalar("vthrat")
     tmp_e = getattr(params, "tmp_e", None)
     de_e = getattr(params, "de_e", None)
-    geom_["tmp_e"] = geom_["tmp"] if tmp_e is None else jnp.full_like(geom_["tmp"], tmp_e)
-    geom_["de_e"] = geom_["signz"] * geom_["de"] if de_e is None else jnp.full_like(geom_["de"], de_e)
-
-    if params is not None and hasattr(params, "vthrat"):
-        vthrat = params.vthrat
-    else:
-        vthrat = geometry["vthrat"]
-        if vthrat.ndim > 0:
-            vthrat = vthrat[0]
-    vthrat = jnp.reshape(jnp.asarray(vthrat, dtype=jnp.float64), (1, 1, 1, 1, 1, 1))
+    tmp_e = tmp if tmp_e is None else jnp.full_like(tmp, tmp_e)
+    de_e = signz * de if de_e is None else jnp.full_like(de, de_e)
 
     kxrh = rearrange(geometry["kxrh"], "x -> 1 1 1 1 x 1")
     little_g = rearrange(geometry["little_g"], "s three -> three 1 1 1 s 1 1")
 
     krloc_sq = (
-        geom_["krho"] ** 2 * little_g[0]
-        + 2 * geom_["krho"] * kxrh * little_g[1]
+        krho ** 2 * little_g[0]
+        + 2 * krho * kxrh * little_g[1]
         + kxrh**2 * little_g[2]
     )
     krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
 
-    sz = jnp.where(jnp.abs(geom_["signz"]) < EPS, 1.0, geom_["signz"])
+    sz = jnp.where(jnp.abs(signz) < EPS, 1.0, signz)
     if bessel is None:
-        mugr_bn = jnp.maximum(2.0 * geom_["mugr"] / geom_["bn"], EPS)
-        bessel_arg = geom_["mas"] * vthrat * krloc * (jnp.sqrt(mugr_bn) / sz)
+        mugr_bn = jnp.maximum(2.0 * mugr / bn, EPS)
+        bessel_arg = mas * vthrat * krloc * (jnp.sqrt(mugr_bn) / sz)
         bessel = j0(jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg))
-    geom_["bessel"] = bessel
 
-    gamma_arg = geom_["mas"] * vthrat * krloc
-    gamma_arg = 0.5 * (gamma_arg / (sz * geom_["bn"])) ** 2
+    gamma_arg = mas * vthrat * krloc
+    gamma_arg = 0.5 * (gamma_arg / (sz * bn)) ** 2
     gamma_arg = jnp.clip(gamma_arg, 0.0, 500.0)
-    geom_["gamma"] = i0e(gamma_arg)
+    gamma = i0e(gamma_arg)
 
     krho_flat = jnp.asarray(geometry["krho"], dtype=jnp.float64)
     kxrh_flat = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     iyzero = jnp.argmin(jnp.abs(krho_flat))
     ixzero = jnp.argmin(jnp.abs(kxrh_flat))
-    geom_["has_zonal"] = jnp.where(jnp.abs(krho_flat[iyzero]) < 1e-10, 1.0, 0.0)
-    geom_["ixzero"] = ixzero
-    geom_["iyzero"] = iyzero
+    has_zonal = jnp.where(jnp.abs(krho_flat[iyzero]) < 1e-10, 1.0, 0.0)
 
-    return geom_
+    return GeometryTensors(
+        krho=krho,
+        ints=ints,
+        intmu=intmu,
+        intvp=intvp,
+        vpgr=vpgr,
+        mugr=mugr,
+        bn=bn,
+        ffun=ffun,
+        efun=efun,
+        rfun=rfun,
+        bt_frac=bt_frac,
+        parseval=parseval,
+        mas=mas,
+        tmp=tmp,
+        de=de,
+        d2X=d2X,
+        signz=signz,
+        signB=signB,
+        tmp_e=tmp_e,
+        de_e=de_e,
+        bessel=bessel,
+        gamma=gamma,
+        has_zonal=has_zonal,
+        ixzero=ixzero,
+        iyzero=iyzero,
+        zonal_weights=zonal_weights,
+    )
 
 
 @jax.jit
-def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray:
+def _phi_adiabatic(geom: GeometryTensors, df: jnp.ndarray) -> jnp.ndarray:
     """Adiabatic electron phi from single-species quasineutrality.
 
     df: (nvpar, nmu, ns, nkx, nky).
     Internal: use calculate_phi() as the public interface.
     """
-    if "zonal_weights" in geom:
+    if geom.zonal_weights is not None:
         # Use the same field equation in initialization, diagnostics and RK stages.
-        return calculate_phi_adiabatic(df, *_adiabatic_weights(geom))
-    de = geom["de"]
-    signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
-    tmp_e, de_e = geom["tmp_e"], geom["de_e"]
-    ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
-    bessel, gamma = geom["bessel"], geom["gamma"]
+        return calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geom))
+    de = geom.de
+    signz, tmp, bn = geom.signz, geom.tmp, geom.bn
+    tmp_e, de_e = geom.tmp_e, geom.de_e
+    ints, intvp, intmu = geom.ints, geom.intvp, geom.intmu
+    bessel, gamma = geom.bessel, geom.gamma
 
     poisson_int = signz * de * intmu * intvp * bessel * bn
     poisson_int = jnp.where(jnp.abs(intvp) < EPS, 0.0, poisson_int)
@@ -139,8 +159,8 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     denom = diagz - jnp.exp(-cfen) / tmp_e
     denom = jnp.where(jnp.abs(denom) < EPS, 1.0, denom)
     matz = -ints / (signz * de * denom)
-    has_zonal = geom["has_zonal"]
-    ixzero, iyzero = geom["ixzero"], geom["iyzero"]
+    has_zonal = geom.has_zonal
+    ixzero, iyzero = geom.ixzero, geom.iyzero
 
     # zero matz for all ky except the zonal mode
     ky_is_zonal = jnp.arange(matz.shape[-1]) == iyzero
@@ -177,34 +197,21 @@ def _phi_adiabatic(geom: Dict[str, jnp.ndarray], df: jnp.ndarray) -> jnp.ndarray
     return jnp.squeeze(phi, axis=(0, 1, 2))
 
 
-def precompute_phi_adiabatic(geometry: Dict[str, jnp.ndarray], params: Any):
-    """Static arrays of the adiabatic-electron quasineutrality solve.
-
-    Args:
-        geometry: Geometry dict.
-        params: Run parameters (ion species scalars).
-
-    Returns:
-        ``(phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints,
-        has_zonal, ixzero, iyzero)``, the arguments of :func:`calculate_phi_adiabatic` after ``df``.
-    """
-    return _adiabatic_weights(geom_tensors(geometry, params=params))
-
-
 def _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn):
     weight = signz * de * intmu * intvp * bessel * bn
     return jnp.where(jnp.abs(intvp) < ADIABATIC_VP_FLOOR, 0.0, weight)
 
 
-def _adiabatic_weights(geom):
+def precompute_phi_adiabatic(geom: GeometryTensors):
+    """Build the arguments after ``df`` in :func:`calculate_phi_adiabatic`."""
     # Remove the singleton species axis for the 5D field solve.
-    geom = {k: v[0] if v.ndim else v for k, v in geom.items()}
-    de = geom["de"]
-    signz, tmp, bn = geom["signz"], geom["tmp"], geom["bn"]
-    tmp_e, de_e = geom["tmp_e"], geom["de_e"]
-    ints = geom.get("zonal_weights", geom["ints"])
-    intvp, intmu = geom["intvp"], geom["intmu"]
-    bessel, gamma = geom["bessel"], geom["gamma"]
+    geom = jax.tree.map(lambda v: v[0] if v.ndim else v, geom)
+    de = geom.de
+    signz, tmp, bn = geom.signz, geom.tmp, geom.bn
+    tmp_e, de_e = geom.tmp_e, geom.de_e
+    ints = geom.zonal_weights if geom.zonal_weights is not None else geom.ints
+    intvp, intmu = geom.intvp, geom.intmu
+    bessel, gamma = geom.bessel, geom.gamma
 
     # weights for the first reduction: (nv, nmu, ns, nkx, nky)
     phi_weight = _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn)
@@ -215,14 +222,14 @@ def _adiabatic_weights(geom):
     denom = jnp.where(jnp.abs(denom) < 1e-15, 1.0, denom)
     matz = -ints / (signz * de * denom)
 
-    has_zonal, ixzero, iyzero = geom["has_zonal"], geom["ixzero"], geom["iyzero"]
+    has_zonal, ixzero, iyzero = geom.has_zonal, geom.ixzero, geom.iyzero
 
     # zonal mode correction (sum over ns); zero matz for non-zonal ky
     ky_is_zonal = jnp.arange(matz.shape[-1]) == iyzero
     matz = matz * ky_is_zonal[None, None, None, None, :] * has_zonal
     phi_corr_weight = matz
 
-    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero
+    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, has_zonal, ixzero, iyzero
 
 
 def calculate_phi_adiabatic(
@@ -235,10 +242,9 @@ def calculate_phi_adiabatic(
     de_e: jnp.ndarray,
     signz: jnp.ndarray,
     gamma: jnp.ndarray,
-    ints: jnp.ndarray,
-    has_zonal: float,
-    ixzero: int,
-    iyzero: int,
+    has_zonal: jax.Array | float,
+    ixzero: jax.Array | int,
+    iyzero: jax.Array | int,
 ) -> jnp.ndarray:
     """Potential from quasineutrality with adiabatic electrons, from precomputed weights.
 
@@ -255,7 +261,6 @@ def calculate_phi_adiabatic(
         de_e: Electron density.
         signz: Ion charge.
         gamma: Gamma_0 of the ions.
-        ints: Parallel integration weights.
         has_zonal: 1 when the grid holds ky = 0.
         ixzero: Index of kx = 0.
         iyzero: Index of ky = 0.
@@ -371,40 +376,10 @@ def _kinetic_phi_weights(geometry, bessel, b):
     return weight, diag
 
 
-def _velocity_moment(weight, df, keep_species):
+def _velocity_moment(weight, df):
     if weight.shape == df.shape:
-        return jnp.einsum(f"avmjkl,avmjkl->{'ajkl' if keep_species else 'jkl'}", weight, df)
-    return jnp.sum(weight * df, axis=(-5, -4) if keep_species else (-6, -5, -4))
-
-
-def charge_density(
-    geometry: Dict[str, jnp.ndarray],
-    df: jnp.ndarray,
-    phi_weight: Optional[jnp.ndarray] = None,
-) -> jnp.ndarray:
-    """Per-species gyrocenter charge density c_s = Z_s n_s int J0 f_s d^3v.
-
-    Its species sum is the numerator of the kinetic quasineutrality solve::
-
-        sum_s Z_s n_s int J0 f_s d^3v = -sum_s Z_s^2 n_s (Gamma0_s - 1) / T_s * phi
-
-    with the right-hand diagonal set to 1 at (kx, ky) = (0, 0).
-
-    Args:
-        geometry: geometry dict with per-species mas, signz, tmp, de, vthrat.
-        df: (nsp, nvpar, nmu, ns, nkx, nky) distribution.
-        phi_weight: Poisson weight Z_s n_s J0 B intvp intmu, dense shape
-            (nsp, nvpar, nmu, ns, nkx, nky) or any shape broadcastable to it,
-            e.g. (nsp, 1, nmu, ns, nkx, nky) on the uniform vpar grid. Defaults
-            to ``precompute_phi_kinetic(geometry)[0]``; ``pre["phi_weight"]`` is
-            the coupled phi-B_par weight when nlbpar is on.
-
-    Returns:
-        (nsp, ns, nkx, nky) charge density.
-    """
-    if phi_weight is None:
-        phi_weight, _ = precompute_phi_kinetic(geometry)
-    return _velocity_moment(phi_weight, df, keep_species=True)
+        return jnp.einsum("avmjkl,avmjkl->jkl", weight, df)
+    return jnp.sum(weight * df, axis=(-6, -5, -4))
 
 
 def calculate_phi_kinetic(
@@ -424,7 +399,7 @@ def calculate_phi_kinetic(
     if phi_weight is None or phi_diag is None:
         phi_weight, phi_diag = precompute_phi_kinetic(geometry)
 
-    return -_velocity_moment(phi_weight, df, keep_species=False) / phi_diag
+    return -_velocity_moment(phi_weight, df) / phi_diag
 
 
 def parallel_moment(df, weight):
@@ -447,9 +422,9 @@ def velocity_pairs(df):
 
 def even_moment(df, pre, speed=None):
     """Integrate the masked field quadrature, optionally weighted by absolute speed."""
-    paired = pre.get("sbp", {}).get("paired_vp")
+    paired = pre.sbp.paired_vp
     if paired is None:
-        weight = pre["field_vp"]
+        weight = pre.fields.field_vp
         return parallel_moment(df, weight if speed is None else weight * speed)
     hi, lo = velocity_pairs(df)
     if speed is not None:
@@ -457,32 +432,31 @@ def even_moment(df, pre, speed=None):
     total = parallel_moment(hi + lo, paired)
     if df.shape[-5] % 2:
         mid = df.shape[-5] // 2
-        w = pre["field_vp"][mid]
+        w = pre.fields.field_vp[mid]
         total += (w if speed is None else w * speed[mid]) * df[..., mid : mid + 1, :, :, :, :]
     return total
 
 
 def phi_from_moment(q, df, params, pre):
     """Solve from the even moment, using the full distribution at a constrained origin."""
-    if "phi_corr_weight" in pre:
+    if pre.fields.phi_corr_weight is not None:
         phi = calculate_phi_adiabatic(
             q,
-            pre["phi_mu_weight"],
-            pre["phi_corr_weight"],
-            pre["phi_tmp"],
-            pre["phi_de"],
-            pre["phi_tmp_e"],
-            pre["phi_de_e"],
-            pre["phi_signz"],
-            pre["phi_gamma"],
-            pre["phi_ints"],
-            pre["phi_has_zonal"],
-            pre["phi_ixzero"],
-            pre["phi_iyzero"],
+            pre.fields.phi_mu_weight,
+            pre.fields.phi_corr_weight,
+            pre.fields.phi_tmp,
+            pre.fields.phi_de,
+            pre.fields.phi_tmp_e,
+            pre.fields.phi_de_e,
+            pre.fields.phi_signz,
+            pre.fields.phi_gamma,
+            pre.fields.phi_has_zonal,
+            pre.fields.phi_ixzero,
+            pre.fields.phi_iyzero,
         )
     else:
-        phi = -_velocity_moment(pre["phi_mu_weight"], q, keep_species=False) / pre["phi_diag"]
-    origin = pre.get("sbp", {}).get("origin")
+        phi = -_velocity_moment(pre.fields.phi_mu_weight, q) / pre.fields.phi_diag
+    origin = pre.origin
     if origin is not None:
         from gyaradax.operators.sbp_origin import reported_origin_phi
 
@@ -493,38 +467,45 @@ def phi_from_moment(q, df, params, pre):
 
 
 def calculate_phi(
-    geometry: Dict[str, jnp.ndarray],
+    geometry: Dict[str, jnp.ndarray] | GeometryTensors,
     df: jnp.ndarray,
     params: Any = None,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
 ) -> jnp.ndarray:
     """Electrostatic potential from quasineutrality, adiabatic or kinetic electrons.
 
     Args:
-        geometry: Geometry dict, or a :func:`geom_tensors` dict (adiabatic only).
+        geometry: Geometry dict, or broadcast :class:`GeometryTensors` (adiabatic only).
         df: Distribution, (nvpar, nmu, ns, nkx, nky) for adiabatic electrons or
             (nsp, nvpar, nmu, ns, nkx, nky) for kinetic ones.
         params: Run parameters, required for a constrained origin. Otherwise
             the electron model defaults to the one implied by ``df.ndim``.
-        pre: Precomputed coefficients, used when given.
+        pre: Stage coefficients. Required for the coupled B_parallel solve.
 
     Returns:
         Potential, (ns, nkx, nky).
     """
-    if pre is None and getattr(params, "sbp_origin", None) == "constrained":
+    if params is not None and params.physics.nlbpar:
+        if isinstance(geometry, GeometryTensors) or df.ndim != 6:
+            raise ValueError("B_parallel requires kinetic electrons and full geometry")
+        if pre is None or (pre.fields.bpar_weight is None and pre.fields.bpar_mu_weight is None):
+            raise ValueError("B_parallel potential requires precomputed compression coefficients")
+    if pre is None and params is not None and params.constrained_origin:
         from gyaradax.operators.precompute import stage_coefficients
 
+        if isinstance(geometry, GeometryTensors):
+            raise ValueError("A constrained origin requires the full geometry or prepared coefficients")
         pre = stage_coefficients(geometry, params)
-    if pre is not None and "field_vp" in pre:
+    if pre is not None and pre.fields.field_vp is not None:
         return phi_from_moment(even_moment(df, pre), df, params, pre)
 
-    if "bessel" in geometry:
+    if isinstance(geometry, GeometryTensors):
         return _phi_adiabatic(geometry, df)
 
-    adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
+    adiabatic = params.physics.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
-        gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
+        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
         return _phi_adiabatic(gt, df)
-    pw = pre.get("phi_weight") if pre is not None else None
-    pd = pre.get("phi_diag") if pre is not None else None
+    pw = pre.fields.phi_weight if pre is not None else None
+    pd = pre.fields.phi_diag if pre is not None else None
     return calculate_phi_kinetic(geometry, df, pw, pd)

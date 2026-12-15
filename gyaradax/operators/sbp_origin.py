@@ -4,8 +4,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from gyaradax.core.sbp import OriginFactors
 from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
-from gyaradax.operators.sbp_parallel import _block_stencil, _boundary_rows, _derivative, block_weights
+from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
 
 def _energy_box(v, mu, bn, dv, intvp):
@@ -61,9 +62,9 @@ def _velocity_flux(x, first, second):
     )
 
 
-def _plane(coeff, key, shape):
+def _plane(value, shape):
     """Broadcast a stage coefficient to the origin phase-space grid."""
-    return np.broadcast_to(np.asarray(coeff[key]), shape + (1, 1))[..., 0, 0]
+    return np.broadcast_to(np.asarray(value), shape + (1, 1))[..., 0, 0]
 
 
 def precompute_sbp_origin(geometry, params, coeff):
@@ -99,30 +100,27 @@ def precompute_sbp_origin(geometry, params, coeff):
         raise ValueError("The SBP origin requires a symmetric, cell-centred vpar grid")
     if not np.allclose(intvp, intvp[::-1], rtol=2e-13, atol=0):
         raise ValueError("The SBP origin requires symmetric vpar quadrature")
-    if not np.isfinite(params.disp_vp) or params.disp_vp < 0:
+    if not np.isfinite(params.numerics.disp_vp) or params.numerics.disp_vp < 0:
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
-    norm = float(geometry["sgr_dist"]) * block_weights(params.parallel_closure, ns)
-    rows, trace = _boundary_rows(params.parallel_closure)
-    columns, weights = _block_stencil(rows, ns)
+    closure = params.numerics.parallel.closure
+    norm = float(geometry["sgr_dist"]) * block_weights(closure, ns)
     link = np.zeros((1, 1), dtype=np.int32)
-    periodic = dict(
-        columns=columns, weights=weights, trace=trace, minus=link, plus=link, norm=norm[:, None, None]
-    )
+    periodic = _parallel_stencil(closure, norm, link, link)
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
     theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
-    species_shape = () if params.adiabatic_electrons else (len(params.mas),)
+    species_shape = () if params.physics.adiabatic_electrons else (len(params.physics.mas),)
     shape = (*species_shape, nv, len(mu), ns)
     density, temperature, charge = (
         np.asarray(value).reshape(*species_shape, 1, 1, 1)
-        for value in (params.de, params.tmp, params.signz)
+        for value in (params.physics.de, params.physics.tmp, params.physics.signz)
     )
     u = charge / temperature
-    fm = _plane(coeff, "fmaxwl", shape)
+    fm = _plane(coeff.species.fmaxwl, shape)
     quadrature = density * intvp[:, None, None] * intmu[:, None]
     kinetic_mass = temperature * quadrature / (np.abs(ffun) * fm)
     mass = kinetic_mass * norm * fm**2 * theta
     # the stage stores the streaming coefficient with right-hand-side sign
-    speed = -_plane(coeff, "upar", shape)
+    speed = -_plane(coeff.species.upar, shape)
     current = mass * speed / norm
     active = theta > 0
     if not active.any(axis=0).all():
@@ -132,26 +130,26 @@ def precompute_sbp_origin(geometry, params, coeff):
     edge = np.clip(np.arange(nv)[:, None, None], lo, hi)
     first, second = _velocity_bands(current, lo, hi)
 
-    abs_par = _plane(coeff, "abs_dum2_par", shape)
-    abs_vp = _plane(coeff, "abs_dum2_vp", shape)
+    abs_par = _plane(coeff.species.abs_dum2_par, shape)
+    abs_vp = _plane(coeff.species.abs_dum2_vp, shape)
     measure = norm / (bn * np.abs(ffun))
     ix, iy = xs[0], ys[0]
-    velocity_weight = mass * params.disp_vp * abs_vp / (12 * dv)
+    velocity_weight = mass * params.numerics.disp_vp * abs_vp / (12 * dv)
     s = norm[:, None] * np.asarray(derivative)
     cell_axes = tuple(range(mass.ndim - 1))
     field = {}
     charge_direction = u
-    if params.nlbpar:
+    if params.physics.nlbpar:
         # The normalized gyroaverage 2 J1(x) / x tends to one.
         zeta = active * (2 * mu[:, None])
         pressure = mass * zeta
         # convert the cell mass to the local velocity quadrature in pressure balance
-        coupling = float(params.beta) / (2 * measure)
+        coupling = float(params.physics.beta) / (2 * measure)
         kappa = coupling / (1 + coupling * (pressure * zeta).sum(axis=cell_axes))
         field = dict(zeta=zeta, pressure=pressure, kappa=kappa, coupling=coupling)
         charge_direction = u + zeta * coupling * (pressure * u).sum(axis=cell_axes)
     charge_norm = (mass * u * charge_direction).sum(axis=cell_axes)
-    charge_gram = charge_norm.sum() if params.adiabatic_electrons else charge_norm
+    charge_gram = charge_norm.sum() if params.physics.adiabatic_electrons else charge_norm
     origin = {
         **field,
         "fm": fm,
@@ -168,25 +166,25 @@ def precompute_sbp_origin(geometry, params, coeff):
         "charge_direction": charge_direction,
         "charge_norm": charge_norm,
         "charge_inverse": 1 / charge_gram,
-        "parallel_weight": params.disp_par / 12 * kinetic_mass * abs_par * active,
+        "parallel_weight": params.numerics.disp_par / 12 * kinetic_mass * abs_par * active,
         "velocity_weight": velocity_weight[..., 1:-1, :, :] * active[:-2] * active[2:],
         "ix": ix,
         "iy": iy,
         "present": True,
     }
-    if params.collisions:
-        unit_fm = fm.reshape(-1, nv, len(mu), ns)[0] * params.dgrid / density.ravel()[0]
+    if params.physics.collisions:
+        unit_fm = fm.reshape(-1, nv, len(mu), ns)[0] * params.numerics.dgrid / density.ravel()[0]
         weight = unit_fm * intvp[:, None, None] * intmu[:, None] * bn
         origin["landau"] = landau_blocks(v, mu, bn, weight, theta, measure, params)
-        origin["collision_mass_ratio"] = temperature * density / params.dgrid
-    if not params.adiabatic_electrons:
+        origin["collision_mass_ratio"] = temperature * density / params.numerics.dgrid
+    if not params.physics.adiabatic_electrons:
         current_dual = u * current / np.where(active, mass, 1)
         origin["current_dual"] = current_dual
 
         origin["sigma"] = (u * current * current_dual).sum(axis=cell_axes)
-        if not params.nlapar:
+        if not params.physics.nlapar:
             origin["integration"] = _integration_factors(s)
-            if params.collisions:
+            if params.physics.collisions:
                 # only the odd sector contributes to the electrostatic current multiplier
                 dual = current_dual * origin["collision_mass_ratio"]
                 half = (nv + 1) // 2
@@ -198,19 +196,19 @@ def precompute_sbp_origin(geometry, params, coeff):
                     row[:, i] = np.einsum("ij,i->j", blocks[cell], odd[..., i].ravel())
                 row = row.reshape(odd.shape)
                 origin["landau_current"] = np.concatenate((row, -row[:, :nv // 2][:, ::-1]), axis=1)
-    return jax.tree.map(jnp.asarray, origin)
+    return jax.tree.map(jnp.asarray, OriginFactors(**origin))
 
 
 def _orbit(z, origin):
     """Extend to each cell's velocity edges, apply the mixed flux, then fold back."""
-    edge = origin["edge"]
+    edge = origin.edge
     mu, cell = jnp.indices(edge.shape[1:])
 
     def species_flux(x, current, first, second):
         ext = jnp.take_along_axis(x, edge, axis=0)
 
         def ds(y):
-            return jnp.einsum("ib,vmb->vmi", origin["s"], y)
+            return jnp.einsum("ib,vmb->vmi", origin.s, y)
 
         def cv(y):
             return _velocity_flux(y, first, second)
@@ -220,14 +218,14 @@ def _orbit(z, origin):
         return jnp.zeros_like(x).at[edge, mu, cell].add(flux)
 
     apply = species_flux if z.ndim == 3 else jax.vmap(species_flux)
-    return apply(z, origin["current"], origin["velocity_first"], origin["velocity_second"])
+    return apply(z, origin.current, origin.velocity_first, origin.velocity_second)
 
 
 def _potential(f, params, origin):
-    rho = jnp.sum(origin["charge"] * f, axis=(0, 1))
-    te = params.tmp if params.tmp_e is None else params.tmp_e
-    ne = params.signz * params.de if params.de_e is None else params.de_e
-    return (te / ne) * (rho - jnp.sum(origin["surface"] * rho))
+    rho = jnp.sum(origin.charge * f, axis=(0, 1))
+    te = params.physics.tmp if params.physics.tmp_e is None else params.physics.tmp_e
+    ne = params.physics.signz * params.physics.de if params.physics.de_e is None else params.physics.de_e
+    return (te / ne) * (rho - jnp.sum(origin.surface * rho))
 
 
 def _integration_factors(s):
@@ -254,7 +252,7 @@ def _integration_factors(s):
 
 def _integrate_field(field, origin):
     """Integrate S phi = field and fix the flux-surface average to zero."""
-    order, lower, upper, diag, perm = origin["integration"]
+    order, lower, upper, diag, perm = origin.integration
     n = len(order)
 
     def forward(i, x):
@@ -266,49 +264,49 @@ def _integrate_field(field, origin):
 
     y = jax.lax.fori_loop(0, n, forward, field[1:][order])
     phi = jnp.pad(jax.lax.fori_loop(0, n, backward, y)[perm], (1, 0))
-    return phi - jnp.sum(origin["surface"] * phi)
+    return phi - jnp.sum(origin.surface * phi)
 
 
 def _current_field(current, origin, params):
-    sigma = origin["sigma"]
-    if params.nlapar:
+    sigma = origin.sigma
+    if params.physics.nlapar:
         return current / sigma
     return (current - jnp.sum(current / sigma) / jnp.sum(1 / sigma)) / sigma
 
 
 def reported_origin_phi(phi, df, params, origin):
-    ix, iy = origin["ix"], origin["iy"]
+    ix, iy = origin.ix, origin.iy
     f = df[..., ix, iy]
-    if params.adiabatic_electrons:
+    if params.physics.adiabatic_electrons:
         value = _potential(f, params, origin)
-    elif params.nlapar:
+    elif params.physics.nlapar:
         value = jnp.zeros_like(phi[:, ix, iy])
     else:
-        x = f / origin["fm"]
+        x = f / origin.fm
         rhs = _orbit(x, origin) - _dissipation(x, origin)
-        current = origin["current_dual"] * rhs
-        if params.collisions:
-            current -= origin["landau_current"] * x
+        current = origin.current_dual * rhs
+        if params.physics.collisions:
+            current -= origin.landau_current * x
         field = _current_field(current.sum(axis=(0, 1, 2)), origin, params)
         value = _integrate_field(field, origin)
-    return phi.at[:, ix, iy].set(jnp.where(origin["present"], value, phi[:, ix, iy]))
+    return phi.at[:, ix, iy].set(jnp.where(origin.present, value, phi[:, ix, iy]))
 
 
 def _dissipation(z, origin):
     """Apply the projected parallel curvature form and interior velocity curvature form."""
-    mass, fm = origin["mass"], origin["fm"]
+    mass, fm = origin.mass, origin.fm
     active = mass > 0
     axes = tuple(range(z.ndim - 1))
-    u = origin["charge_direction"]
-    dual = mass * origin["u"] / origin["charge_norm"]
+    u = origin.charge_direction
+    dual = mass * origin.u / origin.charge_norm
     projected = jnp.where(active, z - u * (dual * z).sum(axis=axes), 0)
 
     def curvature(f):
         return jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
 
-    weighted_curvature = origin["parallel_weight"] * curvature(fm * projected)
+    weighted_curvature = origin.parallel_weight * curvature(fm * projected)
     raw = jnp.where(active, fm * curvature(weighted_curvature), 0)
-    weighted = origin["velocity_weight"] * jnp.diff(projected, n=2, axis=-3)
+    weighted = origin.velocity_weight * jnp.diff(projected, n=2, axis=-3)
     prefix = ((0, 0),) * (z.ndim - 3)
     pads = ((0, 0), (0, 0))
     raw = (
@@ -318,51 +316,51 @@ def _dissipation(z, origin):
         + jnp.pad(weighted, (*prefix, (0, 2), *pads))
     )
     result = raw - dual * (u * raw).sum(axis=axes)
-    if "zeta" in origin:
-        result += origin["pressure"] * origin["coupling"] * (origin["zeta"] * result).sum(axis=axes)
+    if origin.zeta is not None:
+        result += origin.pressure * origin.coupling * (origin.zeta * result).sum(axis=axes)
     return result
 
 
 def origin_bpar(x, origin):
     """Solve pressure balance at the origin for the normalized distribution f/F_M."""
-    return -origin["kappa"] * (origin["pressure"] * x).sum(axis=(0, 1, 2))
+    return -origin.kappa * (origin.pressure * x).sum(axis=(0, 1, 2))
 
 
 def origin_rate(df, params, origin, *, landau=apply_landau):
     """Return the field-coupled rate on the origin plane only."""
-    ix, iy = origin["ix"], origin["iy"]
+    ix, iy = origin.ix, origin.iy
     f = df[..., ix, iy]
-    fm, mass = origin["fm"], origin["mass"]
+    fm, mass = origin.fm, origin.mass
     x = f / fm
     h = x
-    if params.adiabatic_electrons:
-        h = h + origin["u"] * _potential(f, params, origin)
-    elif params.nlbpar:
-        h = x + origin["zeta"] * origin_bpar(x, origin)
-    rhs = _orbit(h, origin) - _dissipation(h if params.adiabatic_electrons else x, origin)
-    if params.collisions:
-        rhs -= origin["collision_mass_ratio"] * landau(h, origin["landau"])
-    if not params.adiabatic_electrons:
-        current_rate = jnp.sum(origin["current_dual"] * rhs, axis=(0, 1, 2))
+    if params.physics.adiabatic_electrons:
+        h = h + origin.u * _potential(f, params, origin)
+    elif params.physics.nlbpar:
+        h = x + origin.zeta * origin_bpar(x, origin)
+    rhs = _orbit(h, origin) - _dissipation(h if params.physics.adiabatic_electrons else x, origin)
+    if params.physics.collisions:
+        rhs -= origin.collision_mass_ratio * landau(h, origin.landau)
+    if not params.physics.adiabatic_electrons:
+        current_rate = jnp.sum(origin.current_dual * rhs, axis=(0, 1, 2))
         field = _current_field(current_rate, origin, params)
-        rhs -= origin["u"] * origin["current"] * field
+        rhs -= origin.u * origin.current * field
     rate = fm * rhs / jnp.where(mass > 0, mass, 1)
-    return jnp.where(origin["present"] & (mass > 0), rate, 0)
+    return jnp.where(origin.present & (mass > 0), rate, 0)
 
 
 def project_origin(df, params, origin):
     """Project the origin onto its charge and current constraints in the energy metric."""
-    ix, iy = origin["ix"], origin["iy"]
-    mass, fm = origin["mass"], origin["fm"]
+    ix, iy = origin.ix, origin.iy
+    mass, fm = origin.mass, origin.fm
     f = df[..., ix, iy]
     x = jnp.where(mass > 0, f / fm, 0)
     axes = tuple(range(x.ndim - 1))
-    u = origin["u"]
-    residual = jnp.sum(mass * u * x, axis=None if params.adiabatic_electrons else axes)
-    shift = origin["charge_direction"] * (origin["charge_inverse"] * residual)
-    if not params.adiabatic_electrons:
+    u = origin.u
+    residual = jnp.sum(mass * u * x, axis=None if params.physics.adiabatic_electrons else axes)
+    shift = origin.charge_direction * (origin.charge_inverse * residual)
+    if not params.physics.adiabatic_electrons:
         # velocity parity decouples charge and current, whose gram equals the field matrix
-        current = jnp.sum(origin["current"] * u * x, axis=axes)
-        shift += origin["current_dual"] * _current_field(current, origin, params)
+        current = jnp.sum(origin.current * u * x, axis=axes)
+        shift += origin.current_dual * _current_field(current, origin, params)
     projected = jnp.where(mass > 0, fm * (x - shift), 0)
-    return df.at[..., ix, iy].set(jnp.where(origin["present"], projected, f))
+    return df.at[..., ix, iy].set(jnp.where(origin.present, projected, f))

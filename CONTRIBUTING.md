@@ -6,16 +6,22 @@ License: [LGPL-3.0](https://github.com/gerkone/gyaradax/blob/master/LICENSE).
 
 ## Running the tests
 
-The suite needs a GPU:
+The suite guide in `tests/README.md` explains what each check covers and how to add cases. The prepared solver and CLI workflows can run on CPU without downloading reference data.
 
 ```bash
 pip install -e ".[test]"
+JAX_PLATFORMS=cpu python -m pytest -q -rs tests/integration/test_prepared_solver.py tests/e2e
+```
+
+For the broader suite with a GPU and GKW reference data, run
+
+```bash
 CUDA_VISIBLE_DEVICES=0 XLA_PYTHON_CLIENT_PREALLOCATE=false python -m pytest tests/ -x -q --download-test-data
 ```
 
-Most tests compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)). They restart from early, mid and late dumps of each run and compare with the next dump about 120 steps later. The runs are read from `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). The tests download the cases they use when `--download-test-data`, `GYARADAX_DOWNLOAD_TEST_DATA=1` or the ini option `download_test_data = true` is set, and skip them otherwise. The full set is 15 GB; `hf download gerkone/gyaradax-tests --repo-type dataset --local-dir ~/.cache/gyaradax/test_data` fetches it at once.
+The external dump regressions compare against GKW reference runs on Hugging Face ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)). They restart from early, mid and late dumps of each run and compare with the next dump about 120 steps later. The runs are read from `$GYARADAX_TEST_DATA` (default `~/.cache/gyaradax/test_data`). The tests download the cases they use when `--download-test-data`, `GYARADAX_DOWNLOAD_TEST_DATA=1` or the ini option `download_test_data = true` is set, and skip them otherwise. The full set is 15 GB; `hf download gerkone/gyaradax-tests --repo-type dataset --local-dir ~/.cache/gyaradax/test_data` fetches it at once.
 
-CUDA tests need the compiled kernels, sharding tests two or four GPUs, and the generated electromagnetic cases a local GKW checkout (`$GKW_EM_DATA_ROOT`).
+CUDA tests need the compiled kernels, sharding tests multiple JAX devices, and generated electromagnetic cases the archive described in `workflows/README.md` at `$GYARADAX_EM_ROOT`.
 
 ## Showing parity
 
@@ -24,7 +30,7 @@ Turbulence is chaotic: two codes that differ by rounding separate after a few te
 - **Bitwise identical results**, for refactors and optimisations: restart a saturated adiabatic and a kinetic run from a snapshot, step both codes for thousands of steps and compare the distribution functions.
 - **The same statistics**, for everything else: time-averaged fluxes per species over a saturated window, with an autocorrelation-corrected error, the time-averaged $k_y$ and $k_x$ spectra, and the converged linear growth rates, for adiabatic and kinetic cases, against the old code.
 
-The dataset holds references for the second kind as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. [`notebooks/validation.ipynb`](https://github.com/gerkone/gyaradax/blob/master/notebooks/validation.ipynb) compares a set of runs with them. A rerun should reproduce the averages within their errors, not the trajectory.
+The dataset holds references for the second kind as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. Use the [comparison workflows](https://github.com/gerkone/gyaradax/blob/master/workflows/README.md#external-comparisons) to check agreement over the reference averaging window. A rerun should reproduce the averages within their errors.
 
 ## Documentation
 

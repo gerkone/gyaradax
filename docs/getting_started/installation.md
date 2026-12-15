@@ -18,11 +18,13 @@ The CUDA backend is optional. It replaces the linear RHS, the field moments and 
 
 ```bash
 cd gyaradax/backends/cuda_kernels
-mkdir -p _build && cd _build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-cmake --build . -j"$(nproc)"
-cmake --install .
+cmake -S . -B _build -DPython3_EXECUTABLE="$(command -v python)"
+cmake --build _build --parallel
+ctest --test-dir _build --output-on-failure
+cmake --install _build
 ```
+
+A fresh build defaults to Release and installs the shared library in `gyaradax/backends/cuda_kernels/`. Use `cmake --install _build --prefix /path/to/staging` to stage a separate copy. To run just the stencil contract checks on a CPU host with NVCC, configure with `-DBUILD_CUDA_BACKEND=OFF` and skip the install step.
 
 The default backend stays `jax`. Select the kernels with `--backend cuda`, or with `backend: auto` (in the config or on the command line), which picks CUDA whenever the library and a GPU are present and warns when it falls back to JAX on a GPU. The build prints compiler warnings from the jaxlib headers
 (`-Wreturn-type`); they are expected.
@@ -33,7 +35,7 @@ Build options:
 : Kernel architectures. The default, `native`, builds for the GPU of the build machine only. A checkout shared by different nodes needs them listed, e.g. `-DGPU_ARCHITECTURES="80;90;103"` for A100, H100 and B300.
 
 `LTO_ARCHITECTURES`
-: Architectures of the cuFFT LTO callbacks, default `80;90;100`. On a toolkit older than 12.8 drop `100`.
+: Architectures of the cuFFT LTO callbacks, default `80;90;100`.
 
 `BRACKET_V6_NKY_MAX`
 : Largest `nky` with row kernels for the faster v6 bracket (default 192). The v6 bracket uses [cuFFTDx](https://docs.nvidia.com/cuda/cufftdx/), whose FFT lengths are fixed at compile time, so the build generates one kernel per dealiased row length. It needs `nvidia-mathdx`, which the `cuda13` extra installs. Each length adds about 3 s of build time, and the default build takes about 2 minutes.

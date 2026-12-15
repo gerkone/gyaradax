@@ -1,40 +1,13 @@
 """QL inputs from a GKW run directory (`linear_from_fds`) and the spectra harvest of one linear run."""
 
-import dataclasses
 import os
-import re
-from io import StringIO
 
 import jax.numpy as jnp
-import numpy as np
+
+from gyaradax.io.gkw import load_gkw_table, run_inputs
 
 
-def _fix_fortran_floats(line):
-    # "1.234-100" -> "1.234E-100" for malformed Fortran output
-    return re.sub(r"(?<=\d)([+-]\d{2,3})", r"E\1", line)
-
-
-def _robust_loadtxt(path):
-    try:
-        return np.loadtxt(path)
-    except Exception:
-        with open(path) as f:
-            lines = [_fix_fortran_floats(line) for line in f]
-        return np.loadtxt(StringIO("".join(lines)))
-
-
-def _setup_params(gkw_dir, disable_per_ky_norm):
-    from gyaradax.core.params import gkparams_from_input_and_geometry
-    from gyaradax.io.gkw import load_geometry
-
-    geometry = load_geometry(gkw_dir)
-    params = gkparams_from_input_and_geometry(os.path.join(gkw_dir, "input.dat"), geometry)
-    if disable_per_ky_norm and not params.disable_per_ky_norm:
-        params = dataclasses.replace(params, disable_per_ky_norm=True)
-    return geometry, params
-
-
-def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=None):
+def _harvest(geometry, df, phi, growth_rate, *, params, apar, bpar, pre):
     """Compute QL inputs from a linear-sim end-state.
 
     Handles adiabatic (5D df) and kinetic (6D df) transparently, and adds
@@ -51,19 +24,17 @@ def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=No
         calculate_fluxes,
         calculate_fluxes_kinetic,
     )
-    from gyaradax.operators.poisson import geom_tensors
-    from gyaradax.solver.driver import _ensure_species_arrays
+    from gyaradax.operators.prepare.species import species_geometry
 
     is_kinetic = df.ndim == 6
 
     if is_kinetic:
         # calculate_fluxes_kinetic needs raw geometry with per-species arrays
-        geometry_sp = _ensure_species_arrays(geometry, params) if params is not None else geometry
+        geometry_sp = species_geometry(geometry, params)
         fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False, pre=pre)
     else:
         fluxes_sp = None
-        gt = pre["geom_tensors"] if pre is not None else geom_tensors(geometry)
-        pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(gt, df, phi, reduce=False)
+        pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(pre.geom_tensors, df, phi, reduce=False)
 
     # em flutter contributions; kinetic returns a stacked (nsp, 3, nkx, nky) array
     if (apar is not None) or (bpar is not None):
@@ -104,7 +75,7 @@ def _harvest(geometry, df, phi, state, params=None, apar=None, bpar=None, pre=No
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
 
     out = {
-        "growth_rate": state.last_growth_rate,
+        "growth_rate": growth_rate,
         "phi": phi,
         "phi2": phi2,
         "phi2_kxy": phi2_kxy,
@@ -142,40 +113,34 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     Returns:
         Dict of the QL inputs (growth rates, spectra, per-mode fluxes, geometry).
     """
+    from gyaradax.io.gkw import load_gkw_dump
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.operators.precompute import stage_coefficients
-    from gyaradax.io.gkw import load_gkw_k_dump
+    from gyaradax.sharding import grid_shape_from
 
-    geometry, params = _setup_params(gkw_dir, disable_per_ky_norm=True)
-    n_species = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
-
-    res = tuple(int(len(geometry[k])) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-    df_raw = load_gkw_k_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
-    df = jnp.asarray(df_raw, dtype=jnp.complex128)
+    geometry, params, _ = run_inputs(gkw_dir, disable_per_ky_norm=True)
+    grid = grid_shape_from(params, geometry)
+    df, _ = load_gkw_dump(os.path.join(gkw_dir, dump), grid[1:], n_species=grid.nsp)
+    df = df.reshape(grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons))
 
     pre = stage_coefficients(geometry, params)
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
 
     # converged γ from growth.dat last row
-    growth = _robust_loadtxt(os.path.join(gkw_dir, "growth.dat"))
-    gamma = growth[-1, :] if growth.ndim > 1 else growth
-    nky = int(len(geometry["krho"]))
-    if gamma.shape[0] == nky + 1:
+    growth = load_gkw_table(os.path.join(gkw_dir, "growth.dat"))
+    gamma = growth[-1]
+    if gamma.shape[0] == grid.nky + 1:
         gamma = gamma[1:]
     gamma = jnp.asarray(gamma)
 
-    class _S:
-        last_growth_rate = gamma
-
-    em = params.nlapar or params.nlbpar
     out = _harvest(
         geometry,
         df,
         phi,
-        _S(),
+        gamma,
         params=params,
-        apar=apar if (em and params.nlapar) else None,
-        bpar=bpar if (em and params.nlbpar) else None,
+        apar=apar,
+        bpar=bpar,
         pre=pre,
     )
     out["df"] = df

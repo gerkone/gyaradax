@@ -1,44 +1,21 @@
-"""Multi-GPU grid parallelism via JAX GSPMD.
+"""Velocity-space parallelism for distributions, typed coefficients and local stencils.
 
-All sharding-specific logic lives here. Most of the codebase is unaware of
-the mesh: operations on `jax.Array`s with `NamedSharding` are partitioned
-automatically by XLA's GSPMD under `jit`. The exceptions are the opaque CUDA
-FFI kernels, the per-plane Poisson bracket and the stencils that couple velocity
-points (vpar derivatives, collisions): the backends get the mesh from
-``create_ops(mesh=...)`` and run those on the local blocks with ``velocity_map``,
-exchanging neighbour planes with ``halo_planes`` / ``halo``.
-
-Public API
-----------
-- ``build_mesh(params)``: mesh from GKParams, or None on single-device.
-- ``shard_df(df, mesh, grid_shape)``: place the distribution function.
-- ``shard_pre(pre, mesh, grid_shape)``: place the precompute pytree.
-- ``is_active(mesh)``: helper for single-device early return.
-
-Single-device path: all helpers are idempotent no-ops when
-``n_gpus_sp * n_gpus_vp * n_gpus_mu == 1``.
-
-Partition convention (velocity-space sharding on the adiabatic path):
-
-    (nvpar,  nmu,  ns,  nkx,  nky)            5D: ("vp", "mu", None, None, None)
-    (nsp,   nvpar, nmu, ns,  nkx,  nky)      6D: ("sp", "vp", "mu", None, None, None)
-    (ns,    nkx,   nky)                       field: replicated
-    (9,     nvpar, nmu, ns)                   coll 5D: (None, "vp", "mu", None)
-    (nsp,   9,     nvpar, nmu, ns)            coll 6D: (None, None, "vp", "mu", None)
-
-Arrays whose shape doesn't match any of the above stay replicated.
+Only species, parallel velocity and magnetic moment are partitioned. Spatial,
+spectral and stencil axes stay local, even when their lengths equal a mesh dimension.
 """
 
-from typing import Any, NamedTuple, Optional, TypeVar, cast
+from dataclasses import replace
+from typing import NamedTuple
 
 import jax
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
-from gyaradax.core.state import Precompute
+from gyaradax.core.config import Execution
+from gyaradax.core.state import GKPre
 
 
 class GridShape(NamedTuple):
-    """Grid dimensions used to classify arrays by shape match."""
+    """Grid dimensions in distribution order."""
 
     nsp: int
     nvpar: int
@@ -47,27 +24,29 @@ class GridShape(NamedTuple):
     nkx: int
     nky: int
 
+    def distribution_shape(self, *, kinetic: bool) -> tuple[int, ...]:
+        """Retain the species axis for kinetic runs even with a single species."""
+        return tuple(self) if kinetic else self[1:]
+
 
 _AXIS_SP = "sp"
 _AXIS_VP = "vp"
 _AXIS_MU = "mu"
 
-_P = TypeVar("_P", bound=Precompute)
 
-
-def build_mesh(params) -> Optional[Mesh]:
-    """Device mesh with axes (sp, vp, mu) from ``params.n_gpus_{sp,vp,mu}``.
+def build_mesh(execution: Execution) -> Mesh | None:
+    """Device mesh with axes (sp, vp, mu) from ``execution.n_gpus_{sp,vp,mu}``.
 
     Args:
-        params: Run parameters.
+        execution: Device partition settings.
 
     Returns:
         The mesh, or None when all three are 1. Raises when more devices are
         requested than JAX sees.
     """
-    p_sp = int(getattr(params, "n_gpus_sp", 1))
-    p_vp = int(getattr(params, "n_gpus_vp", 1))
-    p_mu = int(getattr(params, "n_gpus_mu", 1))
+    p_sp = int(execution.n_gpus_sp)
+    p_vp = int(execution.n_gpus_vp)
+    p_mu = int(execution.n_gpus_mu)
     total = p_sp * p_vp * p_mu
     if total == 1:
         return None
@@ -81,11 +60,6 @@ def build_mesh(params) -> Optional[Mesh]:
 
     dev_np = np.asarray(devices[:total], dtype=object).reshape((p_sp, p_vp, p_mu))
     return Mesh(dev_np, (_AXIS_SP, _AXIS_VP, _AXIS_MU))
-
-
-def is_active(mesh: Optional[Mesh]) -> bool:
-    """True when a non-trivial (multi-device) mesh is configured."""
-    return mesh is not None
 
 
 def velocity_map(fn, mesh: Mesh, args, axes, out_specs):
@@ -170,176 +144,160 @@ def halo(x, axis: int, mesh_axis: str, n_shards: int, width: int = 2):
     return jax.numpy.concatenate([lo, x, hi], axis=axis)
 
 
-def _spec_for_shape(shape, grid: GridShape) -> PartitionSpec:
-    """Classify an array by shape and return its partition spec.
-
-    Unmatched shapes fall back to replicated. The check is strictly
-    prefix-based: an array's leading dims must match one of the known
-    grid axis signatures.
-    """
-    s = tuple(shape)
-    if s == (grid.nvpar, grid.nmu, grid.ns, grid.nkx, grid.nky):
-        return PartitionSpec(_AXIS_VP, _AXIS_MU, None, None, None)
-    if s == (grid.nsp, grid.nvpar, grid.nmu, grid.ns, grid.nkx, grid.nky):
-        return PartitionSpec(_AXIS_SP, _AXIS_VP, _AXIS_MU, None, None, None)
-    if len(s) >= 3 and s[:3] == (grid.ns, grid.nkx, grid.nky):
-        return PartitionSpec()
-    if len(s) == 4 and s == (9, grid.nvpar, grid.nmu, grid.ns):
-        return PartitionSpec(None, _AXIS_VP, _AXIS_MU, None)
-    if len(s) == 5 and s == (grid.nsp, 9, grid.nvpar, grid.nmu, grid.ns):
-        return PartitionSpec(None, None, _AXIS_VP, _AXIS_MU, None)
-    # stencil-leading arrays (9, [sp,] vp, mu, s, kx, ky), singleton mu/kx/ky allowed
-    if len(s) == 6 and s[0] == 9 and s[1] == grid.nvpar:
-        return PartitionSpec(
-            None, _AXIS_VP, _AXIS_MU if s[2] == grid.nmu else None, None, None, None
-        )
-    if len(s) == 7 and s[0] == 9 and s[1] == grid.nsp and s[2] == grid.nvpar:
-        return PartitionSpec(
-            None,
-            _AXIS_SP,
-            _AXIS_VP,
-            _AXIS_MU if s[3] == grid.nmu else None,
-            None,
-            None,
-            None,
-        )
-    # velocity-broadcast pre arrays produced by _compute_species_coeffs often
-    # have the full 5D shape; handled above. Handle collapsed velocity shapes
-    # that retain nvpar/nmu as leading dims with broadcast singletons for s,
-    # kx, ky (shape (nvpar, nmu, 1, 1, 1), etc.): these are reshapes of the
-    # per-species arrays, same vp/mu sharding.
-    if len(s) == 5 and s[0] == grid.nvpar and s[1] == grid.nmu:
-        return PartitionSpec(_AXIS_VP, _AXIS_MU, None, None, None)
-    if len(s) == 6 and s[0] == grid.nsp and s[1] == grid.nvpar and s[2] == grid.nmu:
-        return PartitionSpec(_AXIS_SP, _AXIS_VP, _AXIS_MU, None, None, None)
-    return PartitionSpec()
+_VELOCITY = ("vp", "mu")
+_KINETIC = ("sp", *_VELOCITY)
 
 
-def _place(array, spec: PartitionSpec, mesh: Mesh):
-    """Put an array onto devices with the given spec. Source buffer is
-    released by Python GC once the caller stops referencing it; explicit
-    ``.delete()`` is unsafe because some ``pre`` leaves alias geometry
-    arrays still in use downstream."""
-    return jax.device_put(array, NamedSharding(mesh, spec))
-
-
-def shard_df(df, mesh: Optional[Mesh], grid: Optional[GridShape]):
-    """Place a 5D or 6D distribution on the device mesh.
-
-    Args:
-        df: Distribution.
-        mesh: Device mesh, or None (returned unchanged).
-        grid: Grid shape.
-
-    Returns:
-        The sharded distribution.
-    """
+def shard_df(df, mesh: Mesh | None, grid: GridShape | None):
+    """Place a distribution with exactly the specified 5D or 6D grid."""
     if mesh is None:
         return df
-    assert grid is not None
-    spec = _spec_for_shape(df.shape, grid)
-    return _place(df, spec, mesh)
+    if grid is None:
+        raise ValueError("shard_df requires a grid on a device mesh")
+    return jax.device_put(df, distribution_sharding(mesh, grid, df.shape))
 
 
-def shard_pre(pre: _P, mesh: Optional[Mesh], grid: Optional[GridShape]) -> _P:
-    """Place each leaf of ``pre`` on the mesh according to its shape.
-
-    Builds on one device first; :func:`sharded_coefficients` avoids that for large grids.
-
-    Args:
-        pre: Precomputed coefficients.
-        mesh: Device mesh, or None (returned unchanged).
-        grid: Grid shape.
-
-    Returns:
-        The sharded coefficients.
-    """
-    if mesh is None:
-        return pre
-    assert grid is not None
-
-    def _maybe_shard(leaf):
-        if not hasattr(leaf, "shape") or len(leaf.shape) == 0:
-            return leaf
-        spec = _spec_for_shape(leaf.shape, grid)
-        return _place(leaf, spec, mesh)
-
-    return jax.tree_util.tree_map(_maybe_shard, pre)
+def distribution_sharding(mesh: Mesh, grid: GridShape, shape: tuple[int, ...]) -> NamedSharding:
+    """Use the same phase-space axes for generated and restored distributions."""
+    if shape == tuple(grid):
+        axes = _KINETIC
+    elif grid.nsp == 1 and shape == grid[1:]:
+        axes = _VELOCITY
+    else:
+        raise ValueError(f"distribution shape {shape} does not match {grid}")
+    spec = PartitionSpec(*(axis if size > 1 else None for axis, size in zip(axes, shape)))
+    return NamedSharding(mesh, spec)
 
 
-def sharded_coefficients(geometry, params, mesh: Mesh, grid: GridShape):
-    """Build the precomputed coefficients already sharded across the mesh.
-
-    ``GKPre`` keeps the static metadata out of its leaves, so ``jax.eval_shape``
-    gives the output structure and GSPMD partitions the whole construction; no
-    full-size array is formed on one device.
-
-    Args:
-        geometry: Geometry dict.
-        params: Run parameters.
-        mesh: Device mesh.
-        grid: Grid shape.
-
-    Returns:
-        The sharded GKPre.
-    """
-    from gyaradax.operators.precompute import _linear_coefficients
-    import jax.numpy as jnp
-
+def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
+    """Build a matching pytree of NamedShardings from each group's logical axes."""
+    sizes = {"sp": grid.nsp, "vp": grid.nvpar, "mu": grid.nmu}
     replicated = NamedSharding(mesh, PartitionSpec())
 
-    def _replicate(x):
-        if isinstance(x, jnp.ndarray) and x.ndim > 0:
-            return jax.device_put(x, replicated)
-        return x
+    def layout(x, axes):
+        if x is None:
+            return None
+        dims = []
+        for i, axis in enumerate(axes):
+            if axis is None or x.shape[i] == 1:
+                dims.append(None)
+            elif x.shape[i] == sizes[axis]:
+                dims.append(axis)
+            else:
+                raise ValueError(f"unexpected {axis} dimension in {x.shape} for {grid}")
+        return NamedSharding(mesh, PartitionSpec(*dims))
 
-    # Extract 0-D int scalars from geometry (e.g. ixzero, iyzero). These get
-    # closed over so ``linear_precompute`` sees them as literal Python ints
-    # at trace time (it calls .item() on them). Passing them as jit args
-    # would turn them into tracers and break the .item() call.
-    int_scalars = {}
-    geom_rep = {}
-    for k, v in geometry.items():
-        if isinstance(v, jax.Array) and v.ndim == 0 and jnp.issubdtype(v.dtype, jnp.integer):
-            int_scalars[k] = int(v)
-        elif not hasattr(v, "shape") or v.ndim == 0:
-            # scalars (dvp, sgr_dist) stay concrete, as in linear_precompute
-            int_scalars[k] = v
-        else:
-            geom_rep[k] = _replicate(v)
-    params_rep = jax.tree_util.tree_map(_replicate, params)
+    # kinetic coefficients retain the axis for a single species
+    sp = ("sp",) if pre.species.fmaxwl.ndim == 6 else ()
+    phase = (*sp, *_VELOCITY)
+    values = pre.species
+    species = replace(
+        values,
+        bessel=layout(values.bessel, phase),
+        fmaxwl=layout(values.fmaxwl, phase),
+        drift_x=layout(values.drift_x, phase),
+        drift_y=layout(values.drift_y, phase),
+        upar=layout(values.upar, phase),
+        utrap=layout(values.utrap, phase),
+        abs_dum2_par=layout(values.abs_dum2_par, phase),
+        abs_dum2_vp=layout(values.abs_dum2_vp, phase),
+        tmp0=layout(values.tmp0, sp),
+        signz0=layout(values.signz0, sp),
+        dmaxwel_fm_ek=layout(values.dmaxwel_fm_ek, phase),
+        drive_per_ky=layout(values.drive_per_ky, phase),
+    )
+    result = jax.tree.map(lambda _: replicated, pre)
+    fields = pre.fields
+    field_specs = replace(
+        result.fields,
+        field_vp=layout(fields.field_vp, ("vp",)),
+        phi_weight=layout(fields.phi_weight, phase),
+        phi_mu_weight=layout(fields.phi_mu_weight, phase),
+        bpar_weight=layout(fields.bpar_weight, _KINETIC),
+        bpar_mu_weight=layout(fields.bpar_mu_weight, _KINETIC),
+        bpar_chi_factor=layout(fields.bpar_chi_factor, _KINETIC),
+        apar_weight=layout(fields.apar_weight, _KINETIC),
+        apar_chi_factor=layout(fields.apar_chi_factor, phase),
+        apar_chi_vfac=layout(fields.apar_chi_vfac, phase),
+        g2f_factor=layout(fields.g2f_factor, phase),
+        g2f_vfac=layout(fields.g2f_vfac, phase),
+    )
+    native = result.native
+    if pre.native is not None:
+        streaming = jax.tree.map(lambda x: layout(x, phase), pre.native.streaming)
+        native = replace(native, streaming=streaming)
 
-    # Return pre._items (plain dict) so the jit output pytree is a clean
-    # dict/array structure: GKPre's custom flatten routes non-array leaves
-    # into aux, which trips up tree_map(_leaf_sharding, ...).
-    # non-array items stay static: collected while tracing, re-attached after the jit
-    statics: dict[str, Any] = {}
+    collisions = pre.collisions
+    if collisions is not None:
+        stencil = (*sp, None, *_VELOCITY)
+        collisions = replace(
+            collisions,
+            stencil=layout(collisions.stencil, stencil),
+            self_stencil=layout(collisions.self_stencil, stencil),
+            mom_factor=layout(collisions.mom_factor, phase),
+            ene_factor=layout(collisions.ene_factor, phase),
+            vpar_weight=layout(collisions.vpar_weight, phase),
+            vsq_weight=layout(collisions.vsq_weight, phase),
+        )
 
-    def _wrapped(geom, p):
-        geom_with_scalars: dict[str, Any] = {**geom, **int_scalars}
-        pre = _linear_coefficients(geom_with_scalars, p)
-        for k, v in pre._items.items():
-            if not hasattr(v, "shape") and not isinstance(v, dict):
-                statics[k] = v
-        return {k: v for k, v in pre._items.items() if k not in statics}
+    # packed CUDA tables retain the species axis and trailing hi/lo pair
+    ds = pre.ds
+    if ds is not None:
+        ds = replace(
+            result.ds,
+            bessel=layout(ds.bessel, ("sp", "mu")),
+            s_upar_tab=layout(ds.s_upar_tab, ("sp", "vp")),
+            s_t7_tab=layout(ds.s_t7_tab, _KINETIC),
+            wvp=layout(ds.wvp, ("sp", "mu")),
+            drift_x=layout(ds.drift_x, _KINETIC),
+            drift_y=layout(ds.drift_y, _KINETIC),
+            drive_a=layout(ds.drive_a, _KINETIC),
+            drive_b=layout(ds.drive_b, _KINETIC),
+            coll_stencil=layout(ds.coll_stencil, ("sp", None, *_VELOCITY)),
+        )
 
-    shapes = jax.eval_shape(_wrapped, geom_rep, params_rep)
+    tensors = result.geom_tensors
+    if pre.geom_tensors is not None:
+        tensors = replace(
+            tensors,
+            intmu=layout(pre.geom_tensors.intmu, _KINETIC),
+            intvp=layout(pre.geom_tensors.intvp, _KINETIC),
+            vpgr=layout(pre.geom_tensors.vpgr, _KINETIC),
+            mugr=layout(pre.geom_tensors.mugr, _KINETIC),
+            bessel=layout(pre.geom_tensors.bessel, _KINETIC),
+        )
+    return replace(
+        result,
+        species=species,
+        fields=field_specs,
+        native=native,
+        collisions=collisions,
+        ds=ds,
+        geom_tensors=tensors,
+    )
 
-    def _leaf_sharding(leaf):
-        if hasattr(leaf, "shape") and hasattr(leaf, "dtype") and len(leaf.shape) > 0:
-            return NamedSharding(mesh, _spec_for_shape(leaf.shape, grid))
-        return None
 
-    out_shardings = jax.tree_util.tree_map(_leaf_sharding, shapes)
-    result_dict = jax.jit(_wrapped, out_shardings=out_shardings)(geom_rep, params_rep)
+def sharded_coefficients(geometry, params, mesh: Mesh) -> GKPre:
+    """Compile coefficient construction directly onto the mesh, including optional tables."""
+    from gyaradax.operators.precompute import _linear_coefficients
 
-    from gyaradax.core.state import GKPre
+    # concrete topology and spacing for static grid metadata
+    static = {k: v for k, v in geometry.items() if not getattr(v, "ndim", 0)}
+    arrays = {k: v for k, v in geometry.items() if k not in static}
+    replicated = NamedSharding(mesh, PartitionSpec())
+    arrays = jax.device_put(arrays, replicated)
+    params = jax.device_put(params, replicated)
 
-    return GKPre({**result_dict, **statics})
+    def prepare(dynamic, p):
+        return _linear_coefficients({**dynamic, **static}, p)
+
+    shapes = jax.eval_shape(prepare, arrays, params)
+    out = _coefficient_shardings(shapes, mesh, grid_shape_from(params, geometry))
+    return jax.jit(prepare, out_shardings=out)(arrays, params)
 
 
 def grid_shape_from(params, geometry) -> GridShape:
-    """Grid dimensions of a run, used to classify arrays by shape.
+    """Grid dimensions of a run, in distribution order.
 
     Args:
         params: Run parameters.
@@ -355,58 +313,9 @@ def grid_shape_from(params, geometry) -> GridShape:
     ns = int(jnp.asarray(geometry["ints"]).shape[0])
     nkx = int(jnp.asarray(geometry["kxrh"]).shape[0])
     nky = int(jnp.asarray(geometry["krho"]).shape[0])
-    if getattr(params, "adiabatic_electrons", True):
+    if params.physics.adiabatic_electrons:
         nsp = 1
     else:
-        mas = getattr(params, "mas", 1.0)
+        mas = params.physics.mas
         nsp = int(jnp.atleast_1d(jnp.asarray(mas)).shape[0])
     return GridShape(nsp=nsp, nvpar=nvpar, nmu=nmu, ns=ns, nkx=nkx, nky=nky)
-
-
-def init_f_sharded(
-    geometry,
-    params=None,
-    mesh: Optional[Mesh] = None,
-    grid: Optional[GridShape] = None,
-    finit: str = "cosine2",
-    amp_init_real: float = 1.0e-4,
-    amp_init_imag: float = 0.0,
-    n_species: int = 1,
-    seed: int = 42,
-):
-    """Deprecated: :func:`~gyaradax.solver.rk4.init_f` with ``params`` shards by itself.
-
-    Args:
-        geometry: Geometry dict.
-        params: Unused.
-        mesh: Device mesh (required).
-        grid: Unused.
-        finit: Initial condition.
-        amp_init_real: Real part of the amplitude.
-        amp_init_imag: Imaginary part of the amplitude.
-        n_species: Number of species.
-        seed: Seed of the noise initial conditions.
-
-    Returns:
-        The sharded initial distribution.
-    """
-    from jax.sharding import NamedSharding, PartitionSpec
-    from gyaradax.solver.rk4 import init_f
-
-    # Build output sharding from mesh and grid
-    if n_species > 1:
-        spec = PartitionSpec(_AXIS_SP, _AXIS_VP, _AXIS_MU, None, None, None)
-    else:
-        spec = PartitionSpec(_AXIS_VP, _AXIS_MU, None, None, None)
-    out_sharding = NamedSharding(cast(Mesh, mesh), spec)
-
-    # Delegate to unified init_f
-    return init_f(
-        geometry,
-        finit=finit,
-        amp_init_real=amp_init_real,
-        amp_init_imag=amp_init_imag,
-        n_species=n_species,
-        seed=seed,
-        out_sharding=out_sharding,
-    )

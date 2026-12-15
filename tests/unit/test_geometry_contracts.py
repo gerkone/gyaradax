@@ -35,7 +35,6 @@ from gyaradax.geometry.circular import CircularGeometryModel, SAlphaGeometryMode
 from gyaradax.geometry.miller import MillerGeometryModel
 from gyaradax.io.gkw import load_geometry
 
-
 _BASE_KWARGS: dict[str, Any] = dict(
     q=1.4,
     shat=0.78,
@@ -130,13 +129,9 @@ def test_geometry_spec_from_compute_kwargs_preserves_direct_api_shape() -> None:
 
     assert isinstance(spec, GeometrySpec)
     assert spec.model == "miller"
-    assert spec.geom_type == "miller"
+    assert spec.nkx == _BASE_KWARGS["nkx"]
     assert spec.q == _BASE_KWARGS["q"]
     assert spec.model_params["kappa"] == _MILLER_KWARGS["kappa"]
-    kwargs = spec.compute_kwargs()
-    assert kwargs["geom_type"] == "miller"
-    assert kwargs["nkx"] == _BASE_KWARGS["nkx"]
-    assert kwargs["kappa"] == _MILLER_KWARGS["kappa"]
 
 
 def test_geometry_registry_has_current_analytic_models() -> None:
@@ -151,7 +146,6 @@ def test_geometry_package_exports_current_public_api() -> None:
         "compute_geometry_from_input",
         "compute_geometry_from_config",
         "create_geometry",
-        "load_loaded_geometry",
         "geometry_from_geom_dat_and_input",
         "GeometrySpec",
         "GeometryModel",

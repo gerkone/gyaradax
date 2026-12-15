@@ -33,6 +33,7 @@ from jax.scipy.special import erf
 
 from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
+from gyaradax.core.state import CollisionCoefficients
 
 
 def _erfp(x):
@@ -111,12 +112,14 @@ def _coulomb_log_pair(signz_a, signz_b, tmp_a, tmp_b, mas_a, mas_b, de_a, de_b, 
     )
 
 
-def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b, ne19, L_ref):
-    """Γ^(a/b) species-pair prefactor.
+def _pair_frequency(params, a, b, ne19, L_ref):
+    """Return the Γ^(a/b) prefactor and its Coulomb logarithm.
 
     freq_override=True: Γ = Z_a² Z_b² coll_freq de_b (L_ab/L_ref) / T_a²
     freq_override=False: Γ = 6.5141e-5 (R_ref n_ref / T_ref²) de_b Z_a² Z_b² L_ab / T_a²
     """
+    mas_a, signz_a, tmp_a, de_a, _ = a
+    mas_b, signz_b, tmp_b, de_b, _ = b
     L_ab = _coulomb_log_pair(
         signz_a,
         signz_b,
@@ -127,15 +130,24 @@ def _gamma_pair(params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b
         de_a,
         de_b,
         ne19,
-        params.coll_nref,
-        params.coll_tref,
+        params.physics.coll_nref,
+        params.physics.coll_tref,
     )
     z2 = signz_a**2 * signz_b**2
     tmp_a_safe = jnp.maximum(tmp_a, EPS)
-    if params.coll_freq_override:
-        return z2 * params.coll_freq * de_b * (L_ab / jnp.maximum(L_ref, EPS)) / tmp_a_safe**2
-    c = 6.5141e-5 * params.coll_rref * params.coll_nref / params.coll_tref**2
-    return c * de_b * z2 * L_ab / tmp_a_safe**2
+    if params.physics.coll_freq_override:
+        gamma = (
+            z2 * params.physics.coll_freq * de_b * (L_ab / jnp.maximum(L_ref, EPS)) / tmp_a_safe**2
+        )
+    else:
+        c = (
+            6.5141e-5
+            * params.physics.coll_rref
+            * params.physics.coll_nref
+            / params.physics.coll_tref**2
+        )
+        gamma = c * de_b * z2 * L_ab / tmp_a_safe**2
+    return gamma, L_ab
 
 
 def _pitch_stencil(z, r, dz, dr, gamma_pref, vtb_scale, mass_conserve):
@@ -273,13 +285,13 @@ def _collect_species_arrays(params):
     def _arr(x):
         return jnp.atleast_1d(jnp.asarray(x, dtype=jnp.float64))
 
-    tgt_mas = _arr(params.mas)
-    tgt_signz = _arr(params.signz)
-    tgt_tmp = _arr(params.tmp)
-    tgt_de = _arr(params.de)
-    tgt_vthrat = _arr(params.vthrat)
+    tgt_mas = _arr(params.physics.mas)
+    tgt_signz = _arr(params.physics.signz)
+    tgt_tmp = _arr(params.physics.tmp)
+    tgt_de = _arr(params.physics.de)
+    tgt_vthrat = _arr(params.physics.vthrat)
 
-    if params.coll_bg_signz is None:
+    if params.physics.coll_bg_signz is None:
         bg_mas, bg_signz, bg_tmp, bg_de, bg_vthrat = (
             tgt_mas,
             tgt_signz,
@@ -288,14 +300,14 @@ def _collect_species_arrays(params):
             tgt_vthrat,
         )
     else:
-        bg_mas = _arr(params.coll_bg_mas)
-        bg_signz = _arr(params.coll_bg_signz)
-        bg_tmp = _arr(params.coll_bg_tmp)
-        bg_de = _arr(params.coll_bg_de)
-        bg_vthrat = _arr(params.coll_bg_vthrat)
+        bg_mas = _arr(params.physics.coll_bg_mas)
+        bg_signz = _arr(params.physics.coll_bg_signz)
+        bg_tmp = _arr(params.physics.coll_bg_tmp)
+        bg_de = _arr(params.physics.coll_bg_de)
+        bg_vthrat = _arr(params.physics.coll_bg_vthrat)
 
     # electron density (ne19 = sum_e de_b * nref), for Coulomb log
-    ne19 = jnp.sum(jnp.where(bg_signz < 0, bg_de, 0.0)) * params.coll_nref
+    ne19 = jnp.sum(jnp.where(bg_signz < 0, bg_de, 0.0)) * params.physics.coll_nref
     ne19 = jnp.maximum(ne19, EPS)
     return (
         tgt_mas,
@@ -329,62 +341,10 @@ def _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19):
         bg_de[iref],
         bg_de[iref],
         ne19,
-        params.coll_nref,
-        params.coll_tref,
+        params.physics.coll_nref,
+        params.physics.coll_tref,
     )
     return jnp.maximum(L_ref, EPS)
-
-
-def collision_frequencies(params: GKParams):
-    """Coulomb logarithms and collision prefactors of every species pair.
-
-    The same numbers as GKW's ``CoulombLog`` and ``CollFreqs`` outputs
-    (``collision_init``); the first index is the scattered species, the second the
-    scattering one.
-
-    Args:
-        params: Run parameters (species, collision backgrounds and references).
-
-    Returns:
-        ``(L, Gamma)``, each (n_target, n_background).
-    """
-    (
-        tgt_mas,
-        tgt_signz,
-        tgt_tmp,
-        tgt_de,
-        _,
-        bg_mas,
-        bg_signz,
-        bg_tmp,
-        bg_de,
-        _,
-        ne19,
-    ) = _collect_species_arrays(params)
-    L_ref = _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19)
-
-    def pair(mas_a, signz_a, tmp_a, de_a, mas_b, signz_b, tmp_b, de_b):
-        L = _coulomb_log_pair(
-            signz_a,
-            signz_b,
-            tmp_a,
-            tmp_b,
-            mas_a,
-            mas_b,
-            de_a,
-            de_b,
-            ne19,
-            params.coll_nref,
-            params.coll_tref,
-        )
-        g = _gamma_pair(
-            params, signz_a, mas_a, tmp_a, de_a, signz_b, mas_b, tmp_b, de_b, ne19, L_ref
-        )
-        return L, g
-
-    over_bg = jax.vmap(pair, in_axes=(None,) * 4 + (0,) * 4)
-    over_tgt = jax.vmap(over_bg, in_axes=(0,) * 4 + (None,) * 4)
-    return over_tgt(tgt_mas, tgt_signz, tgt_tmp, tgt_de, bg_mas, bg_signz, bg_tmp, bg_de)
 
 
 def _collision_pairs(params):
@@ -394,15 +354,12 @@ def _collision_pairs(params):
     reference = _reference_log(params, *backgrounds[:4], ne19)
 
     def coefficients(a, b):
-        ma, za, ta, da, va = a
-        mb, zb, tb, db, vb = b
-        gamma = _gamma_pair(params, za, ma, ta, da, zb, mb, tb, db, ne19, reference)
-        return gamma, va / jnp.maximum(vb, EPS), ma / jnp.maximum(mb, EPS)
+        return _pair_frequency(params, a, b, ne19, reference)
 
     return targets, backgrounds, coefficients
 
 
-def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.ndarray]:
+def precompute_collisions(geometry: Dict, params: GKParams) -> CollisionCoefficients | None:
     """The 9-point collision stencil in (vpar, mu) and the conservation weights.
 
     Each target species sums the operator of every background species (kinetic
@@ -414,13 +371,13 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
         params: Run parameters.
 
     Returns:
-        Dict with ``coll_stencil``, (9, nv, nmu, ns) for a single ion species and
+        Coefficients with ``stencil``, (9, nv, nmu, ns) for a single ion species and
         (nsp, 9, nv, nmu, ns) otherwise. With momentum or energy conservation also the
-        conservation weights and, with more than one background, ``coll_self_stencil``.
-        Empty when collisions are off.
+        conservation weights and, with more than one background, ``self_stencil``.
+        None when collisions are off.
     """
-    if not params.collisions:
-        return {}
+    if not params.physics.collisions:
+        return None
 
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
@@ -430,16 +387,18 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
     dvperp = vperp_grid[0] * 2.0
 
     flags = (
-        params.coll_pitch_angle,
-        params.coll_en_scatter,
-        params.coll_friction,
-        params.coll_mass_conserve,
+        params.physics.coll_pitch_angle,
+        params.physics.coll_en_scatter,
+        params.physics.coll_friction,
+        params.physics.coll_mass_conserve,
     )
 
     tgt, bg, coefficients = _collision_pairs(params)
 
     def pair_stencil(a, b):
-        gp, vtb_scale, mrat = coefficients(a, b)
+        gp, _ = coefficients(a, b)
+        vtb_scale = a[4] / jnp.maximum(b[4], EPS)
+        mrat = a[0] / jnp.maximum(b[0], EPS)
         return _build_stencil(vpgr, mugr, bn, dvp, dvperp, gp, a[4], vtb_scale, mrat, *flags)
 
     def stencil_for_target(*a):
@@ -449,28 +408,28 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> Dict[str, jnp.nda
     def self_stencil(*a):
         return pair_stencil(a, a)
 
-    single = params.adiabatic_electrons and tgt[0].shape[0] == 1
+    single = params.physics.adiabatic_electrons and tgt[0].shape[0] == 1
 
     def per_target(fn):
         return fn(*(x[0] for x in tgt)) if single else jax.vmap(fn)(*tgt)
 
-    out = {"coll_stencil": per_target(stencil_for_target)}
-    if params.coll_mom_conservation or params.coll_ene_conservation:
+    out = {"stencil": per_target(stencil_for_target)}
+    if params.physics.coll_mom_conservation or params.physics.coll_ene_conservation:
         out.update(_precompute_conservation(geometry, params, vpgr, mugr, bn))
         # moments of the self-collision part only (GKW selfcollcon, collisionop.f90:2931)
         if bg[0].shape[0] > 1:
-            out["coll_self_stencil"] = per_target(self_stencil)
-    return out
+            out["self_stencil"] = per_target(self_stencil)
+    return CollisionCoefficients(**out)
 
 
 def _precompute_conservation(geometry, params, vpgr, mugr, bn):
     """Precompute Xu-style momentum/energy conservation weights.
 
     Returns a dict with keys:
-      coll_mom_factor: (nv, nmu, ns): coefficient of Δp in the correction
-      coll_ene_factor: (nv, nmu, ns): coefficient of ΔE in the correction
-      coll_vpar_weight: (nv, nmu, ns): weight to compute Δp = ∫v_par C(f) d³v
-      coll_vsq_weight: (nv, nmu, ns): weight to compute ΔE = ∫v² C(f) d³v
+      mom_factor: (nv, nmu, ns): coefficient of Δp in the correction
+      ene_factor: (nv, nmu, ns): coefficient of ΔE in the correction
+      vpar_weight: (nv, nmu, ns): weight to compute Δp = ∫v_par C(f) d³v
+      vsq_weight: (nv, nmu, ns): weight to compute ΔE = ∫v² C(f) d³v
 
     Kinetic case adds a leading (nsp,) axis to every array.
     """
@@ -500,27 +459,27 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
         ene_factor = (vsq - A.reshape(1, 1, ns)) * fmax / jnp.maximum(E, EPS).reshape(1, 1, ns)
         vpar_w = vp * d3v
         vsq_w = vsq * d3v
-        mom_on = jnp.where(params.coll_mom_conservation, 1.0, 0.0)
-        ene_on = jnp.where(params.coll_ene_conservation, 1.0, 0.0)
+        mom_on = jnp.where(params.physics.coll_mom_conservation, 1.0, 0.0)
+        ene_on = jnp.where(params.physics.coll_ene_conservation, 1.0, 0.0)
         return mom_on * mom_factor, ene_on * ene_factor, vpar_w, vsq_w
 
-    if params.adiabatic_electrons:
-        de_val = jnp.asarray(params.de, dtype=jnp.float64)
+    if params.physics.adiabatic_electrons:
+        de_val = jnp.asarray(params.physics.de, dtype=jnp.float64)
         mf, ef, vpw, vsw = _for_species(de_val)
         return {
-            "coll_mom_factor": mf,
-            "coll_ene_factor": ef,
-            "coll_vpar_weight": vpw,
-            "coll_vsq_weight": vsw,
+            "mom_factor": mf,
+            "ene_factor": ef,
+            "vpar_weight": vpw,
+            "vsq_weight": vsw,
         }
     else:
-        de_arr = jnp.atleast_1d(jnp.asarray(params.de, dtype=jnp.float64))
+        de_arr = jnp.atleast_1d(jnp.asarray(params.physics.de, dtype=jnp.float64))
         mf, ef, vpw, vsw = jax.vmap(_for_species)(de_arr)
         return {
-            "coll_mom_factor": mf,
-            "coll_ene_factor": ef,
-            "coll_vpar_weight": vpw,
-            "coll_vsq_weight": vsw,
+            "mom_factor": mf,
+            "ene_factor": ef,
+            "vpar_weight": vpw,
+            "vsq_weight": vsw,
         }
 
 
@@ -549,21 +508,17 @@ def conservation_correction(coll_rhs, mom_factor, ene_factor, vpar_w, vsq_w, red
 
 
 _SHIFTS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
-CONSERVATION_KEYS = ("coll_mom_factor", "coll_ene_factor", "coll_vpar_weight", "coll_vsq_weight")
-STENCIL_KEYS = ("coll_stencil", "coll_self_stencil")
-
-
 def collisions_on(params, pre) -> bool:
-    return bool(params.collisions) and "coll_stencil" in pre
+    return bool(params.physics.collisions) and pre.collisions is not None
 
 
-def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
+def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=None) -> jnp.ndarray:
     """Collision RHS of a 5D or 6D distribution, conservation correction included.
 
     Args:
         df: Distribution, 5D or 6D (species first).
         params: Run parameters.
-        pre: Precomputed coefficients with the collision stencil.
+        tables: Collision stencil and optional conservation weights.
         mesh: Device mesh; with vpar or mu split, the stencil runs on each block.
 
     Returns:
@@ -572,11 +527,11 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
     from gyaradax import sharding
 
     conserve = (
-        params.coll_mom_conservation or params.coll_ene_conservation
-    ) and "coll_mom_factor" in pre
-    weights = tuple(pre[k] for k in CONSERVATION_KEYS) if conserve else ()
-    self_part = conserve and "coll_self_stencil" in pre
-    stencils = (pre["coll_stencil"],) + ((pre["coll_self_stencil"],) if self_part else ())
+        params.physics.coll_mom_conservation or params.physics.coll_ene_conservation
+    ) and tables.mom_factor is not None
+    weights = tables.weights if conserve else ()
+    self_part = conserve and tables.self_stencil is not None
+    stencils = (tables.stencil,) + ((tables.self_stencil,) if self_part else ())
     args = (df,) + stencils + weights
 
     def one(f, stencil, *rest, halo=None, reduce=None):
@@ -587,7 +542,7 @@ def collision_term(df: jnp.ndarray, params, pre, mesh=None) -> jnp.ndarray:
             term = term + conservation_correction(base, *w, reduce=reduce)
         return term
 
-    if not sharding.splits_velocity(mesh):
+    if mesh is None or not sharding.splits_velocity(mesh):
         return one(*args) if df.ndim == 5 else jax.vmap(one)(*args)
 
     from jax.sharding import PartitionSpec

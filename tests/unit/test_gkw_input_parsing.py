@@ -9,11 +9,21 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from gyaradax.geometry import compute_geometry
-from gyaradax.io.gkw import as_bool, as_float, as_int, species_blocks, species_section_keys
 from gyaradax.core.params import gkparams_from_input_and_geometry
-from gyaradax.io.gkw import parse_input_dat
+from gyaradax.geometry import compute_geometry
+from gyaradax.io.gkw import (
+    as_bool,
+    as_float,
+    as_int,
+    dump_scalar,
+    gkw_ranks,
+    load_gkw_table,
+    parse_input_dat,
+    species_blocks,
+    species_section_keys,
+)
 
 
 def test_parse_input_dat_preserves_repeated_section_suffix_order(tmp_path: Path) -> None:
@@ -177,3 +187,36 @@ def test_gkparams_from_input_and_geometry_keeps_all_species_for_kinetic_electron
     np.testing.assert_allclose(np.asarray(params.signz), [1.0, -1.0])
     np.testing.assert_allclose(np.asarray(params.rlt), [4.0, 6.0])
     np.testing.assert_allclose(np.asarray(params.rln), [5.0, 7.0])
+
+
+def test_dump_metadata_requires_explicit_defaults(tmp_path):
+    header = tmp_path / "K.dat"
+    assert dump_scalar(header, "TIME", default=0.0) == 0.0
+    with pytest.raises(FileNotFoundError):
+        dump_scalar(header, "DTIM")
+    header.write_text("ENDTIME=50, DTIM=1.5D-2")
+    assert dump_scalar(header, "DTIM") == 0.015
+    with pytest.raises(ValueError, match="TIME"):
+        dump_scalar(header, "TIME")
+    assert dump_scalar(header, "TIME", default=0.0) == 0.0
+
+
+def test_gkw_rank_product_uses_gridsize_assignments():
+    assert gkw_ranks("&GRIDSIZE\nN_PROCS_S=2, n_procs_mu=4 ! n_procs_vpar=3\nn_procs_sp=2\n/") == 16
+    assert gkw_ranks("") == 1
+
+
+def test_gkw_table_preserves_diagnostic_axes(tmp_path):
+    path = tmp_path / "growth.dat"
+    assert load_gkw_table(path, optional=True) is None
+    with pytest.raises(FileNotFoundError):
+        load_gkw_table(path)
+    path.write_text("1.234-100\n2.345+100\n")
+    np.testing.assert_array_equal(load_gkw_table(path), [[1.234e-100], [2.345e100]])
+    path.write_text("1 2\n")
+    assert load_gkw_table(path).shape == (1, 2)
+
+
+def test_parsed_deck_honors_linear_normalization_override():
+    params = gkparams_from_input_and_geometry({}, {}, disable_per_ky_norm=True)
+    assert params.integration.disable_per_ky_norm

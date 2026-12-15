@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Mapping
+from io import StringIO
+from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import jax.numpy as jnp
@@ -62,7 +65,7 @@ def species_section_keys(parsed: ParsedInput, limit: int | None = None) -> tuple
     Returns:
         The section keys.
     """
-    keys = tuple(k for k in parsed if k.startswith("species"))
+    keys = tuple(k for k in parsed if re.fullmatch("species0*", k))
     return keys if limit is None else keys[:limit]
 
 
@@ -71,42 +74,47 @@ def species_blocks(parsed: ParsedInput, limit: int | None = None) -> tuple[Mappi
     return tuple(parsed[key] for key in species_section_keys(parsed, limit=limit))
 
 
-def read_gkw_dump_time(dat_path: str) -> float:
-    """Simulation time stored in a GKW dump's ``.dat`` file.
-
-    Args:
-        dat_path: Path to the ``K*.dat`` file.
-
-    Returns:
-        The time.
-    """
-    if not os.path.exists(dat_path):
-        return 0.0
-    with open(dat_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    m = re.search(r"TIME\s*=\s*([0-9eE+\-.]+)", text)
-    if m is None:
-        return 0.0
-    return float(m.group(1))
+def dump_scalar(path, field, *, default=None) -> float:
+    """Read a dump header field. Missing metadata is an error unless a default is supplied."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if default is None:
+            raise
+        return default
+    match = re.search(rf"\b{re.escape(field)}\s*=\s*([^\s,/]*)", text, re.I)
+    if match:
+        return float(match[1].replace("D", "E").replace("d", "e"))
+    if default is None:
+        raise ValueError(f"{field} not found in {path}")
+    return default
 
 
-def read_gkw_dump_dtim(dat_path: str) -> float:
-    """Timestep ``DTIM`` stored in a GKW dump's ``.dat`` file.
+def load_gkw_table(path, *, optional=False):
+    """Read an ASCII diagnostic as (samples, columns), including Fortran ES13.5 overflow."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    if not text.strip():
+        if optional:
+            return None
+        raise ValueError(f"Empty GKW table: {path}")
+    # A three-digit exponent can displace the E, e.g. 1.14010+100.
+    text = re.sub(r"(?<=[0-9.])([+-][0-9]{2,})(?=\s|$)", r"E\1", text)
+    return np.loadtxt(StringIO(text), ndmin=2)
 
-    Args:
-        dat_path: Path to the ``K*.dat`` file.
 
-    Returns:
-        The timestep.
-    """
-    if not os.path.exists(dat_path):
-        return 0.0
-    with open(dat_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    m = re.search(r"DTIM\s*=\s*([0-9eE+\-.]+)", text)
-    if m is None:
-        return 0.0
-    return float(m.group(1))
+def grid_axis(path):
+    """Read a GKW grid vector, collapsing repeated rows or columns of the grid."""
+    data = load_gkw_table(path)
+    if 1 in data.shape:
+        return data.ravel()
+    if Path(path).name in ("krho", "intmu.dat", "vperp.dat"):
+        return data[:, 0]
+    return data[0]
 
 
 def load_gkw_dump(
@@ -145,18 +153,7 @@ def load_gkw_dump(
         df_np = knth[0] + 1j * knth[1]
         df = jnp.array(np.moveaxis(df_np, -1, 0), dtype=jnp.complex128)
 
-    info = {"path": file_path, "time": 0.0}
-    dat_path = file_path + ".dat"
-    if os.path.exists(dat_path):
-        info["time"] = read_gkw_dump_time(dat_path)
-
-    return df, info
-
-
-def load_gkw_k_dump(file_path: str, resolution: Tuple[int, ...], n_species: int = 1) -> jnp.ndarray:
-    """Legacy wrapper for backward compatibility."""
-    df, _ = load_gkw_dump(file_path, resolution, n_species=n_species)
-    return df
+    return df, {"path": file_path, "time": dump_scalar(file_path + ".dat", "TIME", default=0.0)}
 
 
 def K_files(directory):
@@ -322,38 +319,51 @@ def parse_input_dat(file_path):
         Dict of sections (lower case) to dicts of parsed values; repeated sections
         get keys with appended zeros (``species``, ``species0``, ...).
     """
-    parsed_data: Dict[str, Dict[str, Any]] = {}
     if not os.path.exists(file_path):
-        return parsed_data
+        return {}
+    with open(file_path, encoding="utf-8") as file:
+        return parse_namelist(file)
 
+
+def gkw_ranks(text: str) -> int:
+    """MPI ranks from the four process axes of a generated or file-backed GKW deck."""
+    grid = parse_namelist(text.splitlines()).get("gridsize", {})
+    ranks = [int(grid.get("n_procs_" + axis, 1)) for axis in ("s", "vpar", "mu", "sp")]
+    if min(ranks) < 1:
+        raise ValueError("GKW process counts must be positive")
+    return math.prod(ranks)
+
+
+def parse_namelist(lines):
+    """Parse GKW namelist lines in file order, retaining repeated species sections."""
+    parsed_data: Dict[str, Dict[str, Any]] = {}
     current_section = None
-    with open(file_path, "r", encoding="utf-8") as file:
-        for raw_line in file:
-            line = _strip_inline_comment(raw_line)
-            if not line:
-                continue
+    for raw_line in lines:
+        line = _strip_inline_comment(raw_line)
+        if not line:
+            continue
 
-            if line.startswith("&"):
-                section = line[1:].strip().lower()
-                while section in parsed_data:
-                    section = f"{section}0"
-                parsed_data[section] = {}
-                current_section = section
-                continue
+        if line.startswith("&"):
+            section = line[1:].strip().lower()
+            while section in parsed_data:
+                section = f"{section}0"
+            parsed_data[section] = {}
+            current_section = section
+            continue
 
-            if line.startswith("/"):
-                current_section = None
-                continue
+        if line.startswith("/"):
+            current_section = None
+            continue
 
-            if current_section is None:
-                continue
+        if current_section is None:
+            continue
 
-            for assignment in _split_top_level_commas(line):
-                if "=" not in assignment:
-                    continue
-                key, value = assignment.split("=", 1)
-                key = key.strip().lower()
-                parsed_data[current_section][key] = _parse_namelist_value(value)
+        for assignment in _split_top_level_commas(line):
+            if "=" not in assignment:
+                continue
+            key, value = assignment.split("=", 1)
+            key = key.strip().lower()
+            parsed_data[current_section][key] = _parse_namelist_value(value)
 
     return parsed_data
 
@@ -392,17 +402,16 @@ def resolve_betaprime(inp: Dict[str, Any]) -> float:
     )
 
 
-def load_runtime_params(input_dat_path: str) -> Dict[str, Any]:
+def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
     """Runtime controls of a GKW ``input.dat`` as typed scalars for :class:`~gyaradax.core.params.GKParams`.
 
     Args:
-        input_dat_path: Path to ``input.dat``.
+        inp: Parsed GKW namelist.
 
     Returns:
         Dict of GKW names (``dtim``, ``naverage``, ``non_linear``, dissipation,
         electromagnetic and collision settings, ...) to values.
     """
-    inp = parse_input_dat(input_dat_path)
     control = inp.get("control", {})
 
     def _flt(name, default):
@@ -498,7 +507,23 @@ def load_runtime_params(input_dat_path: str) -> Dict[str, Any]:
     }
 
 
-def load_scalars(directory: str) -> Dict[str, Any]:
+def species_arrays(blocks):
+    """Species columns in deck order. A deck without species uses the file-backed defaults."""
+    columns = dict(mas="mass", tmp="temp", de="dens", signz="z", rlt="rlt", rln="rln")
+    arrays = {}
+    for key, source in columns.items():
+        default = 0.0 if key in ("rlt", "rln") else 1.0
+        arrays[key] = np.array([float(sp.get(source, default)) for sp in blocks] or [1.0])
+    arrays["vthrat"] = np.sqrt(arrays["tmp"] / arrays["mas"])
+    return arrays
+
+
+def species_scalars(arrays):
+    """Collapse single-species columns for GKParams and YAML."""
+    return {key: float(values[0]) if len(values) == 1 else values for key, values in arrays.items()}
+
+
+def load_scalars(directory: str, input_data: ParsedInput) -> Dict[str, Any]:
     """Scalar run, physics and geometry parameters of a GKW run directory.
 
     A lighter alternative to :func:`load_geometry` that returns only what
@@ -506,13 +531,13 @@ def load_scalars(directory: str) -> Dict[str, Any]:
 
     Args:
         directory: GKW run directory.
+        input_data: Parsed GKW namelist.
 
     Returns:
         Dict of scalars (species values as arrays for several species).
     """
     geom = load_geom_dat_file(os.path.join(directory, "geom.dat"))
-    input_data = parse_input_dat(os.path.join(directory, "input.dat"))
-    runtime = load_runtime_params(os.path.join(directory, "input.dat"))
+    runtime = runtime_params(input_data)
 
     def _scalar(key, default=0.0):
         return float(np.asarray(geom.get(key, default)).item())
@@ -530,73 +555,24 @@ def load_scalars(directory: str) -> Dict[str, Any]:
 
     num_sp = as_int(input_data.get("gridsize", {}).get("number_of_species", 1), 1)
     species = species_blocks(input_data, limit=num_sp)
-    if species:
-        sp_mas = np.array([float(sp.get("mass", 1.0)) for sp in species])
-        sp_tmp = np.array([float(sp.get("temp", 1.0)) for sp in species])
-        sp_de = np.array([float(sp.get("dens", 1.0)) for sp in species])
-        sp_signz = np.array([float(sp.get("z", 1.0)) for sp in species])
-        sp_rlt = np.array([float(sp.get("rlt", 0.0)) for sp in species])
-        sp_rln = np.array([float(sp.get("rln", 0.0)) for sp in species])
-        sp_vthrat = np.sqrt(sp_tmp / sp_mas)
+    scalars.update(species_scalars(species_arrays(species)))
 
-        def _maybe_scalar(arr):
-            return float(arr[0]) if len(arr) == 1 else arr
-
-        scalars.update(
-            {
-                "mas": _maybe_scalar(sp_mas),
-                "tmp": _maybe_scalar(sp_tmp),
-                "de": _maybe_scalar(sp_de),
-                "signz": _maybe_scalar(sp_signz),
-                "rlt": _maybe_scalar(sp_rlt),
-                "rln": _maybe_scalar(sp_rln),
-                "vthrat": _maybe_scalar(sp_vthrat),
-            }
-        )
-    else:
-        scalars.update(
-            {
-                "mas": 1.0,
-                "tmp": 1.0,
-                "de": 1.0,
-                "signz": 1.0,
-                "rlt": 1.0,
-                "rln": 1.0,
-                "vthrat": 1.0,
-            }
-        )
-
-    kxrh = np.loadtxt(os.path.join(directory, "kxrh"))
-    if kxrh.ndim > 1:
-        kxrh = kxrh[0]
+    kxrh = grid_axis(os.path.join(directory, "kxrh"))
     scalars["kxmax"] = float(np.max(np.abs(kxrh)))
 
-    krho = np.loadtxt(os.path.join(directory, "krho"))
-    if krho.ndim > 1:
-        krho = krho.T[0]
+    krho = grid_axis(os.path.join(directory, "krho"))
     scalars["kymax"] = float(np.max(np.abs(krho / scalars["kthnorm"])))
 
-    vpgr = np.loadtxt(os.path.join(directory, "vpgr.dat"))
-    if vpgr.ndim > 1:
-        vpgr = vpgr[0]
+    vpgr = grid_axis(os.path.join(directory, "vpgr.dat"))
     scalars["dvp"] = float(np.mean(np.diff(vpgr))) if len(vpgr) > 1 else 1.0
 
-    sgrid = np.loadtxt(os.path.join(directory, "sgrid"))
+    sgrid = grid_axis(os.path.join(directory, "sgrid"))
     scalars["sgr_dist"] = float(np.abs(sgrid[1] - sgrid[0])) if len(sgrid) > 1 else 1.0
 
-    scalars["dgrid"] = 1.0
-    if os.path.exists(os.path.join(directory, "dgrid.dat")):
-        dg = np.loadtxt(os.path.join(directory, "dgrid.dat"))
-        scalars["dgrid"] = float(np.asarray(dg).reshape(-1)[0])
-    elif "dgrid" in geom:
-        scalars["dgrid"] = float(np.asarray(geom["dgrid"]).reshape(-1)[0])
-
-    scalars["tgrid"] = 1.0
-    if os.path.exists(os.path.join(directory, "tgrid.dat")):
-        tg = np.loadtxt(os.path.join(directory, "tgrid.dat"))
-        scalars["tgrid"] = float(np.asarray(tg).reshape(-1)[0])
-    elif "tgrid" in geom:
-        scalars["tgrid"] = float(np.asarray(geom["tgrid"]).reshape(-1)[0])
+    for name in ("dgrid", "tgrid"):
+        path = os.path.join(directory, f"{name}.dat")
+        data = load_gkw_table(path) if os.path.exists(path) else geom.get(name, 1.0)
+        scalars[name] = float(np.asarray(data).flat[0])
 
     scalars.update(runtime)
     return scalars
@@ -623,12 +599,8 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     if not os.path.isdir(gkw_dir):
         raise FileNotFoundError(f"GKW run directory {gkw_dir} not found")
 
-    # 1. extract all scalars using the library helper
-    scalars = {k: _to_native(v) for k, v in load_scalars(gkw_dir).items()}
-
-    # 2. extract grid resolution for metadata
-    input_dat_path = os.path.join(gkw_dir, "input.dat")
-    raw_input = parse_input_dat(input_dat_path)
+    raw_input = parse_input_dat(os.path.join(gkw_dir, "input.dat"))
+    scalars = {k: _to_native(v) for k, v in load_scalars(gkw_dir, raw_input).items()}
     gridsize = raw_input.get("gridsize", {})
 
     # 3. build structured config matching GKParams.from_config expectations
@@ -687,9 +659,9 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     }
 
     # the analytic geometry of the run, so the config does not depend on the gkw files
-    from gyaradax.geometry.geom import geometry_spec_from_input_dat
+    from gyaradax.geometry.geom import geometry_spec_from_namelist
 
-    spec = geometry_spec_from_input_dat(input_dat_path)
+    spec = geometry_spec_from_namelist(raw_input, gkw_dir)
     config["geometry"].update(
         {"geometry_model": spec.model, "kxmax": spec.kxmax, "signB": spec.signB, "signJ": spec.signJ,
          **{k: float(v) for k, v in spec.model_params.items()}}
@@ -712,8 +684,20 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     print(f"successfully converted {gkw_dir} to {output_yaml}")
 
 
-def load_geometry(directory):
-    """Load geometry and physics parameters into JAX arrays."""
-    from gyaradax.geometry.loaded import load_loaded_geometry
+def load_geometry(directory, *, input_data=None):
+    """Load GKW geometry and physics arrays, reusing an already parsed deck when available."""
+    from gyaradax.geometry.loaded import geometry_from_gkw_files
 
-    return load_loaded_geometry(directory)
+    if input_data is None:
+        input_data = parse_input_dat(os.path.join(directory, "input.dat"))
+    return geometry_from_gkw_files(directory, input_data)
+
+
+def run_inputs(directory, **overrides):
+    """Resolve file-backed geometry, solver parameters and controls from one GKW deck."""
+    from gyaradax.core.params import gkparams_from_input_and_geometry
+
+    deck = parse_input_dat(os.path.join(directory, "input.dat"))
+    geometry = load_geometry(directory, input_data=deck)
+    params = gkparams_from_input_and_geometry(deck, geometry, **overrides)
+    return geometry, params, deck.get("control", {})

@@ -8,25 +8,22 @@ stencil and the dealiased FFT layout of the nonlinear bracket.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+from typing import assert_never
+from gyaradax.core.config import Native, SBP, SBPOrigin, LinearArithmetic, Backend
 from typing import Dict, Tuple
 
 import jax
 import jax.numpy as jnp
 
-import gyaradax.operators.stencils as stencils
 from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
-from gyaradax.core.state import GKPre
-from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
-from gyaradax.operators.bessel import j0
+from gyaradax.core.state import GKPre, GridCoefficients, SpectralCoefficients, NativeCoefficients
 from gyaradax.operators.collisions import precompute_collisions
-from gyaradax.operators.poisson import (
-    ADIABATIC_VP_FLOOR,
-    geom_tensors,
-    precompute_phi_adiabatic,
-    precompute_phi_kinetic,
-)
+from gyaradax.operators.prepare.fields import field_coefficients
+from gyaradax.operators.prepare.parallel import native_tables
+from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
 from gyaradax.operators.sbp_origin import precompute_sbp_origin
 from gyaradax.operators.sbp_parallel import precompute_sbp_parallel
 
@@ -116,10 +113,11 @@ def build_jind(nkx: int, mrad: int, ixzero: int) -> jnp.ndarray:
     return jnp.where(ix >= ixzero, ix - ixzero, mrad + ix - ixzero)
 
 
-def _precompute_shared(
-    geometry, params, kx, ky, ns, nkx, nky, vpgr, mugr, bn, ffun, gfun, dfun, efun
-):
-    """Species-independent precomputed quantities shared by both paths."""
+def _precompute_shared(geometry, params, kx, ky):
+    """Species-independent geometry, topology, dissipation and FFT layout."""
+    nkx, nky = kx.shape[0], ky.shape[0]
+    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
+    efun = geometry.get("efun", jnp.ones_like(geometry["bn"]))
     # concrete python ints: these land in GKPre's aux (jit-static metadata), so
     # they must be hashable. Topology entries are always concrete, even when
     # (q, shat, eps) are traced in the torax-plugin path.
@@ -143,275 +141,50 @@ def _precompute_shared(
         lxinv = jnp.where(
             ixz_arr + 1 < nkx,
             jnp.abs(kx[idx]) / (2.0 * jnp.pi),
-            jnp.asarray(params.kxmax / (2.0 * jnp.pi), dtype=jnp.float64),
+            jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64),
         )
     else:
-        lxinv = jnp.asarray(params.kxmax / (2.0 * jnp.pi), dtype=jnp.float64)
+        lxinv = jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64)
     lyinv = (
         ky[1] / (2.0 * jnp.pi)
         if nky > 1
-        else jnp.asarray(params.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
+        else jnp.asarray(params.numerics.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
     )
 
-    # hyper-dissipation is normalized to the grid maxima so disp_x/y are
-    # grid-independent; the geometry's own kxmax/kymax are the truth (params
-    # carries the config-derived value as fallback for legacy dicts). With
-    # the 1.0 defaults of direct-GKParams users the dissipation is
-    # misnormalized by (kmax)^4: catastrophic for wide-kx boxes.
-    kymax_n = jnp.asarray(geometry.get("kymax", params.kymax), dtype=jnp.float64)
-    kxmax_n = jnp.asarray(geometry.get("kxmax", params.kxmax), dtype=jnp.float64)
+    # normalize fourth-order dissipation by the actual grid maxima
+    kymax_n = jnp.asarray(geometry["kymax"], dtype=jnp.float64)
+    kxmax_n = jnp.asarray(geometry["kxmax"], dtype=jnp.float64)
     hyper = -(
-        jnp.abs(params.disp_y)
-        * (ky_b / jnp.maximum(kymax_n, EPS)) ** jnp.where(params.disp_y < 0.0, 2.0, 4.0)
-        + jnp.abs(params.disp_x)
-        * (kx_b / jnp.maximum(kxmax_n, EPS)) ** jnp.where(params.disp_x < 0.0, 2.0, 4.0)
+        jnp.abs(params.numerics.disp_y)
+        * (ky_b / jnp.maximum(kymax_n, EPS)) ** jnp.where(params.numerics.disp_y < 0.0, 2.0, 4.0)
+        + jnp.abs(params.numerics.disp_x)
+        * (kx_b / jnp.maximum(kxmax_n, EPS)) ** jnp.where(params.numerics.disp_x < 0.0, 2.0, 4.0)
     )
 
-    native_topology = {}
-    if params.parallel_closure == "native":
-        pos_par = jnp.asarray(geometry["pos_par_grid_class"], dtype=jnp.int32)
-        native_topology = {
-            "par_stencil_class": jnp.clip(pos_par + 2, 0, 4).astype(jnp.int32),
-            "s_shift": jnp.asarray(geometry["s_shift"], dtype=jnp.int32),
-            "kx_shift": jnp.asarray(geometry["kx_shift"], dtype=jnp.int32),
-            "valid_shift": jnp.asarray(geometry["valid_shift"], dtype=jnp.bool_),
-        }
-    return {
-        "kx_b": kx_b,
-        "ky_b": ky_b,
-        "hyper": hyper,
-        **native_topology,
-        # grid spacings: static python floats, set by the geometry builders
-        "dvp": _static(float, geometry["dvp"], "geometry['dvp']"),
-        "vpmax": jnp.max(jnp.abs(vpgr)),
-        "vthrat_max": jnp.max(jnp.abs(jnp.asarray(params.vthrat, dtype=jnp.float64))),
-        "sgr_dist": _static(float, geometry["sgr_dist"], "geometry['sgr_dist']"),
-        "ixzero": ixzero,
-        "iyzero": iyzero,
-        "nl_mphi": mphi,
-        "nl_mphiw3": mphiw3,
-        "nl_mrad": mrad,
-        "nl_fft_scale": jnp.asarray(float(mrad * mphi), dtype=jnp.float64),
-        "nl_lxinv": jnp.asarray(lxinv, dtype=jnp.float64),
-        "nl_lyinv": jnp.asarray(lyinv, dtype=jnp.float64),
-        "nl_jind": build_jind(nkx, mrad, ixzero),
-        "nl_kx2d": jnp.broadcast_to(jnp.reshape(kx, (nkx, 1)), (nkx, nky)),
-        "nl_ky2d": jnp.broadcast_to(jnp.reshape(ky, (1, nky)), (nkx, nky)),
-        "nl_dum_s": -jnp.asarray(efun, dtype=jnp.float64),
-    }
-
-
-def _stencil_class_tables(upar, abs_par, term7_fac, disp_par, sgr_dist):
-    """Fused parallel stencils per stencil class and shift.
-
-    Streaming + parallel dissipation (s_upar_tab), Landau (s_t7_tab) and dissipation-only
-    (s_disp_tab) coefficients; the stencil of point (s, kx, ky) at shift i is
-    tab[..., s, par_stencil_class[s, kx, ky], i]. The trailing singleton (kx, ky) axes of
-    the coefficients become (class, shift).
-    """
-    d1p = jnp.asarray(stencils.D1_IPW_POS) / 12.0
-    d1n = jnp.asarray(stencils.D1_IPW_NEG) / 12.0
-    d4p = jnp.asarray(stencils.D4_IPW_POS) / 12.0
-    d4n = jnp.asarray(stencils.D4_IPW_NEG) / 12.0
-    if upar.shape[-2:] != (1, 1) or term7_fac.shape[-2:] != (1, 1):
-        raise ValueError("stencil class tables need (kx, ky)-independent coefficients")
-
-    upar_sign = jnp.sign(upar)
-    s_d1_upar = jnp.where(upar_sign > 0, d1p, d1n)
-    s_d4_upar = jnp.where(upar_sign > 0, d4p, d4n)
-    s_d1_t7 = jnp.where(jnp.sign(term7_fac) < 0, d1p, d1n)
-
-    s_upar_tab = (
-        upar * s_d1_upar + jnp.asarray(disp_par, dtype=jnp.float64) * abs_par * s_d4_upar
-    ) / jnp.asarray(sgr_dist, dtype=jnp.float64)
-    s_t7_tab = (term7_fac * s_d1_t7) / jnp.asarray(sgr_dist, dtype=jnp.float64)
-    s_disp_tab = (
-        jnp.asarray(disp_par, dtype=jnp.float64) * abs_par * s_d4_upar
-    ) / jnp.asarray(sgr_dist, dtype=jnp.float64)
-    return s_upar_tab, s_t7_tab, s_disp_tab
-
-
-def _compute_species_coeffs(
-    mas,
-    signz,
-    vthrat,
-    tmp,
-    de,
-    rln,
-    rlt,
-    vpgr,
-    mugr,
-    bn,
-    ffun,
-    gfun,
-    efun,
-    dfun,
-    kx,
-    ky,
-    little_g,
-    params,
-    ndim,
-    hfun=None,
-    bt_frac=None,
-    rfun=None,
-    uprim=0.0,
-):
-    """Compute species-dependent RHS coefficients.
-
-    When ndim=5, species params are scalars and output arrays are 5D.
-    When ndim=6, species params have shape (nsp,) and output arrays are 6D.
-    """
-    if ndim == 5:
-        # adiabatic: scalar species params, 5D grid arrays
-        vp2 = jnp.reshape(vpgr**2, (-1, 1, 1, 1, 1))
-        vp = jnp.reshape(vpgr, (-1, 1, 1, 1, 1))
-        mu = jnp.reshape(mugr, (1, -1, 1, 1, 1))
-        bn_b = jnp.reshape(bn, (1, 1, -1, 1, 1))
-        ffun_b = jnp.reshape(ffun, (1, 1, -1, 1, 1))
-        gfun_b = jnp.reshape(gfun, (1, 1, -1, 1, 1))
-        efun_b = jnp.reshape(efun, (1, 1, -1, 1, 1))
-        kx_b = jnp.reshape(kx, (1, 1, 1, -1, 1))
-        ky_b = jnp.reshape(ky, (1, 1, 1, 1, -1))
-
-        def g_shape(arr):
-            return jnp.reshape(arr, (1, 1, -1, 1, 1))
-
-        def d_shape(arr):
-            return jnp.reshape(arr, (1, 1, -1, 1, 1))
-
-        sz = jnp.where(jnp.abs(signz) < EPS, 1.0, signz)
-        uprim = jnp.asarray(uprim, dtype=jnp.float64).reshape(-1)[0]
-    else:
-        # kinetic: per-species params, 6D arrays
-        nsp = mas.shape[0]
-
-        def r6(arr):
-            return arr.reshape(nsp, 1, 1, 1, 1, 1)
-
-        mas, signz, vthrat, tmp, de, rln, rlt = (
-            r6(mas),
-            r6(signz),
-            r6(vthrat),
-            r6(tmp),
-            r6(de),
-            r6(rln),
-            r6(rlt),
-        )
-        uprim = r6(jnp.broadcast_to(
-            jnp.asarray(uprim, dtype=jnp.float64).reshape(-1), (nsp,)))
-        vp2 = jnp.reshape(vpgr**2, (1, -1, 1, 1, 1, 1))
-        vp = jnp.reshape(vpgr, (1, -1, 1, 1, 1, 1))
-        mu = jnp.reshape(mugr, (1, 1, -1, 1, 1, 1))
-        bn_b = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
-        ffun_b = jnp.reshape(ffun, (1, 1, 1, -1, 1, 1))
-        gfun_b = jnp.reshape(gfun, (1, 1, 1, -1, 1, 1))
-        efun_b = jnp.reshape(efun, (1, 1, 1, -1, 1, 1))
-        kx_b = jnp.reshape(kx, (1, 1, 1, 1, -1, 1))
-        ky_b = jnp.reshape(ky, (1, 1, 1, 1, 1, -1))
-
-        def g_shape(arr):
-            return jnp.reshape(arr, (1, 1, 1, -1, 1, 1))
-
-        def d_shape(arr):
-            return jnp.reshape(arr, (1, 1, 1, -1, 1, 1))
-
-        sz = jnp.where(jnp.abs(signz) < EPS, 1.0, signz)
-
-    krloc_sq = (
-        ky_b**2 * g_shape(little_g[:, 0])
-        + 2.0 * ky_b * kx_b * g_shape(little_g[:, 1])
-        + kx_b**2 * g_shape(little_g[:, 2])
+    grid = GridCoefficients(
+        kx_b=kx_b if params.physics.adiabatic_electrons else kx_b[None],
+        ky_b=ky_b if params.physics.adiabatic_electrons else ky_b[None],
+        hyper=hyper,
+        dvp=_static(float, geometry["dvp"], "geometry['dvp']"),
+        vpmax=jnp.max(jnp.abs(vpgr)),
+        vthrat_max=jnp.max(jnp.abs(jnp.asarray(params.physics.vthrat, dtype=jnp.float64))),
+        sgr_dist=_static(float, geometry["sgr_dist"], "geometry['sgr_dist']"),
+        ixzero=ixzero,
+        iyzero=iyzero,
     )
-    krloc = jnp.sqrt(jnp.maximum(krloc_sq, EPS))
-
-    b_arg = (
-        mas * vthrat * krloc * jnp.sqrt(jnp.maximum(2.0 * mu / jnp.maximum(bn_b, EPS), EPS)) / sz
+    spectral = SpectralCoefficients(
+        mphi=mphi,
+        mphiw3=mphiw3,
+        mrad=mrad,
+        fft_scale=jnp.asarray(float(mrad * mphi), dtype=jnp.float64),
+        lxinv=jnp.asarray(lxinv, dtype=jnp.float64),
+        lyinv=jnp.asarray(lyinv, dtype=jnp.float64),
+        jind=build_jind(nkx, mrad, ixzero),
+        kx2d=jnp.broadcast_to(kx[:, None], (nkx, nky)),
+        ky2d=jnp.broadcast_to(ky[None, :], (nkx, nky)),
+        dum_s=-jnp.asarray(efun, dtype=jnp.float64),
     )
-    bessel = j0(b_arg)
-
-    # Maxwellian (GKW init.f90:1977-1979): fmax = (de/dgrid)*exp(-vp²-2*B*mu)/π^{3/2}.
-    # GKW always sets tmp/tgrid = 1, so no t_rat appears. vpgr is in species-normalized
-    # units (v_ths); streaming = vthrat*vpgr gives v in v_thi.
-    fmax = maxwellian(de, params.dgrid, vp2, bn_b, mu)
-    et = (vp2 + 2.0 * bn_b * mu) - 1.5
-    # rotation: uprim (toroidal velocity gradient) drive in the Maxwellian
-    # gradient bracket (GKW dmaxwel, linear_terms.f90:4769-4771):
-    # 2*sqrt(mas*tgrid)*bt_frac*rfun*uprim*vpar/tmp; with gyaradax's
-    # tgrid(is)=tmp(is) convention this is 2*bt_frac*rfun*uprim*vpar/vthrat.
-    up_drive = 0.0
-    if hfun is not None and bt_frac is not None and rfun is not None:
-        up_drive = (2.0 * d_shape(bt_frac * rfun) * uprim * vp / vthrat)
-    gradient = (rln + rlt * et + up_drive) * fmax
-
-    # drifts: GKW drift() scales by tgrid(is) = tmp(is) (linear_terms.f90:4154-4156).
-    ed = vp2 + bn_b * mu
-    drift_x = tmp * ed * d_shape(dfun[:, 0]) / sz
-    drift_y = tmp * ed * d_shape(dfun[:, 1]) / sz
-    # beta-prime: finite-beta pressure-gradient correction of the curvature
-    # drift (GKW drift(), linear_terms.f90:4186-4197):
-    #   drift_x += tgrid*vpgr^2*veta_prime*efun(1,1)/bn^2
-    #   drift_y += tgrid*vpgr^2*veta_prime*efun(1,2)/bn^2
-    # (with vpgr^2 -> vpgr^2 + bn*mugr for drift_gradp_type='curv_only'),
-    # divided by signz with the rest of the drift. efun(1,1)=E^psi,psi is
-    # identically zero (geom.f90:3259/3526; E is antisymmetric by
-    # construction, see tensors.py), so the drift_x correction vanishes and
-    # only drift_y picks up the term. The 1D geometry 'efun' passed in here
-    # is -efun(1,2) (assembly.py / loaded.py store the negated E^psi,zeta
-    # for the drive-term convention), hence the minus sign below.
-    betaprime = getattr(params, "betaprime", 0.0)
-    gradp_type = getattr(params, "drift_gradp_type", "full_drift")
-    if gradp_type not in ("full_drift", "curv_only"):
-        raise NotImplementedError(f"drift_gradp_type='{gradp_type}' is not supported")
-    # betaprime is a static field (python float); skip entirely when zero so
-    # the default is a strict no-op (bit-identical drift coefficients).
-    if not (isinstance(betaprime, (int, float)) and betaprime == 0.0):
-        betaprime = jnp.asarray(betaprime, dtype=jnp.float64)
-        ed_bp = vp2 if gradp_type == "full_drift" else ed
-        drift_y = drift_y + tmp * ed_bp * betaprime * (-efun_b) / bn_b**2 / sz
-    # rotation: Coriolis drift (GKW drift(), linear_terms.f90:4200-4203):
-    # 2*mas*vthrat*vpar*vcor*hfun / signz, added to the curvature drift.
-    vcor = jnp.asarray(getattr(params, "vcor", 0.0), dtype=jnp.float64)
-    if hfun is not None:
-        drift_x = drift_x + 2.0 * mas * vthrat * vp * vcor * d_shape(hfun[:, 0]) / sz
-        drift_y = drift_y + 2.0 * mas * vthrat * vp * vcor * d_shape(hfun[:, 1]) / sz
-
-    upar = -ffun_b * vthrat * vp
-    utrap = vthrat * mu * bn_b * gfun_b
-
-    # idisp=2: RMS velocity (GKW linear_terms.f90:643,911)
-    vp_rms = jnp.asarray(
-        params.vpgr_rms if hasattr(params, "vpgr_rms") else jnp.sqrt(jnp.mean(vpgr**2)),
-        dtype=jnp.float64,
-    )
-    mu_rms = jnp.asarray(
-        params.mugr_rms if hasattr(params, "mugr_rms") else jnp.sqrt(jnp.mean(mugr**2)),
-        dtype=jnp.float64,
-    )
-    idisp = jnp.asarray(params.idisp, dtype=jnp.int32)
-    use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
-    abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
-    abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))
-
-    # Kinetic vmap requires a species axis even in a one-species run.
-    species_shape = () if ndim == 5 else (-1,)
-    coeffs = {
-        "bessel": bessel,
-        "fmaxwl": fmax,
-        "drift_x": drift_x,
-        "drift_y": drift_y,
-        "upar": upar,
-        "utrap": utrap,
-        "abs_dum2_par": abs_par,
-        "abs_dum2_vp": abs_vp,
-        "tmp0": jnp.asarray(tmp, dtype=jnp.float64).reshape(species_shape),
-        "signz0": jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
-    }
-    if params.parallel_closure == "native":
-        coeffs["dmaxwel_fm_ek"] = gradient * (efun_b * ky_b)
-        coeffs["term7_fac"] = -signz * ffun_b * vthrat * vp * fmax / tmp
-    else:
-        coeffs["drive_per_ky"] = gradient * efun_b
-    return coeffs
+    return grid, spectral
 
 
 def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> "GKPre":
@@ -423,310 +196,71 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     if ky.ndim == 2:
         ky = ky[:, 0]
 
-    # rotation tensors (None when absent in legacy geometry dicts -> the
-    # vcor/uprim terms are skipped; compute_geometry always provides them)
-    _rot_hfun = (jnp.asarray(geometry["hfun"], dtype=jnp.float64)
-                 if "hfun" in geometry else None)
-    _rot_btfrac = (jnp.asarray(geometry["bt_frac"], dtype=jnp.float64)
-                   if "bt_frac" in geometry else None)
-    _rot_rfun = (jnp.asarray(geometry["rfun"], dtype=jnp.float64)
-                 if "rfun" in geometry else None)
-    ns, nkx, nky = len(geometry["ints"]), int(kx.shape[0]), int(ky.shape[0])
-
-    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
-    mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
-    bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
-    ffun = jnp.asarray(geometry["ffun"], dtype=jnp.float64)
-    gfun = jnp.asarray(geometry.get("gfun", jnp.zeros_like(bn)), dtype=jnp.float64)
-    dfun = jnp.asarray(
-        geometry.get("dfun", jnp.zeros((ns, 3), dtype=jnp.float64)), dtype=jnp.float64
-    )
-    efun = jnp.asarray(geometry.get("efun", jnp.ones_like(bn)), dtype=jnp.float64)
-    little_g = jnp.asarray(geometry["little_g"], dtype=jnp.float64)
-
-    if params.nlbpar and params.adiabatic_electrons:
+    if params.physics.nlbpar and params.physics.adiabatic_electrons:
         raise NotImplementedError(
             "B_parallel with adiabatic electrons is not supported by the current field solve"
         )
 
-    out = _precompute_shared(
-        geometry, params, kx, ky, ns, nkx, nky, vpgr, mugr, bn, ffun, gfun, dfun, efun
-    )
-
-    # SBP applies the even field rows to a shared integral over v_parallel.
-    # Build only the remaining mu weights, including for the coupled B solve.
-    field_geom = geometry
-    if params.parallel_closure != "native":
-        vp = jnp.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)
-        floor = ADIABATIC_VP_FLOOR if params.adiabatic_electrons else EPS
-        out["field_vp"] = vp if params.nlbpar else jnp.where(abs(vp) < floor, 0, vp)
-        field_geom = {**geometry, "intvp": jnp.ones(1, dtype=vp.dtype)}
-
-    if not params.adiabatic_electrons:
-        mas_arr = jnp.asarray(params.mas, dtype=jnp.float64)
-        nsp = int(mas_arr.shape[0])
-        sp = _compute_species_coeffs(
-            mas_arr,
-            jnp.asarray(params.signz, dtype=jnp.float64),
-            jnp.asarray(params.vthrat, dtype=jnp.float64),
-            jnp.asarray(params.tmp, dtype=jnp.float64),
-            jnp.asarray(params.de, dtype=jnp.float64),
-            jnp.asarray(params.rln, dtype=jnp.float64),
-            jnp.asarray(params.rlt, dtype=jnp.float64),
-            vpgr,
-            mugr,
-            bn,
-            ffun,
-            gfun,
-            efun,
-            dfun,
-            kx,
-            ky,
-            little_g,
-            params,
-            ndim=6,
-            hfun=_rot_hfun,
-            bt_frac=_rot_btfrac,
-            rfun=_rot_rfun,
-            uprim=getattr(params, "uprim", 0.0),
-        )
-        if "vpgr_rms" in geometry:
-            vp_rms = jnp.asarray(geometry["vpgr_rms"], dtype=jnp.float64)
-            mu_rms = jnp.asarray(geometry.get("mugr_rms", 1.0), dtype=jnp.float64)
-            vthrat_6 = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-            ffun_6 = jnp.reshape(ffun, (1, 1, 1, -1, 1, 1))
-            bn_6 = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
-            gfun_6 = jnp.reshape(gfun, (1, 1, 1, -1, 1, 1))
-            idisp = jnp.asarray(params.idisp, dtype=jnp.int32)
-            use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
-            sp["abs_dum2_par"] = jnp.where(
-                use_abs, jnp.abs(sp["upar"]), jnp.abs(ffun_6 * vthrat_6 * vp_rms)
-            )
-            sp["abs_dum2_vp"] = jnp.where(
-                use_abs,
-                jnp.abs(sp["utrap"]),
-                jnp.abs(vthrat_6 * bn_6 * gfun_6 * mu_rms),
-            )
-
-        if params.parallel_closure == "native":
-            sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-                sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
-            )
-        if params.parallel_closure == "native" and params.disp_par_conserve:
-            # conservative parallel dissipation (CGYRO trick, cgyro_upwind.F90):
-            # the RHS subtracts disp(P[g]) where P projects g onto the
-            # F_M*J0*{1, vpar} components that source Poisson/Ampere. On the
-            # symmetric vpar grid the Gram matrix is diagonal by parity.
-            sp["s_disp_par_tab"] = s_disp_tab
-            intmu_p = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(
-                1, 1, -1, 1, 1, 1)
-            intvp_p = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(
-                1, -1, 1, 1, 1, 1)
-            bn_p = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
-            vpgr_p = jnp.reshape(vpgr, (1, -1, 1, 1, 1, 1))
-            w_base = 2.0 * bn_p * intmu_p * intvp_p * sp["bessel"]
-            g00 = jnp.sum(w_base * sp["bessel"] * sp["fmaxwl"],
-                          axis=(1, 2), keepdims=True)
-            g11 = jnp.sum(w_base * vpgr_p**2 * sp["bessel"] * sp["fmaxwl"],
-                          axis=(1, 2), keepdims=True)
-            mode = int(params.disp_par_conserve)
-            if mode == 3:
-                # CGYRO functional (cgyro_upwind.F90): single |vpar|-weighted
-                # density moment; even in vpar, reduces both field sources
-                # without zeroing an undamped subspace.
-                av = jnp.abs(vpgr_p)
-                gaa = jnp.sum(w_base * av**2 * sp["bessel"] * sp["fmaxwl"],
-                              axis=(1, 2), keepdims=True)
-                sp["dproj_w0"] = w_base * av
-                sp["dproj_e0"] = (sp["bessel"] * av * sp["fmaxwl"]
-                                  / jnp.maximum(gaa, EPS))
-                sp["dproj_w1"] = jnp.zeros_like(w_base)
-                sp["dproj_e1"] = jnp.zeros_like(sp["dproj_e0"])
-            else:
-                e0_gate = 1.0 if mode >= 2 else 0.0
-                sp["dproj_w0"] = w_base
-                sp["dproj_w1"] = w_base * vpgr_p
-                sp["dproj_e0"] = (e0_gate * sp["bessel"] * sp["fmaxwl"]
-                                  / jnp.maximum(g00, EPS))
-                sp["dproj_e1"] = (sp["bessel"] * vpgr_p * sp["fmaxwl"]
-                                  / jnp.maximum(g11, EPS))
-            kycut = float(params.disp_par_conserve_kycut)
-            if kycut > 0.0:
-                krho_g = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-                kth = jnp.asarray(geometry.get("kthnorm", 1.0), dtype=jnp.float64)
-                # finite-ky only: the #201 instability needs ky>0; the
-                # zonal mode keeps plain dissipation (RH residual physics)
-                ky_mask = ((krho_g * kth <= kycut)
-                           & (krho_g > 0.0)).astype(jnp.float64)
-                sp["dproj_e0"] = sp["dproj_e0"] * ky_mask
-                sp["dproj_e1"] = sp["dproj_e1"] * ky_mask
-        out.update(sp)
-        out.update(precompute_collisions(geometry, params))
-        out["geom_tensors"] = None
-        out["nsp"] = nsp
-        # 6D broadcast shape so kx_b/ky_b align with kinetic drift arrays
-        out["kx_b"] = jnp.reshape(kx, (1, 1, 1, 1, -1, 1))
-        out["ky_b"] = jnp.reshape(ky, (1, 1, 1, 1, 1, -1))
-
-        # ensure multi-species arrays present (compute_geometry_from_input may only
-        # have single-species defaults)
-        geom_sp = dict(field_geom)
-        geom_sp["mas"] = jnp.asarray(params.mas, dtype=jnp.float64).reshape(-1)
-        geom_sp["signz"] = jnp.asarray(params.signz, dtype=jnp.float64).reshape(-1)
-        geom_sp["tmp"] = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(-1)
-        geom_sp["de"] = jnp.asarray(params.de, dtype=jnp.float64).reshape(-1)
-        geom_sp["vthrat"] = jnp.asarray(params.vthrat, dtype=jnp.float64).reshape(-1)
-        if params.nlbpar:
-            out.update(precompute_bpar(geom_sp, params, sp))
-        else:
-            out["phi_weight"], out["phi_diag"] = precompute_phi_kinetic(geom_sp)
-
-    else:
-        sp = _compute_species_coeffs(
-            params.mas,
-            params.signz,
-            params.vthrat,
-            params.tmp,
-            params.de,
-            params.rln,
-            params.rlt,
-            vpgr,
-            mugr,
-            bn,
-            ffun,
-            gfun,
-            efun,
-            dfun,
-            kx,
-            ky,
-            little_g,
-            params,
-            ndim=5,
-            hfun=_rot_hfun,
-            bt_frac=_rot_btfrac,
-            rfun=_rot_rfun,
-            uprim=getattr(params, "uprim", 0.0),
-        )
-        if "vpgr_rms" in geometry:
-            vp_rms = jnp.asarray(geometry["vpgr_rms"], dtype=jnp.float64)
-            mu_rms = jnp.asarray(geometry.get("mugr_rms", 1.0), dtype=jnp.float64)
-            ffun_b = jnp.reshape(ffun, (1, 1, -1, 1, 1))
-            bn_b = jnp.reshape(bn, (1, 1, -1, 1, 1))
-            gfun_b = jnp.reshape(gfun, (1, 1, -1, 1, 1))
-            idisp = jnp.asarray(params.idisp, dtype=jnp.int32)
-            use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
-            sp["abs_dum2_par"] = jnp.where(
-                use_abs, jnp.abs(sp["upar"]), jnp.abs(ffun_b * params.vthrat * vp_rms)
-            )
-            sp["abs_dum2_vp"] = jnp.where(
-                use_abs,
-                jnp.abs(sp["utrap"]),
-                jnp.abs(params.vthrat * bn_b * gfun_b * mu_rms),
-            )
-
-        if params.parallel_closure == "native":
-            sp["s_upar_tab"], sp["s_t7_tab"], s_disp_tab = _stencil_class_tables(
-                sp["upar"], sp["abs_dum2_par"], sp["term7_fac"], params.disp_par, out["sgr_dist"]
-            )
-        if params.parallel_closure == "native" and params.disp_par_conserve:
-            # conservative parallel dissipation: see kinetic branch above
-            sp["s_disp_par_tab"] = s_disp_tab
-            intmu_p = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(
-                1, -1, 1, 1, 1)
-            intvp_p = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(
-                -1, 1, 1, 1, 1)
-            bn_p = jnp.reshape(bn, (1, 1, -1, 1, 1))
-            vpgr_p = jnp.reshape(vpgr, (-1, 1, 1, 1, 1))
-            w_base = 2.0 * bn_p * intmu_p * intvp_p * sp["bessel"]
-            g00 = jnp.sum(w_base * sp["bessel"] * sp["fmaxwl"],
-                          axis=(0, 1), keepdims=True)
-            g11 = jnp.sum(w_base * vpgr_p**2 * sp["bessel"] * sp["fmaxwl"],
-                          axis=(0, 1), keepdims=True)
-            mode = int(params.disp_par_conserve)
-            if mode == 3:
-                # CGYRO functional: see kinetic branch
-                av = jnp.abs(vpgr_p)
-                gaa = jnp.sum(w_base * av**2 * sp["bessel"] * sp["fmaxwl"],
-                              axis=(0, 1), keepdims=True)
-                sp["dproj_w0"] = w_base * av
-                sp["dproj_e0"] = (sp["bessel"] * av * sp["fmaxwl"]
-                                  / jnp.maximum(gaa, EPS))
-                sp["dproj_w1"] = jnp.zeros_like(w_base)
-                sp["dproj_e1"] = jnp.zeros_like(sp["dproj_e0"])
-            else:
-                e0_gate = 1.0 if mode >= 2 else 0.0
-                sp["dproj_w0"] = w_base
-                sp["dproj_w1"] = w_base * vpgr_p
-                sp["dproj_e0"] = (e0_gate * sp["bessel"] * sp["fmaxwl"]
-                                  / jnp.maximum(g00, EPS))
-                sp["dproj_e1"] = (sp["bessel"] * vpgr_p * sp["fmaxwl"]
-                                  / jnp.maximum(g11, EPS))
-            kycut = float(params.disp_par_conserve_kycut)
-            if kycut > 0.0:
-                krho_g = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-                kth = jnp.asarray(geometry.get("kthnorm", 1.0), dtype=jnp.float64)
-                # finite-ky only: the #201 instability needs ky>0; the
-                # zonal mode keeps plain dissipation (RH residual physics)
-                ky_mask = ((krho_g * kth <= kycut)
-                           & (krho_g > 0.0)).astype(jnp.float64)
-                sp["dproj_e0"] = sp["dproj_e0"] * ky_mask
-                sp["dproj_e1"] = sp["dproj_e1"] * ky_mask
-        out.update(sp)
-        out.update(precompute_collisions(geometry, params))
-        out["geom_tensors"] = geom_tensors(geometry, params=params)
-
-        pw, pcw, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero = (
-            precompute_phi_adiabatic(field_geom, params)
-        )
-        out["phi_weight"] = pw
-        out["phi_corr_weight"] = pcw
-        out["phi_tmp"] = tmp
-        out["phi_de"] = de
-        out["phi_tmp_e"] = tmp_e
-        out["phi_de_e"] = de_e
-        out["phi_signz"] = signz
-        out["phi_gamma"] = gamma
-        out["phi_ints"] = ints
-        out["phi_has_zonal"] = has_zonal
-        out["phi_ixzero"] = ixzero
-        out["phi_iyzero"] = iyzero
-
-    if params.parallel_closure != "native":
-        out["phi_mu_weight"] = out.pop("phi_weight")
-        if params.nlbpar:
-            out["bpar_mu_weight"] = out.pop("bpar_weight")
-
-    if params.nlapar:
-        out.update(apar_response(geometry, params, sp["bessel"], sp["fmaxwl"]))
-
-    if params.linear_arith not in ("fp64", "ds"):
-        raise ValueError(f"linear_arith must be 'fp64' or 'ds', got {params.linear_arith!r}")
-    if params.linear_arith == "ds" and (
-        params.backend == "jax" or params.parallel_closure != "native"
+    layout = SpeciesLayout.ADIABATIC if params.physics.adiabatic_electrons else SpeciesLayout.KINETIC
+    scheme = params.numerics.parallel
+    execution = params.execution
+    if execution.linear_arith == LinearArithmetic.DS and (
+        execution.backend == Backend.JAX or isinstance(scheme, SBP)
     ):
-        raise ValueError("linear_arith='ds' needs backend='cuda' (or 'auto' on a GPU)")
-    if params.linear_arith == "ds":
+        raise ValueError("linear_arith='ds' requires native CUDA (or 'auto' on a GPU)")
+
+    grid, spectral = _precompute_shared(geometry, params, kx, ky)
+    species, term7 = species_coefficients(geometry, params, layout, kx, ky)
+    match scheme:
+        case Native():
+            pos = jnp.asarray(geometry["pos_par_grid_class"], dtype=jnp.int32)
+            native = NativeCoefficients(
+                par_stencil_class=jnp.clip(pos + 2, 0, 4).astype(jnp.int32),
+                s_shift=jnp.asarray(geometry["s_shift"], dtype=jnp.int32),
+                kx_shift=jnp.asarray(geometry["kx_shift"], dtype=jnp.int32),
+                valid_shift=jnp.asarray(geometry["valid_shift"], dtype=jnp.bool_),
+                streaming=native_tables(
+                    geometry, params, layout, species, term7, grid.sgr_dist, ky
+                ),
+            )
+        case SBP():
+            # concrete SBP factors sliced by the CFL map
+            native = None
+        case _:
+            assert_never(scheme)
+
+    fields, tensors = field_coefficients(geometry, params, layout, species)
+    pre = GKPre(
+        grid,
+        spectral,
+        species,
+        fields,
+        native=native,
+        geom_tensors=tensors,
+        collisions=precompute_collisions(geometry, params),
+    )
+    if execution.linear_arith == LinearArithmetic.DS:
         from gyaradax.backends._ds import ds_tables
 
-        out.update(ds_tables(out, params.disp_vp, params.drive_scale))
-
-    return GKPre(out)
+        return replace(pre, ds=ds_tables(pre, params.numerics.disp_vp, params.physics.drive_scale))
+    return pre
 
 
 def stage_coefficients(geometry, params) -> GKPre:
-    """Build field and RHS coefficients, distributed on the run's velocity mesh."""
-    from gyaradax.sharding import build_mesh, grid_shape_from, sharded_coefficients
+    """Prepare a stage on its velocity mesh, including concrete SBP factors."""
+    from gyaradax.sharding import build_mesh, sharded_coefficients
 
-    mesh = build_mesh(params)
-    if mesh is None:
-        pre = _linear_coefficients(geometry, params)
-        if params.parallel_closure != "native":
-            sbp = precompute_sbp_parallel(geometry, params, pre)
-            if params.sbp_origin == "constrained":
-                sbp["origin"] = precompute_sbp_origin(geometry, params, pre)
-            return GKPre({**dict(pre.items()), "sbp": sbp})
-        return pre
-    return sharded_coefficients(geometry, params, mesh, grid_shape_from(params, geometry))
+    mesh = build_mesh(params.execution)
+    if mesh is not None:
+        return sharded_coefficients(geometry, params, mesh)
+    pre = _linear_coefficients(geometry, params)
+    scheme = params.numerics.parallel
+    if isinstance(scheme, SBP):
+        sbp = precompute_sbp_parallel(geometry, params, pre)
+        if scheme.origin == SBPOrigin.CONSTRAINED:
+            sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
+        return replace(pre, sbp=sbp)
+    return pre
 
 
 def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:
@@ -735,7 +269,7 @@ def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKP
 
     pre = stage_coefficients(geometry, params)
     limit = linear_stability_limit(geometry, params, pre)
-    return GKPre({**dict(pre.items()), "linear_dt_limit": limit})
+    return replace(pre, linear_dt_limit=limit)
 
 
 def pack_half_spectrum(
@@ -778,6 +312,7 @@ def pack_half_spectrum_gather(
     rows = jnp.full((mrad,), nkx, dtype=jnp.int32).at[jind].set(jnp.arange(nkx, dtype=jnp.int32))
     out = jnp.take(jnp.concatenate([spec, zero_row], axis=-2), rows, axis=-2)
     return jnp.pad(out, [(0, 0)] * (out.ndim - 1) + [(0, mphiw3 - nky)])
+
 
 def unpack_half_spectrum(spec_half: jnp.ndarray, jind: jnp.ndarray, nky: int) -> jnp.ndarray:
     return spec_half[..., jind, :nky]

@@ -4,7 +4,9 @@ The results behind {doc}`development`. Figures marked "paper" are from [the pape
 
 ## Analytical benchmarks
 
-Zonal-flow residuals, the GAM, collisional decay, collision-operator tests, the ion acoustic wave and the kinetic shear Alfven wave are run in gyaradax, GKW, CGYRO and GENE and each code is compared with the theory: {doc}`analytical`. The Cyclone Base Case comparisons are in {doc}`crosscode` and the unit tests (`tests/unit/test_gk_cases.py`).
+The [collisionless orbit suite](orbits.md) verifies parallel propagation, open boundaries, magnetic drifts, trapping and toroidal precession against independent characteristics.
+
+Zonal-flow residuals, the GAM, collisional decay, collision-operator tests, the ion acoustic wave and the kinetic shear Alfven wave are run in gyaradax, GKW, CGYRO and GENE and each code is compared with the theory: {doc}`analytical`. The Cyclone Base Case comparisons are in {doc}`crosscode` and the regression tests (`tests/regression/test_gk_cases.py`).
 
 ## Linear runs against GKW
 

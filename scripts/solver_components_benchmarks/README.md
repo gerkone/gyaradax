@@ -1,74 +1,29 @@
-# solver_components_benchmarks
+# Solver component benchmarks
 
-Isolated benchmarks for gyaradax solver components. Each benchmark loads real solver state
-from `configs/adiabatic/nonlinear/itg_high_shear.yaml`, runs JIT-compiled, and validates output against saved baselines.
-
-## Files
-
-| File | Description |
-|------|-------------|
-| `bench_apply_parallel.py` | 9-point parallel streaming stencil (`_apply_parallel`, JAX; CUDA fuses it into the linear RHS) |
-| `bench_apply_vpar.py` | 5-point velocity-space stencil (`_apply_vpar`, JAX; CUDA fuses it into the linear RHS) |
-| `bench_linear_rhs.py` | Full linear RHS operator (Terms I, II, IV, V, VII, VIII) |
-| `bench_nonlinear.py` | Nonlinear ExB advection (Term III) via pseudospectral FFT |
-| `bench_phi_solve.py` | Field solve: quasineutrality (adiabatic) / Poisson (kinetic) |
-| `bench_pack_spectrum.py` | Half-spectrum pack/unpack utilities for FFT indexing |
-| `bench_rk4_step.py` | Single RK4 integration step (linear + nonlinear phases) |
-| `bench_rk4_scan.py` | Multi-step fused RK4 via `jax.lax.scan` |
-| `common.py` | Shared utilities: `load_setup`, `BenchTimer`, accuracy checks |
-| `generate_baselines.py` | Generate reference baselines (run once after code changes) |
-| `run_all.py` | Run all benchmarks sequentially |
-
-## Usage
+Run these commands from the repository root with the solver environment active. Set `--device` to an assigned GPU index or use `-1` to keep the current visibility.
 
 ```bash
-# Generate baselines (run once after code changes)
-PYTHONPATH=. JAX_COMPILATION_CACHE_DIR=/tmp/jax_cache \
-  python solver_components_benchmarks/generate_baselines.py --device <N>
-
-# Run all benchmarks
-PYTHONPATH=. JAX_COMPILATION_CACHE_DIR=/tmp/jax_cache \
-  python solver_components_benchmarks/run_all.py --device <N> [--mp]
-
-# Run a single component
-PYTHONPATH=. JAX_COMPILATION_CACHE_DIR=/tmp/jax_cache \
-  python solver_components_benchmarks/bench_nonlinear.py --device <N> [--mp] [--z2z]
+export PYTHONPATH=.
+bench=scripts/solver_components_benchmarks
+python "$bench/generate_baselines.py" --device -1
+python "$bench/run_all.py" --device -1
+python "$bench/bench_rk4_step.py" --device -1 --backend jax --nsteps 50
 ```
 
-## CLI Reference
+All commands accept `--config PATH`. The default is `configs/adiabatic/nonlinear/itg_high_shear.yaml`. Generate the seven reference archives in `baselines/` using the same configuration as the benchmarks. Preserve the reference archives when comparing implementations.
 
-```bash
-# Component benchmarks (apply_parallel, apply_vpar, linear_rhs, nonlinear, phi_solve, pack_spectrum)
-python bench_<component>.py --device N [--config PATH] [--mp]
+| Command | Measurement |
+|---|---|
+| `bench_apply_parallel.py` | Single and paired JAX parallel streaming stencils |
+| `bench_apply_vpar.py` | Single and paired JAX velocity stencils |
+| `bench_linear_rhs.py` | Full linear operator on JAX and available CUDA kernels |
+| `bench_nonlinear.py` | Nonlinear bracket in both mixed precision and FP64 |
+| `bench_phi_solve.py` | Adiabatic or kinetic potential solve |
+| `bench_pack_spectrum.py` | FFT half-spectrum packing and unpacking |
+| `bench_rk4_step.py` | Linear and nonlinear RK4 steps, with optional compiled scans |
 
-# RK4 benchmarks
-python bench_rk4_step.py --device N [--config PATH] [--mp] [--backend {jax,cuda}]
-python bench_rk4_scan.py --device N [--config PATH] [--mp] [--backend {jax,cuda}] [--nsteps N] [--sweep]
+The RK4 command accepts `--backend jax` or `--backend cuda`. By default it runs JAX and attempts CUDA. Add `--nsteps N` to time a scan against the single step or `--sweep` to measure lengths 1, 5, 10, 25, 50, 100 and 200. Both options can be combined.
 
-# Nonlinear-specific
-python bench_nonlinear.py --device N [--config PATH] [--mp] [--z2z]  # tests R2C + Z2Z
-```
+The RK4 command and `run_all.py` accept `--mp` for mixed-precision RK4 FFTs. The standalone nonlinear command always measures both precisions. R2C is the default JAX layout. The nonlinear and RK4 commands accept `--z2z` to additionally measure the JAX complex FFT. CUDA uses its own bracket implementation.
 
-## Flags
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--device N` | 1 | GPU device index (sets `CUDA_VISIBLE_DEVICES`) |
-| `--config PATH` | `configs/adiabatic/nonlinear/itg_high_shear.yaml` | Solver config |
-| `--mp` | off | Mixed precision (FP32 forward FFTs) |
-| `--backend {jax,cuda}` | both | Run only specified backend |
-| `--z2z` | off | Test Z2Z FFT mode (nonlinear only) |
-| `--nsteps N` | 50 | Number of RK4 steps (`bench_rk4_scan.py` only) |
-| `--sweep` | off | Sweep over N=[1,5,10,25,50,100,200] (`bench_rk4_scan.py` only) |
-
-## Output per benchmark
-
-- **timing** — mean ± std ms/call over 15 trials (3 warmup)
-- **bandwidth** — achieved GB/s and % of device peak
-- **roofline** — arithmetic intensity and % of BW-limited roofline
-- **accuracy** — rel_l2 vs saved baseline; passes if < 1e-10
-
-## Baselines
-
-`baselines/` contains one `.npz` per component with reference inputs and outputs.
-Regenerate via `generate_baselines.py` after solver implementation changes.
+[Timing](../_benchmark.py) uses three warmups and 15 synchronized trials per component. [Accuracy checks](common.py) print the relative L2 error against the saved output and mark values below `1e-10` as passing. Changing FFT layouts can exceed this threshold in mixed precision. Compare the same layout on both revisions to measure the effect of a code change.

@@ -16,7 +16,8 @@ inline T* batch_at(const Buf& b, int64_t n, int64_t i) {
 }
 
 // number of vmapped elements, from an output of `item` elements per element
-template <class Buf>
-inline int64_t batch_count(const Buf& out, int64_t item) {
+template <class Buf, class... Dims>
+inline int64_t batch_count(const Buf& out, int64_t first, Dims... rest) {
+    const int64_t item = (first * ... * rest);
     return item > 0 ? static_cast<int64_t>(out.element_count()) / item : 1;
 }

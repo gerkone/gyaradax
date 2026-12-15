@@ -1,25 +1,66 @@
 """Run-directory output: diagnostic histories, restart snapshots, run metadata."""
 
 import os
-from typing import Any, Dict, Tuple, cast
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Dict, cast
 
 import jax.numpy as jnp
 import numpy as np
 
+from gyaradax.core.params import GKParams
+from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.diag import phi_spectra
 from gyaradax.diagnostics.fluxes import _compute_em_fluxes_arr
+
+
+def load_run(run, fields=("fluxes", "ky_spec", "kx_spec", "growth")):
+    """Load available histories on their own time axes. Fluxes have an explicit species axis."""
+    if isinstance(run, Mapping):
+        return run
+    data = {}
+    for key in fields:
+        name = key.replace("_spec", "spec")
+        try:
+            with np.load(Path(run) / f"{name}.npz") as archive:
+                values = archive[key]
+                if key == "fluxes" and values.ndim == 2:
+                    values = values[:, None, :]
+                data[key] = values
+                data["time" if key == "fluxes" else key + "_time"] = archive["time"]
+        except FileNotFoundError:
+            continue
+    return data
+
+
+def window_mask(t, window, *, tolerance=1e-9):
+    """Samples in a closed physical time interval, allowing for timestamp roundoff."""
+    t = np.asarray(t)
+    return (t >= window[0] - tolerance) & (t <= window[1] + tolerance)
+
+
+def _append_history(path, rows):
+    """Replace overlapping rows on resume, preserving earlier indexed samples."""
+    if os.path.exists(path):
+        with np.load(path) as previous:
+            if set(previous.files) != rows.keys():
+                raise ValueError(f"Unexpected diagnostic columns in {path}")
+            keep = previous["step"] < rows["step"][0]
+            rows = {k: np.concatenate((previous[k][keep], v)) for k, v in rows.items()}
+    np.savez(path, **rows)
 
 
 def save_dumps(
     output_dir: str,
     df: jnp.ndarray,
     phi: jnp.ndarray,
-    fluxes: Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
-    state: Any,
+    fluxes: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | jnp.ndarray,
+    state: GKState,
     geometry: Dict[str, jnp.ndarray],
+    *,
+    params: GKParams,
+    pre: GKPre,
     save_dumps: bool = True,
-    params: Any = None,
-    pre: Any = None,
     dt_info: Any = None,
     block_start_step: int = 0,
     block_start_time: float = 0.0,
@@ -28,7 +69,7 @@ def save_dumps(
     """Append one block's diagnostics to the run directory and optionally write a snapshot.
 
     Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz`` and
-    ``fluxes_em.npz`` (zeros without ``nlapar``). With ``dt_info`` it also appends the
+    ``fluxes_em.npz`` (zeros for electrostatic runs). With ``dt_info`` it also appends the
     per-step ``dt_history.npz`` (step, time, dt_used, dt_nl, dt_lin, dt_input).
 
     Args:
@@ -38,9 +79,9 @@ def save_dumps(
         fluxes: Fluxes of ``df``.
         state: GKState.
         geometry: Geometry dict.
+        params: Run parameters for the EM fluxes.
+        pre: Precomputed coefficients for the EM fluxes.
         save_dumps: Write the restart snapshot ``step_NNNNNN.npz``.
-        params: Run parameters; needed for the EM fluxes.
-        pre: Precomputed coefficients; needed for the EM fluxes.
         dt_info: Per-step timestep diagnostics of the block, or None.
         block_start_step: First step of the block.
         block_start_time: Time at the start of the block.
@@ -51,58 +92,18 @@ def save_dumps(
     ky_spec, kx_spec = phi_spectra(phi, geometry)
 
     fluxes_arr = np.asarray(fluxes)
-    if fluxes_arr.ndim == 0 or (fluxes_arr.ndim == 1 and fluxes_arr.shape[0] != 3):
-        fluxes_arr = np.array([fluxes[0], fluxes[1], fluxes[2]])
-
-    # em fluxes shape matches ES: (3,) for 5D df, (nsp, 3) for 6D, including
-    # the EM vflux (flutter momentum flux). A_par + B_par contributions are
-    # summed into one triple; GKW writes them as separate fluxes_em/fluxes_bpar.
     em_fluxes_arr = _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_arr.shape)
+    common = {"step": np.asarray(state.step)[None], "time": np.asarray(state.time)[None]}
+    for name, key, value in (
+        ("fluxes", "fluxes", fluxes_arr),
+        ("fluxes_em", "fluxes_em", em_fluxes_arr),
+        ("kxspec", "kx_spec", kx_spec),
+        ("kyspec", "ky_spec", ky_spec),
+        ("growth", "growth", state.last_growth_rate),
+    ):
+        path = os.path.join(output_dir, f"{name}.npz")
+        _append_history(path, {key: np.asarray(value)[None], **common})
 
-    diags = {
-        "fluxes": fluxes_arr,
-        "fluxes_em": em_fluxes_arr,
-        "kx_spec": np.array(kx_spec),
-        "ky_spec": np.array(ky_spec),
-        "time": np.array(state.time),
-        "growth": np.array(state.last_growth_rate),
-        "step": np.array(state.step),
-    }
-
-    def _append_to_npz(filename, new_data):
-        path = os.path.join(output_dir, filename)
-        current_step = int(state.step)
-        if os.path.exists(path):
-            try:
-                with np.load(path) as data:
-                    # truncate at current_step so resume doesn't double-append
-                    if "step" in data.files:
-                        mask = data["step"] < current_step
-                        updated = {
-                            k: np.append(data[k][mask], [new_data[k]], axis=0) for k in data.files
-                        }
-                    else:
-                        updated = {k: np.append(data[k], [new_data[k]], axis=0) for k in data.files}
-            except (IOError, ValueError):
-                updated = {k: np.array([v]) for k, v in new_data.items()}
-        else:
-            updated = {k: np.array([v]) for k, v in new_data.items()}
-        np.savez(path, **updated)
-
-    # include step and time in every diagnostic file for self-description
-    common = {"step": diags["step"], "time": diags["time"]}
-
-    _append_to_npz("fluxes.npz", {"fluxes": diags["fluxes"], **common})
-    _append_to_npz("kyspec.npz", {"ky_spec": diags["ky_spec"], **common})
-    _append_to_npz("kxspec.npz", {"kx_spec": diags["kx_spec"], **common})
-    _append_to_npz("growth.npz", {"growth": diags["growth"], **common})
-    # EM flux kept in a separate file so existing consumers of fluxes.npz are
-    # unaffected; with nlapar off the array is zeros.
-    _append_to_npz("fluxes_em.npz", {"fluxes_em": diags["fluxes_em"], **common})
-
-    # dt_history: per-step record of the adaptive CFL controller, mirroring
-    # GKW's debug4 dt_history.dat for diagnosing dt ramp-up on resume.
-    last_dt = None
     if dt_info is not None:
         dt_used = np.asarray(dt_info["dt_used"]).reshape(-1)
         dt_nl = np.asarray(dt_info["dt_nl"]).reshape(-1)
@@ -117,31 +118,17 @@ def save_dumps(
             )
             time_arr = float(block_start_time) + np.cumsum(dt_used)
             dt_input_arr = np.full((n,), dt_input, dtype=np.float64)
-            _append_dt_path = os.path.join(output_dir, "dt_history.npz")
-            new_data: dict[str, Any] = {
-                "step": step_arr,
-                "time": time_arr,
-                "dt_used": dt_used.astype(np.float64),
-                "dt_nl": dt_nl.astype(np.float64),
-                "dt_lin": dt_lin.astype(np.float64),
-                "dt_input": dt_input_arr,
-            }
-            if os.path.exists(_append_dt_path):
-                try:
-                    with np.load(_append_dt_path) as data:
-                        if "step" in data.files:
-                            mask = data["step"] < int(step_arr[0])
-                            updated = {
-                                k: np.concatenate([data[k][mask], new_data[k]]) for k in new_data
-                            }
-                        else:
-                            updated = {k: np.concatenate([data[k], new_data[k]]) for k in new_data}
-                except (IOError, ValueError):
-                    updated = new_data
-            else:
-                updated = new_data
-            np.savez(_append_dt_path, **cast(Any, updated))
-            last_dt = float(dt_used[-1])
+            _append_history(
+                os.path.join(output_dir, "dt_history.npz"),
+                {
+                    "step": step_arr,
+                    "time": time_arr,
+                    "dt_used": dt_used.astype(np.float64),
+                    "dt_nl": dt_nl.astype(np.float64),
+                    "dt_lin": dt_lin.astype(np.float64),
+                    "dt_input": dt_input_arr,
+                },
+            )
 
     if save_dumps:
         ckpt_name = f"step_{int(state.step):06d}.npz"
@@ -159,15 +146,12 @@ def save_dumps(
             "time": np.array(state.time),
             "step": np.array(state.step),
             "accumulated_norm_factor": np.array(state.accumulated_norm_factor),
+            "window_elapsed": np.array(state.window_elapsed),
             "window_start_amp": np.array(state.window_start_amp),
             "last_growth_rate": np.array(state.last_growth_rate),
-            "kx_spec": diags["kx_spec"],
-            "ky_spec": diags["ky_spec"],
+            "kx_spec": np.asarray(kx_spec),
+            "ky_spec": np.asarray(ky_spec),
         }
-        # record last dt so resume can warm-start the CFL controller from the
-        # saturated state instead of params.dt.
-        if last_dt is not None:
-            checkpoint["dt_last"] = np.array(last_dt, dtype=np.float64)
         np.savez(path, **cast(Any, checkpoint))
 
 
@@ -226,8 +210,12 @@ def print_params(params, grid_shape=None):
         "finit",
         "adiabatic_electrons",
         "mixed_precision",
+        "parallel_closure",
     ]
     dissipation_keys = ["disp_par", "disp_vp", "disp_x", "disp_y", "idisp"]
+    if d.get("parallel_closure") != "native":
+        solver_keys.append("sbp_origin")
+        dissipation_keys.insert(0, "sbp_damping")
     species_keys = ["rlt", "rln", "mas", "tmp", "de", "signz", "vthrat"]
     geometry_keys = ["shat", "q", "eps", "kthnorm", "Rref", "d2X", "signB"]
     grid_keys = ["dvp", "sgr_dist", "kxmax", "kymax", "dgrid", "tgrid"]

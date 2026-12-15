@@ -21,7 +21,7 @@ All numbers are in gyaradax (GKW) units: lengths in $R$, velocities in $v_{th} =
 | GENE | 3.1 (release-3.1, 30fee7166) | CPU (linear) and GPU (nonlinear) |
 | GX | 3865a53 | GPU (H100) |
 
-The archived comparison uses the gyaradax revision in the table, which predates the adiabatic-electron and Miller gradient changes. The JSON records the archived numbers plotted and tabulated on this page. Run `python scripts/validation/crosscode.py` from the repository root to regenerate the figures.
+The archived comparison uses the gyaradax revision in the table, which predates the adiabatic-electron and Miller gradient changes. The JSON records the archived numbers plotted and tabulated on this page. Run `python -m workflows.comparisons.crosscode` from the repository root to regenerate the figures.
 
 ## How the decks were made
 
@@ -268,10 +268,10 @@ Two runs at `b3a74dc` varied only $m_e/m_i$, from $2.7\times10^{-4}$ in the cont
 | 0.604 | 0.4955 | 0.5118 | 0.5118 | −0.00031 % | +3.3 % |
 | 0.725 | 0.3938 | 0.4426 | 0.4424 | −0.045 % | +12.4 % |
 
-At 0.725 the control rerun gives $\omega = 1.122$ from the final-state operator quotient and 1.161 from the change in phase between $t = 20.4$ and 20.5. The latter follows GKW's [`calc_phase`](https://bitbucket.org/gkw/gkw/src/d3c02d8a134708d509879bd6b138133ddece8d77/src/diagnos_growth_freq.f90#lines-734) routine, which sums all regular fields over the radial and parallel grid for each mode and takes the phase of that sum. The archived frequency difference also includes the transient signal at this wavenumber. The rerun values and revision IDs are in `scripts/validation/crosscode_results.json`.
+At 0.725 the control rerun gives $\omega = 1.122$ from the final-state operator quotient and 1.161 from the change in phase between $t = 20.4$ and 20.5. The latter follows GKW's [`calc_phase`](https://bitbucket.org/gkw/gkw/src/d3c02d8a134708d509879bd6b138133ddece8d77/src/diagnos_growth_freq.f90#lines-734) routine, which sums all regular fields over the radial and parallel grid for each mode and takes the phase of that sum. The archived frequency difference also includes the transient signal at this wavenumber. The rerun values and revision IDs are in `workflows/comparisons/crosscode_results.json`.
 
 ```bash
-gyaradax run scripts/validation/cyclone_kinetic_miller.yaml --block-size 4000 --from-scratch
+gyaradax run workflows/comparisons/cyclone_kinetic_miller.yaml --block-size 4000 --from-scratch
 ```
 
 This command runs the control deck. For the electron-mass check, copy the YAML, change `physics.mas` to `[1, 0.0002724486]`, and use a separate output directory. Both reruns report growth over the last diagnostic window ending at $t = 20.4$.

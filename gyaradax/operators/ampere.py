@@ -1,12 +1,12 @@
 """Ampere's law: A_parallel solve and the coupled Poisson-B_parallel solve."""
 
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Optional
 
 import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
 
 from gyaradax.core.constants import EPS
-from gyaradax.core.state import Precompute
+from gyaradax.core.params import GKParams
 from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
 
@@ -54,7 +54,7 @@ def ampere_gamma_num(
     return gamma_num
 
 
-def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None):
+def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, bessel=None):
     """Static arrays of the Ampere solve for A_par (GKW ``ampere_int`` and ``ampere_dia``).
 
     Solves ``[k_perp^2 + beta sum_s Z^2 n / m Gamma_num] A_par = beta sum_s Z v_R n
@@ -72,15 +72,9 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
         ``k_perp^2``, (1, 1, 1, ns, nkx, nky).
     """
 
-    # Use species arrays from params when available (multi-species from input.dat),
-    # falling back to geometry arrays (which may be single-species defaults).
-    def _sp_arr(key, geom_key=None):
-        if geom_key is None:
-            geom_key = key
-        if params is not None and hasattr(params, key):
-            v = getattr(params, key)
-            return jnp.atleast_1d(jnp.asarray(v, dtype=jnp.float64))
-        return jnp.atleast_1d(jnp.asarray(geometry[geom_key], dtype=jnp.float64))
+    def _sp_arr(key):
+        value = getattr(params.physics, key)
+        return jnp.atleast_1d(jnp.asarray(value, dtype=jnp.float64))
 
     mas = _sp_arr("mas")
     signz = _sp_arr("signz")
@@ -105,7 +99,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
 
-    beta = jnp.asarray(params.beta if params is not None else 0.0, dtype=jnp.float64)
+    beta = jnp.asarray(params.physics.beta, dtype=jnp.float64)
 
     krho = jnp.asarray(geometry["krho"], dtype=jnp.float64).reshape(1, 1, 1, 1, 1, -1)
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64).reshape(1, 1, 1, 1, -1, 1)
@@ -120,15 +114,14 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     apar_weight = beta * signz_6d * de_6d * vthrat_6d * vpgr * bessel * bn * intvp * intmu
     apar_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, apar_weight)
 
-    if getattr(params, "sbp_origin", None) == "constrained":
+    if params.constrained_origin:
         apar_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, apar_weight)
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
     # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
     # use this same discrete moment.
-    dgrid = getattr(params, "dgrid", 1.0) if params is not None else 1.0
-    gamma_num = ampere_gamma_num(geom_sp, dgrid=dgrid, bessel=bessel)  # (nsp, ns, nkx, nky)
+    gamma_num = ampere_gamma_num(geom_sp, dgrid=params.numerics.dgrid, bessel=bessel)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
     diag_em = beta * jnp.sum(diag_per_sp, axis=0)
     kperp_sq_3d = kperp_sq.reshape(kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1])
@@ -140,15 +133,15 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
 
 def apar_response(geometry, params, bessel, fmax):
     """Ampère weights and g-to-f factors on either cell or endpoint samples."""
-    adiabatic = params.adiabatic_electrons
+    adiabatic = params.physics.adiabatic_electrons
 
     def species(x):
         return jnp.asarray(x).reshape(() if adiabatic else (-1, 1, 1, 1, 1, 1))
 
     vp = geometry["vpgr"].reshape((-1, 1, 1, 1, 1))
-    vfac = -2.0 * species(params.vthrat) * vp
-    gfac = species(params.signz) * vfac
-    g2f = gfac * bessel * fmax / species(params.tmp)
+    vfac = -2.0 * species(params.physics.vthrat) * vp
+    gfac = species(params.physics.signz) * vfac
+    g2f = gfac * bessel * fmax / species(params.physics.tmp)
     weight, diag, kperp_sq = precompute_apar(
         geometry, params, bessel=bessel[None] if adiabatic else bessel
     )
@@ -166,40 +159,10 @@ def apar_response(geometry, params, bessel, fmax):
     }
 
 
-def calculate_apar(
-    geometry: Dict[str, jnp.ndarray],
-    df: jnp.ndarray,
-    params: Any = None,
-    pre: Optional[Precompute] = None,
-) -> jnp.ndarray:
-    """A_par from Ampere's law.
-
-    The source is the evolved mixed variable g, not the physical f: GKW keeps the
-    g-to-f correction in the diagonal, so passing f would count it twice.
-
-    Args:
-        geometry: Geometry dict.
-        df: Mixed variable g, (nsp, nvpar, nmu, ns, nkx, nky).
-        params: Run parameters; used when ``pre`` lacks the weights.
-        pre: Precomputed coefficients with ``apar_weight`` and ``apar_diag``.
-
-    Returns:
-        A_par, (ns, nkx, nky).
-    """
-    dg = df
-    if pre is not None and "apar_weight" in pre:
-        apar_weight = pre["apar_weight"]
-        apar_diag = pre["apar_diag"]
-    else:
-        apar_weight, apar_diag, _ = precompute_apar(geometry, params)
-    apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg)
-    return apar_num / apar_diag
-
-
 def precompute_bpar(
     geometry: Dict[str, jnp.ndarray],
-    params: Any,
-    species_precompute: Precompute | Mapping[str, Any],
+    params: GKParams,
+    bessel: jnp.ndarray,
 ) -> Dict[str, jnp.ndarray]:
     """Static arrays of the coupled phi and B_par solve (kinetic species).
 
@@ -210,30 +173,30 @@ def precompute_bpar(
     Args:
         geometry: Geometry dict.
         params: Run parameters (``beta``).
-        species_precompute: Precomputed species arrays.
+        bessel: Precomputed species arrays.
 
     Returns:
         Dict with ``phi_weight``, ``phi_diag``, ``bpar_weight`` and ``bpar_chi_factor``.
     """
 
-    nsp = jnp.asarray(params.signz, dtype=jnp.float64).reshape(-1).shape[0]
-    beta = jnp.asarray(params.beta, dtype=jnp.float64)
+    nsp = jnp.asarray(params.physics.signz, dtype=jnp.float64).reshape(-1).shape[0]
+    beta = jnp.asarray(params.physics.beta, dtype=jnp.float64)
 
     kx = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     ky = jnp.asarray(geometry["krho"], dtype=jnp.float64)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
 
-    signz_6 = jnp.asarray(params.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    tmp_6 = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    de_6 = jnp.asarray(params.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    signz_6 = jnp.asarray(params.physics.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    tmp_6 = jnp.asarray(params.physics.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    de_6 = jnp.asarray(params.physics.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
     intmu_6 = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
     intvp_6 = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn_6 = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
     mugr_6 = mugr.reshape(1, 1, -1, 1, 1, 1)
 
     argument, b = _gyroarguments(
-        geometry, {"mas": params.mas, "signz": params.signz, "vthrat": params.vthrat}
+        geometry, {"mas": params.physics.mas, "signz": params.physics.signz, "vthrat": params.physics.vthrat}
     )
     j1hat = j1_hat(argument)
     polarization = _gamma0_minus_one(b)
@@ -256,7 +219,7 @@ def precompute_bpar(
     origin = (kx[:, None] == 0) & (ky[None, :] == 0)
     cdiag_3d = jnp.where(origin, 1.0, cdiag_3d)
 
-    I_sp1 = signz_6 * de_6 * bn_6 * species_precompute["bessel"] * intvp_6 * intmu_6
+    I_sp1 = signz_6 * de_6 * bn_6 * bessel * intvp_6 * intmu_6
     I_sp2 = beta * bn_6 * tmp_6 * de_6 * intvp_6 * intmu_6 * mugr_6 * j1hat
 
     return {

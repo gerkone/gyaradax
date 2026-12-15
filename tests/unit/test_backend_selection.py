@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from gyaradax.backends._jax import JAXOps
-from gyaradax.core.state import GKPre
+from gyaradax.core.params import GKParams
 
 
 def _fail_cuda_import() -> None:
@@ -59,8 +59,9 @@ def test_jax_backend_selection_does_not_require_cuda_module_in_fresh_process() -
         """
 from gyaradax.backends import create_ops
 from gyaradax.backends._jax import JAXOps
-from gyaradax.core.state import GKPre
-ops = create_ops(GKPre({}), backend='jax')
+from gyaradax.core.params import GKParams
+from types import SimpleNamespace
+ops = create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend='jax'))
 assert isinstance(ops, JAXOps)
 """
     )
@@ -99,7 +100,7 @@ def test_jax_backend_selection_does_not_load_cuda(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(backends, "_load_cuda_backend", _fail_cuda_import)
 
-    ops = backends.create_ops(GKPre({}), backend="jax")
+    ops = backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="jax"))
 
     assert isinstance(ops, JAXOps)
 
@@ -107,10 +108,10 @@ def test_jax_backend_selection_does_not_load_cuda(monkeypatch: pytest.MonkeyPatc
 def test_auto_without_gpu_does_not_load_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     import gyaradax.backends as backends
 
-    monkeypatch.setattr(backends.jax, "devices", lambda: [SimpleNamespace(platform="cpu")])
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="cpu")])
     monkeypatch.setattr(backends, "_load_cuda_backend", _fail_cuda_import)
 
-    ops = backends.create_ops(GKPre({}), backend="auto")
+    ops = backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="auto"))
 
     assert isinstance(ops, JAXOps)
 
@@ -123,10 +124,10 @@ def test_auto_with_gpu_and_cuda_import_failure_falls_back_to_jax(
     def raise_import_error() -> None:
         raise ImportError("simulated missing optional CUDA module")
 
-    monkeypatch.setattr(backends.jax, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
     monkeypatch.setattr(backends, "_load_cuda_backend", raise_import_error)
 
-    ops = backends.create_ops(GKPre({}), backend="auto")
+    ops = backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="auto"))
 
     assert isinstance(ops, JAXOps)
 
@@ -134,11 +135,11 @@ def test_auto_with_gpu_and_cuda_import_failure_falls_back_to_jax(
 def test_forced_cuda_without_gpu_raises_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import gyaradax.backends as backends
 
-    monkeypatch.setattr(backends.jax, "devices", lambda: [SimpleNamespace(platform="cpu")])
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="cpu")])
     monkeypatch.setattr(backends, "_load_cuda_backend", _fail_cuda_import)
 
     with pytest.raises(RuntimeError, match="backend='cuda' but no GPU found"):
-        backends.create_ops(GKPre({}), backend="cuda")
+        backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="cuda"))
 
 
 def test_forced_cuda_with_import_failure_raises_clear_error(
@@ -149,25 +150,44 @@ def test_forced_cuda_with_import_failure_raises_clear_error(
     def raise_import_error() -> None:
         raise ImportError("simulated missing optional CUDA module")
 
-    monkeypatch.setattr(backends.jax, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
     monkeypatch.setattr(backends, "_load_cuda_backend", raise_import_error)
 
     with pytest.raises(RuntimeError, match="backend='cuda' but CUDA backend could not be imported"):
-        backends.create_ops(GKPre({}), backend="cuda")
+        backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="cuda"))
 
 
-def test_incomplete_cuda_library_rejected_before_registration(monkeypatch):
-    from gyaradax.backends import _cuda
+@pytest.mark.parametrize("key", ["link_matrix", "volume_basis"])
+@pytest.mark.parametrize("backend", ["cuda", "auto"])
+def test_sbp_cuda_selection(monkeypatch, key, backend):
+    from gyaradax import backends
+    from gyaradax.backends.cuda import library
+
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    monkeypatch.setattr(library, "is_available", lambda: True)
+    monkeypatch.setattr(library, "register_ffi", lambda: None)
+    from gyaradax.backends._cuda import CUDAOps
+    pre = SimpleNamespace(sbp=SimpleNamespace(**{key: object()}), native=None)
+    ops = backends.create_ops(pre, GKParams(backend=backend))
+    assert isinstance(ops, CUDAOps)
+    assert ops.pre is pre
+
+
+@pytest.mark.parametrize(
+    "missing", ["sbp_faces_ffi", "sbp_upwind_project_ffi", "sbp_upwind_zolotarev_ffi"]
+)
+def test_incomplete_cuda_library_rejected_before_registration(monkeypatch, missing):
+    from gyaradax.backends.cuda import library
 
     class IncompleteLibrary:
         def __getattr__(self, name):
-            if name == "sbp_faces_ffi":
+            if name == missing:
                 raise AttributeError(name)
             return object()
 
-    monkeypatch.setattr(_cuda, "_ffi_registered", False)
-    monkeypatch.setattr(_cuda.ctypes.cdll, "LoadLibrary", lambda _: IncompleteLibrary())
-    monkeypatch.setattr(_cuda.ffi, "pycapsule", lambda _: pytest.fail("partial registration"))
-    with pytest.raises(RuntimeError, match="Rebuild.*sbp_faces_ffi"):
-        _cuda._register_ffi()
-    assert not _cuda._ffi_registered
+    monkeypatch.setattr(library, "_ffi_registered", False)
+    monkeypatch.setattr(library.ctypes.cdll, "LoadLibrary", lambda _: IncompleteLibrary())
+    monkeypatch.setattr(library.ffi, "pycapsule", lambda _: pytest.fail("partial registration"))
+    with pytest.raises(RuntimeError, match=f"Rebuild.*{missing}"):
+        library.register_ffi()
+    assert not library._ffi_registered

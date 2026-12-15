@@ -33,22 +33,30 @@ Kinetic electrons, electromagnetic fields and collisions are switched on in the 
 
 ## From Python
 
-The same run, step by step:
+Prepare the grid and coefficients once. Inspect the chosen backend, RK stage and nonlinear bracket before allocating the initial distribution.
 
 ```python
 import gyaradax as gyx
+from gyaradax.geometry import compute_geometry_from_config
 
-df, geometry, params, state, pre = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
-df, phi, fluxes, state = gyx.gk_run(df, geometry, params, state, 400, pre=pre)
-pflux, eflux, vflux = fluxes
+cfg = gyx.load_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
+params = gyx.gkparams_from_config(cfg)
+solver = gyx.prepare_solver(compute_geometry_from_config(cfg), params)
+print(solver.plan)
+
+state = solver.initialize(seed=42)
+result = solver.run(state, steps=400)
+pflux, eflux, vflux = result.fluxes
 ```
 
-{func}`~gyaradax.solver.driver.gk_run` does no I/O.
-{func}`~gyaradax.solver.driver.gksimulate` adds the run directory, the diagnostics and snapshots:
+Each call to `solver.run` advances the supplied state without writing files.
+Pass `result.state` to the next call to keep the distribution, simulation time
+and growth-rate history together. To continue for another 4000 steps and write
+diagnostics and snapshots, use {func}`~gyaradax.solver.driver.gksimulate`.
 
 ```python
 df, phi, fluxes, state = gyx.gksimulate(
-    df, geometry, params, state, 4000, pre=pre,
+    solver, result.state, 4000,
     output_dir="outputs", checkpoint_interval=400,
 )
 ```
@@ -56,7 +64,7 @@ df, phi, fluxes, state = gyx.gksimulate(
 Parameters can also be built directly. The geometry comes from equilibrium parameters ({func}`~gyaradax.geometry.geom.compute_geometry`) and the run parameters are a {class}`~gyaradax.core.params.GKParams`, which needs the geometry's scalars (grid spacings, largest wavenumbers) copied in. The YAML path does this for you:
 
 ```python
-from gyaradax import GKParams, compute_geometry, gk_init, gk_run
+from gyaradax import GKParams, compute_geometry, gk_init, gksolve
 
 geometry = compute_geometry(
     q=1.4, shat=0.78, eps=0.19, geom_type="s-alpha",
@@ -68,7 +76,7 @@ params = GKParams(
     **{k: float(geometry[k]) for k in scalars},
 )
 df, geometry, state = gk_init(geometry, params)
-df, phi, fluxes, state = gk_run(df, geometry, params, state, 2000)
+df, (phi, fluxes), state = gksolve(df, geometry, params, state, 2000)
 gamma = state.last_growth_rate          # per-ky growth rate
 ```
 
@@ -83,5 +91,5 @@ gyaradax convert /path/to/gkw_run configs/my_case.yaml
 ```
 
 ```python
-df, geometry, params, state, pre = gyx.gk_from_gkw_dir("/path/to/gkw_run")
+solver, state = gyx.gk_from_gkw_dir("/path/to/gkw_run")
 ```

@@ -16,6 +16,7 @@ from gyaradax.interop.base import Code
 from gyaradax.interop.case import KINETIC_DENSITY_LIMIT, Case, case_from_config, config_from_case
 from gyaradax.interop.quantities import Integrated, reference_fluxes
 from gyaradax.interop.units import GKW, Reference
+from gyaradax.io.rundir import load_run
 
 
 def gyaradax_unsupported(case: Case) -> list[str]:
@@ -40,18 +41,14 @@ def read_output(run_dir: str, case: Case | None = None) -> Integrated:
         cfg = OmegaConf.load(os.path.join(run_dir, "config.yaml"))
         case = case_from_config(cfg)
     out: dict[str, Any] = {"ky": case.ky}
-    gp = os.path.join(run_dir, "growth.npz")
-    if os.path.exists(gp):
-        with np.load(gp) as d:
-            out.update(time=np.asarray(d["time"], dtype=float), gamma=np.asarray(d["growth"], dtype=float)[:, 1:])
-    fp = os.path.join(run_dir, "fluxes.npz")
-    if os.path.exists(fp):
-        with np.load(fp) as d:
-            fl = np.asarray(d["fluxes"], dtype=float)
-            if "time" not in out:
-                out["time"] = np.asarray(d["time"], dtype=float)
-        fl = fl[:, None, :] if fl.ndim == 2 else fl
-        out.update(reference_fluxes(fl, case.species))
+    run = load_run(run_dir, ("growth", "fluxes"))
+    if "growth" in run:
+        out.update(time=run["growth_time"], gamma=run["growth"][:, 1:])
+    if "fluxes" in run:
+        if "time" in out and not np.array_equal(run["time"], out["time"]):
+            raise ValueError("Growth and flux histories require a common time axis")
+        out["time"] = run["time"]
+        out.update(reference_fluxes(run["fluxes"], case.species))
     names = tuple("electron" if s.z < 0 else f"ion{i + 1}" for i, s in enumerate(case.species))
     return Integrated(code="gyaradax", reference=GKW, units="gkw", species=names,
                       meta={"run_dir": os.path.abspath(run_dir)}, **out)
@@ -66,10 +63,10 @@ class GyaradaxCode(Code):
     def reference(self, case: Case | None = None) -> Reference:
         return GKW
 
-    def unsupported(self, case: Case) -> list[str]:
-        return gyaradax_unsupported(case)
+    unsupported = staticmethod(gyaradax_unsupported)
 
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None) -> str:
+    @staticmethod
+    def _deck_text(case: Case, native: Mapping[str, Any] | None) -> str:
         from omegaconf import OmegaConf
 
         cfg = config_from_case(case)

@@ -2,17 +2,17 @@
 # Run gyaradax generation/comparison for registry-based EM validation data.
 #
 # Defaults to the linear validation matrix and structured registry paths:
-#   /local00/.../em_validation/<regime>/gkw/<stage>/<case>
-#   /local00/.../em_validation/<regime>/gyaradax/<stage>/<case>
-#   /local00/.../em_validation/<regime>/comparisons/rollouts/<case>.json
+#   $GYARADAX_EM_ROOT/<regime>/gkw/<stage>/<case>
+#   $GYARADAX_EM_ROOT/<regime>/gyaradax/<stage>/<case>
+#   $GYARADAX_EM_ROOT/<regime>/comparisons/rollouts/<case>.json
 #
 # Override REGIME=nonlinear or STAGES="rollout_short rollout_full" as needed.
 
 set -euo pipefail
 
-PYTHON_BIN=${PYTHON_BIN:-/system/apps/userenv/volkmann/gyaradax_env/bin/python}
-GKW_ROOT=${GKW_ROOT:-/local00/bioinf/volkmann/gyrokinetics/em_validation}
-LOG_ROOT=${LOG_ROOT:-${GKW_ROOT}/gyaradax_benchmark_comparison_logs}
+PYTHON_BIN=${PYTHON_BIN:-python}
+export GYARADAX_EM_ROOT=${GYARADAX_EM_ROOT:-../em_validation}
+LOG_ROOT=${LOG_ROOT:-${GYARADAX_EM_ROOT}/gyaradax_benchmark_comparison_logs}
 REGIME=${REGIME:-linear}
 STAGES=${STAGES:-"window_001 rollout_short rollout_full"}
 DEVICE=${DEVICE:-0}
@@ -45,7 +45,6 @@ compare_stage() {
 	"${PYTHON_BIN}" -u scripts/compare_em_rollouts.py \
 		--regime "${REGIME}" \
 		--stage "${stage}" \
-		--align time \
 		--write-case-json \
 		--json \
 		>"${json_file}" 2>"${log_file}"

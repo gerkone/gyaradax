@@ -12,6 +12,7 @@ from gyaradax.geometry import (
     geometry_spec_from_config,
     get_geometry_model,
 )
+from tests.support.cases import rel_max
 
 SHAPE = dict(kappa=1.6, delta=0.3, skappa=0.15, sdelta=0.25 / math.sqrt(1 - 0.3**2), dRmil=-0.15)
 SURFACE = dict(q=2.0, shat=1.0, eps=0.5 / 3.0)
@@ -37,11 +38,6 @@ def _assert_same(a, b, exact=True):
             )
 
 
-def _rel(a, b):
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    return float(np.max(np.abs(a - b)) / np.max(np.abs(b)))
-
-
 def test_absent_or_zero_gradp_keeps_geometry_bitwise():
     spec = geometry_spec_from_config(_config())
     assert "gradp" not in spec.model_params and "gradp_type" not in spec.model_params
@@ -58,7 +54,7 @@ def test_beta_prime_reads_physics_betaprime():
     )
     geom = compute_geometry_from_config(cfg)
     _assert_same(geom, _direct(gradp=-0.3, gradp_type="beta_prime_input"))
-    assert _rel(geom["dfun"], _direct()["dfun"]) > 1e-2
+    assert rel_max(geom["dfun"], _direct()["dfun"]) > 1e-2
 
 
 @pytest.mark.parametrize(

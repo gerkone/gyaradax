@@ -39,6 +39,8 @@ Every run writes into its output directory (`--output-dir`, default `outputs_<ad
 
 Diagnostics are appended every block. The snapshot, the large file, is written every `--snapshot-every K` blocks (default 1) and after the last block. `--save-dumps` keeps every snapshot instead of only the latest.
 
+The magnetic history contains the sum of the enabled flutter and compression channels. The growth diagnostic divides the log amplitude change by the sum of actual steps in the current averaging window. Restart snapshots must include `window_elapsed` to continue a partial window. Earlier snapshots lack this field and cannot be resumed by this version.
+
 ## Resuming
 
 ```bash

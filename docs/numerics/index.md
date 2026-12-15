@@ -41,6 +41,8 @@ $$
 
 The linear terms act on the physical $\hat f$ (GKW converts $g \to f$ before the linear operator), the nonlinearity on $g$. Term VI (neoclassical) is not included. Term VIII and Term VII use $\langle\phi\rangle$ only, not $\chi$, as in GKW. $\Omega$ is the Coriolis rotation `vcor`. Centrifugal terms are not implemented. $D$ is the numerical dissipation and $C$ the collision operator.
 
+The pressure-gradient drift uses GKW's antisymmetric $\mathcal{E}$ tensor. Its radial component vanishes because $\mathcal{E}^{\psi\psi}=0$. The geometry stores `efun` as $-\mathcal{E}^{\psi\zeta}$, so the binormal correction uses `-efun`. The velocity factor is $v_\parallel^2$ for `drift_gradp_type=full_drift` and $E_D$ for `curv_only` (GKW `linear_terms.f90`, lines 4186-4197).
+
 ## Phase-space grid
 
 | Coordinate | Grid | Integration weight |
@@ -83,7 +85,9 @@ classes at the two open ends.
 
 ### SBP volume terms
 
-Both closures use the same moment calculation. Let $f$ be the physical
+The default is curvature damping. On JAX and CUDA, both 4-2 closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
+
+All SBP closures use the same moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
 Maxwellian multiplier, $h=f+FJe$, and $W=NM$ the block norm times the
 kinetic metric. With $L=u_{trap}D_v$ and $G=-u_\parallel D_s F$, write
@@ -129,6 +133,8 @@ A zero node contributes once to the even sum.
 Asymmetric grids use the full weights.
 JAX reduces real and imaginary parts separately. During a CUDA RK update the kernel expands odd weights by reflection, uses zero adjoint weight at a central node and accumulates the outgoing contractions in increasing velocity order. This changes FP64 rounding.
 
+### SBP curvature damping
+
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
 operator acts on $f$ for raw damping and on $q$ for its field correction.
@@ -146,7 +152,7 @@ $$
 +2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
 $$
 
-The distribution stencil combines these differences with streaming.
+For `sbp_4_1` and `sbp_4_2`, the distribution stencil combines these differences with streaming.
 Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms.
 Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$.
 Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$.
@@ -167,10 +173,22 @@ The projected damping applies $D$ to the even moment before the field solve.
 RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
+### SBP linked interfaces
+
+The closure `sbp_4_2_linked` replaces the central trace coupling of `sbp_4_2` at reciprocal links. Its derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
+
+On a link write $ND=Q_4+C$, where $Q_4$ is the dimensionless centred stencil continued through the link. Only the eight-by-eight part of $C$ at the join can be nonzero. We choose $C^T=-C$, so the link contributes no boundary work. The stencil still reaches two cells beyond this window through the unmodified entries of $Q_4$. True open ends use the one-sided closure and the characteristic penalty below.
+
+Let $x=-3.5,-2.5,\ldots,3.5$ in cell units. Since $Q_4$ differentiates cubics exactly, degree-two consistency requires $Cp=(W-I)p'$ for $p=1,x,x^2$. Minimize the weighted cubic error $\|W^{-1/2}(Cx^3-(W-I)3x^2)\|_2$, then minimize $\|W^{-1/2}CW^{-1/2}\|_F$ among the minimizers.
+
+The construction uses a complete QR factorization $W^{1/2}P=U R$ of $P=[1,x,x^2,x^3]$. In this basis the first three columns of $U^T W^{-1/2} C W^{-1/2} U$ are fixed by consistency. Skew symmetry determines the top four entries of the fourth column. Its entries below the diagonal match the corresponding entries of $U^T W^{-1/2}(W-I)P' R_{1:4,1:4}^{-1}$, minimizing the cubic error. All other free entries vanish. The solver constructs the rows once during setup and reflects them for the opposite orientation.
+
+The residual $D x^3-3x^2$ at unit spacing is $(-75,-45,15,105)/221$ from either side of the join inward. The linked rows remain second order. For a periodic block of 128 cells the dimensionless spectral radius is 1.40994. The coupled RK4 timestep estimator uses the complete stage operator.
+
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
-For analytic geometry, both SBP closures evaluate $B$, $F$, and the perpendicular
+For analytic geometry, all SBP closures evaluate $B$, $F$, and the perpendicular
 metric at the face coordinates $s=\pm(n_{\rm period}-1/2)$. The circular
 geometry model keeps the poloidal winding when evaluating the shear term there.
 The face geometry enters the same gyroaverage, polarization, and magnetic
@@ -204,7 +222,7 @@ $$
 
 A positive-definite metric has $a,d>0$. From each boundary inward, let $T$
 be the one-sided trace with weights $(3,-1)/2$ for `sbp_4_1` or
-$(15,-10,3)/8$ for `sbp_4_2`. Set $a_f=\exp(T\log a)$,
+$(15,-10,3)/8$ for both 4-2 closures. Set $a_f=\exp(T\log a)$,
 $d_f=\exp(T\log d)$ and $u_f=Tu$. Reassemble the face metric as
 $(g_f^{yy},g_f^{xy},g_f^{xx})=(d_f+a_fu_f^2,a_fu_f,a_f)$.
 Its determinant is $a_fd_f>0$. Apply the same log reconstruction to $B$ and
@@ -268,7 +286,7 @@ Setup folds the Maxwellian ratio into each input coefficient using $\exp(E_{ij}-
 
 With closed boundaries and positive interior weights, $Qh=0$ implies $h_{ij}=a_i+b_j$. Then $Gh=0$ requires the first differences of $a$ and $b$ to be proportional to those of $z^2$ and $r^2$ with the same coefficient. On a nondegenerate grid this leaves exactly $F_M$ and $E F_M$ as independent stationary states. The left null vectors in the velocity quadrature are $1$ and $E$, so particle number and energy are conserved. With zero exterior data the outer stencil samples the truncation and these identities need not hold.
 
-Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails.
+Other isotropic distributions, including a Maxwellian at a different temperature, can evolve at finite resolution. Bare velocity polynomials have rapidly varying $h$ in the tails. The [angular relaxation tests](../validation/closed-form.md) check both these polynomials and perturbations with a Maxwellian envelope.
 
 For radial diffusion and drag together, define $L(u)=u\coth u$ with $L(0)=1$. The Cartesian flux uses the fitted face difference
 $[(L(u)+u)f_+-(L(u)-u)f_-]/\Delta x$, where $u=(T_a/T_b)x\Delta x$ for the face coordinate $x$ in target thermal units. This vanishes for the background-temperature Maxwellian ratio $f_+/f_-=\exp(-2u)$. The transverse component averages adjacent face differences before radial projection.
@@ -288,7 +306,7 @@ Explicit fourth-order Runge-Kutta (GKW `rk4`, {func}`~gyaradax.solver.rk4.gkstep
 
 ## Diagnostics
 
-Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_from_g`). The particle, heat and momentum fluxes per species are the velocity moments of $f$ against the ExB velocity of $\phi$, with the Parseval factor 2 for $k_y > 0$. With $A_\parallel$ the electromagnetic (flutter) fluxes are written separately to `fluxes_em.npz`. The spectra are $\sum_{s,k_x}|\phi|^2$ and $\sum_{s,k_y} P_{k_y}|\phi|^2$ with the same Parseval factor $P_{k_y}$, field-line averaged.
+Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_from_g`). The particle, heat and momentum fluxes per species are the velocity moments of $f$ against the ExB velocity of $\phi$, with the Parseval factor 2 for $k_y > 0$. The magnetic flux sums the enabled $A_\parallel$ flutter and $B_\parallel$ compression terms and is written separately to `fluxes_em.npz`. The spectra are $\sum_{s,k_x}|\phi|^2$ and $\sum_{s,k_y} P_{k_y}|\phi|^2$ with the same Parseval factor $P_{k_y}$, field-line averaged.
 
 ## Differences from GKW
 
@@ -319,4 +337,5 @@ Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB
 :hidden:
 
 sbp-origin
+sbp-upwind
 ```

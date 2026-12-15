@@ -22,9 +22,12 @@ import shutil
 import sys
 import time
 from dataclasses import replace
-from typing import Any, Sequence, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Sequence, TypedDict, cast
 
-from omegaconf import OmegaConf
+if TYPE_CHECKING:
+    from gyaradax.solver.prepare import PreparedSolver, SolverState
+
+from omegaconf import DictConfig, OmegaConf
 
 from gyaradax.core.runtime_config import append_xla_flags, configure_runtime_env
 
@@ -57,6 +60,8 @@ class ConfigFacts(TypedDict):
 def _peek_config(path: str) -> ConfigFacts:
     """Read the handful of switches needed to set up the process environment."""
     cfg = OmegaConf.load(path)
+    if not isinstance(cfg, DictConfig):
+        raise ValueError(f"{path} must contain a configuration mapping")
     grid = cfg.get("grid") or {}
     physics = cfg.get("physics") or {}
     shard = cfg.get("sharding") or {}
@@ -192,11 +197,8 @@ def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) 
 
 
 class RunSetup(TypedDict):
-    df: Any
-    geometry: dict[str, Any]
-    params: Any
-    state: Any
-    pre: Any
+    solver: PreparedSolver
+    initial: SolverState
     output_dir: str
     n_steps: int
     block_size: int
@@ -206,7 +208,6 @@ class RunSetup(TypedDict):
     stale: list[str]
     name: str
     data_dir: str | None
-    mesh: Any
     config_path: str
     effective_config: Any
     resumed_from: str | None
@@ -297,7 +298,7 @@ def _find_k_file(data_dir: str | None, resume_from: str | None = None) -> str | 
 
 
 def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None = None) -> RunSetup:
-    """Build (df, geometry, params, state, pre) and metadata for one config.
+    """Prepare the solver, initial state and output settings for one config.
 
     ``run_dir`` (a previous run's directory) resumes from its latest
     ``step_*.npz`` snapshot and keeps writing into it.
@@ -305,18 +306,13 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     import jax.numpy as jnp
     import numpy as np
 
-    from gyaradax import load_config, sharding as _sharding
-    from gyaradax.geometry import compute_geometry_from_config
+    from gyaradax import load_config
+    from gyaradax import sharding as _sharding
     from gyaradax.core.params import gkparams_from_config
-    from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.solver.driver import _ensure_species_arrays, _initial_state, gk_init
     from gyaradax.core.state import GKState
-    from gyaradax.io.gkw import (
-        load_geometry,
-        load_gkw_k_dump,
-        read_gkw_dump_dtim,
-        read_gkw_dump_time,
-    )
+    from gyaradax.geometry import compute_geometry_from_config
+    from gyaradax.io.gkw import dump_scalar, load_geometry, load_gkw_table
+    from gyaradax.solver.prepare import SolverState, prepare_solver
 
     cfg = load_config(config_path)
     facts = _peek_config(config_path)
@@ -332,22 +328,16 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         args.output_dir or run_dir or f"outputs_{'kinetic' if kinetic else 'adiabatic'}_{name}"
     )
 
-    overrides: dict[str, Any] = {}
-    if args.mp:
-        overrides["mixed_precision"] = True
-    if args.dp:
-        overrides["mixed_precision"] = False
-    if args.z2z is not None:
-        overrides["use_z2z"] = args.z2z
-    backend = args.backend
-    if backend:
-        overrides["backend"] = backend
-    if args.fused_linear:
-        overrides["fused_linear"] = True
-    if args.fused_bracket:
-        overrides["fused_bracket"] = True
-    if args.linear_arith:
-        overrides["linear_arith"] = args.linear_arith
+    overrides = {
+        key: value for key, value in {
+            "mixed_precision": (not args.dp) if args.mp or args.dp else None,
+            "use_z2z": args.z2z,
+            "backend": args.backend,
+            "fused_linear": args.fused_linear or None,
+            "fused_bracket": args.fused_bracket or None,
+            "linear_arith": args.linear_arith,
+        }.items() if value is not None
+    }
     sp, vp, mu = _mesh_request(args, facts)
     overrides["n_gpus_sp"], overrides["n_gpus_vp"], overrides["n_gpus_mu"] = sp, vp, mu
     params = gkparams_from_config(cfg, **overrides)
@@ -356,10 +346,6 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         geometry = cast(dict[str, Any], load_geometry(data_dir))
     else:
         geometry = cast(dict[str, Any], compute_geometry_from_config(cfg))
-
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
 
     snapshot = None
     rolling = False
@@ -374,46 +360,46 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     if not args.from_scratch and snapshot is None:
         k_path = _find_k_file(data_dir, args.resume_from)
 
-    geometry = _ensure_species_arrays(geometry, params)
-    pre = None
-    if snapshot is not None:
-        if not os.path.isfile(snapshot):
-            raise SystemExit(f"error: snapshot {snapshot} not found")
-        res = tuple(len(geometry[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-        expected = res if params.adiabatic_electrons else (n_species, *res)
-        with np.load(snapshot) as ck:
-            if tuple(ck["df"].shape) != expected:
-                raise SystemExit(
-                    f"error: snapshot df shape {ck['df'].shape} does not match the grid {expected}"
-                )
-            df = jnp.asarray(ck["df"]).astype(jnp.complex128)
-            state = GKState(
-                time=jnp.asarray(ck["time"], dtype=jnp.float64),
-                step=jnp.asarray(ck["step"], dtype=jnp.int32),
-                accumulated_norm_factor=jnp.asarray(ck["accumulated_norm_factor"], dtype=jnp.float64),
-                window_start_amp=jnp.asarray(ck["window_start_amp"], dtype=jnp.float64),
-                last_growth_rate=jnp.asarray(ck["last_growth_rate"], dtype=jnp.float64),
-            )
-        print(f"  resumed from {snapshot} (step {int(state.step)}, t={float(state.time):.4f})")
-    elif k_path is not None:
-        res = tuple(len(geometry[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-        df = load_gkw_k_dump(k_path, res, n_species=n_species)
-
-        dat_path = k_path + ".dat"
-        t_start = read_gkw_dump_time(dat_path) if os.path.exists(dat_path) else 0.0
-        actual_dt = read_gkw_dump_dtim(dat_path) if os.path.exists(dat_path) else 0.0
+    if snapshot is not None and not os.path.isfile(snapshot):
+        raise SystemExit(f"error: snapshot {snapshot} not found")
+    if k_path is not None:
+        actual_dt = dump_scalar(k_path + ".dat", "DTIM", default=0.0)
         if 0 < actual_dt < params.dt:
             params = replace(params, dt=actual_dt)
 
-        pre = linear_precompute(geometry, params)
-        df, state = _initial_state(df, geometry, params, pre, t_start)
-        print(
-            f"  resumed from {os.path.basename(k_path)} "
-            f"(t={t_start:.4f}, dt={float(params.dt):.4e})"
-        )
-    else:
-        pre = linear_precompute(geometry, params)
-        df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
+    solver = prepare_solver(geometry, params)
+    match snapshot, k_path:
+        case str(path), None:
+            with np.load(path) as ck:
+                raw = ck["df"]
+                if raw.shape != solver.shape:
+                    raise SystemExit(
+                        f"error: snapshot df shape {raw.shape} does not match the grid {solver.shape}"
+                    )
+                df = _sharding.shard_df(raw.astype(np.complex128, copy=False), solver.ops.mesh, solver.grid)
+                if "window_elapsed" not in ck:
+                    raise SystemExit(f"error: snapshot {path} lacks growth window time (window_elapsed)")
+                state = GKState(
+                    time=jnp.asarray(ck["time"], dtype=jnp.float64),
+                    step=jnp.asarray(ck["step"], dtype=jnp.int32),
+                    accumulated_norm_factor=jnp.asarray(ck["accumulated_norm_factor"], dtype=jnp.float64),
+                    window_start_amp=jnp.asarray(ck["window_start_amp"], dtype=jnp.float64),
+                    window_elapsed=jnp.asarray(ck["window_elapsed"], dtype=jnp.float64),
+                    last_growth_rate=jnp.asarray(ck["last_growth_rate"], dtype=jnp.float64),
+                )
+            initial = SolverState(jnp.asarray(df), state)
+            print(f"  resumed from {path} (step {int(state.step)}, t={float(state.time):.4f})")
+        case None, str(path):
+            initial = solver.load_gkw(path)
+            print(
+                f"  resumed from {os.path.basename(path)} "
+                f"(t={float(initial.time_state.time):.4f}, dt={float(params.dt):.4e})"
+            )
+        case None, None:
+            initial = solver.initialize()
+        case _:
+            raise ValueError("Choose only one restart source")
+    state = initial.time_state
 
     stale = _foreign_outputs(output_dir, snapshot, int(state.step)) if args.command == "run" else []
     if stale and not args.overwrite:
@@ -427,23 +413,17 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
             "--overwrite to replace them"
         )
 
-    mesh = _sharding.build_mesh(params)
-    if mesh is not None:
-        grid = _sharding.grid_shape_from(params, geometry)
-        df = _sharding.shard_df(df, mesh, grid)
-    if pre is None:
-        pre = linear_precompute(geometry, params)
-
     if not (params.adaptive_dt and params.non_linear):
         from gyaradax.solver.cfl import estimate_linear_timestep
 
-        dt_lin = float(estimate_linear_timestep(pre, params=params))
+        dt_lin = float(estimate_linear_timestep(solver.pre, params=params))
         if dt_lin < params.dt:
             print(
                 f"  linear timestep automatically reduced: dt {params.dt:.4e} -> {dt_lin:.4e} "
                 "(linear stability estimate)"
             )
             params = replace(params, dt=dt_lin)
+            solver = replace(solver, params=params)
 
     # checkpoint cadence: --block-size > run.block_size > config's dump_interval x naverage
     run_block = int(getattr(cfg.run, "block_size", 0) or 0)
@@ -468,7 +448,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         n_steps = cfg_steps
     elif kinetic and data_dir:
         try:
-            ref_times = np.loadtxt(os.path.join(data_dir, "time.dat"))
+            ref_times = load_gkw_table(os.path.join(data_dir, "time.dat"))[:, 0]
             n_steps = max(block_size, int((ref_times[-1] - float(state.time)) / params.dt))
         except (FileNotFoundError, OSError):
             n_steps = 100 * block_size
@@ -497,11 +477,8 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     previous_snapshot = None if keep else snapshot
 
     return {
-        "df": df,
-        "geometry": geometry,
-        "params": params,
-        "state": state,
-        "pre": pre,
+        "solver": solver,
+        "initial": initial,
         "output_dir": output_dir,
         "n_steps": n_steps,
         "block_size": block_size,
@@ -511,7 +488,6 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         "stale": stale,
         "name": name,
         "data_dir": data_dir,
-        "mesh": mesh,
         "config_path": config_path,
         "effective_config": _effective_config(
             cfg, params, start_step + n_steps, saved_block_size, snapshot_every, save_dumps
@@ -538,6 +514,7 @@ def _effective_config(
 ) -> Any:
     """The config with the command-line choices folded in, so the run directory reproduces it."""
     eff = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+    assert isinstance(eff, DictConfig)
     for key, value in (
         ("solver.backend", params.backend),
         ("solver.mixed_precision", bool(params.mixed_precision)),
@@ -566,8 +543,8 @@ def _write_run_record(setup: RunSetup) -> None:
     from gyaradax.io.rundir import save_run_metadata
 
     out = setup["output_dir"]
-    save_run_metadata(out, setup["effective_config"], setup["geometry"])
-    params = setup["params"]
+    save_run_metadata(out, setup["effective_config"], setup["solver"].geometry)
+    params = setup["solver"].params
     record = {
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "host": socket.gethostname(),
@@ -577,43 +554,12 @@ def _write_run_record(setup: RunSetup) -> None:
         "resumed_from": setup["resumed_from"],
         "start_step": setup["start_step"],
         "target_step": setup["start_step"] + setup["n_steps"],
-        "backend": params.backend,
+        "backend": setup["solver"].plan.backend.value,
+        "execution_plan": str(setup["solver"].plan),
         "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
     }
     with open(os.path.join(out, "run_info.jsonl"), "a") as fh:
         fh.write(json.dumps(record) + "\n")
-
-
-def _bracket_name(params: Any, shape: Sequence[int], pre: Any) -> str | None:
-    if not params.non_linear or params.backend == "jax" or not _cuda_available():
-        return None
-    from gyaradax.backends import _cuda
-
-    _cuda._register_ffi()
-    mode = os.environ.get("GYARADAX_BRACKET", "auto")
-    if mode == "plane":
-        try:
-            nx = _cuda._plane_grid_mrad(
-                shape[-2], shape[-1], pre["ixzero"], pre["nl_mphi"],
-                fp64=not params.mixed_precision, separate_apar=params.nlapar,
-            )
-        except (ValueError, RuntimeError) as exc:
-            return f"plane unavailable ({exc})"
-        return f"plane ({nx} x 96)"
-    if mode == "v5":
-        return "v5"
-    kinetic = len(shape) == 6
-    n_dev = max(1, params.n_gpus_vp * params.n_gpus_mu * (params.n_gpus_sp if kinetic else 1))
-    nky, ns, nmu = shape[-1], shape[-3], shape[-4]
-    _, reason = _cuda._v6_row_size(
-        not params.mixed_precision,
-        pre["nl_mphi"],
-        nky,
-        math.prod(shape[:-2]) // n_dev,
-        shape[0] if kinetic else 1,
-        nmu * ns,
-    )
-    return "v6" if reason is None else f"v5 ({reason})"
 
 
 def _describe(setup: RunSetup, config_path: str) -> None:
@@ -622,20 +568,18 @@ def _describe(setup: RunSetup, config_path: str) -> None:
 
     from gyaradax.io.rundir import print_params
 
-    params = setup["params"]
+    params = setup["solver"].params
     mode = "adiabatic" if params.adiabatic_electrons else "kinetic"
     em = [n for n, on in (("A_par", params.nlapar), ("B_par", params.nlbpar)) if on]
-    mesh = setup["mesh"]
+    mesh = setup["solver"].ops.mesh
 
     print("=" * 88)
     print(f"{mode}{' + EM(' + '+'.join(em) + ')' if em else ''}: {setup['name']} ({config_path})")
     print("=" * 88)
-    print_params(params, grid_shape=setup["df"].shape)
-    print(f"  backend={params.backend}  mixed_precision={params.mixed_precision}")
-    if params.backend == "jax" and _cuda_available():
-        print("  note: the CUDA backend is built; --backend cuda runs ~3x faster per step")
+    print_params(params, grid_shape=setup["initial"].df.shape)
+    print(f"  {setup['solver'].plan}")
     if mesh is not None:
-        shape = setup["df"].shape
+        shape = setup["initial"].df.shape
         axes: tuple[int, ...] = (params.n_gpus_vp, params.n_gpus_mu)
         if len(shape) == 6:
             axes = (params.n_gpus_sp,) + axes
@@ -657,15 +601,6 @@ def _describe(setup: RunSetup, config_path: str) -> None:
     debug = [n for n in ("telemetry", "profile") if setup[n]]
     if debug:
         print(f"  debug: {', '.join(debug)} (written to the output directory)")
-
-
-def _cuda_available() -> bool:
-    try:
-        from gyaradax.backends import _cuda
-
-        return bool(_cuda.is_available())
-    except Exception:
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -697,21 +632,22 @@ def _run_telemetry(setup: RunSetup) -> Any:
 
     from gyaradax.diagnostics.telemetry import RunTelemetry
 
-    params = setup["params"]
-    mesh = setup["mesh"]
+    params = setup["solver"].params
+    mesh = setup["solver"].ops.mesh
     devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
     return RunTelemetry(
         setup["output_dir"],
         {
             "config": os.path.abspath(setup["config_path"]),
             "resumed_from": setup["resumed_from"],
-            "grid": list(setup["df"].shape),
-            "backend": params.backend,
-            "bracket": _bracket_name(params, setup["df"].shape, setup["pre"]),
+            "grid": list(setup["initial"].df.shape),
+            "backend": setup["solver"].plan.backend.value,
+            "execution_plan": str(setup["solver"].plan),
+            "bracket": str(setup["solver"].plan.bracket),
             "mixed_precision": bool(params.mixed_precision),
             "fused_linear": bool(params.fused_linear),
             "fused_bracket": bool(params.fused_bracket),
-            "linear_arith": params.linear_arith,
+            "linear_arith": setup["solver"].plan.precision.value,
             "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
             "start_step": setup["start_step"],
             "n_steps": setup["n_steps"],
@@ -739,7 +675,7 @@ def _finish_run(setup: RunSetup) -> int:
     """Reference report; exit code 2 when the run diverged."""
     print(f"output: {setup['output_dir']}")
     if setup["data_dir"]:
-        _report(setup["output_dir"], setup["data_dir"], setup["name"], not setup["params"].adiabatic_electrons)
+        _report(setup["output_dir"], setup["data_dir"], setup["name"], not setup["solver"].params.adiabatic_electrons)
     if os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
         print("exit 2: run diverged (see DIVERGED marker)")
         return 2
@@ -770,12 +706,9 @@ def _run_single(args: argparse.Namespace, config_path: str, run_dir: str | None)
     telemetry = _start_run(setup)
     t0 = time.time()
     gksimulate(
-        setup["df"],
-        setup["geometry"],
-        setup["params"],
-        setup["state"],
+        setup["solver"],
+        setup["initial"],
         setup["n_steps"],
-        pre=setup["pre"],
         output_dir=setup["output_dir"],
         checkpoint_interval=setup["block_size"],
         save_snapshots=setup["save_dumps"],
@@ -798,7 +731,7 @@ def _batch_mismatch(setups: list[RunSetup]) -> str | None:
     import jax
     import numpy as np
 
-    if any(s["mesh"] is not None for s in setups):
+    if any(s["solver"].ops.mesh is not None for s in setups):
         return "sharded runs are not batched"
 
     def layout(tree: Any) -> Any:
@@ -814,14 +747,15 @@ def _batch_mismatch(setups: list[RunSetup]) -> str | None:
     ):
         if len({s[key] for s in setups}) > 1:
             return f"{what} differ"
+    if any(s["solver"].plan != setups[0]["solver"].plan for s in setups[1:]):
+        return "execution plans differ"
     for key, what in (
-        ("df", "grid shapes"),
         ("params", "static parameters"),
         ("geometry", "geometries"),
         ("pre", "precomputed coefficients"),
     ):
-        first = layout(setups[0][key])
-        if any(layout(s[key]) != first for s in setups[1:]):
+        first = layout(getattr(setups[0]["solver"], key))
+        if any(layout(getattr(s["solver"], key)) != first for s in setups[1:]):
             return f"{what} differ"
     return None
 
@@ -875,12 +809,13 @@ def _run_batched(args: argparse.Namespace, run_dirs: list[str | None]) -> int:
     telemetries = [_start_run(s) for s in setups]
     t0 = time.time()
     gksimulate_batched(
-        jnp.stack([s["df"] for s in setups]),
-        _stack([s["geometry"] for s in setups]),
-        _stack([s["params"] for s in setups]),
-        _stack([s["state"] for s in setups]),
+        jnp.stack([s["initial"].df for s in setups]),
+        _stack([s["solver"].geometry for s in setups]),
+        _stack([s["solver"].params for s in setups]),
+        _stack([s["initial"].time_state for s in setups]),
         setups[0]["n_steps"],
-        pre_batch=_stack([s["pre"] for s in setups]),
+        ops_batch=_stack([s["solver"].ops for s in setups]),
+        plan=setups[0]["solver"].plan,
         output_dirs=[s["output_dir"] for s in setups],
         labels=names,
         previous_snapshots=[s["previous_snapshot"] for s in setups],
@@ -909,29 +844,27 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     import jax
     import numpy as np
 
-    from gyaradax.solver.rk4 import gksolve
     from gyaradax.diagnostics.telemetry import device_memory, profile_block
 
     args.from_scratch = True
     setup = _setup_run(args.configs[0], args)
     _describe(setup, args.configs[0])
 
-    df, state = setup["df"], setup["state"]
-    geometry, params, pre = setup["geometry"], setup["params"], setup["pre"]
+    solver, state = setup["solver"], setup["initial"]
 
     print(f"\nwarmup (compilation) — {args.steps} steps x {args.blocks} blocks")
     w0 = time.time()
-    df_w, _, state_w = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
-    jax.block_until_ready(df_w)
+    warmup = solver.run(state, steps=args.steps)
+    jax.block_until_ready(warmup.state.df)
     print(f"compilation: {time.time() - w0:.2f}s")
 
-    mesh = setup["mesh"]
+    mesh = setup["solver"].ops.mesh
     devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
     times = []
     for i in range(args.blocks):
         t0 = time.time()
-        df, _, state = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
-        jax.block_until_ready(df)
+        state = solver.run(state, steps=args.steps).state
+        jax.block_until_ready(state.df)
         dt = time.time() - t0
         times.append(dt)
         print(
@@ -950,9 +883,9 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         import tempfile
 
         out = args.output_dir or tempfile.mkdtemp(prefix="gyaradax_profile_")
-        with profile_block(out, args.steps, int(state.step)):
-            df, _, state = gksolve(df, geometry, params, state, n_steps=args.steps, pre=pre)
-            jax.block_until_ready(df)
+        with profile_block(out, args.steps, int(state.time_state.step)):
+            state = solver.run(state, steps=args.steps).state
+            jax.block_until_ready(state.df)
     return 0
 
 
@@ -971,15 +904,16 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 def _cmd_info(args: argparse.Namespace) -> int:
     configure_runtime_env(device=-1, device_list=args.device_list)
 
+    from importlib.metadata import version
+
     import jax
-    import jaxlib
 
     import gyaradax
-    from gyaradax.backends import _cuda
+    from gyaradax.backends.cuda import library
 
     print(f"gyaradax   : {getattr(gyaradax, '__version__', 'dev')} ({os.path.dirname(gyaradax.__file__)})")
     print(f"python     : {sys.version.split()[0]} ({sys.executable})")
-    print(f"jax/jaxlib : {jax.__version__} / {jaxlib.__version__}")
+    print(f"jax/jaxlib : {jax.__version__} / {version('jaxlib')}")
     try:
         devices = jax.devices()
     except RuntimeError as exc:
@@ -989,34 +923,34 @@ def _cmd_info(args: argparse.Namespace) -> int:
     for d in devices:
         print(f"             [{d.id}] {d}")
     try:
-        cuda_ok = _cuda.is_available()
+        cuda_ok = library.is_available()
     except Exception as exc:  # pragma: no cover - diagnostic path
         cuda_ok = False
         print(f"cuda kernels: error — {exc}")
     print(f"cuda backend: {'available' if cuda_ok else 'not available (JAX backend only)'}")
-    print(f"lib path    : {_cuda.LIB_PATH} ({'present' if _cuda.LIB_PATH.exists() else 'missing'})")
+    print(f"lib path    : {library.LIB_PATH} ({'present' if library.LIB_PATH.exists() else 'missing'})")
     if cuda_ok:
-        _cuda._register_ffi()
+        library.register_ffi()
         forced = os.environ.get("GYARADAX_BRACKET")
+        sizes = ()
         bracket = "v5 (library built without cuFFTDx)"
-        if _cuda._has_bracket_v6:
-            archs, sizes = _cuda.v6_build(False)
+        if library.has_bracket_v6:
+            archs, sizes = library.v6_build(False)
             sms = ", ".join(str(a // 10) for a in archs)
             bracket = f"v6 (cuFFTDx, SM {sms}; v5 with a warning elsewhere)"
         if forced == "plane":
             sizes_xy = []
             for nkx in (85, 191):
                 try:
-                    nx = _cuda._plane_grid_mrad(
-                        nkx, 32, nkx // 2, 96, fp64=False, separate_apar=False
-                    )
+                    from gyaradax.backends.cuda.bracket import plane_grid_mrad
+                    nx = plane_grid_mrad(nkx, 32, nkx // 2, 96, fp64=False)
                 except (ValueError, RuntimeError):
                     continue
                 sizes_xy.append(f"{nx} x 96")
             bracket = f"plane ({', '.join(sizes_xy)})" if sizes_xy else "plane unavailable"
-            bracket += " (requires mixed precision and a single potential)"
+            bracket += " (requires mixed precision, supports ES and EM)"
         print(f"bracket     : {bracket}{f'; GYARADAX_BRACKET={forced}' if forced else ''}")
-        if _cuda._has_bracket_v6:
+        if library.has_bracket_v6:
             cover = f"nky <= {(max(sizes) + 2) // 3}" if sizes else "none on this GPU"
             print(f"v6 sizes    : {', '.join(map(str, sizes))} ({cover})")
     nccl = importlib.util.find_spec("nvidia.nccl") is not None
@@ -1031,42 +965,31 @@ def _report(output_dir: str, data_dir: str, name: str, kinetic: bool) -> None:
     """Compare time-averaged fluxes against a GKW reference directory."""
     import numpy as np
 
-    flux_path = os.path.join(output_dir, "fluxes.npz")
-    growth_path = os.path.join(output_dir, "growth.npz")
-    if not os.path.exists(flux_path):
+    from gyaradax.io.gkw import load_gkw_table
+    from gyaradax.io.rundir import load_run
+
+    run = load_run(output_dir, fields=("fluxes",))
+    if "fluxes" not in run:
         print("diagnostics not found, skipping comparison")
         return
 
-    fluxes_data = np.load(flux_path)["fluxes"]
-    sim_times = np.load(growth_path)["time"]
     try:
-        ref_fluxes = np.loadtxt(os.path.join(data_dir, "fluxes.dat"))
-        ref_time = np.loadtxt(os.path.join(data_dir, "time.dat"))
-    except (FileNotFoundError, OSError):
+        ref_fluxes = load_gkw_table(os.path.join(data_dir, "fluxes.dat"))
+        ref_time = load_gkw_table(os.path.join(data_dir, "time.dat"))[:, 0]
+    except OSError:
         print("reference data not found, skipping comparison")
         return
 
-    if kinetic and fluxes_data.ndim == 3:
-        avg_start = max(0, len(fluxes_data) - len(fluxes_data) // 4)
-        n_avg = len(fluxes_data) - avg_start
-        print(f"\n{name} time-averaged eflux (last {n_avg} blocks):")
-        for sp_idx, (sp_name, ref_col) in {0: ("ion", 1), 1: ("electron", 4)}.items():
-            if sp_idx >= fluxes_data.shape[1]:
-                continue
-            sim_avg = np.mean(fluxes_data[avg_start:, sp_idx, 1])
-            ref_avg = np.mean(
-                [ref_fluxes[np.argmin(np.abs(ref_time - t)), ref_col] for t in sim_times[avg_start:]]
-            )
-            rel_err = abs(sim_avg - ref_avg) / max(abs(ref_avg), 1e-15)
-            print(f"  {sp_name:>10s}: sim={sim_avg:.4e}  ref={ref_avg:.4e}  rel_err={rel_err:.2e}")
-    else:
-        avg_count = 80
-        sim_avg = np.mean(fluxes_data[-avg_count:, 1])
-        ref_avg = np.mean(
-            [ref_fluxes[np.argmin(np.abs(ref_time - t)), 1] for t in sim_times[-avg_count * 3 :]]
-        )
-        print(f"\n{name} time-averaged eflux (last {avg_count}):")
-        print(f"  sim={sim_avg:.4e}  ref={ref_avg:.4e}  abs_err={abs(sim_avg - ref_avg):.2e}")
+    fluxes = run["fluxes"]
+    count = max(1, len(fluxes) // 4) if kinetic else min(80, len(fluxes))
+    samples = [np.argmin(np.abs(ref_time - t)) for t in run["time"][-count:]]
+    print(f"\n{name} time-averaged eflux (last {count} blocks):")
+    for i, species in enumerate(("ion", "electron")[:fluxes.shape[1]]):
+        sim_avg = np.mean(fluxes[-count:, i, 1])
+        ref_avg = np.mean(ref_fluxes[samples, 3 * i + 1])
+        error = abs(sim_avg - ref_avg)
+        metric = f"rel_err={error / max(abs(ref_avg), 1e-15):.2e}" if kinetic else f"abs_err={error:.2e}"
+        print(f"  {species:>10s}: sim={sim_avg:.4e}  ref={ref_avg:.4e}  {metric}")
 
 
 # ---------------------------------------------------------------------------

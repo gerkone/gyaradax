@@ -46,19 +46,14 @@ gyaradax run configs/kinetic/nonlinear/benchmark.yaml --backend cuda --n-gpus 2
 
 ## Notebooks
 
-The notebooks in [`notebooks/`](https://github.com/gerkone/gyaradax/tree/master/notebooks) reproduce the checks and experiments of {doc}`../validation/verification`. Most need a GPU. `validation.ipynb` compares runs with the JSON diagnostics of the reference dataset.
+The four [analytic reports](https://github.com/gerkone/gyaradax/tree/master/notebooks/validation) plot saved traces against the predictions in {doc}`../validation/analytical`. The three differentiable examples run the solver and benefit from a GPU.
 
 | Notebook | Content |
 |---|---|
 | `validation/` | Zonal flow, GAM, collision, ion-acoustic and kinetic Alfvén wave tests |
-| `kinetic_analytical.ipynb` | drift waves, trapped-electron modes and a Cyclone electron-model example |
-| `em_analytical.ipynb` | Waltz $\beta$ scan and eigenmode structure |
-| `gkw_cases.ipynb` | growth rates of GKW's standard test cases against the GKW reference |
 | `inverse_problem.ipynb` | recovering $R/L_T$ from the potential by gradient descent through the solver |
 | `sensitivity_analysis.ipynb` | $\partial\gamma(k_y)/\partial(R/L_T)$ by automatic differentiation |
 | `sitl.ipynb` | a learned spectral correction trained inside the simulation loop |
-| `validation.ipynb` | nonlinear fluxes and spectra against GKW trajectories |
-| `em_rollout_flux_comparison.ipynb` | electromagnetic nonlinear fluxes against GKW |
 
 ## Plotting
 

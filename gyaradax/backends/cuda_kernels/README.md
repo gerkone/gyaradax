@@ -2,79 +2,64 @@
 
 This directory holds the CUDA kernels of the linear RHS, the EM field moments and the Poisson bracket, used via JAX FFI.
 
-## Prerequisites
-- **CUDA Toolkit**: NVCC and cuFFT. Tested for cudatoolkit >=13.1
-
-- **Python**: An environment with `jaxlib` installed (for FFI headers). The base `gyaradax` install depends on CPU-compatible `jax`; install the CUDA extra when building or using these kernels:
-  ```bash
-  pip install -e ".[cuda13]"
-  ```
-  Make sure the installed JAX/JAXLIB CUDA version is compatible with your local CUDA toolkit. See https://docs.jax.dev/en/latest/installation.html#pip-installation-nvidia-gpu-cuda-installed-locally-harder
-  The default install of JAX does not use your system's cudatoolkit, but rather installs its own. This can lead to version mismatches.
-
 ## Building the Library
 
-CMake builds the native and SBP operators, collision and field kernels, and
-the v5 and plane brackets into `libgyaradax_cuda.so`. Only the v6 bracket
-depends on cuFFTDx. Rebuild the library when switching to a checkout with
-different FFI signatures. The backend checks for required kernel symbols
-before registering them with JAX.
+Use CMake 3.26 or newer, the CUDA toolkit (NVCC, cuFFT and `bin2c`, tested
+with CUDA 13.1 or newer), and a C++20 host compiler. The CUDA backend needs
+a Python environment with `jaxlib` for its XLA FFI headers. Install the CUDA
+extra from the repository root with `pip install -e ".[cuda13]"`.
 
-### One-liner to Build
-From this directory:
+Run these commands from this directory with the intended environment active.
+
 ```bash
-mkdir -p _build && cd _build && cmake .. -DCMAKE_BUILD_TYPE=Release && cmake --build . -j$(nproc) && cmake --install . && cd ..
+cmake -S . -B _build -DPython3_EXECUTABLE="$(command -v python)"
+cmake --build _build --parallel
+ctest --test-dir _build --output-on-failure
+cmake --install _build
 ```
 
-### Manual Steps
-1. **Create Build Directory**:
-   ```bash
-   mkdir -p _build && cd _build
-   ```
+- Single-configuration builds default to Release. CMake reports the selected Python
+  interpreter, JAX include directory, CUDA toolkit and GPU architectures.
+- `GPU_ARCHITECTURES=native` targets the build machine's visible GPUs. For a CPU
+  build node or a checkout shared across GPU generations, add e.g.
+  `-DGPU_ARCHITECTURES="86;90;103"` to the configure command. The kernels require
+  compute capability 8.0 or newer. The cuFFT LTO callbacks use their own
+  `LTO_ARCHITECTURES` list (default `80;90;100`).
+- The default install places `libgyaradax_cuda.so` beside this file, where
+  `cuda/library.py` loads it. Use `cmake --install _build --prefix /path/to/staging`
+  to install elsewhere. For an existing build tree with a cached prefix, set
+  `-DCMAKE_INSTALL_PREFIX="$PWD"` during configuration to install here.
+- Rebuild after switching to a checkout with different FFI signatures. The
+  backend checks for required symbols before registering them with JAX.
 
-2. **Configure with CMake**:
-   Make sure your target Python environment is active so CMake can find the correct JAX headers.
-   ```bash
-   cmake .. -DCMAKE_BUILD_TYPE=Release
-   ```
-   By default (`GPU_ARCHITECTURES=native`) the kernels are compiled for the GPU of the build
-   machine only: building on an H100 node gives sm_90, on a B300 node sm_103, with no flags. For a
-   library that runs on several GPU types (a checkout shared by H100 and B300 nodes), or when the
-   build node has no GPU, list the architectures:
-   ```bash
-   cmake .. -DCMAKE_BUILD_TYPE=Release -DGPU_ARCHITECTURES="90;103"
-   ```
-   The cuFFT LTO callbacks use `LTO_ARCHITECTURES` (default `80;90;100`, enough for A100, H100 and
-   Blackwell); the cuFFTDx row kernels follow `GPU_ARCHITECTURES`.
-   Need compute capability >= 80.
-   cmake prints the detected compute capability, jaxlib version, and cudatoolkit. Check that these are correct before proceeding.
-   Kernels were tuned on sm_90 (H100) and sm_103 (B300).
-   
+The `gyaradax_stencil` interface target supplies the headers and C++20
+requirements to both `gyaradax_cuda` and `stencil_contracts`. The latter runs
+on the CPU and needs a CUDA compiler. To check the headers without Python,
+JAX or a GPU, use a separate build directory.
 
-3. **Build**:
-   ```bash
-   cmake --build . -j$(nproc)
-   ```
+```bash
+cmake -S . -B build/contracts -DBUILD_CUDA_BACKEND=OFF
+cmake --build build/contracts
+ctest --test-dir build/contracts --output-on-failure
+```
 
-4. **Install**:
-   This command copies the library into the parent directory, where it is found by `_cuda.py`.
-   ```bash
-   cmake --install .
-   ```
+Set `-DBUILD_TESTING=OFF` for a library-only build.
 
-## Optional: cuFFTDx (v6 Poisson bracket)
-With the header-only `nvidia-mathdx` package installed (`pip install nvidia-mathdx`), CMake
-also builds the v6 Poisson bracket (`kernels/cufft_bracket_v6.cu`): cuFFT column passes on the
-retained ky columns plus cuFFTDx row kernels that fuse the inverse row FFT, the bracket and the
-forward row FFT. CMake prints the cuFFTDx path and the v6 architectures and row FFT sizes; point it
-at the headers with `-DCUFFTDX_INCLUDE_DIR=<.../nvidia/mathdx/include>` if Python cannot import
-`nvidia.mathdx`. The row kernels cover every nky up to `-DBRACKET_V6_NKY_MAX` (default 192): the
-sizes are `linear_precompute`'s dealiased ky lengths for those nky and a power of two all of them
-can pad to, less the ones cuFFTDx runs only with a global workspace (a grid with such a length runs
-at the next built one). `gyaradax info`
-lists what was built. Without cuFFTDx, or for grids v6 has no kernel for, the v5 pipeline runs
-with a one-time warning. Set `GYARADAX_BRACKET=v5` to force the v5 pipeline (bitwise reproduction
-of earlier runs).
+## Optional cuFFTDx bracket
+
+When CMake finds the headers from `nvidia-mathdx`, it builds the v6 Poisson
+bracket in addition to the v5 and plane brackets. The v6 kernel combines
+cuFFT column passes on the retained ky columns with cuFFTDx row kernels that
+fuse the inverse row FFT, bracket and forward row FFT. To supply the headers
+directly, set `-DCUFFTDX_INCLUDE_DIR=/path/to/nvidia/mathdx/include`. An
+explicit directory must contain `cufftdx.hpp`.
+
+`BRACKET_V6_NKY_MAX` defaults to 192. CMake generates candidate row lengths
+from the same dealiased grid calculation as the solver and adds a power of
+two that fits every requested grid. A length requiring global workspace
+uses the next suitable built length. Run `gyaradax info` to see the compiled
+sizes. If v6 is unavailable or cannot cover a grid, the backend warns once
+and runs v5. Set `GYARADAX_BRACKET=v5` to select v5 explicitly.
 
 ## Experimental plane bracket
 
@@ -83,9 +68,8 @@ The plane kernel implements both FFT axes directly in CUDA. It builds with or wi
 Set `GYARADAX_BRACKET=plane` before JAX traces the mixed-precision bracket.
 With `GYARADAX_BRACKET_MRAD=auto`, the retained spectrum selects the padded grid.
 An explicit override must match its X length. Both grids require centered kx
-modes and one potential field, including corrections already combined into it.
-Separate A_parallel gradients are unsupported. Incompatible requests raise an
-error. The v6 `fused_bracket` callback setting has no effect on this path.
+modes. Incompatible requests raise an error. The v6 `fused_bracket` callback
+setting has no effect on this path.
 
 | Retained modes | Padded grid | Shared memory per block | Y rows per warp |
 |---|---|---:|---:|
@@ -114,7 +98,7 @@ registers, then the half warp transposes in the signed ky buffer. For 128
 points the two interleaved 8 × 8 transposes leave one butterfly across
 adjacent lanes. For 288 points a 16 × 16 transpose gives each lane a
 complete 16-point FFT. The remaining two 16-point FFTs use XOR shuffles.
-C++17 `constexpr` generates both axes' twiddle tables in FFT register
+C++ `constexpr` generates both axes' twiddle tables in FFT register
 order. Threads copy them from read-only device data into shared memory
 once per block. The X table uses 1 KiB or 2.25 KiB per block.
 
@@ -131,7 +115,22 @@ The Y stage uses 16 KiB for warp-local transposes and 768 bytes for shared
 twiddle factors. Compare outputs with a mixed-precision tolerance because
 the FFT factorization differs from v6.
 
-`bracket_plane_ffi` returns the masked spectrum and gradient scratch as
+For EM runs, the potential launch transforms two contiguous batches in
+local (species, mu, s) order. The first holds `J0 * phi` plus the optional
+B_parallel correction. The second holds `J0 * A_parallel`. The distribution
+launch groups adjacent parallel velocities for L2 reuse and combines the
+packed gradients with `apar_chi_vfac[species, v]` before the determinant.
+The distribution kernel loads gradients ahead of the inverse Y transform.
+On the 288 × 96 grid each lane transfers two consecutive samples of one
+field in a single 128-bit access. On the 128 × 96 grid it uses 64-bit
+loads to avoid register spills at two blocks per SM on Hopper. Both
+layouts keep the fields separate and store one complex FP32 value per field and padded grid point.
+
+The single-batch specialization handles ES, B_parallel alone and explicit
+velocity-dependent corrections. Such corrections require one potential
+plane per distribution plane.
+
+`bracket_plane_fp32_ffi` returns the masked spectrum and gradient scratch as
 `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96.
 The public nonlinear operator widens it to `complex128` before applying
 the scale, so JAX can fuse both operations into the RK4 update.
@@ -145,20 +144,104 @@ outgoing stage. The SBP collision term has its own FP64 input.
 
 The CUDA backend uses the same [cylindrical Landau blocks](../../../docs/numerics/sbp-origin.md#assembly-and-application) as JAX. The origin stage packs the two velocity parities and, for symmetric field lines, two spatial cells per matrix. Each warp streams FP64 rows and reduces both components of the complex distribution together. With paired columns and a width divisible by eight the warp reuses those inputs across eight rows. Other widths use one row per warp with a partial final iteration. The weak rate passes through the current constraint before the volume kernel updates the origin.
 
-Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/unit/test_sbp_parallel.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
+Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/integration/test_cuda_sbp.py -k "cuda_landau or cuda_constrained_origin"` on a GPU to compare complex products, origin slopes and two fused RK steps against JAX.
 
-## Files
-- `CMakeLists.txt`: Build system configuration.
+## Stencil design
+
+Native and SBP are peers. The headers under `include/gyaradax/` use CUDA and
+C++20 and can be included independently of XLA. The handwritten sweeps in
+`kernels/native/linear_rhs_es.cuh` and `kernels/sbp/volume.cuh` own thread
+mapping, prefetches, barriers, buffer reuse and fused outputs. Their
+corresponding `.cu` files validate JAX operands and select specializations.
+
+- `types/windows.cuh` checks the axis, signed interval and each sample type.
+  A projection uses spatial offsets −1 through +2. Its transpose needs −2
+  through +1. A window that supplies just one cannot serve the other.
+- `types/views.cuh` separates phase, gyro and field offsets. Preserve the
+  index width of the layout when caching a partial address.
+- `memory/ring.cuh` represents plane-major and row-major shared storage.
+  A sweep publishes the current plane to other threads at a block barrier.
+  Velocity neighbours are private to the lane. All padded lanes must still
+  reach the barriers.
+- `ops/velocity.cuh` applies five coefficients in increasing offset order.
+  Native FP64 and double-single continue the parallel sum with staged
+  register values. SBP starts a separate sum from a shared-memory window.
+  The general native RHS evaluates D1 and D4 independently before scaling,
+  since combining their coefficients would change rounding.
+- `ops/distribution.cuh` distinguishes physical and mixed distributions.
+  Reconstruct only when the input includes a skin correction. An A_parallel
+  drive can also be present on an already physical input.
+- `ops/sbp/` contains the numerical contractions and lifts. The caller
+  decides where to store the results. `execution/native/` and
+  `execution/sbp/` define geometry and scratch sizes shared by host and
+  device. Keep tuning decisions there and keep barriers out of numerical
+  helpers.
+
+### Checking a change
+
+Save the baseline library before rebuilding. Use the same toolkit, build
+type and GPU architectures for both libraries. From this directory run
+
+```bash
+cmake --build _build --target stencil_contracts
+ctest --test-dir _build --output-on-failure
+python tests/compare_codegen.py /path/to/baseline.so _build/libgyaradax_cuda.so
+```
+
+The contract test runs on a CPU. It checks valid and invalid compositions,
+scratch sizes and the partial ky tile case. The comparison uses `cuobjdump`,
+`readelf` and `c++filt`. It counts identical device text and resource records
+per architecture and kernel family, allowing C++ template names to change.
+A difference returns a nonzero exit status for inspection. Matching sets
+alone cannot verify dispatch, host launch dimensions or runtime.
+
+For two builds with the same FFI signatures, run the following from the
+repository root on one idle GPU with the test dependencies installed.
+
+```bash
+PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
+    /path/to/baseline.so gyaradax/backends/cuda_kernels/_build/libgyaradax_cuda.so \
+    es ds collisions curvature upwind --isolated --pairs 40
+```
+
+This checks all outputs bitwise and times a linear RK stage including the
+field solve. Both libraries receive the same seeded data through the JAX
+backend. The optional `--isolated` pass also measures the individual FFI
+calls with their actual operands. The script alternates warmed execution
+order and reports host elapsed time per call with a device wait per batch.
+Positive paired changes mean the candidate was slower. The percentiles
+describe run-to-run variation. Repeat noisy results
+before drawing conclusions. This check does not exercise nonlinear FFTs
+or multi-device communication.
+
+## Kernel files
+
+- `kernels/stencil_ffi.cuh` defines XLA buffer and attribute types. `kernels/sbp.cuh` holds SBP launch and buffer helpers.
 - `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
-- `kernels/sbp_volume.cu` applies the folded stencil, linked halo and reduced face lift for both SBP closures, updates RK4 and accumulates outgoing velocity moments.
-- `kernels/linear_rhs_fused.cu`: fused linear RHS (ES and EM: A_par, B_par, conservative parallel dissipation), all species in one launch; ky tiles for ns * nky > 1024 and HALO variants that read the vpar neighbours of a vpar shard from halo buffers.
-- `kernels/linear_rhs_es.cu` and `kernels/linear_rhs_ds.cu` implement the native electrostatic updates in FP64 and double-single arithmetic. Both use `kernels/rk_extra.cuh` for the nonlinear and collision inputs.
-- `kernels/collision_rhs.cu` evaluates the separate native collision stencil.
-- `kernels/field_moments.cu`: velocity moments of the kinetic EM field solve (A_par, phi, B_par).
+- `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves.
+- `kernels/linear_rhs_fused.cu` runs the general native RHS with optional A_parallel, B_parallel and conservative parallel dissipation.
+- `kernels/collision_rhs.cu` evaluates the separate native collision stencil. It shares the tap ordering in `ops/native/tables.cuh` and halo layout in `execution/native/shard_halo.cuh` with the native sweep.
+- `kernels/field_moments.cu` computes velocity moments for the kinetic EM field solve.
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).
 - `kernels/cufft_bracket_v6.cu`: v6 Poisson bracket (needs cuFFTDx, see above).
 - `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
 - `lto_callbacks/`: cuFFT LTO load/store callbacks and the shared pack routines.
 - `kernels/bracket_plane.cu` implements both optional plane sizes.
+
+### Comparing Python solver changes
+
+Run from the candidate repository root on an idle GPU. Both revisions must include the benchmark worker, the same cases and the same binary at `gyaradax/backends/cuda_kernels/libgyaradax_cuda.so`. Each worker uses the solver API, fixtures and configs from its own checkout.
+
+```bash
+PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_setup.py /path/to/reference --pairs 120
+```
+
+The two workers compile independently and alternate the order of timed batches.
+The comparison checks the RK outputs bitwise before reporting paired timing
+changes. Use `--reverse` to start the candidate worker first or `--cases es ds
+collisions curvature upwind nonlinear` to select cases. Timing excludes geometry,
+coefficient setup and compilation. The instruction signature summarizes compiled
+opcodes and shapes. Custom calls, fusions and XLA buffer sizes help explain
+changes. Use a profiler for actual GPU launches and peak device memory.

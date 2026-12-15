@@ -10,6 +10,7 @@ from typing import Dict
 import jax.numpy as jnp
 
 from gyaradax.core.state import GKPre
+from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.operators.fields import _compute_fields, g_to_f
 
 _warned = set()
@@ -34,16 +35,16 @@ def em_chi_correction(ndim: int, pre, apar=None, bpar=None):
         The correction broadcast to the distribution's shape, or None without EM fields.
     """
     chi_corr = None
-    if apar is not None and "apar_chi_factor" in pre:
+    if apar is not None and pre.fields.apar_chi_factor is not None:
         apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
         if ndim == 6:
             apar_b = apar_b[jnp.newaxis]
-        chi_corr = pre["apar_chi_factor"] * apar_b
-    if bpar is not None and "bpar_chi_factor" in pre:
+        chi_corr = pre.fields.apar_chi_factor * apar_b
+    if bpar is not None and pre.fields.bpar_chi_factor is not None:
         bpar_b = bpar[jnp.newaxis, jnp.newaxis, :, :, :]
         if ndim == 6:
             bpar_b = bpar_b[jnp.newaxis]
-        bpar_chi = pre["bpar_chi_factor"] * bpar_b
+        bpar_chi = pre.fields.bpar_chi_factor * bpar_b
         chi_corr = bpar_chi if chi_corr is None else chi_corr + bpar_chi
     return chi_corr
 
@@ -68,7 +69,7 @@ class SolverOps(ABC):
         # device mesh of a sharded run (None on a single device)
         self.mesh = mesh
 
-    def tree_flatten(self):
+    def tree_flatten(self) -> tuple[tuple[GKPre], tuple]:
         return (self.pre,), (self.use_z2z, self.mixed_precision, self.mesh)
 
     @classmethod
@@ -76,6 +77,14 @@ class SolverOps(ABC):
         (pre,) = children
         use_z2z, mixed_precision, mesh = aux_data
         return cls(pre, use_z2z=use_z2z, mixed_precision=mixed_precision, mesh=mesh)
+
+    @abstractmethod
+    def plan(self, dg, params) -> ExecutionPlan:
+        """Resolve static stage decisions for the supplied distribution layout."""
+
+    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
+        """Apply a fused update only for plans that explicitly request one."""
+        raise NotImplementedError(f"{type(self).__name__} cannot execute {plan.rk}")
 
     @abstractmethod
     def nonlinear_term_iii(
@@ -91,6 +100,7 @@ class SolverOps(ABC):
         chi_correction: jnp.ndarray | None = None,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
+        plan=None,
     ) -> jnp.ndarray:
         """Compute term III (nonlinear ExB advection) via pseudospectral method.
 
@@ -128,7 +138,6 @@ class SolverOps(ABC):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
@@ -143,7 +152,6 @@ class SolverOps(ABC):
             phi: Electrostatic potential (ns, nkx, nky)
             geometry: Geometry dict with grid and metric data
             params: GKParams with physical parameters
-            pre: GKPre with precomputed coefficients
             apar: Parallel vector potential (ns, nkx, nky), None for electrostatic
             bpar: Parallel magnetic perturbation (ns, nkx, nky), or None
 
@@ -155,13 +163,14 @@ class SolverOps(ABC):
         """
         raise NotImplementedError
 
-    def compute_fields(self, dg: jnp.ndarray, geometry, params, pre):
+    def compute_fields(self, dg: jnp.ndarray, geometry, params, *, strategy=None):
+        pre = self.pre
         return _compute_fields(dg, geometry, params, pre)
 
-    def linear_stage(self, dg, geometry, params, pre):
+    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
         """Apply the field-coupled linear stage to the evolved distribution."""
-        phi, apar, bpar = self.compute_fields(dg, geometry, params, pre)
-        slope = self.linear_rhs_from_g(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        phi, apar, bpar = self.compute_fields(dg, geometry, params)
+        slope = self.linear_rhs_from_g(dg, phi, geometry, params, apar=apar, bpar=bpar)
         return slope, phi, apar, bpar
 
     def linear_rhs_from_g(
@@ -170,7 +179,6 @@ class SolverOps(ABC):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
@@ -183,7 +191,6 @@ class SolverOps(ABC):
             phi: Potential, (ns, nkx, nky).
             geometry: Geometry dict.
             params: Run parameters.
-            pre: Precomputed coefficients.
             apar: A_par, (ns, nkx, nky), or None.
             bpar: B_par, (ns, nkx, nky), or None.
 
@@ -191,5 +198,6 @@ class SolverOps(ABC):
             The linear RHS, same shape as ``dg``.
         """
         # backends may fuse the g -> f conversion
+        pre = self.pre
         df = g_to_f(dg, apar, params, pre) if apar is not None else dg
-        return self.linear_rhs(df, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        return self.linear_rhs(df, phi, geometry, params, apar=apar, bpar=bpar)

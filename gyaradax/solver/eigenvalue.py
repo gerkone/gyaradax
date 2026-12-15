@@ -4,7 +4,7 @@ Mirrors GKW's `eiv_integration.F90`: the linear RHS -- field solve, g -> f
 transform and collisions included -- is wrapped as a matrix-free matvec and
 handed to Arnoldi. Unlike an initial-value run, which only ever converges to
 the dominant root, this reaches the subdominant and damped modes too. The
-matvec is the exact operator the IVP integrates (`gkstep_single._rhs` with
+matvec is the exact operator the IVP integrates (`SolverOps.linear_stage` with
 ``non_linear=False``).
 
 Eigenvalues follow GKW's convention, lambda = gamma + i*omega for
@@ -76,14 +76,14 @@ def _df_shape(geometry: Dict[str, jnp.ndarray], n_species: int, kinetic: bool) -
 
 def _resolve_n_species(params: Any, n_species: int) -> int:
     """For kinetic runs, derive the species count from params.mas."""
-    if bool(params.adiabatic_electrons):
+    if bool(params.physics.adiabatic_electrons):
         return 1
-    mas = np.atleast_1d(np.asarray(params.mas))
+    mas = np.atleast_1d(np.asarray(params.physics.mas))
     return max(int(n_species), int(mas.shape[0]))
 
 
 def _check_linear(params: Any) -> None:
-    if bool(params.non_linear):
+    if bool(params.physics.non_linear):
         raise ValueError(
             "eigensolve requires a linear operator: set params.non_linear=False"
         )
@@ -96,16 +96,16 @@ def _embed_ky(vecs: np.ndarray, full_shape: Tuple[int, ...], iky: int) -> np.nda
     return out
 
 
-def _build_rhs_matvec(geometry, params, pre, ops):
+def _build_rhs_matvec(geometry, params, ops):
     """Pure linear-operator matvec: L(dg) = linear_rhs(g_to_f(dg), fields(dg)).
 
     Identical to the operator integrated by ``gkstep_single`` when
-    ``params.non_linear`` is False (rk4.py `_rhs`).
+    ``params.non_linear`` is False.
     """
 
     @jax.jit
     def matvec(df):
-        return ops.linear_stage(df, geometry, params, pre)[0]
+        return ops.linear_stage(df, geometry, params)[0]
 
     return matvec
 
@@ -113,10 +113,10 @@ def _build_rhs_matvec(geometry, params, pre, ops):
 def _exp_timestep(dt, pre, params):
     if dt is not None:
         return float(dt)
-    return min(float(params.dt), float(estimate_linear_timestep(pre, params)))
+    return min(float(params.integration.dt), float(estimate_linear_timestep(pre, params)))
 
 
-def _build_exp_matvec(geometry, params, pre, ops, dt, n_steps=1):
+def _build_exp_matvec(geometry, params, ops, dt, n_steps=1):
     """N-step linear RK4 matvec: M(df) = (one_step)^n_steps · df.
 
     Each one_step is M_1 = df + dt/6 (k1+2k2+2k3+k4); eigenvalues of M are
@@ -125,7 +125,7 @@ def _build_exp_matvec(geometry, params, pre, ops, dt, n_steps=1):
     improving Arnoldi convergence. Matches GKW's advance_large_step_explicit
     pattern in mat_vec_product_exp.
     """
-    rhs = _build_rhs_matvec(geometry, params, pre, ops)
+    rhs = _build_rhs_matvec(geometry, params, ops)
 
     def one_step(df):
         k1 = rhs(df)
@@ -232,7 +232,7 @@ def eigensolve_linear(
         raise ValueError(f"mode must be 'rhs' or 'exp', got {mode!r}")
     _check_linear(params)
 
-    kinetic = not bool(params.adiabatic_electrons)
+    kinetic = not bool(params.physics.adiabatic_electrons)
     n_species = _resolve_n_species(params, n_species)
     full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
@@ -246,14 +246,9 @@ def eigensolve_linear(
         build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
         pre = build(geometry, replace(params, backend=backend))
 
-    ops = create_ops(
-        pre,
-        backend=backend,
-        use_z2z=getattr(params, "use_z2z", False),
-        mixed_precision=getattr(params, "mixed_precision", False),
-    )
+    ops = create_ops(pre, replace(params, backend=backend))
 
-    rhs_matvec = _build_rhs_matvec(geometry, params, pre, ops)
+    rhs_matvec = _build_rhs_matvec(geometry, params, ops)
     if mode == "rhs":
         jmatvec = rhs_matvec
         which = which or "LR"
@@ -262,7 +257,6 @@ def eigensolve_linear(
         jmatvec = _build_exp_matvec(
             geometry,
             params,
-            pre,
             ops,
             jnp.asarray(dt_val, dtype=jnp.float64),
             n_steps=n_steps_per_matvec,
@@ -283,7 +277,7 @@ def eigensolve_linear(
         v0 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex128)
     else:
         v0 = np.asarray(v0, dtype=np.complex128).reshape(-1)
-    origin = pre.get("sbp", {}).get("origin")
+    origin = pre.origin
     if origin is not None:
         v0 = np.asarray(project_origin(jnp.asarray(v0).reshape(df_shape), params, origin)).reshape(-1)
         if not np.any(v0):
@@ -469,7 +463,7 @@ def eigensolve_linear_jax(
         raise ValueError(f"mode must be 'rhs' or 'exp', got {mode!r}")
     _check_linear(params)
 
-    kinetic = not bool(params.adiabatic_electrons)
+    kinetic = not bool(params.physics.adiabatic_electrons)
     n_species = _resolve_n_species(params, n_species)
     full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
@@ -482,21 +476,16 @@ def eigensolve_linear_jax(
     if pre is None:
         build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
         pre = build(geometry, replace(params, backend=backend))
-    ops = create_ops(
-        pre,
-        backend=backend,
-        use_z2z=getattr(params, "use_z2z", False),
-        mixed_precision=getattr(params, "mixed_precision", False),
-    )
+    ops = create_ops(pre, replace(params, backend=backend))
 
-    rhs_mv = _build_rhs_matvec(geometry, params, pre, ops)
+    rhs_mv = _build_rhs_matvec(geometry, params, ops)
     if mode == "rhs":
         _mv = rhs_mv
         dt_eff = None
     else:
         dt_val = _exp_timestep(dt, pre, params)
         _mv = _build_exp_matvec(
-            geometry, params, pre, ops, jnp.asarray(dt_val, dtype=jnp.float64),
+            geometry, params, ops, jnp.asarray(dt_val, dtype=jnp.float64),
             n_steps=n_steps_per_matvec,
         )
         dt_eff = dt_val * n_steps_per_matvec
@@ -511,7 +500,7 @@ def eigensolve_linear_jax(
              + 1j * jax.random.normal(k2, (n,), dtype=jnp.float64))
     else:
         v = jnp.asarray(v0, dtype=jnp.complex128).reshape(-1)
-    origin = pre.get("sbp", {}).get("origin")
+    origin = pre.origin
     if origin is not None:
         v = jnp.asarray(project_origin(jnp.asarray(v).reshape(df_shape), params, origin)).reshape(-1)
         if not jnp.any(v):

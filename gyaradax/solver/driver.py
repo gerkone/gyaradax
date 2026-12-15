@@ -1,11 +1,10 @@
 """Simulation drivers: set up a run from a config or a GKW directory and step it in blocks.
 
-:func:`gk_from_config` and :func:`gk_from_gkw_dir` build ``(df, geometry, params, state, pre)``;
-:func:`gk_run` steps without I/O and :func:`gksimulate` adds diagnostics, snapshots and logging.
+:func:`gk_from_config` and :func:`gk_from_gkw_dir` build a prepared solver and its initial state;
+:func:`~gyaradax.solver.rk4.gksolve` steps without I/O and :func:`gksimulate` adds diagnostics, snapshots and logging.
 """
 
 import contextlib
-import dataclasses
 import os
 import shutil
 import time
@@ -21,21 +20,15 @@ enable_x64()
 
 import gyaradax.diagnostics.telemetry as telemetry_mod
 from gyaradax.core.params import gkparams_from_config, load_config, GKParams
-from gyaradax.core.state import GKPre, GKState
-from gyaradax.diagnostics.fluxes import get_integrals
+from gyaradax.core.state import GKState
+from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
-from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.poisson import calculate_phi
-from gyaradax.operators.precompute import linear_precompute, stage_coefficients
-from gyaradax.operators.sbp_origin import project_origin
-from gyaradax.solver.rk4 import (
-    gksolve,
-    init_f,
-    default_state,
-    mode_amplitude,
-)
+from gyaradax.solver.prepare import PreparedSolver, SolverState, prepare_solver
+from gyaradax.backends.ops import SolverOps
+from gyaradax.backends.planning import ExecutionPlan
+from gyaradax.solver.rk4 import advance
 
 
 def _log_step(fluxes, state: GKState, wall_time: float, n_steps: int = 0, label=None):
@@ -52,181 +45,11 @@ def _log_step(fluxes, state: GKState, wall_time: float, n_steps: int = 0, label=
     )
 
 
-def _ensure_species_arrays(
-    geometry: Dict[str, jnp.ndarray], params: GKParams
-) -> Dict[str, jnp.ndarray]:
-    """Ensure geometry carries multi-species arrays consistent with params.
-
-    ``compute_geometry`` always creates single-element placeholders. Multi-species
-    runs need per-species arrays in the geometry dict for downstream flux
-    diagnostics (``calculate_fluxes_kinetic``); copy them over from params.
-    """
-    _SPECIES_KEYS = ("mas", "signz", "de", "tmp", "vthrat", "rlt", "rln")
-    mas = jnp.asarray(params.mas, dtype=jnp.float64)
-    nsp = int(mas.shape[0]) if mas.ndim > 0 else 1
-    if nsp <= 1:
-        return geometry
-
-    geom_nsp = int(jnp.asarray(geometry.get("mas", jnp.ones(1))).shape[0])
-    if geom_nsp >= nsp:
-        return geometry
-
-    geometry = dict(geometry)
-    for k in _SPECIES_KEYS:
-        val = getattr(params, k, None)
-        if val is not None:
-            geometry[k] = jnp.asarray(val, dtype=jnp.float64)
-    return geometry
-
-
-def _initial_state(df, geometry, params, pre, time=0.0):
-    origin = pre.get("sbp", {}).get("origin") if pre is not None else None
-    if origin is not None:
-        df = project_origin(jnp.asarray(df), params, origin)
-    phi = calculate_phi(geometry, df, params=params, pre=pre if params.sbp_origin == "constrained" else None)
-    state = dataclasses.replace(
-        default_state(nky=len(geometry["krho"])),
-        time=jnp.asarray(time, dtype=jnp.float64),
-        window_start_amp=mode_amplitude(phi, geometry, params.norm_eps),
-    )
-    return df, state
-
-
-def gk_init(
-    geometry: Dict[str, jnp.ndarray],
-    params: GKParams,
-    n_species: int = 1,
-    pre: Optional[GKPre] = None,
-) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray], GKState]:
-    """Create the initial ``(df, geometry, state)``, without I/O.
-
-    For kinetic electrons the geometry gets the per-species arrays of ``params``
-    when it lacks them (``compute_geometry`` creates single-species entries), so
-    use the returned geometry from then on.
-
-    Args:
-        geometry: Geometry dict.
-        params: Run parameters; ``finit`` and ``amp_init`` set the initial condition.
-        n_species: Number of species (taken from ``params`` for kinetic runs).
-        pre: Stage coefficients for this geometry, if already available.
-
-    Returns:
-        ``(df, geometry, state)``.
-    """
-    if not params.adiabatic_electrons:
-        mas = jnp.asarray(params.mas, dtype=jnp.float64)
-        n_species = max(n_species, int(mas.shape[0]) if mas.ndim > 0 else 1)
-
-    geometry = _ensure_species_arrays(geometry, params)
-
-    df = init_f(
-        geometry,
-        finit=params.finit,
-        amp_init_real=params.amp_init,
-        norm_eps=params.norm_eps,
-        n_species=n_species,
-        params=params,
-    )
-    if pre is None and params.sbp_origin == "constrained":
-        pre = stage_coefficients(geometry, params)
-    df, state = _initial_state(df, geometry, params, pre)
-    return df, geometry, state
-
-
-def gk_run(
-    df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
-    params: GKParams,
-    state: GKState,
-    n_steps: int,
-    pre: Optional[GKPre] = None,
-    return_dt_info: bool = False,
-) -> (
-    Tuple[jnp.ndarray, jnp.ndarray, Any, GKState]
-    | Tuple[jnp.ndarray, jnp.ndarray, Any, GKState, Dict[str, Any]]
-):
-    """Advance ``n_steps`` RK4 steps with :func:`~gyaradax.solver.rk4.gksolve`, without I/O.
-
-    Args:
-        df: Distribution function, 5D (adiabatic) or 6D (kinetic).
-        geometry: Geometry dict.
-        params: Run parameters.
-        state: State at the start.
-        n_steps: Number of steps.
-        pre: Precomputed coefficients; built with ``linear_precompute`` when None.
-        return_dt_info: Also return the per-step timestep diagnostics.
-
-    Returns:
-        ``(df, phi, fluxes, state)``, plus ``dt_info`` when ``return_dt_info`` is set.
-    """
-    if pre is None:
-        pre = linear_precompute(geometry, params)
-    if return_dt_info:
-        final_df, (phi, fluxes), final_state, dt_info = gksolve(
-            df, geometry, params, state, n_steps=n_steps, pre=pre, return_dt_info=True
-        )
-        return final_df, phi, fluxes, final_state, dt_info
-    final_df, (phi, fluxes), final_state = gksolve(
-        df, geometry, params, state, n_steps=n_steps, pre=pre
-    )
-    return final_df, phi, fluxes, final_state
-
-
-def gk_run_batched(
-    df_batch: jnp.ndarray,
-    geometry_batch: Dict[str, jnp.ndarray],
-    params_batch: GKParams,
-    state_batch: GKState,
-    n_steps: int,
-    pre_batch: GKPre,
-    return_dt_info: bool = False,
-) -> Any:
-    """:func:`gk_run` over configs stacked along a leading batch axis, under ``jax.vmap``.
-
-    The configs must share the grid shape and the static parameters.
-
-    Args:
-        df_batch: Stacked distributions.
-        geometry_batch: Stacked geometry dicts.
-        params_batch: Stacked GKParams.
-        state_batch: Stacked states.
-        n_steps: Number of steps.
-        pre_batch: Stacked precomputed coefficients.
-        return_dt_info: Also return the per-step timestep diagnostics.
-
-    Returns:
-        ``(df, phi, fluxes, state)``, batched, plus ``dt_info`` when requested.
-    """
-
-    def _single(df, geom, par, st, pre):
-        return gk_run(df, geom, par, st, n_steps, pre=pre, return_dt_info=return_dt_info)
-
-    return jax.vmap(_single)(df_batch, geometry_batch, params_batch, state_batch, pre_batch)
-
-
-def _diagnostics(df, geometry, params, pre):
-    # fields and fluxes of the physical f (g -> f in EM runs), as gksolve reports them
-    if not params.nlapar:
-        return get_integrals(
-            df, geometry, params=params, adiabatic_electrons=params.adiabatic_electrons
-        )
-    _, apar, _ = _compute_fields(df, geometry, params, pre)
-    return get_integrals(
-        g_to_f(df, apar, params, pre),
-        geometry,
-        params=params,
-        adiabatic_electrons=params.adiabatic_electrons,
-    )
-
-
 def gksimulate(
-    df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
-    params: GKParams,
-    state: GKState,
+    solver: PreparedSolver,
+    initial: SolverState,
     n_steps: int,
     *,
-    pre: Optional[GKPre] = None,
     output_dir: Optional[str] = None,
     checkpoint_interval: Optional[int] = None,
     save_snapshots: bool = False,
@@ -242,12 +65,9 @@ def gksimulate(
     """Run ``n_steps`` in blocks, writing diagnostics and snapshots to ``output_dir``.
 
     Args:
-        df: Initial distribution.
-        geometry: Geometry dict.
-        params: Run parameters.
-        state: Initial state.
+        solver: Prepared numerical coefficients, operators and execution plan.
+        initial: Distribution and time integration state.
         n_steps: Number of steps.
-        pre: Precomputed coefficients; built when None.
         output_dir: Run directory; no output when None.
         checkpoint_interval: Steps per block (diagnostics are written every block).
         save_snapshots: Keep a snapshot of every snapshot block.
@@ -265,16 +85,16 @@ def gksimulate(
     Returns:
         ``(df, phi, fluxes, state)``.
     """
-    if pre is None:
-        pre = linear_precompute(geometry, params)
+    df, state = initial
 
     def run_block(d, s, steps):
-        return gk_run(d, geometry, params, s, steps, pre=pre, return_dt_info=True)
+        result = solver.run(SolverState(d, s), steps=steps, return_dt_info=True)
+        return result.state.df, result.phi, result.fluxes, result.state.time_state, result.dt_info
 
     run = {
-        "geometry": geometry,
-        "params": params,
-        "pre": pre,
+        "geometry": solver.geometry,
+        "params": solver.params,
+        "pre": solver.pre,
         "output_dir": output_dir,
         "previous_snapshot": previous_snapshot,
         "telemetry": telemetry,
@@ -305,7 +125,8 @@ def gksimulate_batched(
     state_batch: GKState,
     n_steps: int,
     *,
-    pre_batch: GKPre,
+    ops_batch: SolverOps,
+    plan: ExecutionPlan,
     output_dirs: Sequence[Optional[str]],
     labels: Optional[Sequence[str]] = None,
     previous_snapshots: Optional[Sequence[Optional[str]]] = None,
@@ -331,7 +152,8 @@ def gksimulate_batched(
         params_batch: Stacked GKParams.
         state_batch: Stacked states.
         n_steps: Number of steps.
-        pre_batch: Stacked precomputed coefficients.
+        ops_batch: Operators with stacked coefficients.
+        plan: Shared execution plan validated before batching.
         output_dirs: One run directory (or None) per member.
         labels: Member names used in the log.
         previous_snapshots: Per member, the snapshot to remove once a newer one exists.
@@ -351,15 +173,19 @@ def gksimulate_batched(
     n = len(output_dirs)
 
     def run_block(d, s, steps):
-        return gk_run_batched(
-            d, geometry_batch, params_batch, s, steps, pre_batch, return_dt_info=True
+        def single(df, geometry, params, state, ops):
+            return advance(df, geometry, params, state, steps, ops, True, plan)
+
+        df, (phi, fluxes), state, info = jax.vmap(single)(
+            d, geometry_batch, params_batch, s, ops_batch
         )
+        return df, phi, fluxes, state, info
 
     runs = [
         {
             "geometry": _member(geometry_batch, i),
             "params": _member(params_batch, i),
-            "pre": _member(pre_batch, i),
+            "pre": _member(ops_batch.pre, i),
             "output_dir": output_dirs[i],
             "previous_snapshot": previous_snapshots[i] if previous_snapshots else None,
             "telemetry": telemetries[i] if telemetries else None,
@@ -426,7 +252,7 @@ def _simulate(
         if out is not None and not written:
             os.makedirs(out, exist_ok=True)
             d = view(df, i)
-            phi_init, fluxes_init = _diagnostics(d, run["geometry"], run["params"], run["pre"])
+            phi_init, fluxes_init = state_integrals(d, run["geometry"], run["params"], run["pre"])
             save_dumps_fn(
                 out,
                 d,
@@ -571,7 +397,7 @@ def _simulate(
 
     if current_phi is None:
         diags = [
-            _diagnostics(view(df, i), run["geometry"], run["params"], run["pre"])
+            state_integrals(view(df, i), run["geometry"], run["params"], run["pre"])
             for i, run in enumerate(runs)
         ]
         if batched:
@@ -587,7 +413,7 @@ def gk_from_gkw_dir(
     gkw_dir: str,
     k_index: int = -1,
     **overrides,
-) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray], GKParams, GKState, GKPre]:
+) -> tuple[PreparedSolver, SolverState]:
     """Set up a run from a GKW run directory, resuming from one of its K-file dumps.
 
     Parameters come from ``input.dat``, the geometry from ``geom.dat``. Without
@@ -599,38 +425,25 @@ def gk_from_gkw_dir(
         overrides: GKParams overrides.
 
     Returns:
-        ``(df, geometry, params, state, pre)``.
+        ``(solver, initial_state)``.
     """
-    from gyaradax.core.params import gkparams_from_input_and_geometry
-    from gyaradax.io.gkw import K_files, load_gkw_k_dump, read_gkw_dump_time
+    from gyaradax.io.gkw import K_files, run_inputs
 
-    input_dat = os.path.join(gkw_dir, "input.dat")
-    geometry = load_geometry(gkw_dir)
-    params = gkparams_from_input_and_geometry(input_dat, geometry, **overrides)
-    geometry = _ensure_species_arrays(geometry, params)
-
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
-
-    res = tuple(len(geometry[k]) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
+    geometry, params, _ = run_inputs(gkw_dir, **overrides)
+    solver = prepare_solver(geometry, params)
     k_files = K_files(gkw_dir)
-    pre = linear_precompute(geometry, params)
     if k_files:
         k_path = os.path.join(gkw_dir, k_files[k_index])
-        df = jnp.asarray(load_gkw_k_dump(k_path, res, n_species=n_species), dtype=jnp.complex128)
-        dat_path = k_path + ".dat"
-        t_start = read_gkw_dump_time(dat_path) if os.path.exists(dat_path) else 0.0
-        df, state = _initial_state(df, geometry, params, pre, t_start)
+        initial = solver.load_gkw(k_path)
     else:
-        df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
-    return df, geometry, params, state, pre
+        initial = solver.initialize()
+    return solver, initial
 
 
 def gk_from_config(
     config_path: str,
     **overrides,
-) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray], GKParams, GKState, GKPre]:
+) -> tuple[PreparedSolver, SolverState]:
     """Set up a cold-started run from a YAML config.
 
     The geometry is computed from the config, or loaded from ``run.data_dir``
@@ -642,7 +455,7 @@ def gk_from_config(
         overrides: GKParams overrides.
 
     Returns:
-        ``(df, geometry, params, state, pre)``.
+        ``(solver, initial_state)``.
     """
     cfg = load_config(config_path)
     params = gkparams_from_config(cfg, **overrides)
@@ -653,12 +466,6 @@ def gk_from_config(
     else:
         geometry = compute_geometry_from_config(cfg)
 
-    n_species = 1
-    if not params.adiabatic_electrons:
-        n_species = int(jnp.asarray(params.mas).shape[0])
-
-    geometry = _ensure_species_arrays(geometry, params)
-    pre = linear_precompute(geometry, params)
-    df, geometry, state = gk_init(geometry, params, n_species=n_species, pre=pre)
-
-    return df, geometry, params, state, pre
+    solver = prepare_solver(geometry, params)
+    initial = solver.initialize()
+    return solver, initial

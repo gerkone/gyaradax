@@ -9,11 +9,9 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
-from gyaradax import _compat
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
-_compat.install()
 
 __all__ = [
     "GKParams",
@@ -23,7 +21,7 @@ __all__ = [
     "gkstep_single",
     "gksimulate",
     "gk_init",
-    "gk_run",
+    "prepare_solver",
     "gk_from_config",
     "gk_from_gkw_dir",
     "init_f",
@@ -35,7 +33,7 @@ __all__ = [
     "load_geometry",
     "compute_geometry",
     "get_integrals",
-    "load_gkw_k_dump",
+    "load_gkw_dump",
     "eigensolve",
     "eigensolve_ky_spectrum",
 ]
@@ -52,10 +50,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "default_state": ("gyaradax.solver.rk4", "default_state"),
     "gksolve": ("gyaradax.solver.rk4", "gksolve"),
     "gkstep_single": ("gyaradax.solver.rk4", "gkstep_single"),
-    "init_f": ("gyaradax.solver.rk4", "init_f"),
+    "init_f": ("gyaradax.solver.initialization", "init_f"),
     "gksimulate": ("gyaradax.solver.driver", "gksimulate"),
-    "gk_init": ("gyaradax.solver.driver", "gk_init"),
-    "gk_run": ("gyaradax.solver.driver", "gk_run"),
+    "gk_init": ("gyaradax.solver.prepare", "gk_init"),
+    "prepare_solver": ("gyaradax.solver.prepare", "prepare_solver"),
     "gk_from_config": ("gyaradax.solver.driver", "gk_from_config"),
     "gk_from_gkw_dir": ("gyaradax.solver.driver", "gk_from_gkw_dir"),
     "compute_geometry": ("gyaradax.geometry", "compute_geometry"),
@@ -66,7 +64,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "get_integrals": ("gyaradax.diagnostics.fluxes", "get_integrals"),
     "load_geometry": ("gyaradax.io.gkw", "load_geometry"),
-    "load_gkw_k_dump": ("gyaradax.io.gkw", "load_gkw_k_dump"),
+    "load_gkw_dump": ("gyaradax.io.gkw", "load_gkw_dump"),
     "eigensolve": ("gyaradax.solver.eigenvalue", "eigensolve"),
     "eigensolve_ky_spectrum": ("gyaradax.solver.eigenvalue", "eigensolve_ky_spectrum"),
 }

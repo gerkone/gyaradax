@@ -8,14 +8,15 @@ import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
 
-from gyaradax.core.state import Precompute
+from gyaradax.core.params import GKParams
+from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.poisson import _phi_adiabatic, calculate_phi, geom_tensors
+from gyaradax.operators.poisson import calculate_phi, geom_tensors
 
 
 @partial(jax.jit, static_argnames=("reduce",))
 def calculate_fluxes(
-    geom: Dict[str, jnp.ndarray],
+    geom: GeometryTensors,
     df: jnp.ndarray,
     phi: jnp.ndarray,
     reduce: bool = True,
@@ -23,7 +24,7 @@ def calculate_fluxes(
     """Particle, heat and momentum flux of one species.
 
     Args:
-        geom: :func:`~gyaradax.operators.poisson.geom_tensors` dict of the species.
+        geom: :func:`~gyaradax.operators.poisson.geom_tensors` result of the species.
         df: Distribution, (nvpar, nmu, ns, nkx, nky).
         phi: Potential, (ns, nkx, nky).
         reduce: Sum over (kx, ky). With False the per-mode flux fields are returned,
@@ -32,11 +33,11 @@ def calculate_fluxes(
     Returns:
         ``(pflux, eflux, vflux)``, scalars or (nkx, nky) fields.
     """
-    bn, bt_frac, parseval = geom["bn"], geom["bt_frac"], geom["parseval"]
-    rfun, efun, d2X, signB = geom["rfun"], geom["efun"], geom["d2X"], geom["signB"]
-    ints, intvp, intmu = geom["ints"], geom["intvp"], geom["intmu"]
-    vpgr, mugr, krho = geom["vpgr"], geom["mugr"], geom["krho"]
-    bessel = geom["bessel"]
+    bn, bt_frac, parseval = geom.bn, geom.bt_frac, geom.parseval
+    rfun, efun, d2X, signB = geom.rfun, geom.efun, geom.d2X, geom.signB
+    ints, intvp, intmu = geom.ints, geom.intvp, geom.intmu
+    vpgr, mugr, krho = geom.vpgr, geom.mugr, geom.krho
+    bessel = geom.bessel
 
     phi_expanded = rearrange(phi, "s x y -> 1 1 1 s x y")
     phi_gyro = bessel * phi_expanded
@@ -74,7 +75,7 @@ def calculate_fluxes_kinetic(
     phi: jnp.ndarray,
     reduce: bool = True,
     *,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
 ) -> jnp.ndarray:
     """Particle, heat and momentum flux of every species.
 
@@ -95,7 +96,7 @@ def calculate_fluxes_kinetic(
         for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
             if k in geometry and jnp.asarray(geometry[k]).ndim > 0:
                 sp_geom[k] = jnp.asarray(geometry[k])[isp : isp + 1]
-        bessel = pre["bessel"][isp : isp + 1] if pre is not None else None
+        bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
         gt = geom_tensors(sp_geom, bessel=bessel)
         pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce)
         return jnp.stack([pflux, eflux, vflux])  # (3,) or (3, nkx, nky)
@@ -107,9 +108,9 @@ def calculate_em_fluxes(
     geometry: Dict[str, jnp.ndarray],
     df: jnp.ndarray,
     apar: Optional[jnp.ndarray],
-    params: Any = None,
+    params: GKParams,
     bpar: Optional[jnp.ndarray] = None,
-    pre: Optional[Precompute] = None,
+    pre: Optional[GKPre] = None,
     reduce: bool = True,
 ) -> Any:
     """Electromagnetic (flutter) fluxes of A_par and B_par.
@@ -124,16 +125,20 @@ def calculate_em_fluxes(
         apar: A_par, (ns, nkx, nky), or None.
         params: Run parameters.
         bpar: B_par, (ns, nkx, nky), or None (kinetic runs only).
-        pre: Precomputed coefficients, or None.
+        pre: Precomputed coefficients, required for B_parallel flux.
         reduce: Sum over (kx, ky).
 
     Returns:
         ``(em_pflux, em_eflux, em_vflux)`` for 5D, (nsp, 3) for 6D; per (kx, ky)
         without ``reduce``.
     """
-    z = jnp.array(0.0, dtype=jnp.float64)
+    if df.ndim not in (5, 6):
+        raise ValueError("calculate_em_fluxes expects a 5D or 6D distribution")
     if apar is None and bpar is None:
-        return z, z, z
+        shape = () if reduce else df.shape[-2:]
+        if df.ndim == 6:
+            return jnp.zeros((df.shape[0], 3, *shape), dtype=jnp.float64)
+        return (jnp.zeros(shape, dtype=jnp.float64),) * 3
 
     ints = jnp.asarray(geometry["ints"], dtype=jnp.float64)
     fsa = jnp.sum(ints)
@@ -144,7 +149,7 @@ def calculate_em_fluxes(
                 "calculate_em_fluxes: the 5D (adiabatic) branch implements the "
                 "A_par flutter flux only; the B_par compressional flux is "
                 "implemented in the 6D kinetic branch. Passing bpar here would "
-                "silently drop it (REVIEW.md item 4)."
+                "silently drop it."
             )
         parseval = jnp.asarray(geometry["parseval"], dtype=jnp.float64)
         intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64)
@@ -159,12 +164,12 @@ def calculate_em_fluxes(
         signB = jnp.asarray(geometry["signB"], dtype=jnp.float64)
         d2X = jnp.asarray(geometry.get("d2X", 1.0), dtype=jnp.float64)
 
-        if pre is not None and "bessel" in pre:
-            bessel = jnp.asarray(pre["bessel"], dtype=jnp.float64)
+        if pre is not None:
+            bessel = jnp.asarray(pre.species.bessel, dtype=jnp.float64)
         else:
-            bessel = jnp.asarray(geom_tensors(geometry, params=params)["bessel"], dtype=jnp.float64)
+            bessel = geom_tensors(geometry, params=params).bessel[0]
 
-        vthrat_val = jnp.asarray(getattr(params, "vthrat", 1.0), dtype=jnp.float64).reshape(())
+        vthrat_val = jnp.asarray(params.physics.vthrat, dtype=jnp.float64).reshape(())
         vpgr_b = vpgr.reshape(-1, 1, 1, 1, 1)
         mugr_b = mugr.reshape(1, -1, 1, 1, 1)
         bn_b = bn.reshape(1, 1, -1, 1, 1)
@@ -183,68 +188,55 @@ def calculate_em_fluxes(
         # integrand shape (nvpar, nmu, ns, nkx, nky); axes (0,1,2) are velocity-space + s.
         # reduce=True sums everything (scalar); reduce=False keeps (kx, ky).
         sum_axes = (0, 1, 2, 3, 4) if reduce else (0, 1, 2)
-        zero_shape = z if reduce else jnp.zeros((df.shape[-2], df.shape[-1]), dtype=jnp.float64)
-        em_pflux, em_eflux, em_vflux = zero_shape, zero_shape, zero_shape
-        if apar is not None:
-            apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
-            # J0 gyro-average A_parallel (GKW get_averaged_apar), matching the
-            # kinetic 6D branch and the generalized-potential chi convention.
-            apar_ga = bessel * apar_b
-            # matches GKW diagnos_fluxes_vspace.F90:464 (-2·vthrat·vpar in χ)
-            # em-fix physics (J0-gyroaveraged apar) + per-mode reduce plumbing
-            dum_a = -2.0 * vthrat_val * vpgr_b * dum * jnp.conj(apar_ga)
-            em_pflux = em_pflux + jnp.sum(d3v * jnp.imag(dum_a), axis=sum_axes)
-            em_eflux = em_eflux + jnp.sum(
-                d3v * (vpgr_b**2 * jnp.imag(dum_a) + 2 * mugr_b * bn_b * jnp.imag(dum_a)),
-                axis=sum_axes,
-            )
-            em_vflux = em_vflux + jnp.sum(
-                d3v * (jnp.imag(dum_a) * vpgr_b * rfun_b * bt_frac_b * signB),
-                axis=sum_axes,
-            )
+        # With compression excluded, the only active channel is flutter.
+        dum_a = -2.0 * vthrat_val * vpgr_b * dum * jnp.conj(bessel * apar)
+        em_pflux = jnp.sum(d3v * jnp.imag(dum_a), axis=sum_axes)
+        em_eflux = jnp.sum(
+            d3v * (vpgr_b**2 + 2 * mugr_b * bn_b) * jnp.imag(dum_a), axis=sum_axes
+        )
+        em_vflux = jnp.sum(
+            d3v * (jnp.imag(dum_a) * vpgr_b * rfun_b * bt_frac_b * signB), axis=sum_axes
+        )
         return em_pflux / fsa, em_eflux / fsa, em_vflux / fsa
 
-    elif df.ndim == 6:
+    else:
+        if bpar is not None and (pre is None or pre.fields.bpar_chi_factor is None):
+            raise ValueError("B_parallel flux requires precomputed compression coefficients")
         nsp = df.shape[0]
         results = []
         for isp in range(nsp):
             sp_geom = dict(geometry)
             for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
-                if params is not None and hasattr(params, k):
-                    vals = jnp.asarray(getattr(params, k), dtype=jnp.float64).reshape(-1)
-                elif k in geometry:
-                    vals = jnp.asarray(geometry[k], dtype=jnp.float64).reshape(-1)
-                else:
-                    continue
+                vals = jnp.asarray(getattr(params.physics, k), dtype=jnp.float64).reshape(-1)
                 idx = isp if vals.shape[0] == nsp else 0
                 sp_geom[k] = vals[idx : idx + 1]
             vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]
-            bessel = pre["bessel"][isp : isp + 1] if pre is not None and "bessel" in pre else None
+            bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
             gt = geom_tensors(sp_geom, bessel=bessel)
 
-            parseval = gt["parseval"]
-            vpgr_6 = gt["vpgr"]
-            mugr_6 = gt["mugr"]
-            bn_6 = gt["bn"]
-            ints_6 = gt["ints"]
-            efun_6 = gt["efun"]
-            krho_6 = gt["krho"]
-            intvp_6 = gt["intvp"]
-            intmu_6 = gt["intmu"]
-            d2X_6 = gt["d2X"]
-            bessel_6 = gt["bessel"]
+            parseval = gt.parseval
+            vpgr_6 = gt.vpgr
+            mugr_6 = gt.mugr
+            bn_6 = gt.bn
+            ints_6 = gt.ints
+            efun_6 = gt.efun
+            krho_6 = gt.krho
+            intvp_6 = gt.intvp
+            intmu_6 = gt.intmu
+            d2X_6 = gt.d2X
+            bessel_6 = gt.bessel
 
             d3v = d2X_6 * intmu_6 * bn_6 * intvp_6
             dum = parseval * ints_6 * (efun_6 * krho_6) * df[isp]
 
-            rfun_6 = gt["rfun"]
-            bt_frac_6 = gt["bt_frac"]
-            signB_6 = gt["signB"]
+            rfun_6 = gt.rfun
+            bt_frac_6 = gt.bt_frac
+            signB_6 = gt.signB
 
             # gt tensors are 6D (1, vpar, mu, s, kx, ky); df[isp] broadcasts to 6D too.
             # reduce=True: sum every axis -> scalar. reduce=False: keep (kx, ky) -> sum (0,1,2,3).
             sum_axes_6 = (0, 1, 2, 3, 4, 5) if reduce else (0, 1, 2, 3)
-            zero_sp = z if reduce else jnp.zeros((df.shape[-2], df.shape[-1]), dtype=jnp.float64)
+            zero_sp = jnp.zeros(() if reduce else df.shape[-2:], dtype=jnp.float64)
             sp_pf, sp_ef, sp_vf = zero_sp, zero_sp, zero_sp
             if apar is not None:
                 apar_b = apar.reshape(1, 1, *apar.shape)
@@ -259,9 +251,9 @@ def calculate_em_fluxes(
                     d3v * (jnp.imag(dum_a) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
                     axis=sum_axes_6,
                 )
-            if bpar is not None and pre is not None and "bpar_chi_factor" in pre:
+            if bpar is not None:
                 bpar_b = bpar.reshape(1, 1, *bpar.shape)
-                bpar_chi = pre["bpar_chi_factor"][isp]
+                bpar_chi = pre.fields.bpar_chi_factor[isp]
                 dum_b = dum * bpar_chi * jnp.conj(bpar_b)
                 sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_b), axis=sum_axes_6)
                 sp_ef = sp_ef + jnp.sum(
@@ -274,17 +266,13 @@ def calculate_em_fluxes(
                 )
             results.append(jnp.stack([sp_pf / fsa, sp_ef / fsa, sp_vf / fsa]))
         return jnp.stack(results)  # (nsp, 3) or (nsp, 3, nkx, nky)
-    else:
-        return z, z
 
 
 def get_integrals(
     df: jnp.ndarray,
     geometry: Dict[str, jnp.ndarray],
     params: Any = None,
-    pre: Optional[Precompute] = None,
-    adiabatic_electrons: bool = True,
-    geom: Optional[Dict[str, jnp.ndarray]] = None,
+    pre: Optional[GKPre] = None,
 ) -> Tuple[jnp.ndarray, Any]:
     """Potential and fluxes of a distribution.
 
@@ -292,51 +280,43 @@ def get_integrals(
         df: Distribution f, 5D (adiabatic) or 6D (kinetic).
         geometry: Geometry dict.
         params: Run parameters.
-        pre: Precomputed coefficients, or None.
-        adiabatic_electrons: Electron model; with False and 6D ``df`` the kinetic path.
-        geom: :func:`~gyaradax.operators.poisson.geom_tensors` dict to use, or None.
+        pre: Precomputed coefficients, including the coupled response when B_parallel is active.
 
     Returns:
         ``(phi, fluxes)``: fluxes are ``(pflux, eflux, vflux)`` for adiabatic
         electrons and an (nsp, 3) array for kinetic ones.
     """
-    if not adiabatic_electrons and df.ndim == 6:
+    if df.ndim not in (5, 6):
+        raise ValueError("get_integrals expects a 5D or 6D distribution")
+    if params is not None and params.physics.adiabatic_electrons != (df.ndim == 5):
+        raise ValueError("Distribution rank does not match the electron model")
+    if df.ndim == 6:
         phi = calculate_phi(geometry, df, params=params, pre=pre)
         fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
-        gt = geom or (
-            pre["geom_tensors"] if pre is not None else geom_tensors(geometry, params=params)
-        )
-        if getattr(params, "sbp_origin", None) == "constrained":
+        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
+        if params is not None and params.constrained_origin:
             phi = calculate_phi(geometry, df, params=params, pre=pre)
         else:
-            phi = _phi_adiabatic(gt, df)
+            phi = calculate_phi(gt, df, params=params)
         fluxes = calculate_fluxes(gt, df, phi)
 
     return phi, fluxes
 
 
+def state_integrals(df, geometry, params, pre):
+    """Report phi and electrostatic fluxes from the evolved state at any block boundary."""
+    if params.physics.nlapar:
+        _, apar, _ = _compute_fields(df, geometry, params, pre)
+        df = g_to_f(df, apar, params, pre)
+    return get_integrals(df, geometry, params, pre)
+
+
 def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
-    """Compute magnetic-flutter EM fluxes as a numpy array shaped like the ES
-    fluxes array. Returns zeros when nlapar is off, params/pre missing, or
-    apar/bpar are unavailable.
-    """
-    zero = np.zeros(fluxes_shape, dtype=np.float64)
-    if params is None or pre is None or not getattr(params, "nlapar", False):
-        return zero
+    """Sum the enabled magnetic channels using the physical distribution."""
+    if not (params.physics.nlapar or params.physics.nlbpar):
+        return np.zeros(fluxes_shape, dtype=np.float64)
     _, apar, bpar = _compute_fields(df, geometry, params, pre)
-    if apar is None:
-        return zero
-    df_f = g_to_f(df, apar, params, pre)
-    res = calculate_em_fluxes(geometry, df_f, apar, params=params, bpar=bpar, pre=pre)
-    if len(fluxes_shape) == 1:  # (3,)
-        em_p, em_e, em_v = (np.asarray(r, dtype=np.float64) for r in res)
-        out = np.zeros(fluxes_shape, dtype=np.float64)
-        out[0] = float(em_p)
-        out[1] = float(em_e)
-        out[2] = float(em_v)
-    else:  # 6D path returns (nsp, 3)
-        arr = np.asarray(res, dtype=np.float64)
-        out = np.zeros(fluxes_shape, dtype=np.float64)
-        out[..., :3] = arr
-    return out
+    f = g_to_f(df, apar, params, pre)
+    fluxes = calculate_em_fluxes(geometry, f, apar, params=params, bpar=bpar, pre=pre)
+    return np.asarray(fluxes, dtype=np.float64).reshape(fluxes_shape)

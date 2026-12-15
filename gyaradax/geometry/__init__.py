@@ -12,7 +12,7 @@ Analytic construction entry points:
 
 Loaded/reference construction entry points:
 
-- ``load_loaded_geometry`` reads a GKW reference/output directory.
+- ``gyaradax.load_geometry`` reads a GKW reference/output directory.
 - ``geometry_from_geom_dat_and_input`` builds from ``reference/geom.dat`` plus
   grids/config in a sibling GKW ``input.dat``.
 
@@ -30,7 +30,6 @@ from gyaradax.geometry.geom import (
     build_topology,
     compute_continuous_geometry,
 )
-from gyaradax.geometry.loaded import LoadedGKWGeometryModel, load_loaded_geometry
 from gyaradax.geometry.registry import (
     ContinuousGeometryModel,
     GeometryModel,
@@ -57,8 +56,6 @@ __all__ = [
     "list_geometry_models",
     "compute_geometry_from_input",
     "geometry_from_geom_dat_and_input",
-    "LoadedGKWGeometryModel",
-    "load_loaded_geometry",
     "build_topology",
     "compute_continuous_geometry",
 ]

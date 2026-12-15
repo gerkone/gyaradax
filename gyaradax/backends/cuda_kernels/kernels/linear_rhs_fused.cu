@@ -1,10 +1,13 @@
-#include "xla/ffi/api/ffi.h"
-#include <cuda_runtime.h>
-#include <device_launch_parameters.h>
+#include <algorithm>
 
 #include "radius_batch.cuh"
+#include <gyaradax/execution/native/parallel.cuh>
+#include <gyaradax/ops/distribution.cuh>
+#include <gyaradax/types/windows.cuh>
+#include <gyaradax/ops/native/tables.cuh>
+#include "stencil_ffi.cuh"
 
-namespace xla_ffi = xla::ffi;
+using namespace stencil;
 
 // linear_rhs_fused_kernel:
 // Fuses parallel stencils (term_par, term_vii), vpar stencils (out_d1, out_d4),
@@ -43,8 +46,7 @@ struct LinearRhsArgs {
     double2*       rhs_out;       // (nsp, nv, nmu, ns, nkx, nky)
     int nsp, nv, nmu, ns, nkx, nky, n_class;
     int ky_tile;                  // ky per block (nky unless ns * nky > 1024)
-    double c_d1_0, c_d1_1, c_d1_2, c_d1_3, c_d1_4;
-    double c_d4_0, c_d4_1, c_d4_2, c_d4_3, c_d4_4;
+    double d1[Velocity5::size], d4[Velocity5::size];          // vpar offsets -2 through +2
     double dvp, disp_vp, drive_scale;
     // vpar shard halo (HALO variants): planes v0 - 2, v0 - 1, v0 + nv, v0 + nv + 1, zero past the grid
     const double2* df_halo;       // (nsp, 4, nmu, ns, nkx, nky)
@@ -53,33 +55,29 @@ struct LinearRhsArgs {
 };
 
 // g2f_correct: g2f = -2 signz vthrat vpgr J0 fmaxwl / tmp
-// parallel-stencil taps that can be nonzero
-constexpr int PAR_TAP_LO = 2;
-constexpr int PAR_TAP_HI = 7;
-
 __device__ __forceinline__ double2 g_to_f(double2 g, double g2f_v, double bes, double fm,
                                           double inv_tmp0, double2 apar) {
     const double g2f = g2f_v * bes * fm * inv_tmp0;
-    return make_double2(g.x + g2f * apar.x, g.y + g2f * apar.y);
+    return reconstruct(Mixed{g}, g2f, apar).data;
 }
 
-// APAR: df is g, f = g + g2f*apar formed in-kernel; BPAR: psi = J0*phi + bpar_chi*bpar; NS == 0: runtime-sized
-template <int NS, int NKY, bool APAR, bool BPAR, bool DPC, bool HALO = false>
+template <ParallelTerms Terms, ParallelBlock Block, bool HALO>
 __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
-    // NS > 0: compile-time sizes; NS == 0: runtime sizes; NS < 0: runtime sizes with ky tiles
-    constexpr bool kDyn   = (NS <= 0);
-    constexpr bool kTiled = (NS < 0);
-    const int ns  = kDyn ? a.ns  : NS;
-    const int nky = kDyn ? a.nky : NKY;
+    static_assert(Block.valid());
+    constexpr bool APAR = Terms.apar, BPAR = Terms.bpar, DPC = Terms.conservative;
+    constexpr bool kTiled = Block.tiled;
+    const int ns = Block.rows ? Block.rows : a.ns;
+    const int nky = Block.modes ? Block.modes : a.nky;
     const int nv = a.nv, nmu = a.nmu, nkx = a.nkx;
     const int nv_nmu = nv * nmu;
 
     const int ky_tile = kTiled ? a.ky_tile : nky;
 
     extern __shared__ double2 smem_total[];
-    double2* smem_df   = smem_total;
-    double2* smem_gyro = smem_total + ns * ky_tile;
-    double2* smem_proj = smem_total + 2 * ns * ky_tile;
+    using Scratch = ParallelScratch<DPC>;
+    double2* smem_df = smem_total + Scratch::distribution * ns * ky_tile;
+    double2* smem_gyro = smem_total + Scratch::gyro * ns * ky_tile;
+    double2* smem_proj = smem_total + Scratch::projection * ns * ky_tile;
 
     const int local_tid = threadIdx.x;
     int kx, v_idx, sp, s, ky, ky_local;
@@ -175,9 +173,9 @@ __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
     // ── Parallel Stencils (Phase 1) ──
     // fused stencil coefficients per (sp, v, [mu,] s) row, stencil class and shift
     const int cls = __ldg(&a.par_class[spatial_idx]);
-    const double* c_upar_row = a.s_upar_tab + (((size_t)sp_v_idx * ns + s) * a.n_class + cls) * 9;
-    const double* c_t7_row   = a.s_t7_tab + ((size_t)v_mu_s_idx * a.n_class + cls) * 9;
-    const double* c_dp_row   = DPC ? a.s_disp_tab + (((size_t)sp_v_idx * ns + s) * a.n_class + cls) * 9
+    const double* c_upar_row = a.s_upar_tab + (((size_t)sp_v_idx * ns + s) * a.n_class + cls) * parallel_width;
+    const double* c_t7_row   = a.s_t7_tab + ((size_t)v_mu_s_idx * a.n_class + cls) * parallel_width;
+    const double* c_dp_row   = DPC ? a.s_disp_tab + (((size_t)sp_v_idx * ns + s) * a.n_class + cls) * parallel_width
                                    : nullptr;
 
     double acc_par_r = 0.0, acc_par_i = 0.0;
@@ -185,7 +183,7 @@ __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
     double acc_dp_r  = 0.0, acc_dp_i  = 0.0;
 
     #pragma unroll
-    for (int i = PAR_TAP_LO; i < PAR_TAP_HI; ++i) {
+    for (int i = first_tap; i < end_tap; ++i) {
         const int2   map_val = __ldg(&a.packed_maps[(size_t)i * spatial_stride + spatial_idx]);
         const int    src_s   = map_val.x;
         if (src_s >= 0) {
@@ -267,14 +265,15 @@ __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
         if (v_phys > nv - 3) df_vp2 = load_halo(v_phys + 4 - nv);
     }
 
-    // vpar_d1 centre tap is zero
+    // Keep D1 and D4 separate for rounding. Explicit taps preserve the SM90 spill
+    // pattern under NVCC. D1 has no centre contribution.
     double2 out_d1 = make_double2(
-        a.c_d1_0 * df_vm2.x + a.c_d1_1 * df_vm1.x + a.c_d1_3 * df_vp1.x + a.c_d1_4 * df_vp2.x,
-        a.c_d1_0 * df_vm2.y + a.c_d1_1 * df_vm1.y + a.c_d1_3 * df_vp1.y + a.c_d1_4 * df_vp2.y
+        a.d1[0] * df_vm2.x + a.d1[1] * df_vm1.x + a.d1[3] * df_vp1.x + a.d1[4] * df_vp2.x,
+        a.d1[0] * df_vm2.y + a.d1[1] * df_vm1.y + a.d1[3] * df_vp1.y + a.d1[4] * df_vp2.y
     );
     double2 out_d4 = make_double2(
-        a.c_d4_0 * df_vm2.x + a.c_d4_1 * df_vm1.x + a.c_d4_2 * my_df.x + a.c_d4_3 * df_vp1.x + a.c_d4_4 * df_vp2.x,
-        a.c_d4_0 * df_vm2.y + a.c_d4_1 * df_vm1.y + a.c_d4_2 * my_df.y + a.c_d4_3 * df_vp1.y + a.c_d4_4 * df_vp2.y
+        a.d4[0] * df_vm2.x + a.d4[1] * df_vm1.x + a.d4[2] * my_df.x + a.d4[3] * df_vp1.x + a.d4[4] * df_vp2.x,
+        a.d4[0] * df_vm2.y + a.d4[1] * df_vm1.y + a.d4[2] * my_df.y + a.d4[3] * df_vp1.y + a.d4[4] * df_vp2.y
     );
 
     // ── Elementwise Assembly (Phase 3) ──
@@ -337,123 +336,100 @@ __device__ __forceinline__ void linear_rhs_fused_body(const LinearRhsArgs& a) {
     if (live) a.rhs_out[field_idx] = res;
 }
 
-template <int NS, int NKY, int MAX_THREADS, bool DPC, bool HALO = false>
-__global__ __launch_bounds__(MAX_THREADS)
+// Keep the distinct launch bounds for electrostatic and electromagnetic work.
+template <ParallelTerms Terms, ParallelBlock Block, bool Halo>
+__global__ __launch_bounds__(Block.max_threads)
 void linear_rhs_fused_kernel(const LinearRhsArgs a) {
-    linear_rhs_fused_body<NS, NKY, false, false, DPC, HALO>(a);
+    linear_rhs_fused_body<Terms, Block, Halo>(a);
 }
 
-// EM variants: at most 64 registers per thread, 1024 resident threads per SM
-template <int NS, int NKY, int MAX_THREADS, bool APAR, bool BPAR, bool DPC, bool HALO = false>
-__global__ __launch_bounds__(MAX_THREADS, 1024 / MAX_THREADS)
+template <ParallelTerms Terms, ParallelBlock Block, bool Halo>
+__global__ __launch_bounds__(Block.max_threads, 1024 / Block.max_threads)
 void linear_rhs_fused_em_kernel(const LinearRhsArgs a) {
-    linear_rhs_fused_body<NS, NKY, APAR, BPAR, DPC, HALO>(a);
+    linear_rhs_fused_body<Terms, Block, Halo>(a);
 }
 
-template <int NS, int NKY, int MAX_THREADS, bool APAR, bool BPAR, bool DPC, bool HALO = false>
-static void launch_variant(const LinearRhsArgs& args, int num_blocks, int threads, size_t smem,
-                           cudaStream_t stream) {
-    auto kernel = [] {
-        if constexpr (APAR || BPAR) return linear_rhs_fused_em_kernel<NS, NKY, MAX_THREADS, APAR, BPAR, DPC, HALO>;
-        else return linear_rhs_fused_kernel<NS, NKY, MAX_THREADS, DPC, HALO>;
-    }();
-    // static + dynamic smem can exceed the 48 KiB default
-    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
-    kernel<<<num_blocks, threads, smem, stream>>>(args);
-}
-
-
-// ── FFI Implementation ──────────────────────────────────────────────────────
-
-template <bool APAR, bool BPAR, bool DPC, bool HALO>
-static void launch_sized(const LinearRhsArgs& args, int num_blocks, int threads, size_t smem,
-                         cudaStream_t stream) {
-#define DISPATCH_CASE(NS_VAL, NKY_VAL)                                                   \
-    case (((NS_VAL) << 16) | (NKY_VAL)):                                                 \
-        launch_variant<NS_VAL, NKY_VAL, (NS_VAL) * (NKY_VAL), APAR, BPAR, DPC, HALO>(    \
-            args, num_blocks, (NS_VAL) * (NKY_VAL), smem, stream);                       \
-        break;
-
-    if (args.ky_tile != args.nky) {
-        launch_variant<-1, 0, 1024, APAR, BPAR, DPC, HALO>(args, num_blocks, threads, smem, stream);
-        return;
-    }
-    switch ((args.ns << 16) | args.nky) {
-        DISPATCH_CASE(16, 32)
-        DISPATCH_CASE(32, 32)
-        DISPATCH_CASE(16, 64)
-        default:
-            // small blocks get the register budget of a 256-thread launch
-            if (threads <= 256)
-                launch_variant<0, 0, 256, APAR, BPAR, DPC, HALO>(args, num_blocks, threads, smem, stream);
+template <ParallelTerms Terms, bool Halo>
+static cudaError_t launch_sized(const LinearRhsArgs& args, cudaStream_t stream) {
+    const int tiles = (args.nky + args.ky_tile - 1) / args.ky_tile;
+    const int blocks = args.nsp * args.nv * args.nmu * args.nkx * tiles;
+    const int threads = args.ns * args.ky_tile;
+    const size_t smem = ParallelScratch<Terms.conservative>::bytes(threads);
+    auto launch = [&]<ParallelBlock Block>() {
+        auto kernel = [] {
+            if constexpr (Terms.electromagnetic())
+                return linear_rhs_fused_em_kernel<Terms, Block, Halo>;
             else
-                launch_variant<0, 0, 1024, APAR, BPAR, DPC, HALO>(args, num_blocks, threads, smem, stream);
-    }
-#undef DISPATCH_CASE
+                return linear_rhs_fused_kernel<Terms, Block, Halo>;
+        }();
+        // Static and dynamic storage together can exceed the default limit.
+        auto status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
+        if (status != cudaSuccess) return status;
+        kernel<<<blocks, threads, smem, stream>>>(args);
+        return cudaGetLastError();
+    };
+    if (args.ky_tile != args.nky)
+        return launch.template operator()<ParallelBlock{.max_threads = 1024, .tiled = true}>();
+    if (args.ns == 16 && args.nky == 32)
+        return launch.template operator()<ParallelBlock{512, 16, 32}>();
+    if (args.ns == 32 && args.nky == 32)
+        return launch.template operator()<ParallelBlock{1024, 32, 32}>();
+    if (args.ns == 16 && args.nky == 64)
+        return launch.template operator()<ParallelBlock{1024, 16, 64}>();
+    if (threads <= 256) return launch.template operator()<ParallelBlock{256}>();
+    return launch.template operator()<ParallelBlock{1024}>();
 }
 
-template <bool APAR, bool BPAR, bool DPC>
-static cudaError_t launch_linear_rhs(const LinearRhsArgs& args, cudaStream_t stream) {
-    const int n_tiles    = (args.nky + args.ky_tile - 1) / args.ky_tile;
-    const int num_blocks = args.nsp * args.nv * args.nmu * args.nkx * n_tiles;
-    const int threads    = args.ns * args.ky_tile;
-    const int n_smem     = DPC ? 3 : 2;
-    const size_t smem    = (size_t)n_smem * threads * sizeof(double2);
-
-    // a vpar shard takes the edge neighbours from the halo buffers
-    if (args.df_halo != nullptr)
-        launch_sized<APAR, BPAR, DPC, true>(args, num_blocks, threads, smem, stream);
-    else
-        launch_sized<APAR, BPAR, DPC, false>(args, num_blocks, threads, smem, stream);
-    return cudaGetLastError();
-}
-
-xla_ffi::Error LinearRhsFusedImpl(
+ffi::Error LinearRhsFusedImpl(
     cudaStream_t stream,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> df,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> phi,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  bessel,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  s_upar_tab,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  s_t7_tab,
-    xla_ffi::Buffer<xla_ffi::DataType::S32>  par_class,
-    xla_ffi::Buffer<xla_ffi::DataType::S32>  packed_maps,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  utrap,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  abs_dum2_vp,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  drift_x,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  drift_y,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  dmaxwel_fm_ek,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  fmaxwl,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  hyper,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  kx_vals,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  ky_vals,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  signz0_buf,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  tmp0_buf,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> apar,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  chi_vfac,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  g2f_vfac,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> bpar,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  bpar_chi,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  s_disp_tab,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> dproj_m0,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> dproj_m1,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  dproj_e0,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  dproj_e1,
-    xla_ffi::Buffer<xla_ffi::DataType::C128> df_halo,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  fm_halo,
-    xla_ffi::Buffer<xla_ffi::DataType::F64>  g2f_halo,
-    xla_ffi::Result<xla_ffi::Buffer<xla_ffi::DataType::C128>> rhs_out,
-    int32_t nsp, int32_t nv, int32_t nmu, int32_t ns, int32_t nkx, int32_t nky, int32_t n_class,
-    int32_t has_apar, int32_t has_bpar, int32_t has_dpc, int32_t has_halo,
-    double c_d1_0, double c_d1_1, double c_d1_2, double c_d1_3, double c_d1_4,
-    double c_d4_0, double c_d4_1, double c_d4_2, double c_d4_3, double c_d4_4,
-    double dvp, double disp_vp, double drive_scale
+    Complex df,
+    Complex phi,
+    Real bessel,
+    Real s_upar_tab,
+    Real s_t7_tab,
+    Index par_class,
+    Index packed_maps,
+    Real utrap,
+    Real abs_dum2_vp,
+    Real drift_x,
+    Real drift_y,
+    Real dmaxwel_fm_ek,
+    Real fmaxwl,
+    Real hyper,
+    Real kx_vals,
+    Real ky_vals,
+    Real signz0_buf,
+    Real tmp0_buf,
+    Complex apar,
+    Real chi_vfac,
+    Real g2f_vfac,
+    Complex bpar,
+    Real bpar_chi,
+    Real s_disp_tab,
+    Complex dproj_m0,
+    Complex dproj_m1,
+    Real dproj_e0,
+    Real dproj_e1,
+    Complex df_halo,
+    Real fm_halo,
+    Real g2f_halo,
+    ffi::Result<Complex> rhs_out,
+    I32<attr::nsp> nsp, I32<attr::nv> nv, I32<attr::nmu> nmu, I32<attr::ns> ns, I32<attr::nkx> nkx,
+    I32<attr::nky> nky, I32<attr::n_class> n_class,
+    I32<attr::has_apar> has_apar, I32<attr::has_bpar> has_bpar, I32<attr::has_dpc> has_dpc,
+    I32<attr::has_halo> has_halo,
+    F64<attr::c_d1_0> c_d1_0, F64<attr::c_d1_1> c_d1_1, F64<attr::c_d1_3> c_d1_3,
+    F64<attr::c_d1_4> c_d1_4,
+    F64<attr::c_d4_0> c_d4_0, F64<attr::c_d4_1> c_d4_1, F64<attr::c_d4_2> c_d4_2,
+    F64<attr::c_d4_3> c_d4_3, F64<attr::c_d4_4> c_d4_4,
+    F64<attr::dvp> dvp, F64<attr::disp_vp> disp_vp, F64<attr::drive_scale> drive_scale
 ) {
-    if (ns > 1024)
-        return xla_ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT,
-            "ns exceeds maximum CUDA block size of 1024");
-    const int ky_tile = ns * nky <= 1024 ? nky : 1024 / ns;
+    if (*ns <= 0 || *ns > 1024 || *nky <= 0)
+        return ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "linear RHS needs 0 < ns <= 1024 and nky > 0");
+    const int ky_tile = std::min(*nky, 1024 / *ns);
 
-    const int64_t n = batch_count(*rhs_out, (int64_t)nsp * nv * nmu * ns * nkx * nky);
+    const int64_t n = batch_count(*rhs_out, *nsp, *nv, *nmu, *ns, *nkx, *nky);
     for (int64_t i = 0; i < n; ++i) {
         LinearRhsArgs args = {
             batch_at<const double2>(df, n, i), batch_at<const double2>(phi, n, i),
@@ -474,86 +450,33 @@ xla_ffi::Error LinearRhsFusedImpl(
             batch_at<const double2>(dproj_m0, n, i), batch_at<const double2>(dproj_m1, n, i),
             batch_at<const double>(dproj_e0, n, i), batch_at<const double>(dproj_e1, n, i),
             batch_at<double2>(*rhs_out, n, i),
-            nsp, nv, nmu, ns, nkx, nky, n_class, ky_tile,
-            c_d1_0, c_d1_1, c_d1_2, c_d1_3, c_d1_4,
-            c_d4_0, c_d4_1, c_d4_2, c_d4_3, c_d4_4,
-            dvp, disp_vp, drive_scale,
-            has_halo ? batch_at<const double2>(df_halo, n, i) : nullptr,
-            has_halo ? batch_at<const double>(fm_halo, n, i) : nullptr,
-            has_halo ? batch_at<const double>(g2f_halo, n, i) : nullptr
+            *nsp, *nv, *nmu, *ns, *nkx, *nky, *n_class, ky_tile,
+            {*c_d1_0, *c_d1_1, 0.0, *c_d1_3, *c_d1_4},
+            {*c_d4_0, *c_d4_1, *c_d4_2, *c_d4_3, *c_d4_4},
+            *dvp, *disp_vp, *drive_scale,
+            *has_halo ? batch_at<const double2>(df_halo, n, i) : nullptr,
+            *has_halo ? batch_at<const double>(fm_halo, n, i) : nullptr,
+            *has_halo ? batch_at<const double>(g2f_halo, n, i) : nullptr
         };
 
-        cudaError_t err;
-        const int variant = (has_apar ? 4 : 0) | (has_bpar ? 2 : 0) | (has_dpc ? 1 : 0);
-        switch (variant) {
-            case 0: err = launch_linear_rhs<false, false, false>(args, stream); break;
-            case 1: err = launch_linear_rhs<false, false, true >(args, stream); break;
-            case 2: err = launch_linear_rhs<false, true,  false>(args, stream); break;
-            case 3: err = launch_linear_rhs<false, true,  true >(args, stream); break;
-            case 4: err = launch_linear_rhs<true,  false, false>(args, stream); break;
-            case 5: err = launch_linear_rhs<true,  false, true >(args, stream); break;
-            case 6: err = launch_linear_rhs<true,  true,  false>(args, stream); break;
-            default: err = launch_linear_rhs<true, true,  true >(args, stream); break;
-        }
-        if (err != cudaSuccess)
-            return xla_ffi::Error(XLA_FFI_Error_Code_INTERNAL, cudaGetErrorString(err));
+        auto launch = [&]<bool Apar, bool Bpar, bool Conservative>() {
+            constexpr ParallelTerms terms{Apar, Bpar, Conservative};
+            return args.df_halo ? launch_sized<terms, true>(args, stream)
+                                : launch_sized<terms, false>(args, stream);
+        };
+        auto dissipation = [&]<bool Apar, bool Bpar>() {
+            return *has_dpc ? launch.template operator()<Apar, Bpar, true>()
+                            : launch.template operator()<Apar, Bpar, false>();
+        };
+        auto magnetic = [&]<bool Apar>() {
+            return *has_bpar ? dissipation.template operator()<Apar, true>()
+                             : dissipation.template operator()<Apar, false>();
+        };
+        auto err = *has_apar ? magnetic.template operator()<true>() : magnetic.template operator()<false>();
+        if (err != cudaSuccess) return launch_status(err);
     }
 
-    return xla_ffi::Error::Success();
+    return ffi::Error::Success();
 }
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    linear_rhs_fused_ffi, LinearRhsFusedImpl,
-    xla_ffi::Ffi::Bind()
-        .Ctx<xla_ffi::PlatformStream<cudaStream_t>>()
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // df
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // phi
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // bessel
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // s_upar_tab
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // s_t7_tab
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::S32>>()  // par_class
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::S32>>()  // packed_maps
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // utrap
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // abs_dum2_vp
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // drift_x
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // drift_y
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // dmaxwel_fm_ek
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // fmaxwl
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // hyper
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // kx_vals
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // ky_vals
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // signz0
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // tmp0
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // apar
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // chi_vfac
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // g2f_vfac
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // bpar
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // bpar_chi
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // s_disp_tab
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // dproj_m0
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // dproj_m1
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // dproj_e0
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // dproj_e1
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // df_halo
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // fm_halo
-        .Arg<xla_ffi::Buffer<xla_ffi::DataType::F64>>()  // g2f_halo
-        .Ret<xla_ffi::Buffer<xla_ffi::DataType::C128>>() // rhs_out
-        .Attr<int32_t>("nsp")
-        .Attr<int32_t>("nv")
-        .Attr<int32_t>("nmu")
-        .Attr<int32_t>("ns")
-        .Attr<int32_t>("nkx")
-        .Attr<int32_t>("nky")
-        .Attr<int32_t>("n_class")
-        .Attr<int32_t>("has_apar")
-        .Attr<int32_t>("has_bpar")
-        .Attr<int32_t>("has_dpc")
-        .Attr<int32_t>("has_halo")
-        .Attr<double>("c_d1_0").Attr<double>("c_d1_1").Attr<double>("c_d1_2")
-        .Attr<double>("c_d1_3").Attr<double>("c_d1_4")
-        .Attr<double>("c_d4_0").Attr<double>("c_d4_1").Attr<double>("c_d4_2")
-        .Attr<double>("c_d4_3").Attr<double>("c_d4_4")
-        .Attr<double>("dvp")
-        .Attr<double>("disp_vp")
-        .Attr<double>("drive_scale")
-);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_fused_ffi, LinearRhsFusedImpl);

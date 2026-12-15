@@ -1,0 +1,258 @@
+"""Static CUDA selection and FFI tracing on a CPU-only host."""
+
+from dataclasses import FrozenInstanceError, replace
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import pytest
+
+from gyaradax.backends._cuda import CUDAOps
+from gyaradax.backends._jax import JAXOps
+from gyaradax.backends.cuda import bracket, library
+from gyaradax.backends.planning import (
+    BracketStrategy,
+    CollisionStrategy,
+    FieldStrategy,
+    LinearStrategy,
+    RKStrategy,
+)
+from gyaradax.core.params import GKParams
+from gyaradax.core.state import FieldCoefficients, StreamingTables
+from gyaradax.operators.precompute import stage_coefficients
+from tests.support.cases import noisy_case
+from tests.support.matrix import pairwise_cases
+
+
+@pytest.fixture(autouse=True)
+def cpu_only(monkeypatch):
+    monkeypatch.setattr(library, "register_ffi", lambda: None)
+    monkeypatch.delenv("GYARADAX_BRACKET_MRAD", raising=False)
+    monkeypatch.setenv("GYARADAX_BRACKET", "v5")
+
+
+def _plan(
+    params,
+    shape=(8, 2, 8, 7, 4),
+    mesh=None,
+    *,
+    ds=None,
+    projection=None,
+    collisions=None,
+    phi_weight=None,
+    sbp=None,
+    grid=None,
+    spectral=None,
+    backend=CUDAOps,
+):
+    pre = SimpleNamespace(
+        grid=grid,
+        spectral=spectral,
+        fields=FieldCoefficients(phi_weight=phi_weight),
+        native=SimpleNamespace(streaming=StreamingTables(None, None, projection)),
+        sbp=sbp,
+        collisions=collisions,
+        ds=ds,
+    )
+    ops = backend(pre, mesh=mesh)
+    return ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params)
+
+
+@pytest.mark.parametrize("arith", ["fp64", "ds"])
+def test_stencil_limits_are_local_and_shared(arith):
+    params = GKParams(fused_linear=True, linear_arith=arith)
+    features = {"ds": True}
+    strategy = LinearStrategy.DS if arith == "ds" else LinearStrategy.ES
+    shape = (128, 16, 512, 64, 32)
+    plan = _plan(params, shape, **features)
+    assert plan.linear is LinearStrategy.GENERAL and plan.rk is RKStrategy.EXPLICIT
+    assert "32-bit indexing" in plan.diagnostics[0]
+    mesh = SimpleNamespace(shape={"vp": 2, "mu": 1})
+    local = _plan(params, shape, mesh, **features)
+    assert local.linear is strategy and local.rk is RKStrategy.NATIVE
+    assert _plan(params, (8, 2, 576, 7, 4), **features).linear is strategy
+    for blocked in (
+        _plan(params, (8, 2, 577, 7, 4), **features),
+        _plan(params, projection=SimpleNamespace(s_disp_par_tab=jnp.zeros(9)), **features),
+        _plan(replace(params, nlapar=True), **features),
+        _plan(replace(params, nlbpar=True), **features),
+    ):
+        assert blocked.linear is LinearStrategy.GENERAL
+        assert blocked.rk is RKStrategy.EXPLICIT
+        assert blocked.diagnostics
+
+
+def test_ds_missing_tables_and_explicit_ds(record_property):
+    params = GKParams(linear_arith="ds", fused_linear=True)
+    missing = _plan(params)
+    record_property("requested_plan", "cuda-native-ds-fused-missing-tables")
+    record_property("resolved_plan", str(missing))
+    assert missing.linear is LinearStrategy.ES and missing.rk is RKStrategy.EXPLICIT
+    assert "falls back to fp64" in missing.diagnostics[0]
+    assert missing.execution.linear_arith.value == "ds" and missing.precision.value == "fp64"
+    explicit = _plan(replace(params, fused_linear=False), ds=True)
+    assert explicit.linear is LinearStrategy.DS and explicit.rk is RKStrategy.EXPLICIT
+    assert explicit.bracket.strategy is BracketStrategy.OFF
+    with pytest.raises(FrozenInstanceError):
+        explicit.rk = RKStrategy.NATIVE
+
+
+def test_collision_and_field_selection():
+    params = GKParams(adiabatic_electrons=False, fused_linear=True, collisions=True)
+    features = dict(shape=(2, 8, 2, 8, 7, 4), collisions=True, phi_weight=True)
+    plan = _plan(params, **features)
+    assert plan.fields is FieldStrategy.MOMENTS
+    assert plan.collisions is CollisionStrategy.FUSED
+    conservative = _plan(replace(params, coll_mom_conservation=True), **features)
+    assert conservative.collisions is CollisionStrategy.CUDA
+    plain = _plan(replace(params, fused_linear=False), **features)
+    assert plain.collisions is CollisionStrategy.JAX and plain.fields is FieldStrategy.JAX
+    sbp = _plan(params, sbp=object(), **features)
+    assert sbp.fields is FieldStrategy.SBP and sbp.linear is LinearStrategy.SBP
+    assert sbp.rk is RKStrategy.SBP and sbp.collisions is CollisionStrategy.JAX
+
+
+def test_bracket_summary_and_plan_share_overrides(monkeypatch):
+    params = GKParams(non_linear=True)
+    shape = (8, 2, 8, 85, 32)
+    pre = dict(grid=SimpleNamespace(ixzero=42), spectral=SimpleNamespace(mphi=96, mrad=144))
+    monkeypatch.setenv("GYARADAX_BRACKET", "plane")
+    monkeypatch.setattr(library, "plane_mrad", lambda nkx: 128)
+    assert str(_plan(params, shape, **pre).bracket) == "plane (128 x 96)"
+    assert _plan(params, shape, **pre).bracket.strategy is BracketStrategy.PLANE
+    monkeypatch.setenv("GYARADAX_BRACKET", "auto")
+    monkeypatch.setattr(bracket, "v6_row_size", lambda *args: (None, "unsupported"))
+    assert str(_plan(params, shape, **pre).bracket) == "v5 (144 x 96) (unsupported)"
+    assert _plan(params, shape, **pre).bracket.reason == "unsupported"
+    monkeypatch.setattr(bracket, "v6_row_size", lambda *args: (100, None))
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "128")
+    plan = _plan(params, shape, **pre).bracket
+    assert (plan.strategy, plan.mrad, plan.mphi) == (BracketStrategy.V6, 128, 100)
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "126")
+    with pytest.raises(ValueError, match="aliases"):
+        _plan(params, shape, **pre)
+
+
+@pytest.mark.parametrize("arith,target", [("fp64", "es"), ("ds", "ds")])
+def test_native_ffi_trace(arith, target):
+    df, geometry, params, _ = noisy_case(
+        "kinetic/nonlinear/benchmark.yaml",
+        dict(nvpar=8, nmu=4, ns=8, nkx=7, nky=4),
+        dict(backend="cuda", fused_linear=True, linear_arith=arith, non_linear=False),
+    )
+    pre = stage_coefficients(geometry, params)
+    ops = CUDAOps(pre)
+    plan = ops.plan(df, params)
+
+    def trace(g):
+        fields = ops.compute_fields(g, geometry, params)
+        slope = ops.linear_rhs(g, fields[0], geometry, params)
+        acc, stage, _ = ops.rk_stage(g, fields, params, g, g, 0.1, 0.2, None, plan=plan)
+        return slope, acc, stage
+
+    graph = jax.make_jaxpr(trace)(df)
+    assert all(out.shape == df.shape for out in graph.out_avals)
+    calls = [eq for eq in graph.jaxpr.eqns if eq.primitive.name == "ffi_call"]
+    assert [eq.params["target_name"] for eq in calls] == [
+        "field_moments_ffi",
+        f"linear_rhs_{target}_ffi",
+        f"linear_rhs_{target}_rk_ffi",
+    ]
+    rhs, rk = calls[-2:]
+    assert (len(rhs.invars), len(rk.invars)) == (18, 23)
+    assert [v.aval for v in rhs.invars[:16]] == [v.aval for v in rk.invars[:16]]
+    assert rhs.invars[2].aval.dtype == (jnp.float32 if arith == "ds" else jnp.float64)
+
+
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_sbp_stage_aliases(damping):
+    from gyaradax.solver.stages import run_stages, stage_carry
+
+    df, geometry, params, _ = noisy_case(
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        dict(nvpar=8, nmu=4, ns=16, nkx=7, nky=4),
+        dict(backend="cuda", parallel_closure="sbp_4_2_linked", sbp_damping=damping),
+    )
+    pre = stage_coefficients(geometry, params)
+    ops = CUDAOps(pre)
+
+    def advance(g):
+        carry = stage_carry(g, params, pre)
+        return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params)).df
+
+    graph = jax.make_jaxpr(advance)(df)
+    calls = [e for e in graph.jaxpr.eqns if e.params.get("target_name") == "sbp_volume_ffi"]
+    assert [len(e.invars) for e in calls] == [35] * 4
+    assert [dict(e.params["input_output_aliases"]) for e in calls] == [
+        {10: 1},
+        {10: 1},
+        {9: 0, 10: 1},
+        {},
+    ]
+
+
+# Expected (linear, RK) by supported request. A fallback is never an acceptable
+# alternative for these rows, even if it gives the same numerical answer.
+_CUDA_NATIVE = {
+    ("fp64", "plain"): (LinearStrategy.GENERAL, RKStrategy.EXPLICIT),
+    ("fp64", "fused"): (LinearStrategy.ES, RKStrategy.NATIVE),
+    ("ds", "plain"): (LinearStrategy.DS, RKStrategy.EXPLICIT),
+    ("ds", "fused"): (LinearStrategy.DS, RKStrategy.NATIVE),
+}
+
+
+@pytest.mark.parametrize("case", pairwise_cases(), ids=lambda case: case.id)
+def test_supported_plan(case, record_property):
+    params = GKParams(**case.options)
+    kinetic = case.electrons == "kinetic"
+    sbp = case.closure != "native"
+    cuda = case.backend == "cuda"
+    shape = (8, 2, 16, 7, 4)
+    if kinetic:
+        shape = (2, *shape)
+    mesh = SimpleNamespace(shape={"sp": 1, "vp": 2, "mu": 1}) if case.mesh == "vp2" else None
+    plan = _plan(
+        params,
+        shape,
+        mesh,
+        backend=CUDAOps if cuda else JAXOps,
+        grid=SimpleNamespace(ixzero=3),
+        spectral=SimpleNamespace(mrad=16, mphi=16),
+        phi_weight=True if kinetic else None,
+        sbp=True if sbp else None,
+        collisions=True if params.collisions else None,
+        ds=True if case.arithmetic == "ds" else None,
+    )
+    record_property("requested_plan", case.id)
+    record_property("resolved_plan", str(plan))
+    assert plan.backend.value == case.backend
+    assert plan.precision.value == case.arithmetic
+    assert plan.parallel.closure.value == case.closure
+    assert plan.mesh == (1, 2 if mesh else 1, 1)
+    assert not plan.diagnostics and not plan.bracket.reason
+    if not cuda:
+        expected = LinearStrategy.JAX, RKStrategy.EXPLICIT
+    elif sbp:
+        expected = LinearStrategy.SBP, RKStrategy.SBP
+    else:
+        expected = _CUDA_NATIVE[case.arithmetic, case.fusion]
+    assert (plan.linear, plan.rk) == expected
+
+    fields = FieldStrategy.JAX
+    if sbp:
+        fields = FieldStrategy.SBP
+    elif cuda and kinetic and (case.fields != "es" or case.fusion == "fused"):
+        fields = FieldStrategy.MOMENTS
+    assert plan.fields is fields
+    collision = CollisionStrategy.OFF
+    if case.collision != "collisionless":
+        collision = CollisionStrategy.JAX
+        if case.fusion == "fused":
+            collision = (
+                CollisionStrategy.CUDA if case.collision == "momentum" else CollisionStrategy.FUSED
+            )
+    assert plan.collisions is collision
+    bracket_strategy = BracketStrategy.OFF
+    if case.evolution == "nonlinear":
+        bracket_strategy = BracketStrategy.V5 if cuda else BracketStrategy.JAX
+    assert plan.bracket.strategy is bracket_strategy

@@ -21,6 +21,7 @@ gyaradax = "gyaradax.cli:main"
 cuda13 = ["jax[cuda13-local]", "nvidia-mathdx", "nvidia-nccl-cu13"]
 dev = ["pytest", "ruff", "black"]
 test = ["pytest", "huggingface_hub"]
+workflows = ["statsmodels"]
 docs = ["sphinx>=8", "furo", "myst-parser>=4", "sphinx-copybutton", "sphinx-design", "sphinx-argparse", "sphinx-llms-txt"]
 torax = ["torax>=2.0,<2.1"]
 
@@ -41,4 +42,13 @@ ignore = ["E402"]
 line-length = 100
 
 [tool.pytest.ini_options]
-markers = ["slow: marks tests as slow-running"]
+testpaths = ["tests"]
+markers = [
+  "slow: extended trajectory, compilation or refinement study",
+  "cuda: requires the gyaradax CUDA FFI library and a CUDA device",
+  "gpu: requires JAX on a GPU",
+  "multi_device: requires at least two JAX devices",
+  "reference: requires external reference data",
+  "verification: checks a numerical or physical claim against theory",
+  "optional: requires an optional Python integration",
+]

@@ -6,19 +6,14 @@ gyaradax uses GKW's normalisation, names and mode box, so the units are the iden
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping
-
-import numpy as np
+from typing import Any
 
 from gyaradax.interop.base import Code
 from gyaradax.interop.case import Case
 from gyaradax.interop.gkw import input as kinput
 from gyaradax.interop.quantities import Integrated, reference_fluxes
 from gyaradax.interop.units import GKW, Reference
-
-
-def _load(path: str) -> np.ndarray:
-    return np.loadtxt(path, ndmin=2)
+from gyaradax.io.gkw import load_gkw_table
 
 
 class GkwCode(Code):
@@ -30,14 +25,11 @@ class GkwCode(Code):
     name = "gkw"
     input_file = "input.dat"
 
-    def reference(self, case: Case | None = None, max_ranks: int = 32) -> Reference:
+    def reference(self, case: Case | None = None) -> Reference:
         return GKW
 
-    def unsupported(self, case: Case, max_ranks: int = 32) -> list[str]:
-        return kinput.unsupported(case, max_ranks)
-
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, max_ranks: int = 32) -> str:
-        return kinput.deck_text(case, native, max_ranks)
+    unsupported = staticmethod(kinput.unsupported)
+    _deck_text = staticmethod(kinput.deck_text)
 
     def read_input(self, path: str, name: str | None = None) -> Case:
         return kinput.read_input(self.input_path(path), name)
@@ -59,20 +51,20 @@ class GkwCode(Code):
             species = case.species
         else:
             species = kinput.deck_species(case)
-        t = _load(os.path.join(run_dir, "time.dat"))[:, 0]
+        t = load_gkw_table(os.path.join(run_dir, "time.dat"))[:, 0]
         out: dict[str, Any] = {"time": t, "ky": case.ky}
         for key, fname in (("gamma", "growth.dat"), ("omega", "frequencies.dat")):
             p = os.path.join(run_dir, fname)
             if os.path.exists(p):
-                a = _load(p)[: len(t)]
+                a = load_gkw_table(p)[: len(t)]
                 out[key] = a[:, 1:] if a.shape[1] == case.nky else a
         p = os.path.join(run_dir, "fluxes.dat")
         if os.path.exists(p):
-            flux = _load(p)[: len(t)].copy()
+            flux = load_gkw_table(p)[: len(t)].copy()
             for extra in ("fluxes_em.dat", "fluxes_bpar.dat"):
                 pe = os.path.join(run_dir, extra)
                 if os.path.exists(pe):
-                    flux = flux + _load(pe)[: len(t)]
+                    flux = flux + load_gkw_table(pe)[: len(t)]
             nsp = len(species)
             flux = flux[:, : 3 * nsp].reshape(len(flux), nsp, 3)
             out.update(reference_fluxes(flux, species))

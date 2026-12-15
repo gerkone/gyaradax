@@ -71,7 +71,7 @@ def _block(name: str, entries: Mapping[str, Any]) -> list[str]:
     return lines + ["/", ""]
 
 
-def unsupported(case: Case, minor_r: float | None = None) -> list[str]:
+def unsupported(case: Case) -> list[str]:
     """What a GENE deck written by :func:`deck_text` cannot express."""
     bad = []
     if case.gradp:

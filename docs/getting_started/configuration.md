@@ -16,6 +16,7 @@ solver:
   adaptive_dt: false       # CFL-adaptive dt (nonlinear runs)
   finit: cosine2           # initial condition
   amp_init: 1.0e-4
+  sbp_damping: curvature   # volume damping on nonzero SBP modes
   sbp_origin: frozen       # Fourier origin evolution
   disp_par: 1.0            # dissipation
   disp_vp: 0.2
@@ -58,7 +59,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires `parallel_closure: sbp_4_1` or `sbp_4_2`. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
+`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires an SBP closure. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
 The Landau operator matches evolved species to collision backgrounds by mass, charge, temperature and density. Additional backgrounds have fixed Maxwellians with zero perturbation. Fixed-only backgrounds act on each target independently. A list that includes evolved backgrounds must include all evolved species for reciprocal pair collisions.
 
@@ -91,13 +92,21 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Set `solver.parallel_closure` to `native` (default), `sbp_4_1` or `sbp_4_2`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+Set `solver.parallel_closure` to `native` (default), `sbp_4_1`, `sbp_4_2` or `sbp_4_2_linked`. All three SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
 
-Both SBP closures split incoming and outgoing characteristics using the field response
-at the open block endpoint. Analytic geometries supply endpoint values directly.
-For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the
-magnetic field and perpendicular metric before evaluating the endpoint field response.
-The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
+For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Select `sbp_4_2` to keep the central trace links. Both 4-2 closures require at least eight parallel cells.
+
+```yaml
+solver:
+  backend: auto
+  parallel_closure: sbp_4_2_linked
+  sbp_damping: upwind
+  disp_par: 0.1
+```
+
+The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. Both 4-2 closures support either damping form on JAX and CUDA. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
+
+All SBP closures split incoming and outgoing characteristics using the field response at the open block endpoint. Analytic geometries supply endpoint values directly. For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the magnetic field and perpendicular metric before evaluating the endpoint field response. The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
 
 ### Initial condition
 
@@ -139,14 +148,14 @@ See {doc}`../performance/index` for when to use them.
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 
-For electrostatic CUDA runs with `mixed_precision: true`, set
+For electrostatic or electromagnetic CUDA runs with `mixed_precision: true`, set
 `GYARADAX_BRACKET=plane` before starting the process to use the on-chip
-FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with both
+FFT kernel on centered 85 × 32 or 191 × 32 spectra. This works with all
 SBP closures and the native stencil. Leave `GYARADAX_BRACKET_MRAD` at
 `auto` or set it to the matching padded length (128 or 288, respectively).
 The plane kernel ignores `fused_bracket`. Check device support with
 `GYARADAX_BRACKET=plane gyaradax info`. Leave the variable unset for
-full-precision FFTs, other grids or separate $A_\parallel$ gradients.
+full-precision FFTs or other grids.
 
 ## `physics`
 

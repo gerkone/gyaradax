@@ -4,11 +4,14 @@
 
 import json
 import os
-from typing import List, Mapping, Optional, Sequence, Union, Tuple
-import matplotlib.pyplot as plt
-import matplotlib
-import numpy as np
+from typing import List, Mapping, Optional, Sequence, Tuple, Union
+
 import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+
+from gyaradax.io.rundir import load_run, window_mask
 
 GK_LABELS = {
     5: [r"v_{||}", r"\mu", r"s", r"k_x", r"k_y"],
@@ -25,6 +28,22 @@ JAX_COLORS = {
     "cyan": "#24B6AD",
     "purple": "#9B51E0",
 }
+
+
+def code_style(code):
+    """Marker style of each code: gyaradax filled blue circles, the reference codes open markers."""
+
+    open_marker = dict(mfc="none", ms=7, mew=1.3, ls="none", zorder=5)
+    return {
+        "gyaradax": dict(
+            marker="o", color=JAX_COLORS["blue"], mfc=JAX_COLORS["blue"], ms=6, ls="none", zorder=6
+        ),
+        "GKW": dict(marker="s", color=JAX_COLORS["red"], **open_marker),
+        "CGYRO": dict(marker="^", color=JAX_COLORS["green"], **open_marker),
+        "GENE": dict(marker="D", color=JAX_COLORS["purple"], **open_marker),
+        "GX": dict(marker="v", color=JAX_COLORS["cyan"], **open_marker),
+    }[code]
+
 
 SPECIES_COLORS = [JAX_COLORS["cyan"], JAX_COLORS["cyan"]]
 
@@ -406,11 +425,6 @@ def _band(ax, x, mean, std, color, alpha):
     ax.fill_between(x, np.maximum(mean - std, 1e-30), mean + std, color=color, alpha=alpha, lw=0)
 
 
-def _in_window(t, window):
-    t = np.asarray(t)
-    return (t >= window[0] - 1e-6) & (t <= window[1] + 1e-6)
-
-
 def _legend_below(fig, ax):
     handles, labels = ax.get_legend_handles_labels()
     ncol = len(labels) if len(labels) <= 4 else (len(labels) + 1) // 2
@@ -422,20 +436,6 @@ def _load_reference(reference):
         with open(reference) as fh:
             return json.load(fh)
     return reference
-
-
-def _load_run(run):
-    """Fluxes and spectra of a run directory; a run that is already loaded is returned as is."""
-    if not isinstance(run, (str, os.PathLike)):
-        return run
-    with np.load(os.path.join(run, "fluxes.npz")) as f:
-        out = {"time": f["time"], "fluxes": f["fluxes"]}
-    for name, key in (("kyspec", "ky_spec"), ("kxspec", "kx_spec")):
-        path = os.path.join(run, f"{name}.npz")
-        if os.path.exists(path):
-            with np.load(path) as f:
-                out[key], out["spec_time"] = f[key], f["time"]
-    return out
 
 
 def plot_run_fluxes(
@@ -465,7 +465,7 @@ def plot_run_fluxes(
     """
     ref = _load_reference(reference)
     colors = RUN_COLORS if colors is None else colors
-    loaded = {label: _load_run(run) for label, run in runs.items()}
+    loaded = {label: load_run(run, ("fluxes",)) for label, run in runs.items()}
     fluxes = {
         label: np.asarray(r["fluxes"]).reshape(len(r["time"]), -1, 3) for label, r in loaded.items()
     }
@@ -574,11 +574,11 @@ def plot_run_spectra(
     panels = list(zip(axes, ("ky", "kx")))
     bands = []
     for color, (label, run) in zip(colors, runs.items()):
-        group = [_load_run(r) for r in (run if isinstance(run, (list, tuple)) else [run])]
+        group = [load_run(r, ("ky_spec", "kx_spec")) for r in (run if isinstance(run, (list, tuple)) else [run])]
         for ax, name in panels:
             samples = np.concatenate(
                 [
-                    np.asarray(r[f"{name}_spec"])[_in_window(r.get("spec_time", r["time"]), window)]
+                    np.asarray(r[f"{name}_spec"])[window_mask(r.get(f"{name}_spec_time", r.get("time")), window, tolerance=1e-6)]
                     for r in group
                 ]
             )
@@ -588,7 +588,7 @@ def plot_run_spectra(
             ax.semilogy(grids[name], mean, "o-", color=color, markersize=3, lw=1, label=label)
             bands.append((ax, grids[name], mean, std, color))
     if ref is not None:
-        mask = _in_window(ref["time"], ref["average"]["window"])
+        mask = window_mask(ref["time"], ref["average"]["window"], tolerance=1e-6)
         for ax, name in panels:
             samples = np.asarray(ref[f"{name}_spectrum"])[mask]
             mean, std = samples.mean(0)[order[name]], samples.std(0)[order[name]]
@@ -679,96 +679,6 @@ def plot_growth_rates(
     return fig
 
 
-def plot_growth_snapshots(
-    ky: np.ndarray,
-    sim_growth: np.ndarray,
-    sim_time: np.ndarray,
-    ref_growth: Optional[np.ndarray] = None,
-    ref_time: Optional[np.ndarray] = None,
-    title: str = "",
-) -> plt.Figure:
-    """Growth-rate spectra at window 5, at 10 % and 50 % of the run, and averaged over time.
-
-    Args:
-        ky: Wavenumbers, (nky,).
-        sim_growth: Growth rates, (n_windows, nky).
-        sim_time: Window times.
-        ref_growth: Reference growth rates, or None.
-        ref_time: Reference times, or None.
-        title: Figure title.
-
-    Returns:
-        The figure.
-    """
-    n_total = len(sim_time)
-
-    # detect saturation: mean growth over ky>0 modes drops near zero
-    sat_idx = n_total // 10
-    sat_idx = max(2, min(sat_idx, n_total - 3))
-
-    # panels: early linear, saturation onset, half-run, time-average
-    snap_indices = [
-        5,
-        sat_idx,
-        n_total // 2,
-    ]
-    snap_indices = [min(i, n_total - 1) for i in snap_indices]
-
-    fig, axes = plt.subplots(2, 2, figsize=(7.0, 4.2), sharex=True, sharey=True)
-    axes = axes.flatten()
-
-    for i, idx in enumerate(snap_indices):
-        ax = axes[i]
-        t_sim = sim_time[idx]
-
-        if ref_growth is not None and ref_time is not None:
-            ref_idx = np.argmin(np.abs(ref_time - t_sim))
-            ax.plot(
-                ky[: ref_growth.shape[1]],
-                ref_growth[ref_idx],
-                "kx",
-                ms=5,
-                alpha=0.9,
-                label="GKW",
-                zorder=100,
-            )
-
-        ax.plot(
-            ky,
-            sim_growth[idx],
-            "o-",
-            color=JAX_COLORS["blue"],
-            ms=3,
-            lw=1.2,
-            label="gyaradax",
-        )
-
-        ax.set_title(rf"$t = {t_sim:.1f}$", fontsize=12)
-        ax.grid(True)
-        if i == 0:
-            ax.legend(frameon=False, fontsize=10)
-        if i >= 2:
-            ax.set_xlabel(r"$k_y \rho_{ref}$", fontsize=12)
-        if i % 2 == 0:
-            ax.set_ylabel(r"$\gamma$", fontsize=12)
-
-    # 4th panel: time-averaged growth rate
-    ax = axes[3]
-    sim_avg = np.mean(sim_growth, axis=0)
-    if ref_growth is not None:
-        ref_avg = np.mean(ref_growth, axis=0)
-        ax.plot(ky[: len(ref_avg)], ref_avg, "kx", ms=5, alpha=0.9, label="GKW", zorder=100)
-    ax.plot(ky, sim_avg, "o-", color=JAX_COLORS["blue"], ms=3, lw=1.2, label="gyaradax")
-    ax.set_title("Time average", fontsize=12)
-    ax.set_xlabel(r"$k_y \rho_{ref}$", fontsize=12)
-    ax.grid(True)
-
-    if title:
-        fig.suptitle(title, fontweight="bold", fontsize=14)
-    fig.tight_layout()
-    return fig
-
-
 def force_aspect(ax: plt.Axes, aspect: float = 1.0):
     """Set the axes aspect ratio from the extent of its first image.
 
@@ -791,7 +701,6 @@ def plot_nd(
     aggregate: str = "mean",
     aspect: float = 1.0,
     mark_bad: bool = False,
-    **kwargs,
 ):
     """Grid of 2D slices for every pair of dimensions; ``y`` is drawn next to ``x``.
 
@@ -804,7 +713,6 @@ def plot_nd(
             ``"slice"`` (middle index).
         aspect: Panel aspect ratio.
         mark_bad: Blank cells whose values do not vary.
-        kwargs: Accepted and ignored.
 
     Returns:
         The figure.
@@ -826,11 +734,6 @@ def plot_nd(
     if labels is None:
         labels = GK_LABELS.get(ndim, [f"d_{i}" for i in range(ndim)])
 
-    comb = []
-    for i in range(ndim):
-        for j in range(i + 1, ndim):
-            comb.append([i, j])
-
     fig, axes = plt.subplots(
         ndim,
         ndim,
@@ -844,7 +747,7 @@ def plot_nd(
     for i in range(ndim):
         for j in range(ndim):
             ax = axes[i, j]
-            if [i, j] not in comb:
+            if j <= i:
                 ax.remove()
                 continue
 
@@ -888,7 +791,6 @@ def plot_nd(
 
             if j == i + 1:
                 ax.set_ylabel(rf"${labels[i]}$", labelpad=2)
-            if i == j - 1:
                 ax.set_xlabel(rf"${labels[j]}$", labelpad=2)
 
             ax.set_xticks([])
@@ -897,4 +799,3 @@ def plot_nd(
 
     plt.subplots_adjust(left=0.01, right=0.99, bottom=0.01, top=0.99, wspace=0, hspace=0)
     return fig
-
