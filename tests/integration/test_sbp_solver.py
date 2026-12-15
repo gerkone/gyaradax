@@ -271,7 +271,7 @@ def _check_box_work(geom, params, pre, ops):
     if params.adiabatic_electrons:
         np.testing.assert_array_equal(pre.geom_tensors.ints.ravel(), geom["ints"])
         a = pre.sbp.norm.ravel() / (geom["bn"] * abs(geom["ffun"]))
-        np.testing.assert_allclose(pre.fields.phi_ints.ravel(), a / a.sum(), rtol=3e-15)
+        np.testing.assert_allclose(pre.geom_tensors.zonal_weights.ravel(), a / a.sum(), rtol=3e-15)
     nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
     assert pre.sbp.mu_basis.shape[0] == nopen
     assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)

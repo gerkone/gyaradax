@@ -121,7 +121,6 @@ class FieldCoefficients:
     phi_de_e: Array | None = None
     phi_signz: Array | None = None
     phi_gamma: Array | None = None
-    phi_ints: Array | None = None
     phi_has_zonal: Array | None = None
     phi_ixzero: Array | None = None
     phi_iyzero: Array | None = None

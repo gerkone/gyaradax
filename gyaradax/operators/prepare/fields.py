@@ -54,7 +54,6 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
                 out["phi_de_e"],
                 out["phi_signz"],
                 out["phi_gamma"],
-                out["phi_ints"],
                 out["phi_has_zonal"],
                 out["phi_ixzero"],
                 out["phi_iyzero"],

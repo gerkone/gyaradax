@@ -1198,7 +1198,7 @@ def _field_data(geometry, pre, params, sbp, paired):
         surface_diag = np.asarray(
             pre.fields.phi_tmp_e / pre.fields.phi_de_e - jnp.sum(pre.fields.phi_corr_weight, axis=2)
         ).reshape(nx, ny)
-        average = np.asarray(pre.fields.phi_ints).reshape(ns)
+        average = np.asarray(pre.geom_tensors.zonal_weights).reshape(ns)
         zonal_lift = np.zeros((ns, nx, ny))
 
     rows = np.zeros((1 + int(params.physics.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))

@@ -229,7 +229,7 @@ def precompute_phi_adiabatic(geom: GeometryTensors):
     matz = matz * ky_is_zonal[None, None, None, None, :] * has_zonal
     phi_corr_weight = matz
 
-    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, ints, has_zonal, ixzero, iyzero
+    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, has_zonal, ixzero, iyzero
 
 
 def calculate_phi_adiabatic(
@@ -242,7 +242,6 @@ def calculate_phi_adiabatic(
     de_e: jnp.ndarray,
     signz: jnp.ndarray,
     gamma: jnp.ndarray,
-    ints: jnp.ndarray,
     has_zonal: jax.Array | float,
     ixzero: jax.Array | int,
     iyzero: jax.Array | int,
@@ -262,7 +261,6 @@ def calculate_phi_adiabatic(
         de_e: Electron density.
         signz: Ion charge.
         gamma: Gamma_0 of the ions.
-        ints: Parallel integration weights.
         has_zonal: 1 when the grid holds ky = 0.
         ixzero: Index of kx = 0.
         iyzero: Index of ky = 0.
@@ -482,7 +480,6 @@ def phi_from_moment(q, df, params, pre):
             pre.fields.phi_de_e,
             pre.fields.phi_signz,
             pre.fields.phi_gamma,
-            pre.fields.phi_ints,
             pre.fields.phi_has_zonal,
             pre.fields.phi_ixzero,
             pre.fields.phi_iyzero,
