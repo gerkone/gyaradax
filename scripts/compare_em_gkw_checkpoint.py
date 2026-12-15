@@ -11,7 +11,7 @@ state/evolution differences from same-state diagnostic differences.
 Examples:
 
     python scripts/compare_em_gkw_checkpoint.py \
-      /local00/bioinf/volkmann/gyrokinetics/em_validation/observables_window/linear_apar_b01_window_001
+      "$GYARADAX_EM_ROOT"/linear/gkw/window_001/linear_apar_b01_window_001
 
     python scripts/compare_em_gkw_checkpoint.py CASE_DIR --json
 """

@@ -2,17 +2,17 @@
 # Run gyaradax generation/comparison for registry-based EM validation data.
 #
 # Defaults to the linear validation matrix and structured registry paths:
-#   $GKW_EM_DATA_ROOT/<regime>/gkw/<stage>/<case>
-#   $GKW_EM_DATA_ROOT/<regime>/gyaradax/<stage>/<case>
-#   $GKW_EM_DATA_ROOT/<regime>/comparisons/rollouts/<case>.json
+#   $GYARADAX_EM_ROOT/<regime>/gkw/<stage>/<case>
+#   $GYARADAX_EM_ROOT/<regime>/gyaradax/<stage>/<case>
+#   $GYARADAX_EM_ROOT/<regime>/comparisons/rollouts/<case>.json
 #
 # Override REGIME=nonlinear or STAGES="rollout_short rollout_full" as needed.
 
 set -euo pipefail
 
 PYTHON_BIN=${PYTHON_BIN:-python}
-export GKW_EM_DATA_ROOT=${GKW_EM_DATA_ROOT:-../em_validation}
-LOG_ROOT=${LOG_ROOT:-${GKW_EM_DATA_ROOT}/gyaradax_benchmark_comparison_logs}
+export GYARADAX_EM_ROOT=${GYARADAX_EM_ROOT:-../em_validation}
+LOG_ROOT=${LOG_ROOT:-${GYARADAX_EM_ROOT}/gyaradax_benchmark_comparison_logs}
 REGIME=${REGIME:-linear}
 STAGES=${STAGES:-"window_001 rollout_short rollout_full"}
 DEVICE=${DEVICE:-0}

@@ -11,7 +11,7 @@ Example:
       --gkw-exe /path/to/gkw --cases apar_only_steps_001 apar_bpar_steps_001 bpar_only_steps_001
 
 The generated data is intentionally not written into the repository. Tests can
-consume it via ``GKW_EM_DATA_ROOT=<output-root>``.
+consume it via ``GYARADAX_EM_ROOT=<output-root>``.
 """
 
 from __future__ import annotations
@@ -28,14 +28,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from verification.rollouts import load_registry, select_registry_records
+from verification.rollouts import EM_ROOT, load_registry, select_registry_records
 
 DEFAULT_INPUT_DIR = Path("gkw_ref/em_validation_inputs")
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
-DEFAULT_OUTPUT_ROOT = Path(os.getenv("GKW_EM_DATA_ROOT", "../em_validation"))
 DEFAULT_MPIRUN = Path("/usr/lib64/openmpi/bin/mpirun")
 DEFAULT_MPI_ARGS = ["--mca", "btl", "^openib", "--mca", "mtl", "^ofi"]
 
@@ -276,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=("fixed_steps", "window_001", "rollout", "rollout_short", "rollout_full"),
         default=None,
     )
-    parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
+    parser.add_argument("--output-root", type=Path, default=EM_ROOT)
     parser.add_argument("--gkw-root", type=Path, default=os.getenv("GKW_ROOT"))
     parser.add_argument("--gkw-exe", type=Path, default=os.getenv("GKW_EXE"))
     parser.add_argument("--mpirun", type=Path, default=DEFAULT_MPIRUN)

@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 from io import StringIO
 from pathlib import Path
@@ -9,8 +10,8 @@ from typing import Any
 
 import numpy as np
 
+EM_ROOT = Path(os.getenv("GYARADAX_EM_ROOT", Path(__file__).resolve().parents[2] / "em_validation"))
 DATASETS = (
-    ("time", "time.npy", "time.dat"),
     ("fluxes", "fluxes.npy", "fluxes.dat"),
     ("fluxes_em", "fluxes_em.npy", "fluxes_em.dat"),
     ("fluxes_bpar", "fluxes_bpar.npy", "fluxes_bpar.dat"),
@@ -46,17 +47,22 @@ def load_rollout_array(path: Path) -> np.ndarray | None:
     return np.asarray(arr)
 
 
-def load_registry(path: Path, root: Path | None) -> dict[str, Any]:
-    """Resolve structured paths relative to a relocated archive when specified."""
+def structured_paths(root, regime, stage, case):
+    base = Path(root) / regime
+    return {
+        "gkw": base / "gkw" / stage / case,
+        "gyaradax": base / "gyaradax" / stage / case,
+        "rollout_comparison": base / "comparisons" / "rollouts" / f"{case}.json",
+    }
+
+
+def load_registry(path: Path, root: Path) -> dict[str, Any]:
+    """Resolve the structured archive uniformly for generation, comparison and reports."""
     registry = json.loads(path.read_text(encoding="utf-8"))
-    if root is not None:
-        for record in registry["cases"]:
-            base = Path(root) / record["regime"]
-            name = record["case"]
-            paths = record["paths"]["structured"]
-            for code in ("gkw", "gyaradax"):
-                paths[code] = base / code / record["stage"] / name
-            paths["rollout_comparison"] = base / "comparisons" / "rollouts" / f"{name}.json"
+    for record in registry["cases"]:
+        record["paths"]["structured"] = structured_paths(
+            root, record["regime"], record["stage"], record["case"]
+        )
     return registry
 
 
@@ -90,50 +96,23 @@ def select_registry_records(
     return records
 
 
-def _as_2d_common(pred: np.ndarray, ref: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    pred2 = np.atleast_2d(pred)
-    ref2 = np.atleast_2d(ref)
-    if pred2.shape[0] == 1 and pred.ndim == 1:
-        pred2 = pred.reshape(-1, 1)
-    if ref2.shape[0] == 1 and ref.ndim == 1:
-        ref2 = ref.reshape(-1, 1)
-    rows = min(pred2.shape[0], ref2.shape[0])
-    cols = min(pred2.shape[1], ref2.shape[1])
-    return pred2[:rows, :cols], ref2[:rows, :cols]
-
-
 def _time_vector(arr: np.ndarray) -> np.ndarray:
-    """Return a 1D physical-time vector from a robustly loaded time table."""
-    arr2 = np.asarray(arr)
-    if arr2.ndim == 1:
-        return arr2.astype(float)
-    if arr2.size == 0:
-        return np.asarray([], dtype=float)
-    if arr2.shape[0] == 1 and arr2.shape[1] > 1:
-        # single-line GKW time.dat: the whole series lives in one row, so
-        # taking column 0 would collapse it to a single time point.
-        return arr2.reshape(-1).astype(float)
-    return arr2[:, 0].astype(float)
+    t = np.asarray(arr, dtype=float)
+    if t.ndim == 2:
+        t = t[:, 0]
+    if t.ndim != 1 or not t.size or not np.isfinite(t).all() or np.any(np.diff(t) <= 0):
+        raise ValueError("Expected finite, strictly increasing times")
+    return t
 
 
 def time_grid_metrics(pred_time: np.ndarray, ref_time: np.ndarray) -> dict[str, Any]:
     pred_vec = _time_vector(pred_time)
     ref_vec = _time_vector(ref_time)
-    rows = min(pred_vec.shape[0], ref_vec.shape[0])
-    row_diff = pred_vec[:rows] - ref_vec[:rows]
-    finite = np.isfinite(row_diff)
     common_start = max(float(np.nanmin(pred_vec)), float(np.nanmin(ref_vec)))
     common_end = min(float(np.nanmax(pred_vec)), float(np.nanmax(ref_vec)))
     return {
         "pred_rows": int(pred_vec.shape[0]),
         "ref_rows": int(ref_vec.shape[0]),
-        "row_pairs": int(rows),
-        "row_max_abs_mismatch": float(np.nanmax(np.abs(row_diff[finite])))
-        if np.any(finite)
-        else None,
-        "row_median_abs_mismatch": float(np.nanmedian(np.abs(row_diff[finite])))
-        if np.any(finite)
-        else None,
         "common_time_start": common_start,
         "common_time_end": common_end,
         "common_time_valid": bool(common_start <= common_end),
@@ -147,55 +126,19 @@ def interp_to_reference_time(
     ref_time: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Interpolate gyaradax values to GKW reference times on the common interval."""
-    pred2 = np.atleast_2d(pred)
-    ref2 = np.atleast_2d(ref)
-    if pred2.shape[0] == 1 and pred.ndim == 1:
-        pred2 = pred.reshape(-1, 1)
-    if ref2.shape[0] == 1 and ref.ndim == 1:
-        ref2 = ref.reshape(-1, 1)
     pred_vec = _time_vector(pred_time)
     ref_vec = _time_vector(ref_time)
-    pred_rows = min(pred2.shape[0], pred_vec.shape[0])
-    ref_rows = min(ref2.shape[0], ref_vec.shape[0])
-    pred2 = pred2[:pred_rows]
-    pred_vec = pred_vec[:pred_rows]
-    ref2 = ref2[:ref_rows]
-    ref_vec = ref_vec[:ref_rows]
-    cols = min(pred2.shape[1], ref2.shape[1])
-    pred2 = pred2[:, :cols]
-    ref2 = ref2[:, :cols]
-    common_start = max(float(np.nanmin(pred_vec)), float(np.nanmin(ref_vec)))
-    common_end = min(float(np.nanmax(pred_vec)), float(np.nanmax(ref_vec)))
-    tol = 1e-12 * max(1.0, abs(common_start), abs(common_end))
-    target_mask = (
-        np.isfinite(ref_vec) & (ref_vec >= common_start - tol) & (ref_vec <= common_end + tol)
-    )
+    for data, t in ((pred, pred_vec), (ref, ref_vec)):
+        if data.ndim != 2 or len(data) != len(t):
+            raise ValueError("Flux rows do not match time grid")
+    if pred.shape[1] != ref.shape[1]:
+        raise ValueError("Flux channel counts differ")
+    common_start = max(pred_vec[0], ref_vec[0])
+    common_end = min(pred_vec[-1], ref_vec[-1])
+    target_mask = (ref_vec >= common_start) & (ref_vec <= common_end)
     target_time = ref_vec[target_mask]
-    ref_common = ref2[target_mask]
-    pred_common = np.empty((target_time.shape[0], cols), dtype=float)
-    for col in range(cols):
-        source_mask = np.isfinite(pred_vec) & np.isfinite(pred2[:, col])
-        source_time = pred_vec[source_mask]
-        source_values = pred2[source_mask, col]
-        if target_time.shape[0] == 0:
-            pred_common[:, col] = np.nan
-            continue
-        if source_time.shape[0] == 1:
-            close = np.abs(target_time - source_time[0]) <= tol
-            pred_common[:, col] = np.where(close, source_values[0], np.nan)
-            continue
-        if source_time.shape[0] < 2:
-            pred_common[:, col] = np.nan
-            continue
-        order = np.argsort(source_time)
-        source_time = source_time[order]
-        source_values = source_values[order]
-        unique_time, unique_indices = np.unique(source_time, return_index=True)
-        unique_values = source_values[unique_indices]
-        if unique_time.shape[0] < 2:
-            pred_common[:, col] = np.nan
-            continue
-        pred_common[:, col] = np.interp(target_time, unique_time, unique_values)
+    ref_common = ref[target_mask]
+    pred_common = np.column_stack([np.interp(target_time, pred_vec, column) for column in pred.T])
     info = {
         "alignment": "time",
         "interpolation": "gyaradax_to_gkw_time_linear_value",
@@ -279,10 +222,8 @@ def dataset_metrics(
     rel_floor: float,
     alignment_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    original_pred_shape = list((pred.shape[0], 1) if pred.ndim == 1 else np.atleast_2d(pred).shape)
-    original_ref_shape = list((ref.shape[0], 1) if ref.ndim == 1 else np.atleast_2d(ref).shape)
-    pred, ref = _as_2d_common(pred, ref)
-    compared_shape = list(pred.shape)
+    if pred.ndim != 2 or pred.shape != ref.shape:
+        raise ValueError("Expected aligned flux tables")
     diff = pred - ref
     finite = np.isfinite(pred) & np.isfinite(ref)
     denom = np.maximum(np.abs(ref), rel_floor)
@@ -319,11 +260,6 @@ def dataset_metrics(
     )
 
     result = {
-        "shape_pred": original_pred_shape,
-        "shape_ref": original_ref_shape,
-        "shape_compared": compared_shape,
-        "truncated_to_common_shape": original_pred_shape != compared_shape
-        or original_ref_shape != compared_shape,
         "rows_compared": int(pred.shape[0]),
         "cols_compared": int(pred.shape[1]),
         "max_abs_pred": float(np.nanmax(np.abs(pred))) if pred.size else 0.0,

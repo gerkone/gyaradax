@@ -94,7 +94,7 @@ The theory CLI and archived reports use the same wave fits and per-point paralle
 | `validation/{kinetic,electromagnetic,zonal_gam,collisions}.ipynb` | [Analytical cases and reproduction instructions](../notebooks/validation/README.md) cover K1, E1, Z1–Z4, C1 and S1–S2. [Report modules](reports) score the archived protocols under `VALIDATION_DATA`. |
 | `kinetic_analytical.ipynb`, `em_analytical.ipynb` | [Linear examples](linear_examples.py) save diagnostic mode and growth traces. EM runs require `$GKW_EM_DATA_ROOT/em_apar_waltz/input.dat`. |
 | `gkw_cases.ipynb` | [Standard cases](gkw_cases.py) compare signed growth, the archived magnitude score and geometry. Inspect the signs and fitting windows before interpreting a gap. Set `GYARADAX_GKW_RUNS` to relocate the runs. |
-| `em_rollout_flux_comparison.ipynb` | [EM rollout](em_rollout.py) aligns saved fluxes on the common time grid using `GYARADAX_EM_REGISTRY` and `GYARADAX_EM_ROOT`. |
+| `em_rollout_flux_comparison.ipynb` | [EM rollout](em_rollout.py) aligns saved fluxes on the common time grid using `GYARADAX_EM_REGISTRY` and `GYARADAX_EM_ROOT`. Generation, comparison and reports share the structured tree (default `../em_validation` from the repository root). `GKW_EM_DATA_ROOT` is reserved for flat regression fixtures. |
 | `validation.ipynb` | [Transport statistics](statistics.py) use `GYARADAX_TEST_DATA` and `GYARADAX_VALIDATION_RUNS`. [The saturation comparison](saturation.py) evaluates saved fluxes and spectra. |
 
 ```sh

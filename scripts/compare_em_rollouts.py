@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from verification.rollouts import (
     DATASETS,
+    EM_ROOT,
     dataset_metrics,
     interp_to_reference_time,
     load_gkw_table,
@@ -38,9 +38,8 @@ from verification.rollouts import (
     time_grid_metrics,
 )
 
-DEFAULT_GKW_ROOT = Path(os.getenv("GKW_EM_DATA_ROOT", "../em_validation"))
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
-DEFAULT_ROLLOUT_ROOT = DEFAULT_GKW_ROOT / "gyaradax_rollouts"
+DEFAULT_ROLLOUT_ROOT = EM_ROOT / "gyaradax_rollouts"
 def _case_key_from_rollout_dir(path: Path) -> str:
     return path.resolve().name
 
@@ -103,8 +102,7 @@ def _classify_case(case_key: str, dataset_results: dict[str, Any]) -> str:
         any_div = any(
             result["gkw_onset"].get("window") is not None
             or result["gyaradax_onset"].get("window") is not None
-            for name, result in dataset_results.items()
-            if name != "time"
+            for result in dataset_results.values()
         )
         return (
             "full linear observables: divergent/runaway" if any_div else "full linear observables"
@@ -113,8 +111,7 @@ def _classify_case(case_key: str, dataset_results: dict[str, Any]) -> str:
         any_div = any(
             result["gkw_onset"].get("window") is not None
             or result["gyaradax_onset"].get("window") is not None
-            for name, result in dataset_results.items()
-            if name != "time"
+            for result in dataset_results.values()
         )
         return (
             "nonlinear observables: divergent/runaway"
@@ -164,15 +161,13 @@ def compare_rollout(
             if pred is not None or ref is not None:
                 missing.append(name)
             continue
-        alignment = None
-        if name != "time":
-            if pred_time is None or ref_time is None:
-                missing.append(name)
-                continue
-            pred, ref, alignment = interp_to_reference_time(pred, ref, pred_time, ref_time)
-            if not len(pred):
-                missing.append(name)
-                continue
+        if pred_time is None or ref_time is None:
+            missing.append(name)
+            continue
+        pred, ref, alignment = interp_to_reference_time(pred, ref, pred_time, ref_time)
+        if not len(pred):
+            missing.append(name)
+            continue
         datasets[name] = dataset_metrics(
             pred,
             ref,
@@ -187,7 +182,6 @@ def compare_rollout(
         "rollout_dir": str(rollout_dir),
         "gkw_dir": str(gkw_dir),
         "classification": _classify_case(case_key, datasets),
-        "align": "time",
         "time_grid": time_grid,
         "manifest": {
             key: manifest.get(key)
@@ -210,8 +204,7 @@ def _print_case(result: dict[str, Any]) -> None:
         print(
             "time-grid: "
             f"common=[{time_grid['common_time_start']:.6e}, {time_grid['common_time_end']:.6e}], "
-            f"row_max_mismatch={_fmt_optional(time_grid['row_max_abs_mismatch'])}, "
-            f"row_median_mismatch={_fmt_optional(time_grid['row_median_abs_mismatch'])}"
+            f"rows={time_grid['pred_rows']}/{time_grid['ref_rows']}"
         )
     for name, metrics in result["datasets"].items():
         g_on = metrics["gkw_onset"]
@@ -250,7 +243,7 @@ def main() -> None:
     parser.add_argument(
         "--rollout-dirs", nargs="*", type=Path, default=None, help="Explicit rollout directories"
     )
-    parser.add_argument("--gkw-root", type=Path, default=DEFAULT_GKW_ROOT)
+    parser.add_argument("--gkw-root", type=Path, default=EM_ROOT)
     parser.add_argument("--rollout-root", type=Path, default=DEFAULT_ROLLOUT_ROOT)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--no-registry", action="store_true")
@@ -357,14 +350,13 @@ def main() -> None:
         "abs_threshold": args.abs_threshold,
         "explosive_ratio": args.explosive_ratio,
         "rel_floor": args.rel_floor,
-        "align": "time",
         "results": results,
     }
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(
-            f"Compared {len(results)} rollouts; align=time; "
+            f"Compared {len(results)} rollouts; "
             f"abs_threshold={args.abs_threshold:.3e}; explosive_ratio={args.explosive_ratio:.3e}"
         )
         for result in results:

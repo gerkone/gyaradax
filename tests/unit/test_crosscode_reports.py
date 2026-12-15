@@ -40,6 +40,10 @@ def test_rollout_interpolates_only_on_overlapping_gkw_times(tmp_path):
     assert row["sign_agreement"] == pytest.approx(2 / 3)
     assert row["log_corr_median"] == pytest.approx(1)
     assert all(r["points"] == 0 for r in missing)
+    np.save(gy / "fluxes.npy", np.ones((3, 2)))
+    with pytest.raises(ValueError, match="channel counts"):
+        aligned_dataset(selected, "fluxes")
+    np.save(gy / "fluxes.npy", [2.0, 5.0, 12.0])
     np.save(gy / "time.npy", [8.0, 9.0, 10.0])
     assert aligned_dataset(selected, "fluxes") is None
     np.save(gy / "time.npy", [1.0, 1.0, 2.0])

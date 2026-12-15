@@ -6,6 +6,7 @@ import numpy as np
 
 from verification.rollouts import (
     DATASETS,
+    EM_ROOT,
     dataset_metrics,
     interp_to_reference_time,
     load_gkw_table,
@@ -14,12 +15,12 @@ from verification.rollouts import (
     select_registry_records,
 )
 
-FLUX_FILES = {name: (npy, dat) for name, npy, dat in DATASETS if name != "time"}
+FLUX_FILES = {name: (npy, dat) for name, npy, dat in DATASETS}
 LABELS = ("ion_p", "ion_e", "ion_v", "elec_p", "elec_e", "elec_v")
 
 
-def rollout_cases(registry, stage, root=None):
-    """Retain registry paths unless the structured tree was relocated."""
+def rollout_cases(registry, stage, root=EM_ROOT):
+    """Select the structured archive cases for a report stage."""
     rows = select_registry_records(
         load_registry(registry, root), cases=None, stage=stage, regime=None, setting=None
     )
@@ -37,11 +38,6 @@ def aligned_dataset(case, dataset):
     ref_time = load_gkw_table(gkw_dir / "time.dat")
     if any(x is None or x.size == 0 for x in (gy, ref, gy_time, ref_time)):
         return None
-    for data, time in ((gy, gy_time), (ref, ref_time)):
-        if data.ndim != 2 or len(data) != len(time):
-            raise ValueError(f"{dataset} rows do not match time grid")
-        if not np.isfinite(time[:, 0]).all() or np.any(np.diff(time[:, 0]) <= 0):
-            raise ValueError("Expected finite, strictly increasing times")
     sim, ref, info = interp_to_reference_time(gy, ref, gy_time[:, 0], ref_time[:, 0])
     if not len(sim):
         return None

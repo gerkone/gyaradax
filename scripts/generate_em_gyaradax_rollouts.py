@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
-import os
 import shutil
 import sys
 from dataclasses import replace
@@ -37,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _runtime_config_loader import configure_runtime_env
 
 from verification.rollouts import (
+    EM_ROOT,
     load_gkw_table,
     load_registry,
     select_registry_records,
@@ -70,9 +70,8 @@ from gyaradax.solver.driver import gk_run
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state
 
-DEFAULT_GKW_ROOT = Path(os.getenv("GKW_EM_DATA_ROOT", "../em_validation"))
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
-DEFAULT_OUTPUT_ROOT = DEFAULT_GKW_ROOT / "gyaradax_rollouts"
+DEFAULT_OUTPUT_ROOT = EM_ROOT / "gyaradax_rollouts"
 
 
 def _as_flat_array(value: Any) -> np.ndarray:
@@ -312,7 +311,7 @@ def generate_rollout(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gkw-root", type=Path, default=DEFAULT_GKW_ROOT)
+    parser.add_argument("--gkw-root", type=Path, default=EM_ROOT)
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT_ROOT)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     parser.add_argument("--no-registry", action="store_true")
