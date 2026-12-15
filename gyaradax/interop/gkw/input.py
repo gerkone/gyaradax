@@ -76,7 +76,7 @@ def decomposition(nsp: int, ns: int, nmu: int, nvpar: int, max_ranks: int, *, co
     return out
 
 
-def unsupported(case: Case, max_ranks: int = 32) -> list[str]:
+def unsupported(case: Case) -> list[str]:
     """What a GKW ``input.dat`` written by :func:`deck_text` cannot express."""
     bad = []
     if case.model not in GEOM_TYPES:

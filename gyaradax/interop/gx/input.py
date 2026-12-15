@@ -58,7 +58,7 @@ def dumps(data: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def unsupported(case: Case, rhoc: float = 0.5) -> list[str]:
+def unsupported(case: Case) -> list[str]:
     """What a GX deck written by :func:`deck_text` cannot express."""
     bad = []
     if case.gradp:

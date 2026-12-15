@@ -6,7 +6,7 @@ gyaradax uses GKW's normalisation, names and mode box, so the units are the iden
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping
+from typing import Any
 
 from gyaradax.interop.base import Code
 from gyaradax.interop.case import Case
@@ -25,14 +25,11 @@ class GkwCode(Code):
     name = "gkw"
     input_file = "input.dat"
 
-    def reference(self, case: Case | None = None, max_ranks: int = 32) -> Reference:
+    def reference(self, case: Case | None = None) -> Reference:
         return GKW
 
-    def unsupported(self, case: Case, max_ranks: int = 32) -> list[str]:
-        return kinput.unsupported(case, max_ranks)
-
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, max_ranks: int = 32) -> str:
-        return kinput.deck_text(case, native, max_ranks)
+    unsupported = staticmethod(kinput.unsupported)
+    _deck_text = staticmethod(kinput.deck_text)
 
     def read_input(self, path: str, name: str | None = None) -> Case:
         return kinput.read_input(self.input_path(path), name)

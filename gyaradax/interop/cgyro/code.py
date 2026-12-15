@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -12,7 +12,6 @@ from gyaradax.interop.case import Case
 from gyaradax.interop.cgyro import input as cinput
 from gyaradax.interop.cgyro.input import load_deck
 from gyaradax.interop.quantities import Integrated
-from gyaradax.interop.units import Reference
 
 
 class CgyroCode(Code):
@@ -24,14 +23,9 @@ class CgyroCode(Code):
     name = "cgyro"
     input_file = "input.cgyro"
 
-    def reference(self, case: Case, rmin: float = 0.5) -> Reference:
-        return cinput.reference(case, rmin)
-
-    def unsupported(self, case: Case, rmin: float = 0.5) -> list[str]:
-        return cinput.unsupported(case, rmin)
-
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, rmin: float = 0.5) -> str:
-        return cinput.deck_text(case, rmin, native)
+    reference = staticmethod(cinput.reference)
+    unsupported = staticmethod(cinput.unsupported)
+    _deck_text = staticmethod(cinput.deck_text)
 
     def read_input(self, path: str, name: str | None = None) -> Case:
         """:class:`Case` of a CGYRO run directory (``input.cgyro.gen`` or ``input.cgyro``)."""

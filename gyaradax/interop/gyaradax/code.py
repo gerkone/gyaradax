@@ -63,10 +63,10 @@ class GyaradaxCode(Code):
     def reference(self, case: Case | None = None) -> Reference:
         return GKW
 
-    def unsupported(self, case: Case) -> list[str]:
-        return gyaradax_unsupported(case)
+    unsupported = staticmethod(gyaradax_unsupported)
 
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None) -> str:
+    @staticmethod
+    def _deck_text(case: Case, native: Mapping[str, Any] | None) -> str:
         from omegaconf import OmegaConf
 
         cfg = config_from_case(case)

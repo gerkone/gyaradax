@@ -353,7 +353,7 @@ def reference(case: Case, rmin: float = 0.5) -> Reference:
     return Reference("cgyro", length=1.0 / rmaj, velocity=1.0 / SQRT2, bfield=s.b_u, binormal=SQRT2 * s.b_u * s.kfac, frequency_sign=-1.0)
 
 
-def unsupported(case: Case, rmin: float = 0.5) -> list[str]:
+def unsupported(case: Case) -> list[str]:
     """What a CGYRO deck written by :func:`deck_keys` cannot express."""
     bad = []
     if case.gradp:

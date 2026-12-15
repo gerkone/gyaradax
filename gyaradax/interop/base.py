@@ -35,15 +35,10 @@ class Code(abc.ABC):
     def reference(self, case: Case, **options: Any) -> Reference:
         """This code's references, in gyaradax units, for a deck of ``case`` written with ``options``."""
 
-    def unsupported(self, case: Case, **options: Any) -> list[str]:
-        """Everything in ``case`` this code's deck cannot express (empty when it can)."""
-        return []
-
-    def check_supported(self, case: Case, **options: Any) -> None:
-        """Raise NotImplementedError listing every item of :meth:`unsupported`."""
-        bad = self.unsupported(case, **options)
-        if bad:
-            raise NotImplementedError(f"{case.name}: not mapped to {self.name}: " + "; ".join(bad))
+    @staticmethod
+    @abc.abstractmethod
+    def unsupported(case: Case) -> list[str]:
+        """Everything in the case this code's deck cannot express."""
 
     def write_input(self, case: Case, path: str | None = None, native: Mapping[str, Any] | None = None, **options: Any) -> str:
         """This code's deck of ``case``; written to ``path`` when given.
@@ -57,16 +52,19 @@ class Code(abc.ABC):
         Returns:
             The deck text.
         """
-        self.check_supported(case, **options)
-        text = self._deck_text(case, native, **options)
+        bad = self.unsupported(case)
+        if bad:
+            raise NotImplementedError(f"{case.name}: not mapped to {self.name}: " + "; ".join(bad))
+        text = self._deck_text(case, native=native, **options)
         if path is not None:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
         return text
 
+    @staticmethod
     @abc.abstractmethod
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, **options: Any) -> str:
+    def _deck_text(case: Case, native: Mapping[str, Any] | None, **options: Any) -> str:
         """Deck text of a supported case."""
 
     @abc.abstractmethod

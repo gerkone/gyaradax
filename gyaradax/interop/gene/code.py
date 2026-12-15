@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -11,7 +11,6 @@ from gyaradax.interop.base import Code
 from gyaradax.interop.case import Case
 from gyaradax.interop.gene import input as ginput
 from gyaradax.interop.quantities import Integrated
-from gyaradax.interop.units import Reference
 
 
 class GeneCode(Code):
@@ -23,14 +22,9 @@ class GeneCode(Code):
     name = "gene"
     input_file = "parameters"
 
-    def reference(self, case: Case, minor_r: float | None = None) -> Reference:
-        return ginput.reference(case)
-
-    def unsupported(self, case: Case, minor_r: float | None = None) -> list[str]:
-        return ginput.unsupported(case, minor_r)
-
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, minor_r: float | None = None) -> str:
-        return ginput.deck_text(case, native, minor_r)
+    reference = staticmethod(ginput.reference)
+    unsupported = staticmethod(ginput.unsupported)
+    _deck_text = staticmethod(ginput.deck_text)
 
     def read_input(self, path: str, name: str | None = None) -> Case:
         """:class:`Case` of a GENE ``parameters`` file (or run directory) with ``major_R = 1``."""

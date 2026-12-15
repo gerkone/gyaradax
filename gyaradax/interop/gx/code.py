@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import glob
 import os
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -12,17 +12,6 @@ from gyaradax.interop.base import Code
 from gyaradax.interop.case import Case
 from gyaradax.interop.gx import input as xinput
 from gyaradax.interop.quantities import Integrated
-from gyaradax.interop.units import Reference
-
-
-def run_stem(path: str, stem: str | None = None) -> str:
-    """Path of a GX run's files without extension: ``<path>/<stem>``, the stem of the only ``.in`` file by default."""
-    if stem is None:
-        ins = sorted(glob.glob(os.path.join(path, "*.in")))
-        if len(ins) != 1:
-            raise ValueError(f"{path}: expected one .in file, found {len(ins)}; pass stem")
-        stem = os.path.basename(ins[0])[:-3]
-    return os.path.join(path, stem)
 
 
 class GxCode(Code):
@@ -35,16 +24,16 @@ class GxCode(Code):
     input_file = "*.in"
 
     def input_path(self, path: str) -> str:
-        return run_stem(path) + ".in" if os.path.isdir(path) else path
+        if not os.path.isdir(path):
+            return path
+        inputs = glob.glob(os.path.join(path, self.input_file))
+        if len(inputs) != 1:
+            raise ValueError(f"{path}: expected one .in file, found {len(inputs)}; pass a file path")
+        return inputs[0]
 
-    def reference(self, case: Case, rhoc: float = 0.5) -> Reference:
-        return xinput.reference(case, rhoc)
-
-    def unsupported(self, case: Case, rhoc: float = 0.5) -> list[str]:
-        return xinput.unsupported(case, rhoc)
-
-    def _deck_text(self, case: Case, native: Mapping[str, Any] | None, rhoc: float = 0.5) -> str:
-        return xinput.deck_text(case, native, rhoc)
+    reference = staticmethod(xinput.reference)
+    unsupported = staticmethod(xinput.unsupported)
+    _deck_text = staticmethod(xinput.deck_text)
 
     def read_input(self, path: str, name: str | None = None) -> Case:
         """:class:`Case` of a GX input (``.in`` file, or a run directory with one) with ``R_geo = Rmaj``."""
@@ -61,7 +50,7 @@ class GxCode(Code):
         import netCDF4
 
         if os.path.isdir(path):
-            path = run_stem(path) + ".out.nc"
+            path = self.input_path(path).removesuffix(".in") + ".out.nc"
         inp = path.replace(".out.nc", ".in")
         if case is None:
             case = xinput.read_input(inp)
