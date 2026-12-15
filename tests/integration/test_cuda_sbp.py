@@ -94,10 +94,10 @@ def test_cuda_upwind_volume(scheme, model):
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs, phi, apar, bpar = ref.linear_stage(g, geom, params, pre)
+    rhs, phi, apar, bpar = ref.linear_stage(g, geom, params)
     f = g_to_f(g, apar, params, pre)
-    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
 
 
 @pytest.mark.parametrize(
@@ -125,36 +125,36 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
-    plan = ops.plan(g, params, pre)
+    plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
     moments, fields = sbp_stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
-    rhs = ref.linear_stage(g, geom, params, pre)[0]
-    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+    rhs = ref.linear_stage(g, geom, params)[0]
+    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
     if params.non_linear:
         rhs = rhs + ref.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
     empty, half, carry = ops.rk_stage(
-        g, fields, params, pre, g, None, None, 0.03, moments, plan=plan
+        g, fields, params, g, None, None, 0.03, moments, plan=plan
     )
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)
     second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
-    second = ref.linear_stage(half, geom, params, pre)[0]
+    second = ref.linear_stage(half, geom, params)[0]
     if params.non_linear:
         phi2, apar2, bpar2 = second_fields
         second += ref.nonlinear_term_iii(half, phi2, geom, apar=apar2, bpar=bpar2)
     total, _, _ = ops.rk_stage(
-        half, second_fields, params, pre, g, None, 0.02, 0.03, second_moments, plan=plan
+        half, second_fields, params, g, None, 0.02, 0.03, second_moments, plan=plan
     )
     _assert_close(total, g + 0.01 * rhs + 0.02 * second, 5e-14)
     for prev in (g, None):
         acc, stage, sums = ops.rk_stage(
-            g, fields, params, pre, prev, 2 * g, 0.01, 0.03, moments, plan=plan
+            g, fields, params, prev, 2 * g, 0.01, 0.03, moments, plan=plan
         )
         _assert_close(acc, 2 * g + 0.01 * rhs, 5e-14)
         if prev is None:
@@ -229,8 +229,8 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
     g = _state(pre)
     cuda = create_ops(pre, replace(params, backend="cuda"))
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs = cuda.linear_stage(g, geom, params, pre)[0]
-    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+    rhs = cuda.linear_stage(g, geom, params)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params)[0], 5e-14)
 
 
 @pytest.mark.parametrize("nonlinear", [False, True], ids=("linear", "nonlinear"))
@@ -277,11 +277,11 @@ def test_cuda_sbp_collisions_and_mask(damping):
     )
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, replace(params, backend="auto"))
-    plan = ops.plan(g, params, pre)
+    plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs = ops.linear_stage(g, geom, params, pre)[0]
-    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+    rhs = ops.linear_stage(g, geom, params)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params)[0], 5e-14)
     np.testing.assert_array_equal(rhs[..., pre.grid.ixzero, pre.grid.iyzero], 0)
 
 
@@ -338,9 +338,9 @@ def test_cuda_constrained_origin(model, collisions, scheme, damping):
     g = _state(pre).at[..., ix, iy].set(origin.fm * noise)
     cuda = create_ops(pre, replace(params, backend="cuda"))
     ref = create_ops(pre, replace(params, backend="jax"))
-    expected = ref.linear_stage(g, geom, params, pre)[0]
+    expected = ref.linear_stage(g, geom, params)[0]
     assert np.any(expected[..., ix, iy])
-    actual = cuda.linear_stage(g, geom, params, pre)[0]
+    actual = cuda.linear_stage(g, geom, params)[0]
     _assert_close(actual[..., ix, iy], expected[..., ix, iy], 5e-14)
     out, (phi, _), _ = gksolve(g, geom, params, state, 2, pre)
     reference, (potential, _), _ = gksolve(g, geom, replace(params, backend="jax"), state, 2, pre)

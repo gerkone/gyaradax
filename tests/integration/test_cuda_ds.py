@@ -35,10 +35,10 @@ def _rhs(name, linear_arith, grid):
     )
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
-    plan = ops.plan(df, params, pre)
+    plan = ops.plan(df, params)
     assert plan.linear is (LinearStrategy.DS if linear_arith == "ds" else LinearStrategy.GENERAL)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
-    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params, pre))(df)), plan
+    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df)), plan
 
 
 @pytest.mark.parametrize(
@@ -76,7 +76,7 @@ def test_ds_vmap_matches_single_calls(fused, record_property):
         mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)
-    plan = create_ops(pre, params).plan(df, params, pre)
+    plan = create_ops(pre, params).plan(df, params)
     record_property("resolved_plan", str(plan))
     assert plan.linear is LinearStrategy.DS
     assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)

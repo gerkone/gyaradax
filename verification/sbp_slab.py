@@ -30,7 +30,7 @@ def evolve(u, g, p, pre, dt, steps):
     state = default_state(u.shape[-1])
 
     def step(_, x):
-        return gkstep_single(x, g, params, state, pre, dt_override=dt)[0]
+        return gkstep_single(x, g, params, state, create_ops(pre, params), dt_override=dt)[0]
 
     return jax.lax.fori_loop(0, steps, step, u)
 
@@ -115,11 +115,11 @@ def check(ns, strength=0.1):
     def probe(profile):
         g = jnp.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), dtype=jnp.complex128)
         g = g.at[..., 2, 0].set(profile)
-        phi, apar, _ = ops.compute_fields(g, geom, p, pre)
+        phi, apar, _ = ops.compute_fields(g, geom, p)
         f = g_to_f(g, apar, p, pre)
 
         def rhs(eps):
-            return ops.linear_rhs(f, phi, geom, replace(p, disp_par=eps), pre, apar=apar)[..., 2, 0]
+            return ops.linear_rhs(f, phi, geom, replace(p, disp_par=eps), apar=apar)[..., 2, 0]
 
         return phi[:, 2, 0], apar[:, 2, 0], rhs(0.0), rhs(strength)
 

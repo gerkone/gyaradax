@@ -13,16 +13,10 @@ def test_build_mesh_single_device():
     assert sharding.build_mesh(p) is None
 
 
-def test_shard_helpers_identity_on_single_device():
-    """shard_df / shard_pre pass through unchanged when mesh is None."""
-    df, pre = object(), object()
+def test_single_device_distribution_is_not_copied():
+    df = object()
     mesh = sharding.build_mesh(GKParams().execution)
-    assert mesh is None
-    # Helpers return the same object (identity) when mesh is None.
-    df2 = sharding.shard_df(df, mesh, None)
-    pre2 = sharding.shard_pre(pre, mesh, None)
-    assert df2 is df
-    assert pre2 is pre
+    assert sharding.shard_df(df, mesh, None) is df
 
 
 @pytest.mark.multi_device

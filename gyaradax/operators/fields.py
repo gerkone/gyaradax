@@ -35,7 +35,7 @@ def g_to_f(dg, apar, params, pre):
     Returns:
         f, same shape as ``dg``.
     """
-    if not params.nlapar:
+    if not params.physics.nlapar:
         return dg
     g2f = pre.fields.g2f_factor
     if dg.ndim == 5:
@@ -57,7 +57,7 @@ def f_to_g(df, apar, params, pre):
     Returns:
         g, same shape as ``df``.
     """
-    if not params.nlapar:
+    if not params.physics.nlapar:
         return df
     g2f = pre.fields.g2f_factor
     if df.ndim == 5:
@@ -76,7 +76,7 @@ def _compute_phi(df, geometry, params, pre):
     correction is odd in v_parallel while the phi weights are even.  B_parallel
     uses a separate coupled solve and is not covered by that A-only cancellation.
     """
-    if params.adiabatic_electrons and pre.fields.phi_weight is not None and pre.fields.phi_corr_weight is not None:
+    if params.physics.adiabatic_electrons and pre.fields.phi_weight is not None and pre.fields.phi_corr_weight is not None:
         return calculate_phi_adiabatic(
             df,
             phi_weight=pre.fields.phi_weight,
@@ -99,7 +99,7 @@ def _compute_phi(df, geometry, params, pre):
 def sbp_carry(dg, params, pre):
     """Contract the evolved g once: SBP moments and, with A_parallel, the Ampère current."""
     current = None
-    if params.nlapar:
+    if params.physics.nlapar:
         g = dg[None] if dg.ndim == 5 else dg
         current = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, g)
     return sbp_moments(dg, pre), current
@@ -116,7 +116,7 @@ def sbp_projected_carry(dg, params, pre, carry):
 
     local = replace(sbp, minus=plane(sbp.minus), plus=plane(sbp.plus))
     fields = pre.fields
-    if params.nlapar:
+    if params.physics.nlapar:
         fields = replace(fields, apar_weight=plane(fields.apar_weight))
     coeff = replace(pre, sbp=local, fields=fields)
     updated = sbp_carry(plane(dg), params, coeff)
@@ -146,14 +146,14 @@ def sbp_stage_fields(dg, params, pre, carry=None):
     """
     moments, current = sbp_carry(dg, params, pre) if carry is None else carry
     apar = None
-    if params.nlapar:
+    if params.physics.nlapar:
         apar = current / pre.fields.apar_diag
         moments = skin_moments(moments, apar, pre.sbp)
     q = moments[0]
     # The constrained origin has zero A_parallel, so g equals f there.
     phi = phi_from_moment(q, dg, params, pre)
     bpar = None
-    if params.nlbpar:
+    if params.physics.nlbpar:
         bpar = -jnp.sum(pre.fields.bpar_mu_weight * q, axis=(0, 1, 2)) / pre.fields.phi_diag
         origin = pre.origin
         if origin is not None:
@@ -179,7 +179,7 @@ def _compute_fields(dg, geometry, params, pre):
     """
     if pre.fields.field_vp is not None:
         return sbp_stage_fields(dg, params, pre)[1]
-    if not params.nlapar and not params.nlbpar:
+    if not params.physics.nlapar and not params.physics.nlbpar:
         phi = _compute_phi(dg, geometry, params, pre)
         return phi, None, None
 
@@ -191,7 +191,7 @@ def _compute_fields(dg, geometry, params, pre):
     dg_6d = dg[jnp.newaxis] if adiabatic_5d else dg
 
     apar = None
-    if params.nlapar:
+    if params.physics.nlapar:
         apar_weight = pre.fields.apar_weight
         apar_diag = pre.fields.apar_diag
         apar_num = jnp.einsum("avmjkl,avmjkl->jkl", apar_weight, dg_6d)
@@ -204,7 +204,7 @@ def _compute_fields(dg, geometry, params, pre):
     phi = _compute_phi(df, geometry, params, pre)
 
     bpar = None
-    if params.nlbpar and pre.fields.bpar_weight is not None:
+    if params.physics.nlbpar and pre.fields.bpar_weight is not None:
         bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df_6d)
         bpar = -bpar_num / pre.fields.phi_diag
     return phi, apar, bpar

@@ -89,7 +89,7 @@ def prepare_solver(geometry: dict[str, jax.Array], params: GKParams) -> Prepared
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     shape = grid[1:] if params.physics.adiabatic_electrons else tuple(grid)
-    plan = ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params, pre)
+    plan = ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params)
     return PreparedSolver(geometry, params, grid, ops, plan)
 
 
@@ -97,14 +97,11 @@ def _initial_state(df, geometry, params, pre, time=0.0):
     origin = pre.origin if pre is not None else None
     if origin is not None:
         df = project_origin(jnp.asarray(df), params, origin)
-    if pre is not None and pre.geom_tensors is not None and origin is None:
-        phi = calculate_phi(pre.geom_tensors, df, params=params)
-    else:
-        phi = calculate_phi(geometry, df, params=params, pre=pre)
+    phi = calculate_phi(geometry, df, params=params, pre=pre)
     state = dataclasses.replace(
         default_state(nky=len(geometry["krho"])),
         time=jnp.asarray(time, dtype=jnp.float64),
-        window_start_amp=mode_amplitude(phi, geometry, params.norm_eps),
+        window_start_amp=mode_amplitude(phi, geometry, params.integration.norm_eps),
     )
     return df, state
 
@@ -124,8 +121,8 @@ def gk_init(
     Args:
         geometry: Geometry dict.
         params: Run parameters; ``finit`` and ``amp_init`` set the initial condition.
-        seed: Seed for the noise profiles.
         pre: Stage coefficients for this geometry, if already available.
+        seed: Seed for the noise profiles.
 
     Returns:
         ``(df, geometry, state)``.
@@ -141,9 +138,9 @@ def _initialize(geometry, params, pre, seed) -> SolverState:
         seed=seed,
         finit=params.integration.finit,
         amp_init_real=params.integration.amp_init,
-        norm_eps=params.norm_eps,
+        norm_eps=params.integration.norm_eps,
         params=params,
     )
-    if pre is None and (params.constrained_origin or params.nlbpar):
+    if pre is None and (params.constrained_origin or params.physics.nlbpar):
         pre = stage_coefficients(geometry, params)
     return SolverState(*_initial_state(df, geometry, params, pre))

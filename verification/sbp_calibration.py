@@ -193,7 +193,7 @@ def probe(g, pre, kind):
 @jax.jit
 def rhs(u, g, p, pre):
     ops = create_ops(pre, p)
-    r, phi, _, _ = ops.linear_stage(u, g, p, pre)
+    r, phi, _, _ = ops.linear_stage(u, g, p)
     if p.non_linear:
         r += ops.nonlinear_term_iii(u, phi, g)
     return r

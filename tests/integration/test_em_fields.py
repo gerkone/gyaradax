@@ -313,7 +313,7 @@ class TestBParallel:
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
 
         ops = create_ops(pre, replace(params, backend="jax"))
-        rhs = ops.linear_rhs(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        rhs = ops.linear_rhs(dg, phi, geometry, params, apar=apar, bpar=bpar)
         sp, streaming = jax.tree.map(lambda x: x[0], (pre.species, pre.native.streaming))
         bpar_factor = pre.fields.bpar_chi_factor[0]
         terms = ops._linear_rhs_terms(
@@ -547,7 +547,7 @@ class TestElectrostaticLimit:
         df = df.astype(jnp.complex128)
         state = default_state(nky=nky)
 
-        next_df, (phi, _), _ = gkstep_single(df, geometry, params_es, state, pre)
+        next_df, (phi, _), _ = gkstep_single(df, geometry, params_es, state, create_ops(pre, params_es))
 
         assert jnp.all(jnp.isfinite(next_df))
         assert jnp.all(jnp.isfinite(phi))

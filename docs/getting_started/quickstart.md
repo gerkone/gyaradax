@@ -91,5 +91,5 @@ gyaradax convert /path/to/gkw_run configs/my_case.yaml
 ```
 
 ```python
-df, geometry, params, state, pre = gyx.gk_from_gkw_dir("/path/to/gkw_run")
+solver, state = gyx.gk_from_gkw_dir("/path/to/gkw_run")
 ```

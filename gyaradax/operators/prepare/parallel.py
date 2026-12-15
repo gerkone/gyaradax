@@ -19,7 +19,7 @@ def native_tables(geometry, params, layout, sp, term7_fac, sgr_dist, ky):
     the coefficients become (class, shift).
     """
     upar, abs_par = sp.upar, sp.abs_dum2_par
-    disp_par = jnp.asarray(params.disp_par, dtype=jnp.float64)
+    disp_par = jnp.asarray(params.numerics.disp_par, dtype=jnp.float64)
     spacing = jnp.asarray(sgr_dist, dtype=jnp.float64)
     d1p = jnp.asarray(stencils.D1_IPW_POS) / 12.0
     d1n = jnp.asarray(stencils.D1_IPW_NEG) / 12.0

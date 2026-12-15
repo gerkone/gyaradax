@@ -35,7 +35,7 @@ Inspecting a plan
 Inspect ``solver.plan`` before running a simulation. The plan records
 which numerical implementations will run and why a requested optimization
 was unavailable. For an individual operator experiment, build
-``ops = create_ops(pre, params)`` and call ``ops.plan(df, params, pre)`` with
+``ops = create_ops(pre, params)`` and call ``ops.plan(df, params)`` with
 a distribution or its JAX shape and dtype.
 
 ``solver.pre`` is a :class:`~gyaradax.core.state.GKPre` pytree. Read common

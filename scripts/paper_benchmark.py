@@ -310,7 +310,7 @@ def benchmark_gyaradax(
     results["phi_ms"] = phi_ms
 
     lin_ms, lin_std = bench_fn(
-        lambda: ops.linear_rhs(df, phi, geometry, params, pre),
+        lambda: ops.linear_rhs(df, phi, geometry, params),
         label="linear rhs",
     )
     results["linear_rhs_ms"] = lin_ms

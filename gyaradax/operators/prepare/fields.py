@@ -25,8 +25,8 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
     unit_vp = None
     if isinstance(params.numerics.parallel, SBP):
         vp = jnp.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)
-        floor = ADIABATIC_VP_FLOOR if params.adiabatic_electrons else EPS
-        out["field_vp"] = vp if params.nlbpar else jnp.where(abs(vp) < floor, 0, vp)
+        floor = ADIABATIC_VP_FLOOR if params.physics.adiabatic_electrons else EPS
+        out["field_vp"] = vp if params.physics.nlbpar else jnp.where(abs(vp) < floor, 0, vp)
         unit_vp = jnp.ones(1, dtype=vp.dtype)
 
     match layout:
@@ -35,7 +35,7 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
             geom_sp = species_geometry(geometry, params)
             if unit_vp is not None:
                 geom_sp["intvp"] = unit_vp
-            if params.nlbpar:
+            if params.physics.nlbpar:
                 out.update(precompute_bpar(geom_sp, params, sp.bessel))
             else:
                 out["phi_weight"], out["phi_diag"] = precompute_phi_kinetic(geom_sp)
@@ -63,10 +63,10 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
 
     if unit_vp is not None:
         out["phi_mu_weight"] = out.pop("phi_weight")
-        if params.nlbpar:
+        if params.physics.nlbpar:
             out["bpar_mu_weight"] = out.pop("bpar_weight")
 
-    if params.nlapar:
+    if params.physics.nlapar:
         out.update(apar_response(geometry, params, sp.bessel, sp.fmaxwl))
 
     return FieldCoefficients(**out), tensors

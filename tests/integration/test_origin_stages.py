@@ -87,7 +87,7 @@ def test_steps(nonlinear):
     df = df + 1e-4 * o.fm[..., None, None] * rng.normal(size=df.shape)
     original = project_origin(df, p, o)
     ops = create_ops(other, frozen)
-    rhs, phi, *_ = ops.linear_stage(df, geom, frozen, other)
+    rhs, phi, *_ = ops.linear_stage(df, geom, frozen)
     assert not np.any(rhs[..., ix, 0])
     init_x = initial_df[..., ix, 0] / o.fm
     assert abs(jnp.sum(o.mass * init_x)) < 1e-14
@@ -133,7 +133,7 @@ def test_single_ky_blocks():
     df = jnp.asarray(
         rng.normal(size=pre.species.bessel.shape) * o.fm[..., None, None], dtype=complex
     )
-    full = create_ops(pre, p).linear_stage(df, geom, p, pre)[0]
+    full = create_ops(pre, p).linear_stage(df, geom, p)[0]
     for iy in range(2):
         geom_ky = slice_ky_geometry(geom, iy)
         coeff = stage_coefficients(geom_ky, p)
@@ -141,7 +141,7 @@ def test_single_ky_blocks():
         assert bool(sbp.origin.present) == (iy == 0)
         block = replace(coeff, sbp=sbp)
         f = df[..., iy : iy + 1]
-        rate = create_ops(block, p).linear_stage(f, geom_ky, p, block)[0]
+        rate = create_ops(block, p).linear_stage(f, geom_ky, p)[0]
         _check("sliced_stage", rate - full[..., iy : iy + 1], full[..., iy : iy + 1])
         if iy:
             assert coeff.sbp.origin is None
@@ -190,7 +190,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "gkparams_from_input_and_geometry", lambda *args: p)
     monkeypatch.setattr(gkw, "K_files", lambda path: ["K"])
     monkeypatch.setattr(gkw, "load_gkw_dump", lambda *args, **kwargs: (raw, {"time": 0.0}))
-    df, _, _, state, _ = driver.gk_from_gkw_dir(str(tmp_path))
+    _, (df, state) = driver.gk_from_gkw_dir(str(tmp_path))
     expected = project_origin(raw, p, o)
     np.testing.assert_array_equal(df, expected)
     phi = _potential(expected[..., 0, 0], p, o)
@@ -230,7 +230,7 @@ def test_kinetic_steps(nonlinear, em):
         return kinetic
 
     if p.nlapar:
-        phi, apar, bpar = create_ops(pre, p).compute_fields(df, geom, p, pre)
+        phi, apar, bpar = create_ops(pre, p).compute_fields(df, geom, p)
         np.testing.assert_array_equal(phi[:, ix, 0], 0)
         np.testing.assert_array_equal(apar[:, ix, 0], 0)
         if p.nlbpar:
@@ -305,7 +305,7 @@ def test_kinetic_origin_fields():
     fm = origin.fm
     noise = np.random.default_rng(42).standard_normal(fm.shape + geom["ixplus"].shape)
     df = project_origin(fm[..., None, None] * noise, params, origin)
-    phi = create_ops(pre, params).compute_fields(df, geom, params, pre)[0]
+    phi = create_ops(pre, params).compute_fields(df, geom, params)[0]
     expected = reported_origin_phi(jnp.zeros_like(phi), df, params, origin)[:, ix, iy]
     assert np.any(expected)
     _check("stage_phi", phi[:, ix, iy] - expected, expected)

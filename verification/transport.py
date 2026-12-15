@@ -95,7 +95,7 @@ def diagnostic(g, p, pre, ops):
         return jnp.vdot(a, b).real
 
     def observe(f):
-        linear, phi, _, _ = ops.linear_stage(f, g, p, pre)
+        linear, phi, _, _ = ops.linear_stage(f, g, p)
         nl = ops.nonlinear_term_iii(f, phi, g)
         h = f + column * phi
         up = sp._upwind_rate(sbp.amplitude * h, sbp)
@@ -163,7 +163,7 @@ def experiment(ns, nx, ny, nv, mu, rlt, dt, stride):
 
         def step(carry, _):
             u, limit = carry
-            u, out, _ = gkstep_single(u, g, params, state, pre, ops, dt_override=dt)
+            u, out, _ = gkstep_single(u, g, params, state, ops, dt_override=dt)
             return (u, jnp.minimum(limit, out[1][2])), None
 
         (f, limit), _ = jax.lax.scan(step, (f, jnp.inf), None, length=stride)

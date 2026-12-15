@@ -61,7 +61,7 @@ def estimate_stage_timestep(
     params: GKParams,
 ) -> jnp.ndarray:
     """Raw nonlinear CFL limit over the four stages (GKW non_linear_terms.F90:1538)."""
-    if not params.non_linear:
+    if not params.physics.non_linear:
         return jnp.array(1e10, dtype=jnp.float64)
 
     max_grad = _gradient_maximum(pre)
@@ -71,7 +71,7 @@ def estimate_stage_timestep(
         jnp.maximum(max_grad(c.phi), max_grad(d.phi)),
     )
     mg_apar = jnp.array(0.0, dtype=jnp.float64)
-    if params.nlapar:
+    if params.physics.nlapar:
         vthrat_max = pre.grid.vthrat_max
         apar_fac = 2.0 * vthrat_max * pre.grid.vpmax
         grads = [max_grad(f.apar) * apar_fac for f in fields if f.apar is not None]
@@ -148,7 +148,7 @@ def linear_stability_limit(geometry, params, pre):
         ops = create_ops(coeff, params)
 
         def apply(x):
-            return ops.linear_stage(x, block, params, coeff)[0]
+            return ops.linear_stage(x, block, params)[0]
 
         key = jax.random.fold_in(jax.random.key(0), iky)
         return block_stability_limit(apply, shape[:-1] + (1,), key, delta=1e-16 / nky)
@@ -172,7 +172,7 @@ def estimate_linear_timestep(pre: GKPre, params: "GKParams") -> jnp.ndarray:
     """Apply the run's safety factor to the cached RK4 modal cap."""
     if pre.linear_dt_limit is None:
         raise ValueError("A full solve requires the stability limit from linear_precompute")
-    return params.fac_dtim_est * pre.linear_dt_limit
+    return params.integration.fac_dtim_est * pre.linear_dt_limit
 
 
 def estimate_timestep(
@@ -194,5 +194,5 @@ def estimate_timestep(
     Returns:
         The timestep.
     """
-    dt_nl = estimate_nl_timestep(phi, pre, dt_input, params.fac_dtim_nl, apar=apar)
+    dt_nl = estimate_nl_timestep(phi, pre, dt_input, params.integration.fac_dtim_nl, apar=apar)
     return jnp.minimum(dt_nl, estimate_linear_timestep(pre, params))

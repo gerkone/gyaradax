@@ -56,11 +56,11 @@ def test_n3_zonal_generation_and_adaptive_transfer():
     ops = create_ops(pre, p)
     initial, potential, rhs = zonal_triad(g)
     u = jnp.asarray(triad_spectrum(initial))
-    phi = ops.compute_fields(u, g, p, pre)[0]
+    phi = ops.compute_fields(u, g, p)[0]
     rate = ops.nonlinear_term_iii(u, phi, g)
     prediction = rhs(0, initial.ravel()).reshape(initial.shape)
     assert_allclose(rate, triad_spectrum(prediction), atol=1e-13, rtol=2e-13)
-    zonal = ops.compute_fields(rate, g, p, pre)[0][:, 4, 0]
+    zonal = ops.compute_fields(rate, g, p)[0][:, 4, 0]
     assert abs(potential(prediction)[2]) > 1e-3
     assert_allclose(zonal, potential(prediction)[2], atol=2e-13, rtol=1e-13)
     print("N3 zonal derivative", complex(zonal[0]))

@@ -105,7 +105,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
 
-    beta = jnp.asarray(params.beta if params is not None else 0.0, dtype=jnp.float64)
+    beta = jnp.asarray(params.physics.beta if params is not None else 0.0, dtype=jnp.float64)
 
     krho = jnp.asarray(geometry["krho"], dtype=jnp.float64).reshape(1, 1, 1, 1, 1, -1)
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64).reshape(1, 1, 1, 1, -1, 1)
@@ -140,15 +140,15 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: Any = None, *, bes
 
 def apar_response(geometry, params, bessel, fmax):
     """Ampère weights and g-to-f factors on either cell or endpoint samples."""
-    adiabatic = params.adiabatic_electrons
+    adiabatic = params.physics.adiabatic_electrons
 
     def species(x):
         return jnp.asarray(x).reshape(() if adiabatic else (-1, 1, 1, 1, 1, 1))
 
     vp = geometry["vpgr"].reshape((-1, 1, 1, 1, 1))
-    vfac = -2.0 * species(params.vthrat) * vp
-    gfac = species(params.signz) * vfac
-    g2f = gfac * bessel * fmax / species(params.tmp)
+    vfac = -2.0 * species(params.physics.vthrat) * vp
+    gfac = species(params.physics.signz) * vfac
+    g2f = gfac * bessel * fmax / species(params.physics.tmp)
     weight, diag, kperp_sq = precompute_apar(
         geometry, params, bessel=bessel[None] if adiabatic else bessel
     )
@@ -217,24 +217,24 @@ def precompute_bpar(
         Dict with ``phi_weight``, ``phi_diag``, ``bpar_weight`` and ``bpar_chi_factor``.
     """
 
-    nsp = jnp.asarray(params.signz, dtype=jnp.float64).reshape(-1).shape[0]
-    beta = jnp.asarray(params.beta, dtype=jnp.float64)
+    nsp = jnp.asarray(params.physics.signz, dtype=jnp.float64).reshape(-1).shape[0]
+    beta = jnp.asarray(params.physics.beta, dtype=jnp.float64)
 
     kx = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     ky = jnp.asarray(geometry["krho"], dtype=jnp.float64)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
 
-    signz_6 = jnp.asarray(params.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    tmp_6 = jnp.asarray(params.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
-    de_6 = jnp.asarray(params.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    signz_6 = jnp.asarray(params.physics.signz, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    tmp_6 = jnp.asarray(params.physics.tmp, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
+    de_6 = jnp.asarray(params.physics.de, dtype=jnp.float64).reshape(nsp, 1, 1, 1, 1, 1)
     intmu_6 = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
     intvp_6 = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     bn_6 = jnp.reshape(bn, (1, 1, 1, -1, 1, 1))
     mugr_6 = mugr.reshape(1, 1, -1, 1, 1, 1)
 
     argument, b = _gyroarguments(
-        geometry, {"mas": params.mas, "signz": params.signz, "vthrat": params.vthrat}
+        geometry, {"mas": params.physics.mas, "signz": params.physics.signz, "vthrat": params.physics.vthrat}
     )
     j1hat = j1_hat(argument)
     polarization = _gamma0_minus_one(b)

@@ -51,8 +51,6 @@ class CUDAOps(SolverOps):
         fused_bracket: bool = False,
     ):
         library.register_ffi()
-        if pre.sbp is not None and mesh is not None:
-            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
         if use_z2z:
             log.warning("CUDA backend: use_z2z=True ignored (JAX option)")
 
@@ -68,7 +66,8 @@ class CUDAOps(SolverOps):
         use_z2z, mixed_precision, mesh, fused_bracket = aux_data
         return cls(children[0], use_z2z, mixed_precision, mesh, fused_bracket)
 
-    def plan(self, dg, params, pre) -> ExecutionPlan:
+    def plan(self, dg, params) -> ExecutionPlan:
+        pre = self.pre
         devices = dispatch.device_count(dg, self.mesh)
         selection = bracket.stage_bracket(
             params, dg.shape, pre, fp64=not self.mixed_precision, devices=devices
@@ -77,13 +76,14 @@ class CUDAOps(SolverOps):
             dg,
             params,
             pre,
-            has_em=params.nlapar or params.nlbpar,
+            has_em=params.physics.nlapar or params.physics.nlbpar,
             devices=devices,
             bracket=selection,
         )
 
-    def rk_stage(self, dg, fields, params, pre, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
         """Pass the selected bracket directly to the fused RK update."""
+        pre = self.pre
         phi, apar, bpar = fields
         nl, plane_scale = None, 0.0
         if plan.bracket.strategy is not BracketStrategy.OFF:
@@ -126,7 +126,7 @@ class CUDAOps(SolverOps):
             case _:
                 raise ValueError(f"Expected a fused RK stage, got {plan.rk}")
 
-    def compute_fields(self, dg, geometry, params, pre, *, strategy=None):
+    def compute_fields(self, dg, geometry, params, *, strategy=None):
         """Fields ``(phi, apar, bpar)`` from the mixed variable g.
 
         Kinetic electromagnetic runs, and kinetic electrostatic runs with
@@ -137,22 +137,22 @@ class CUDAOps(SolverOps):
             dg: Mixed variable g, 5D or 6D.
             geometry: Geometry dict.
             params: Run parameters.
-            pre: Precomputed coefficients.
 
         Returns:
             ``(phi, apar, bpar)``; the EM fields are None when they are off.
         """
+        pre = self.pre
         if strategy is None:
             strategy = dispatch.field_strategy(dg, params, pre)
         if strategy is FieldStrategy.SBP:
             return sbp_stage_fields(dg, params, pre)[1]
         if strategy is FieldStrategy.JAX:
-            return super().compute_fields(dg, geometry, params, pre)
+            return super().compute_fields(dg, geometry, params)
         apar = None
-        if params.nlapar:
+        if params.physics.nlapar:
             (apar_num,) = native.field_moments(self.mesh, dg, [pre.fields.apar_weight])
             apar = apar_num / pre.fields.apar_diag
-        has_bpar = params.nlbpar and pre.fields.bpar_weight is not None
+        has_bpar = params.physics.nlbpar and pre.fields.bpar_weight is not None
         weights = [pre.fields.phi_weight] + ([pre.fields.bpar_weight] if has_bpar else [])
         g2f = pre.fields.g2f_factor if apar is not None else None
         moments = native.field_moments(self.mesh, dg, weights, g2f=g2f, apar=apar)
@@ -170,19 +170,21 @@ class CUDAOps(SolverOps):
             m0, m1 = m0[None], m1[None]
         return m0, m1
 
-    def linear_stage(self, dg, geometry, params, pre, *, carry=None, plan=None):
+    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
+        pre = self.pre
         if pre.sbp is None:
             strategy = plan.fields if plan is not None else None
-            fields = self.compute_fields(dg, geometry, params, pre, strategy=strategy)
+            fields = self.compute_fields(dg, geometry, params, strategy=strategy)
             phi, apar, bpar = fields
             mixed = apar is not None and pre.fields.apar_chi_factor is not None
-            slope = self._linear_rhs(dg, phi, params, pre, apar, bpar, mixed, plan)
+            slope = self._linear_rhs(dg, phi, params, apar, bpar, mixed, plan)
             return slope, phi, apar, bpar
         moments, fields = sbp_stage_fields(dg, params, pre, carry)
         slope = _sbp.volume(dg, fields, moments, params, pre, mixed=True)
         return slope, fields[0], fields[1], fields[2]
 
-    def _linear_rhs(self, df, phi, params, pre, apar, bpar, df_is_g, plan=None):
+    def _linear_rhs(self, df, phi, params, apar, bpar, df_is_g, plan=None):
+        pre = self.pre
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
 
@@ -242,11 +244,10 @@ class CUDAOps(SolverOps):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre: GKPre,
         apar: Optional[jnp.ndarray] = None,
         bpar: Optional[jnp.ndarray] = None,
     ) -> jnp.ndarray:
-        return self._linear_rhs(df, phi, params, pre, apar, bpar, df_is_g=False)
+        return self._linear_rhs(df, phi, params, apar, bpar, df_is_g=False)
 
     def linear_rhs_from_g(
         self,
@@ -254,14 +255,14 @@ class CUDAOps(SolverOps):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre: GKPre,
         apar: Optional[jnp.ndarray] = None,
         bpar: Optional[jnp.ndarray] = None,
     ) -> jnp.ndarray:
+        pre = self.pre
         df_is_g = (
-            apar is not None and bool(params.nlapar) and pre.fields.apar_chi_factor is not None
+            apar is not None and bool(params.physics.nlapar) and pre.fields.apar_chi_factor is not None
         )
-        return self._linear_rhs(dg, phi, params, pre, apar, bpar, df_is_g=df_is_g)
+        return self._linear_rhs(dg, phi, params, apar, bpar, df_is_g=df_is_g)
 
     def nonlinear_term_iii(
         self,

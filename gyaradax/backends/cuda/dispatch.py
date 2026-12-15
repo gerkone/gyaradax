@@ -28,9 +28,9 @@ def field_strategy(dg, params, pre) -> FieldStrategy:
         return FieldStrategy.SBP
     if (
         dg.ndim == 6
-        and not params.adiabatic_electrons
+        and not params.physics.adiabatic_electrons
         and pre.fields.phi_weight is not None
-        and (params.nlapar or params.nlbpar or params.fused_linear)
+        and (params.physics.nlapar or params.physics.nlbpar or params.execution.fused_linear)
     ):
         return FieldStrategy.MOMENTS
     return FieldStrategy.JAX
@@ -94,7 +94,7 @@ def resolve(
                     rk = RKStrategy.NATIVE
 
     if fused and coll is not CollisionStrategy.OFF:
-        conserve = params.coll_mom_conservation or params.coll_ene_conservation
+        conserve = params.physics.coll_mom_conservation or params.physics.coll_ene_conservation
         coll = (
             CollisionStrategy.CUDA
             if conserve or linear is LinearStrategy.GENERAL

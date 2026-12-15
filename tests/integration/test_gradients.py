@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import default_state, gkstep_single
@@ -16,7 +17,7 @@ def _check_step_gradient(geometry, shape, params):
 
     def loss_fn(alpha):
         scaled_df = df0 * alpha
-        next_df, _, _ = gkstep_single(scaled_df, geometry, params, state, pre)
+        next_df, _, _ = gkstep_single(scaled_df, geometry, params, state, create_ops(pre, params))
         return jnp.sum(jnp.abs(next_df) ** 2)
 
     grad_fn = jax.grad(loss_fn)

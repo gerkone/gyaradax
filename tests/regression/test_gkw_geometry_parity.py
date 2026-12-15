@@ -87,11 +87,11 @@ def test_converted_config_geometry_matches_gkw(case, tmp_path):
 @pytest.mark.parametrize("case", list(GKW_GROWTH))
 @pytest.mark.slow
 def test_linear_growth_matches_gkw(case, backend):
-    from gyaradax.solver.driver import gk_from_gkw_dir, gk_run
+    from gyaradax.solver.driver import gk_from_gkw_dir
 
-    df, geom, params, state, pre = gk_from_gkw_dir(os.path.join(ROOT, case), backend=backend)
+    solver, state = gk_from_gkw_dir(os.path.join(ROOT, case), backend=backend)
     text = open(os.path.join(ROOT, case, "input.dat")).read()
     ntime = int(text.split("ntime = ")[1].split()[0])
     for _ in range(ntime):
-        df, _, _, state = gk_run(df, geom, params, state, params.naverage, pre=pre)
-    np.testing.assert_allclose(np.asarray(state.last_growth_rate)[1:3], GKW_GROWTH[case], rtol=1e-4)
+        state = solver.run(state, steps=solver.params.naverage).state
+    np.testing.assert_allclose(np.asarray(state.time_state.last_growth_rate)[1:3], GKW_GROWTH[case], rtol=1e-4)

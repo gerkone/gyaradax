@@ -119,10 +119,10 @@ def resolve(shape, pre, *, fp64, devices, n_pot_v, apar_batch) -> BracketPlan:
 
 
 def stage_bracket(params, shape, pre, *, fp64, devices) -> BracketPlan:
-    if not params.non_linear:
+    if not params.physics.non_linear:
         return BracketPlan(BracketStrategy.OFF)
     # Solver Bessel and B_parallel tables are independent of v_parallel.
-    apar = params.nlapar and pre.fields.apar_chi_factor is not None
+    apar = params.physics.nlapar and pre.fields.apar_chi_factor is not None
     batch = apar and pre.fields.apar_chi_vfac is not None
     return resolve(
         shape,

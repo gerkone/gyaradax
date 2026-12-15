@@ -74,7 +74,7 @@ def test_sharded_run_matches_single_device(kinetic, mesh_axes):
         distributed,
         state,
         n_steps=steps,
-        pre=sharding.shard_pre(pre, mesh, grid),
+        pre=linear_precompute(geometry, distributed),
     )
     assert rel_l2(df_sh, df_ref) < 1e-8
     assert rel_l2(phi_sh, phi_ref) < 1e-8
@@ -208,15 +208,15 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     phi = df[0, 0, 0] * 0.1
 
     def stage(ops, d, p):
-        plan = ops.plan(d, p, ops.pre)
+        plan = ops.plan(d, p)
         assert plan.rk is RKStrategy.NATIVE
         assert plan.linear is (LinearStrategy.DS if arith == "ds" else LinearStrategy.ES)
         assert plan.collisions is CollisionStrategy.FUSED
         fields = (phi, None, None)
-        return ops.rk_stage(d, fields, p, ops.pre, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
+        return ops.rk_stage(d, fields, p, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
 
     ref = jax.jit(lambda d: stage(create_ops(pre, params), d, params))(df)
-    ops = create_ops(sharding.shard_pre(pre, mesh, grid), sharded)
+    ops = create_ops(linear_precompute(geometry, sharded), sharded)
     out = jax.jit(lambda d: stage(ops, d, sharded))(sharding.shard_df(df, mesh, grid))
     for a, b in zip(out, ref):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))

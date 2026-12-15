@@ -252,8 +252,8 @@ def landau_blocks(v, mu, bn, particle_weight, cut, measure, params):
     dr = 2 * perp[0]
     if dr <= 0 or not np.allclose(perp, (np.arange(len(mu)) + 0.5) * dr, rtol=2e-13, atol=0):
         raise ValueError("sbp_origin collisions require uniform cell-centred vperp")
-    background = (params.coll_bg_mas, params.coll_bg_signz, params.coll_bg_tmp,
-                  params.coll_bg_de, params.coll_bg_vthrat)
+    background = (params.physics.coll_bg_mas, params.physics.coll_bg_signz, params.physics.coll_bg_tmp,
+                  params.physics.coll_bg_de, params.physics.coll_bg_vthrat)
     if any(column is not None for column in background):
         columns = [np.atleast_1d(column) for column in background]
         if any(col.shape != columns[0].shape or col.ndim != 1 or col.dtype == object

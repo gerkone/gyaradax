@@ -59,7 +59,7 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch, config, rank, nonlinear, re
     assert jax.tree.structure(actual) == jax.tree.structure(reference)
     for x, y in zip(jax.tree.leaves(actual), jax.tree.leaves(reference), strict=True):
         assert np.isfinite(x).all()
-        np.testing.assert_allclose(x, y, rtol=2e-13, atol=1e-14)
+        np.testing.assert_array_equal(x, y)
     with pytest.raises(ValueError, match="Distribution shape"):
         solver.run(initial._replace(df=initial.df[0]), steps=1)
 

@@ -47,9 +47,9 @@ def test_plane_telemetry(monkeypatch, options, ixzero, mrad, expected):
     ops = CUDAOps(pre, mixed_precision=params.mixed_precision)
     if expected == "plane unavailable":
         with pytest.raises(ValueError, match="GYARADAX_BRACKET=plane"):
-            ops.plan(df, params, pre)
+            ops.plan(df, params)
         return
-    plan = ops.plan(df, params, pre)
+    plan = ops.plan(df, params)
     setup = dict(
         telemetry=True,
         solver=SimpleNamespace(params=params, ops=ops, plan=plan),

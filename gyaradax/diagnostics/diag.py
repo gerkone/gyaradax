@@ -1,7 +1,7 @@
 """Diagnostics: potential spectra, growth-rate projections and Term III checks."""
 
 import jax.numpy as jnp
-from typing import Dict, Tuple, Any
+from typing import Dict, Tuple
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import (
@@ -114,40 +114,6 @@ def term_iii_fft_pack_roundtrip(
     real = jnp.fft.irfft2(packed, s=(mrad, mphi), axes=(-2, -1), norm="backward")
     repacked = jnp.fft.rfft2(real, s=(mrad, mphi), axes=(-2, -1), norm="backward")
     return unpack_half_spectrum(repacked, jind, nky)
-
-
-def get_diagnostics(
-    phi: jnp.ndarray,
-    fluxes: Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
-    state: Any,
-) -> Dict[str, jnp.ndarray]:
-    """Fluxes, spectra and growth rates of the current state as a dict.
-
-    Args:
-        phi: Potential, (ns, nkx, nky).
-        fluxes: ``(pflux, eflux, vflux)``.
-        state: GKState.
-
-    Returns:
-        Dict with ``pflux``, ``eflux``, ``vflux``, ``kx_spec`` (summed over s and ky),
-        ``ky_spec`` (summed over s and kx), ``ky_growth``, ``time`` and ``step``.
-    """
-    phi_sq = jnp.abs(phi) ** 2
-    # kx spectrum: sum over s and ky
-    kx_spec = jnp.sum(phi_sq, axis=(0, 2))
-    # ky spectrum: sum over s and kx
-    ky_spec = jnp.sum(phi_sq, axis=(0, 1))
-
-    return {
-        "pflux": fluxes[0],
-        "eflux": fluxes[1],
-        "vflux": fluxes[2],
-        "kx_spec": kx_spec,
-        "ky_spec": ky_spec,
-        "ky_growth": state.last_growth_rate,
-        "time": state.time,
-        "step": state.step,
-    }
 
 
 def phi_spectra(phi, geometry):

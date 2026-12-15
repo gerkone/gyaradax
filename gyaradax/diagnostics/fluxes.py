@@ -313,17 +313,17 @@ def get_integrals(
 
 def state_integrals(df, geometry, params, pre):
     """Report phi and electrostatic fluxes from the evolved state at any block boundary."""
-    if params.nlapar:
+    if params.physics.nlapar:
         _, apar, _ = _compute_fields(df, geometry, params, pre)
         df = g_to_f(df, apar, params, pre)
     return get_integrals(
-        df, geometry, params=params, pre=pre, adiabatic_electrons=params.adiabatic_electrons
+        df, geometry, params=params, pre=pre, adiabatic_electrons=params.physics.adiabatic_electrons
     )
 
 
 def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
     """Sum the enabled magnetic channels using the physical distribution."""
-    if params is None or pre is None or not (params.nlapar or params.nlbpar):
+    if params is None or pre is None or not (params.physics.nlapar or params.physics.nlbpar):
         return np.zeros(fluxes_shape, dtype=np.float64)
     _, apar, bpar = _compute_fields(df, geometry, params, pre)
     f = g_to_f(df, apar, params, pre)

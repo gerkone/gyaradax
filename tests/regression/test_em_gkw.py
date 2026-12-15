@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from gyaradax import load_geometry
+from gyaradax.backends import create_ops
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.io.gkw import load_gkw_dump, parse_input_dat, read_gkw_dump_dtim
@@ -113,7 +114,7 @@ def waltz_correlations(tmp_path_factory):
     df = init_f(geom, finit="cosine2", amp_init_real=params.amp_init, n_species=nsp)
     state = default_state(nky=len(geom["krho"]))
     for _ in range(params.naverage):
-        df, _, state = gkstep_single(df, geom, params, state, pre)
+        df, _, state = gkstep_single(df, geom, params, state, create_ops(pre, params))
 
     # Correlation (mode shape match, amplitude-independent)
     def _corr(a, b):
@@ -304,7 +305,7 @@ class TestGeneratedGKWDumps:
         assert dt > 0
         advance = jax.jit(gkstep_single)
         for _ in range(n_steps):
-            dg, _, state = advance(dg, geometry, params, state, pre, dt_override=dt)
+            dg, _, state = advance(dg, geometry, params, state, create_ops(pre, params), dt_override=dt)
         np.testing.assert_allclose(state.time, info["time"], rtol=1e-14, atol=0)
 
         error = rel_l2(dg, dg_gkw)

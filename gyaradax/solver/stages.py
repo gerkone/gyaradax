@@ -46,15 +46,14 @@ def stage_carry(df: Array, params: GKParams, pre: GKPre) -> StageCarry:
 class _Stages:
     geometry: dict[str, Array]
     params: GKParams
-    pre: GKPre
     ops: SolverOps
     plan: ExecutionPlan
 
     def explicit(self, dg, acc, carry, c_acc, c_stage, prev) -> StageResult:
         slope, phi, apar, bpar = self.ops.linear_stage(
-            dg, self.geometry, self.params, self.pre, carry=carry, plan=self.plan
+            dg, self.geometry, self.params, carry=carry, plan=self.plan
         )
-        if self.params.non_linear:
+        if self.params.physics.non_linear:
             slope = slope + self.ops.nonlinear_term_iii(
                 dg, phi, self.geometry, apar=apar, bpar=bpar, plan=self.plan.bracket
             )
@@ -64,7 +63,7 @@ class _Stages:
 
         stage = prev + c_stage * slope
         # Expose the producer to both reductions before the stage barrier.
-        sums = stage_carry(stage, self.params, self.pre)
+        sums = stage_carry(stage, self.params, self.ops.pre)
         acc, stage, sums = jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums))
         return StageResult(acc, stage, sums, fields)
 
@@ -72,12 +71,12 @@ class _Stages:
         if carry is None:
             moments = None
             fields = self.ops.compute_fields(
-                dg, self.geometry, self.params, self.pre, strategy=self.plan.fields
+                dg, self.geometry, self.params, strategy=self.plan.fields
             )
         else:
-            moments, fields = sbp_stage_fields(dg, self.params, self.pre, carry)
+            moments, fields = sbp_stage_fields(dg, self.params, self.ops.pre, carry)
         acc, stage, sums = self.ops.rk_stage(
-            dg, fields, self.params, self.pre, prev, acc, c_acc, c_stage, moments, plan=self.plan
+            dg, fields, self.params, prev, acc, c_acc, c_stage, moments, plan=self.plan
         )
         return StageResult(acc, stage, sums, StageFields(fields[0], fields[1]))
 
@@ -86,14 +85,13 @@ def run_stages(
     df: Array,
     geometry: dict[str, Array],
     params: GKParams,
-    pre: GKPre,
     ops: SolverOps,
     dt: Array,
     carry: StageCarry,
     plan: ExecutionPlan,
 ) -> RKResult:
     """Trace one RK4 schedule, keeping the initial distribution aliased throughout."""
-    stages = _Stages(geometry, params, pre, ops, plan)
+    stages = _Stages(geometry, params, ops, plan)
     dt6 = dt / 6.0
     dt3 = dt / 3.0
     match plan.rk:

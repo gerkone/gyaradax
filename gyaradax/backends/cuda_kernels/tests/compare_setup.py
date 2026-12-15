@@ -23,6 +23,7 @@ def prepare(case):
     import jax
     from solver_cases import benchmark_case
 
+    from gyaradax.backends import create_ops
     from gyaradax.operators.precompute import stage_coefficients
     from gyaradax.solver.rk4 import gkstep_single
 
@@ -30,7 +31,7 @@ def prepare(case):
     start = perf_counter_ns()
     pre = jax.block_until_ready(stage_coefficients(geometry, params))
     prepared = perf_counter_ns()
-    args = (g, geometry, params, state, pre)
+    args = (g, geometry, params, state, create_ops(pre, params))
     step = jax.jit(gkstep_single).lower(*args).compile()
     compiled = perf_counter_ns()
     result = jax.block_until_ready(step(*args))

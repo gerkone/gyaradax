@@ -151,8 +151,8 @@ def linear_rhs(
         c_d4_3=float(d4[3]),
         c_d4_4=float(d4[4]),
         dvp=float(pre.grid.dvp),
-        disp_vp=float(params.disp_vp),
-        drive_scale=float(params.drive_scale),
+        disp_vp=float(params.numerics.disp_vp),
+        drive_scale=float(params.physics.drive_scale),
     )
     vel = ("sp", "vp", "mu") if kinetic else ("vp", "mu")
     sp_v, sp_mu, sp_v_mu = ("sp", "vp"), ("sp", "mu"), ("sp", "vp", "mu")

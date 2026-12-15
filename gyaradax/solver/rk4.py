@@ -99,8 +99,8 @@ def normalize_per_ky(
     phi = calculate_phi(geometry, df, params=params, pre=pre)
     # per-ky amplitude over the kx=0 chain (GKW diagnos_growth_freq convention);
     # returned for the growth-rate bookkeeping in advance_state, so gamma is unchanged
-    amp_per_ky = mode_amplitude(phi, geometry, params.norm_eps)
-    active = amp_per_ky > jnp.sqrt(params.norm_eps)
+    amp_per_ky = mode_amplitude(phi, geometry, params.integration.norm_eps)
+    active = amp_per_ky > jnp.sqrt(params.integration.norm_eps)
     inv = jnp.where(active, 1.0 / amp_per_ky, 1.0)
     # normalize EACH connected-kx chain to unit amplitude, not just the kx=0 chain.
     # each ky holds ikxspace independent eigenmode chains; pinning only kx=0 lets the
@@ -110,8 +110,8 @@ def normalize_per_ky(
     mode_label = jnp.asarray(geometry["mode_label"], dtype=jnp.int32)  # (nkx, nky)
     pxy = ds * jnp.sum(jnp.abs(phi) ** 2, axis=0)  # (nkx, nky) power per mode, summed over s
     same = (mode_label[:, None, :] == mode_label[None, :, :]).astype(pxy.dtype)  # (nkx,nkx,nky)
-    chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.norm_eps))
-    active_xy = chain_amp > jnp.sqrt(params.norm_eps)
+    chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.integration.norm_eps))
+    active_xy = chain_amp > jnp.sqrt(params.integration.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
     if params.constrained_origin:
         zonal = jnp.abs(geometry["krho"]) < 1e-10
@@ -146,11 +146,11 @@ def advance_state(
     Returns:
         The new GKState.
     """
-    dt = dt_used if dt_used is not None else jnp.array(params.dt, dtype=jnp.float64)
+    dt = dt_used if dt_used is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     new_time = state.time + dt
     valid_growth = jnp.logical_and(
-        state.window_start_amp > params.norm_eps, per_mode_amp > params.norm_eps
+        state.window_start_amp > params.integration.norm_eps, per_mode_amp > params.integration.norm_eps
     )
     growth_dt = state.window_elapsed + dt
     growth_rate = jnp.where(
@@ -177,8 +177,7 @@ def gkstep_single(
     geometry: Dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
-    pre: GKPre,
-    ops: Optional[SolverOps] = None,
+    ops: SolverOps,
     dt_override: Optional[jnp.ndarray] = None,
 ) -> Tuple[
     jnp.ndarray,
@@ -197,32 +196,29 @@ def gkstep_single(
         geometry: Geometry dict.
         params: Run parameters.
         state: State at the start of the step.
-        pre: Precomputed coefficients.
-        ops: Backend operations; built from ``params`` when None.
+        ops: Backend operations bound to the stage coefficients.
         dt_override: Timestep to use instead of ``params.dt``.
 
     Returns:
         ``(next_df, (phi, (0, 0, dt_nl_estimate)), next_state)``.
     """
-    if ops is None:
-        ops = create_ops(pre, params)
+    dt = dt_override if dt_override is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
 
-    dt = dt_override if dt_override is not None else jnp.array(params.dt, dtype=jnp.float64)
-
-    carry = stage_carry(prev_df, params, pre)
+    carry = stage_carry(prev_df, params, ops.pre)
     next_df, out, next_state, _ = _rk_step(
-        prev_df, geometry, params, state, pre, ops, dt, carry, ops.plan(prev_df, params, pre)
+        prev_df, geometry, params, state, ops, dt, carry, ops.plan(prev_df, params)
     )
     return next_df, out, next_state
 
 
-def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry, plan):
+def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
     """Advance the distribution and its private scan carry in lockstep."""
 
-    stages = run_stages(prev_df, geometry, params, pre, ops, dt, carry, plan)
+    pre = ops.pre
+    stages = run_stages(prev_df, geometry, params, ops, dt, carry, plan)
     next_df_raw, final_carry = stages.df, stages.carry
 
-    if not params.adiabatic_electrons and pre.origin is not None:
+    if not params.physics.adiabatic_electrons and pre.origin is not None:
         next_df_raw = project_origin(next_df_raw, params, pre.origin)
         if final_carry is not None:
             final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
@@ -230,20 +226,20 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry, plan):
     substage_dt_est = estimate_stage_timestep(stages.fields, pre, params)
 
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
-    is_window_end = jnp.equal(jnp.mod(new_step, params.naverage), 0)
+    is_window_end = jnp.equal(jnp.mod(new_step, params.integration.naverage), 0)
 
     def final_fields(x, sums=None):
         if sums is None:
             sums = stage_carry(x, params, pre)
         if sums is None:
-            phi, _, _ = ops.compute_fields(x, geometry, params, pre, strategy=plan.fields)
+            phi, _, _ = ops.compute_fields(x, geometry, params, strategy=plan.fields)
         else:
             phi = sbp_stage_fields(x, params, pre, sums)[1][0]
         return phi, sums
 
     def unscaled(x):
         phi, sums = final_fields(x, final_carry)
-        amp = mode_amplitude(phi, geometry, params.norm_eps)
+        amp = mode_amplitude(phi, geometry, params.integration.norm_eps)
         return x, jnp.ones_like(state.accumulated_norm_factor), amp, phi, sums
 
     def normalized(x):
@@ -253,7 +249,7 @@ def _rk_step(prev_df, geometry, params, state, pre, ops, dt, carry, plan):
         phi, sums = final_fields(x)
         return x, factor, amp, phi, sums
 
-    if params.non_linear or params.disable_per_ky_norm:
+    if params.physics.non_linear or params.integration.disable_per_ky_norm:
         result = unscaled(next_df_raw)
     else:
         result = jax.lax.cond(is_window_end, normalized, unscaled, next_df_raw)
@@ -297,18 +293,19 @@ def gksolve(
     Returns:
         ``(df, (phi, fluxes), state)``, plus the ``dt_info`` dict when requested.
     """
+    geometry = species_geometry(geometry, params)
     if pre is None:
         pre = linear_precompute(geometry, params)
-    return advance(df, geometry, params, state, n_steps, pre, return_dt_info)
+    ops = create_ops(pre, params)
+    return advance(df, geometry, params, state, n_steps, ops, return_dt_info, ops.plan(df, params))
 
 
-def advance(df, geometry, params, state, n_steps, coefficients, return_dt_info, plan=None):
+def advance(df, geometry, params, state, n_steps, ops, return_dt_info, plan):
     """Project once per block. A prepared solver supplies bound ops and a static plan."""
-    pre = coefficients if plan is None else coefficients.pre
-    origin = pre.origin
+    origin = ops.pre.origin
     if origin is not None:
         df = project_origin(df, params, origin)
-    return _gksolve(df, geometry, params, state, n_steps, coefficients, return_dt_info, plan)
+    return _gksolve(df, geometry, params, state, n_steps, ops, return_dt_info, plan)
 
 
 @functools.partial(jax.jit, static_argnames=("n_steps", "return_dt_info", "plan"))
@@ -318,35 +315,28 @@ def _gksolve(
     params: GKParams,
     state: GKState,
     n_steps: int,
-    coefficients: GKPre | SolverOps,
+    ops: SolverOps,
     return_dt_info: bool,
-    plan: ExecutionPlan | None,
+    plan: ExecutionPlan,
 ) -> (
     Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState]
     | Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState, Dict[str, Any]]
 ):
-    if isinstance(coefficients, GKPre):
-        geometry = species_geometry(geometry, params)
-        ops = create_ops(coefficients, params)
-        plan = ops.plan(df, params, coefficients)
-    else:
-        ops = coefficients
-        assert plan is not None
     pre = ops.pre
 
-    dt_input_scalar = jnp.array(params.dt, dtype=jnp.float64)
+    dt_input_scalar = jnp.array(params.integration.dt, dtype=jnp.float64)
 
     initial_carry = stage_carry(df, params, pre)
     dt_lin = estimate_linear_timestep(pre, params)
-    if params.adaptive_dt and params.non_linear:
+    if params.integration.adaptive_dt and params.physics.non_linear:
         # adaptive CFL path: carry dt as part of scan state
         dt_input = dt_input_scalar
-        cfl_safety = jnp.array(params.fac_dtim_nl, dtype=jnp.float64)
+        cfl_safety = jnp.array(params.integration.fac_dtim_nl, dtype=jnp.float64)
 
         def _scan_body(carry, _):
             curr_df, curr_state, curr_dt, sums = carry
             next_df, out, next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, pre, ops, curr_dt, sums, plan
+                curr_df, geometry, params, curr_state, ops, curr_dt, sums, plan
             )
             # inline substage CFL from gkstep_single + linear CFL
             substage_dt = out[1][2]
@@ -363,7 +353,7 @@ def _gksolve(
         # in a block loop with growing NL fields (blow-up observed at β=0.01).
         if initial_carry is None:
             phi_init, apar_init, _ = ops.compute_fields(
-                df, geometry, params, pre, strategy=plan.fields
+                df, geometry, params, strategy=plan.fields
             )
         else:
             phi_init, apar_init, _ = sbp_stage_fields(df, params, pre, initial_carry)[1]
@@ -385,7 +375,7 @@ def _gksolve(
         def _scan_body_fixed(carry, _):
             curr_df, curr_state, sums = carry
             next_df, _, next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, pre, ops, dt_fixed, sums, plan
+                curr_df, geometry, params, curr_state, ops, dt_fixed, sums, plan
             )
             return (next_df, next_state, sums), None
 

@@ -94,7 +94,7 @@ def setup(case, ns):
 @jax.jit
 def diagnose(u, geo, p, pre):
     ops = create_ops(pre, p)
-    r, phi, a, b = ops.linear_stage(u, geo, p, pre)
+    r, phi, a, b = ops.linear_stage(u, geo, p)
     s = pre.sbp
     h = g_to_f(u, a, p, pre) + s.maxwell * _gyro_field(phi, b, pre)
     dual = h * s.mass * s.norm
@@ -119,7 +119,7 @@ def diagnose(u, geo, p, pre):
 def box_budget(u, geo, p, pre):
     ops = create_ops(pre, p)
     s = pre.sbp
-    r, phi, a, b = ops.linear_stage(u, geo, p, pre)
+    r, phi, a, b = ops.linear_stage(u, geo, p)
     nl = ops.nonlinear_term_iii(u, phi, geo, apar=a, bpar=b)
     h = g_to_f(u, a, p, pre) + s.maxwell * _gyro_field(phi, b, pre)
     dual = h * s.mass * s.norm * geo["parseval"]

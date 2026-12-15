@@ -103,7 +103,7 @@ def main():
 
     @jax.jit
     def _lin_rhs():
-        return ops.linear_rhs(df, phi, geom, params, pre)
+        return ops.linear_rhs(df, phi, geom, params)
 
     out_c3 = _lin_rhs()
     save("linear_rhs", df=df, phi=phi, output=out_c3)
@@ -177,11 +177,11 @@ def main():
 
     @jax.jit
     def _rk4_linear(d, s):
-        return gkstep_single(d, geom, replace(params, non_linear=False), s, pre, ops=ops)
+        return gkstep_single(d, geom, replace(params, non_linear=False), s, ops)
 
     @jax.jit
     def _rk4_nonlinear(d, s):
-        return gkstep_single(d, geom, replace(params, non_linear=True), s, pre, ops=ops)
+        return gkstep_single(d, geom, replace(params, non_linear=True), s, ops)
 
     out_df_lin, (out_phi_lin, _), _ = _rk4_linear(df, state)
     out_df_nl, (out_phi_nl, _), _ = _rk4_nonlinear(df, state)
