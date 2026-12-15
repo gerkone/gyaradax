@@ -6,8 +6,8 @@ License: [LGPL-3.0](https://github.com/gerkone/gyaradax/blob/master/LICENSE).
 
 ## Running the tests
 
-See the [test and verification design](tests/README.md) for the scope of each
-check and how to add cases. The prepared solver and CLI workflows can run on
+The suite guide in `tests/README.md` explains what each check covers and
+how to add cases. The prepared solver and CLI workflows can run on
 CPU without downloading reference data.
 
 ```bash
