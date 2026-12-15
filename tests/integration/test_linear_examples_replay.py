@@ -7,7 +7,7 @@ from verification import linear_examples as linear
 
 
 def test_replay_requires_complete_matching_scan(tmp_path, monkeypatch):
-    version = {"commit": "synthetic"}
+    version = linear.study_io.revision()
     monkeypatch.setattr(linear.study_io, "revision", lambda: version)
     for point in linear.plan():
         if point.scan != "tem":
@@ -23,10 +23,13 @@ def test_replay_requires_complete_matching_scan(tmp_path, monkeypatch):
 
     scan = linear.load_scan("tem", tmp_path)
     np.testing.assert_allclose(scan["omega"], -np.arange(1, 9) / 10)
-    version["commit"] = "changed"
+    version.update(commit="docs-only", verification="revised scorer")
+    np.testing.assert_array_equal(linear.load_scan("tem", tmp_path)["omega"], scan["omega"])
+    original = version["linear"]
+    version["linear"] = "changed"
     with pytest.raises(ValueError, match="stale"):
         linear.load_scan("tem", tmp_path)
-    version["commit"] = "synthetic"
+    version["linear"] = original
     (tmp_path / "tem-k0.70.npz").unlink()
     with pytest.raises(FileNotFoundError, match="tem-k0.70"):
         linear.load_scan("tem", tmp_path)
