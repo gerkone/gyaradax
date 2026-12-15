@@ -37,8 +37,11 @@ from _runtime_config_loader import configure_runtime_env
 
 from verification.rollouts import (
     EM_ROOT,
+    flux_channels,
+    gkw_control,
     load_gkw_table,
     load_registry,
+    normalization_disabled,
     select_registry_records,
 )
 
@@ -58,37 +61,11 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-import jax.numpy as jnp
-
-from gyaradax import load_geometry
+from gyaradax import load_geometry, prepare_solver
 from gyaradax.core.params import gkparams_from_input_and_geometry
-from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
-from gyaradax.io.gkw import parse_input_dat
-from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
-from gyaradax.solver.initialization import init_f
-from gyaradax.solver.rk4 import default_state
 
 DEFAULT_REGISTRY = Path("gkw_ref/em_validation_cases/index.json")
 DEFAULT_OUTPUT_ROOT = EM_ROOT / "gyaradax_rollouts"
-
-
-def _as_flat_array(value: Any) -> np.ndarray:
-    return np.asarray(value).reshape(-1)
-
-
-def _input_control(case_dir: Path) -> dict[str, Any]:
-    parsed = parse_input_dat(str(case_dir / "input.dat"))
-    control = parsed.get("control", {})
-    return control if isinstance(control, dict) else {}
-
-
-def _normalization_disabled_by_gkw(case_dir: Path) -> bool:
-    control = _input_control(case_dir)
-    return bool(
-        control.get("normalized") is False and control.get("normalize_per_toroidal_mode") is False
-    )
 
 
 def _time_rows(case_dir: Path) -> np.ndarray | None:
@@ -161,33 +138,6 @@ def _resolve_case_dirs(gkw_root: Path, cases: list[str], case_dirs: list[Path]) 
     return unique
 
 
-def _diagnostics(
-    df_mixed: Any, geometry: dict[str, Any], params: Any, pre: Any
-) -> dict[str, np.ndarray]:
-    phi, apar, bpar = _compute_fields(df_mixed, geometry, params, pre)
-    diag_df = df_mixed
-    if params.nlapar:
-        diag_df = g_to_f(df_mixed, apar, params, pre)
-
-    _, es_fluxes = get_integrals(
-        diag_df,
-        geometry,
-        params=params,
-        pre=pre,
-        adiabatic_electrons=params.adiabatic_electrons,
-    )
-    result = {"fluxes": _as_flat_array(es_fluxes)}
-    if apar is not None:
-        result["fluxes_em"] = _as_flat_array(
-            calculate_em_fluxes(geometry, diag_df, apar, params=params, bpar=None, pre=pre)
-        )
-    if bpar is not None:
-        result["fluxes_bpar"] = _as_flat_array(
-            calculate_em_fluxes(geometry, diag_df, None, params=params, bpar=bpar, pre=pre)
-        )
-    return result
-
-
 def _write_manifest(output_dir: Path, manifest: dict[str, Any]) -> None:
     with (output_dir / "manifest.json").open("w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
@@ -211,7 +161,7 @@ def generate_rollout(
 
     geometry = load_geometry(str(case_dir))
     params0 = gkparams_from_input_and_geometry(str(case_dir / "input.dat"), geometry)
-    control = _input_control(case_dir)
+    control = gkw_control(case_dir)
     window_steps = int(params0.naverage)
     total_windows = _available_windows(case_dir, int(control.get("ntime", 1)))
     if n_windows is not None:
@@ -219,7 +169,7 @@ def generate_rollout(
     if total_windows < 1:
         raise ValueError(f"no windows selected for {case_dir}")
 
-    disabled_by_gkw = _normalization_disabled_by_gkw(case_dir)
+    disabled_by_gkw = normalization_disabled(control)
     params = replace(params0, naverage=10**9) if disabled_by_gkw else params0
     if disp_par_conserve:
         params = replace(
@@ -227,17 +177,8 @@ def generate_rollout(
             disp_par_conserve=int(disp_par_conserve),
             disp_par_conserve_kycut=float(disp_par_conserve_kycut),
         )
-    pre = linear_precompute(geometry, params)
-    nsp = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
-
-    df = init_f(
-        geometry,
-        finit=params.finit,
-        amp_init_real=params.amp_init,
-        norm_eps=params.norm_eps,
-        params=params,
-    )
-    state = default_state(nky=len(geometry["krho"]))
+    solver = prepare_solver(geometry, params)
+    state = solver.initialize()
 
     times: list[float] = []
     fluxes: list[np.ndarray] = []
@@ -246,28 +187,26 @@ def generate_rollout(
     state_norm: list[float] = []
     max_abs_df: list[float] = []
 
-    has_em = False
-    has_bpar = False
     for _ in range(total_windows):
-        df, _, _, state = gk_run(df, geometry, params, state, n_steps=window_steps, pre=pre)
-        diag = _diagnostics(df, geometry, params, pre)
-        times.append(float(state.time))
-        fluxes.append(diag["fluxes"])
-        if "fluxes_em" in diag:
-            has_em = True
-            fluxes_em.append(diag["fluxes_em"])
-        if "fluxes_bpar" in diag:
-            has_bpar = True
-            fluxes_bpar.append(diag["fluxes_bpar"])
+        result = solver.run(state, steps=window_steps)
+        state = result.state
+        df = state.df
+        diag = flux_channels(solver, df, result.fluxes)
+        times.append(float(state.time_state.time))
+        fluxes.append(diag["es"])
+        if "em" in diag:
+            fluxes_em.append(diag["em"])
+        if "bpar" in diag:
+            fluxes_bpar.append(diag["bpar"])
         df_np = np.asarray(df)
         state_norm.append(float(np.linalg.norm(df_np.reshape(-1))))
         max_abs_df.append(float(np.max(np.abs(df_np))))
 
     np.save(output_dir / "time.npy", np.asarray(times, dtype=np.float64))
     np.save(output_dir / "fluxes.npy", np.stack(fluxes))
-    if has_em:
+    if fluxes_em:
         np.save(output_dir / "fluxes_em.npy", np.stack(fluxes_em))
-    if has_bpar:
+    if fluxes_bpar:
         np.save(output_dir / "fluxes_bpar.npy", np.stack(fluxes_bpar))
     np.save(output_dir / "state_norm.npy", np.asarray(state_norm, dtype=np.float64))
     np.save(output_dir / "max_abs_df.npy", np.asarray(max_abs_df, dtype=np.float64))
@@ -284,8 +223,8 @@ def generate_rollout(
         "n_windows": total_windows,
         "window_steps": window_steps,
         "small_steps": total_windows * window_steps,
-        "gyaradax_final_time": float(state.time),
-        "n_species": nsp,
+        "gyaradax_final_time": float(state.time_state.time),
+        "n_species": solver.grid.nsp,
         "adiabatic_electrons": bool(params.adiabatic_electrons),
         "nlapar": bool(params.nlapar),
         "nlbpar": bool(params.nlbpar),
@@ -299,9 +238,9 @@ def generate_rollout(
             "final_df.npy": list(np.asarray(df).shape),
         },
     }
-    if has_em:
+    if fluxes_em:
         manifest["outputs"]["fluxes_em.npy"] = list(np.stack(fluxes_em).shape)
-    if has_bpar:
+    if fluxes_bpar:
         manifest["outputs"]["fluxes_bpar.npy"] = list(np.stack(fluxes_bpar).shape)
     if gkw_times is not None:
         manifest["outputs"]["gkw_time.npy"] = [int(min(gkw_times.shape[0], total_windows))]

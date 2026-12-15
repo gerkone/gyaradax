@@ -18,6 +18,36 @@ DATASETS = (
 )
 
 
+def gkw_control(case_dir: Path) -> dict[str, Any]:
+    from gyaradax.io.gkw import parse_input_dat
+
+    control = parse_input_dat(str(case_dir / "input.dat")).get("control", {})
+    return control if isinstance(control, dict) else {}
+
+
+def normalization_disabled(control: dict[str, Any]) -> bool:
+    return control.get("normalized") is False and control.get("normalize_per_toroidal_mode") is False
+
+
+def flux_channels(solver, df, es_fluxes) -> dict[str, np.ndarray]:
+    """Flatten the solver fluxes and keep magnetic channels separate as in GKW."""
+    from gyaradax.diagnostics.fluxes import calculate_em_fluxes
+    from gyaradax.operators.fields import _compute_fields, g_to_f
+
+    geometry, params, pre = solver.geometry, solver.params, solver.pre
+    result = {"es": np.asarray(es_fluxes).reshape(-1)}
+    if params.physics.nlapar or params.physics.nlbpar:
+        _, apar, bpar = _compute_fields(df, geometry, params, pre)
+        f = g_to_f(df, apar, params, pre)
+        if apar is not None:
+            flutter = calculate_em_fluxes(geometry, f, apar, params, pre=pre)
+            result["em"] = np.asarray(flutter).reshape(-1)
+        if bpar is not None:
+            compression = calculate_em_fluxes(geometry, f, None, params, bpar, pre)
+            result["bpar"] = np.asarray(compression).reshape(-1)
+    return result
+
+
 def load_gkw_table(path: Path) -> np.ndarray | None:
     """Load a GKW ASCII table with robust one-column and exponent handling."""
     if not path.exists():
