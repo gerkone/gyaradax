@@ -1,6 +1,6 @@
 # Research workflows
 
-Use [verification](../verification/README.md) for a case with an independently derived prediction. Use this directory to vary the grid or physical regime, calibrate an operator, compare codes or estimate statistics from saved runs. Run the commands from the repository root with the solver environment. The optional `.[workflows]` extra installs statsmodels for the stationarity tests.
+Use [verification](../verification/README.md) for a case with an independently derived prediction. Use this directory to vary the grid or physical regime, compare codes or estimate statistics from saved runs. Run the commands from the repository root with the solver environment. The optional `.[workflows]` extra installs statsmodels for the stationarity tests.
 
 ## Start with a small run
 
@@ -49,6 +49,5 @@ For a nonlinear reference, use `python -m workflows.comparisons.saturation RUN n
 ## Specialized runs
 
 - [Wave controls](../docs/validation/waves.md) and [orbit refinements](../docs/validation/orbits.md) use the shared archive.
-- [SBP calibration](../docs/validation/minimum.md) and [kinetic refinement](sbp/README.md) use different reference data and tolerances.
 - [Collision relaxation](../docs/validation/relaxation.md) describes the finite-time reference calculations.
 - [Cross-code figures](../docs/validation/crosscode.md) can be regenerated with `python -m workflows.comparisons.crosscode`.

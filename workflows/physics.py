@@ -1,4 +1,4 @@
-"""Trace controls for orbit and wave runs, including the calibration wave subset."""
+"""Trace controls for orbit and wave runs."""
 
 from argparse import Namespace
 

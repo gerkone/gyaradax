@@ -8,7 +8,7 @@
 
 **Documentation:** installation, usage, performance guide, numerics and verification are in [`docs/`](docs/index.md) (build with `pip install -e ".[docs]" && sphinx-build docs docs/_build`). The [paper](https://arxiv.org/abs/2604.06085) describes the code and its validation.
 
-See [analytic verification](verification/README.md) for individual reference cases and [research workflows](workflows/README.md) for scans, calibration and statistical comparisons.
+See [analytic verification](verification/README.md) for individual reference cases and [research workflows](workflows/README.md) for parameter scans and statistical comparisons.
 
 <p align="center">
   <img src="docs/figs/torus.gif" width="700" alt="Nonlinear ITG turbulence on a torus">
