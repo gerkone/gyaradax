@@ -18,7 +18,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 from gyaradax.operators.poisson import calculate_phi
 
 
@@ -74,7 +74,7 @@ def test_rosenbluth_hinton_residual(backend, use_z2z, mixed_precision):
     trace = []
     times = []
     for _ in range(500):
-        df, phi, _, state = gk_run(df, geometry, params, state, 20, pre=pre)
+        df, (phi, _), state = gksolve(df, geometry, params, state, 20, pre=pre)
         trace.append(kxspec(phi) / kx0)
         times.append(float(state.time))
 
@@ -131,7 +131,7 @@ def test_adiabat_collisions_weak_1step_parity():
     df0 = init_f(geom, finit=params.finit, amp_init_real=params.amp_init)
     state = default_state(nky=1)
 
-    df, _, _, _ = gk_run(df0, geom, params, state, 1, pre=pre)
+    df, _, _ = gksolve(df0, geom, params, state, 1, pre=pre)
     df_gkw, _ = load_gkw_dump(os.path.join(case_dir, "FDS"), (16, 4, 50, 1, 1), n_species=1)
 
     df_np = np.asarray(df)
@@ -164,7 +164,7 @@ def test_kinetic_collisions_1step_particle_balance(case):
         params = replace(params, non_linear=False, naverage=10**7, mixed_precision=False)
         df0, geom, state = gk_init(geom, params)
         pre = linear_precompute(geom, params)
-        df, _, _, _ = gk_run(df0, geom, params, state, 1, pre=pre)
+        df, _, _ = gksolve(df0, geom, params, state, 1, pre=pre)
         gkw, _ = load_gkw_dump(os.path.join(root, name, "FDS"), res, n_species=2)
         out[name] = (np.asarray(df), np.asarray(gkw))
     weight = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * geom["bn"]
@@ -250,7 +250,7 @@ def test_cbc_linear_itg_peak_growth(backend, use_z2z, mixed_precision):
     state = default_state(nky=1)
 
     for _ in range(300):
-        df, phi, _, state = gk_run(df, geom, params, state, params.naverage, pre=pre)
+        df, (phi, _), state = gksolve(df, geom, params, state, params.naverage, pre=pre)
 
     gamma = float(state.last_growth_rate[0])
     gamma_ref = 0.1785  # GKW (exact, identical parameters and grid)

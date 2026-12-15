@@ -13,7 +13,7 @@ from gyaradax import sharding
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax import gk_init, gk_run
+from gyaradax import gk_init, gksolve
 from gyaradax import load_config
 
 
@@ -43,7 +43,7 @@ def _build(kinetic=False, **overrides):
 def test_build_mesh_single_device():
     """With all n_gpus_*==1, build_mesh returns None (no-op path)."""
     p = GKParams()
-    assert sharding.build_mesh(p) is None
+    assert sharding.build_mesh(p.execution) is None
 
 
 def test_single_device_distribution_is_not_copied():
@@ -66,7 +66,7 @@ def test_grid_shape_inference():
 
 @pytest.mark.skipif(jax.device_count() < 2, reason="requires two devices")
 def test_distribution_shape_validation():
-    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2))
+    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2).execution)
     grid = sharding.GridShape(1, 8, 4, 8, 9, 3)
     for shape in (grid[1:], tuple(grid)):
         df = sharding.shard_df(jnp.zeros(shape), mesh, grid)
@@ -91,12 +91,12 @@ def test_sharded_run_matches_single_device(kinetic, mesh_axes):
     df, geometry, params, state = _build(kinetic)
     pre = linear_precompute(geometry, params)
     steps = 50 if kinetic else 100
-    df_ref, phi_ref, flux_ref, _ = gk_run(df, geometry, params, state, n_steps=steps, pre=pre)
+    df_ref, (phi_ref, flux_ref), _ = gksolve(df, geometry, params, state, n_steps=steps, pre=pre)
 
     distributed = replace(params, **mesh_axes)
     mesh = sharding.build_mesh(distributed.execution)
     grid = sharding.grid_shape_from(distributed, geometry)
-    df_sh, phi_sh, flux_sh, _ = gk_run(
+    df_sh, (phi_sh, flux_sh), _ = gksolve(
         sharding.shard_df(df, mesh, grid),
         geometry,
         distributed,
@@ -127,7 +127,7 @@ def _all_gather_bytes(compiled_text):
 def test_vpar_halo_matches_unsharded_stencil():
     from jax.sharding import NamedSharding, PartitionSpec
 
-    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2))
+    mesh = sharding.build_mesh(GKParams(n_gpus_vp=2).execution)
     x = jax.random.normal(jax.random.PRNGKey(0), (2, 16, 4, 3, 5))
     coef = jnp.array([1.0, -8.0, 0.5, 8.0, -1.0])
 
@@ -158,10 +158,9 @@ def test_vpar_halo_matches_unsharded_stencil():
 
 def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
     """3 steps on the 2-device mesh of ``sharded_params`` match one device and never gather df."""
-    from gyaradax.solver.rk4 import gksolve
 
     ref = gksolve(df, geometry, params, state, n_steps=3, pre=linear_precompute(geometry, params))
-    mesh = sharding.build_mesh(sharded_params)
+    mesh = sharding.build_mesh(sharded_params.execution)
     grid = sharding.grid_shape_from(sharded_params, geometry)
     pre = linear_precompute(geometry, sharded_params)
     df_sharded = sharding.shard_df(df, mesh, grid)
@@ -226,7 +225,7 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
         mixed_precision=False,
     )
     sharded = replace(params, **{axis: 2})
-    mesh = sharding.build_mesh(sharded)
+    mesh = sharding.build_mesh(sharded.execution)
     grid = sharding.grid_shape_from(sharded, geometry)
     pre = linear_precompute(geometry, params)
     phi = df[0, 0, 0] * 0.1

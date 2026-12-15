@@ -8,7 +8,7 @@ from conftest import HAS_CUDA, noisy_case, rel_l2  # type: ignore[import-not-fou
 
 from gyaradax.backends import create_ops
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 
 pytestmark = pytest.mark.skipif(not HAS_CUDA, reason="CUDA not available")
 
@@ -60,7 +60,7 @@ def test_ds_vmap_matches_single_calls(fused):
     dfs = jax.numpy.stack([df, 0.5 * df[..., ::-1] + 0.1 * df])
 
     def run(d):
-        return gk_run(d, geometry, params, state, 3, pre=pre)[0]
+        return gksolve(d, geometry, params, state, 3, pre=pre)[0]
 
     batched = np.asarray(jax.jit(jax.vmap(run))(dfs))
     single = np.stack([np.asarray(jax.jit(run)(dfs[i])) for i in range(2)])

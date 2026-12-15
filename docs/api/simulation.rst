@@ -8,7 +8,7 @@ Use a new solver when changing the grid, physics or backend.
 
 For experiments that transform individual functions with JAX,
 :func:`~gyaradax.solver.prepare.gk_init` builds the distribution and history,
-and :func:`~gyaradax.solver.driver.gk_run` accepts those arrays and an optional
+and :func:`~gyaradax.solver.rk4.gksolve` accepts those arrays and an optional
 precomputed :class:`~gyaradax.core.state.GKPre`. The output driver
 ``gksimulate(solver, state, n_steps, ...)`` takes a prepared solver and its
 state and writes diagnostics in blocks.

@@ -31,7 +31,7 @@ from gyaradax.geometry import compute_geometry_from_input
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gkstep_single
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.operators.ampere import precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
@@ -205,7 +205,7 @@ def _run_em_flux_windows(case_dir, n_windows):
 
     em_fluxes = []
     for _ in range(n_windows):
-        df, _, _, state = gk_run(df, geometry, params, state, n_steps=params.naverage, pre=pre)
+        df, _, state = gksolve(df, geometry, params, state, n_steps=params.naverage, pre=pre)
         _, apar, bpar = _compute_fields(df, geometry, params, pre)
         df_f = g_to_f(df, apar, params, pre)
         em_fluxes.append(
@@ -777,13 +777,13 @@ class TestBParallelLowRiskDeltas:
         assert float(jnp.max(jnp.abs(terms["X_bpar_par"]))) > 1e-14
         assert float(jnp.max(jnp.abs(terms["XI_curv_bpar"]))) > 1e-14
 
-    def test_kinetic_bpar_only_one_gk_run_step_finite(self):
+    def test_kinetic_bpar_only_one_gksolve_step_finite(self):
         """One solver step with kinetic Bpar-only remains finite."""
         geometry, params, pre, shape = self._bpar_only_setup()
         df = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=shape[0])
         state = default_state(nky=shape[-1])
 
-        df_next, phi, fluxes, state = gk_run(df, geometry, params, state, n_steps=1, pre=pre)
+        df_next, (phi, fluxes), state = gksolve(df, geometry, params, state, n_steps=1, pre=pre)
 
         assert jnp.all(jnp.isfinite(df_next))
         assert jnp.all(jnp.isfinite(phi))
@@ -1171,7 +1171,7 @@ class TestEMGKWValidation:
         n_windows = ref_fluxes.shape[0]
         all_fluxes = []
         for _ in range(n_windows):
-            df, phi, fluxes, state = gk_run(
+            df, (phi, fluxes), state = gksolve(
                 df, geometry, params, state, n_steps=params.naverage, pre=pre
             )
             all_fluxes.append([float(f) for f in fluxes])
@@ -1199,7 +1199,7 @@ class TestEMGKWValidation:
         """Adiabatic electrons + A_par: EM fluxes diagnostic available.
 
         gyaradax doesn't currently surface per-run EM-only fluxes through
-        `gk_run` (only total / ES fluxes are returned). A dedicated
+        `gksolve` (only total / ES fluxes are returned). A dedicated
         `calculate_em_fluxes` exists in `diagnostics/fluxes.py` but is not hooked
         into `save_dumps`. Once that's wired up this test can become a
         proper EM-flux numerical comparison; for now it exercises the code
@@ -1214,7 +1214,7 @@ class TestEMGKWValidation:
         df = init_f(geometry, finit=params.finit, amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=len(geometry["krho"]))
 
-        df, phi, fluxes, state = gk_run(
+        df, (phi, fluxes), state = gksolve(
             df, geometry, params, state, n_steps=params.naverage, pre=pre
         )
         # smoke test: state propagated, fluxes finite, fields exist
@@ -1246,7 +1246,7 @@ class TestEMGKWValidation:
         n_windows = min(5, ref_fluxes.shape[0])
         all_fluxes = []
         for _ in range(n_windows):
-            df, phi, fluxes, state = gk_run(
+            df, (phi, fluxes), state = gksolve(
                 df, geometry, params, state, n_steps=params.naverage, pre=pre
             )
             # fluxes is (nsp, 3) for kinetic; flatten to [p_i, e_i, v_i, p_e, e_e, v_e]

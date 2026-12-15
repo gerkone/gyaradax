@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from conftest import config_path
 
-from gyaradax import GKPre, gk_run, gkparams_from_config, load_config, prepare_solver
+from gyaradax import GKPre, gksolve, gkparams_from_config, load_config, prepare_solver
 from gyaradax.backends.planning import LinearStrategy
 from gyaradax.geometry import compute_geometry_from_config
 
@@ -30,7 +30,7 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch):
     initial = solver.initialize(seed=19)
     np.testing.assert_array_equal(initial.df, solver.initialize(seed=19).df)
     assert not np.array_equal(initial.df, solver.initialize(seed=20).df)
-    reference = gk_run(initial.df, solver.geometry, params, initial.time_state, 2, pre=solver.pre)
+    reference = gksolve(initial.df, solver.geometry, params, initial.time_state, 2, pre=solver.pre)
 
     def unexpected(*args):
         pytest.fail("A prepared block must use the existing execution plan")
@@ -39,7 +39,7 @@ def test_prepared_blocks_reuse_the_plan(monkeypatch):
     first = solver.run(initial, steps=1, return_dt_info=True)
     assert first.dt_info["dt_used"].shape == (1,)
     last = solver.run(first.state, steps=1)
-    actual = last.state.df, last.phi, last.fluxes, last.state.time_state
+    actual = last.state.df, (last.phi, last.fluxes), last.state.time_state
     assert last.dt_info is None
     for x, y in zip(jax.tree.leaves(actual), jax.tree.leaves(reference), strict=True):
         np.testing.assert_array_equal(x, y)
@@ -86,6 +86,6 @@ def test_prepared_cuda_matches_standalone(options, strategy):
     solver = prepare_solver(compute_geometry_from_config(cfg), params)
     assert solver.plan.linear is strategy
     start = solver.initialize()
-    expected = gk_run(start.df, solver.geometry, params, start.time_state, 2, pre=solver.pre)
+    expected = gksolve(start.df, solver.geometry, params, start.time_state, 2, pre=solver.pre)
     result = solver.run(start, steps=2)
     np.testing.assert_array_equal(result.state.df, expected[0])

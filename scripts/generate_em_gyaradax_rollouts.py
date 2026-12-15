@@ -58,7 +58,7 @@ from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
 from gyaradax.core.params import gkparams_from_input_and_geometry
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.driver import gk_run
+from gyaradax.solver.rk4 import gksolve
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state
 from gyaradax.io.gkw import parse_input_dat
@@ -304,7 +304,7 @@ def generate_rollout(
     has_em = False
     has_bpar = False
     for _ in range(total_windows):
-        df, _, _, state = gk_run(df, geometry, params, state, n_steps=window_steps, pre=pre)
+        df, _, state = gksolve(df, geometry, params, state, n_steps=window_steps, pre=pre)
         diag = _diagnostics(df, geometry, params, pre)
         times.append(float(state.time))
         fluxes.append(diag["fluxes"])
