@@ -82,15 +82,13 @@ def load(root, case, version):
 
 
 def verify_orbit(case, data):
-    from verification.orbit_run import configuration
+    from verification.orbit_run import configuration, sample_count
 
     options = case.options.copy()
     steps = options.pop("substeps")
-    per_block = options.pop("samples_per_block", 16)
+    per_block = options.pop("samples_per_block", None)
     expected = configuration(case.model, **options)
-    expected.update(substeps=steps, precision="fp64")
-    if "blocks" in expected:
-        expected["samples"] = per_block * expected["blocks"]
+    expected.update(substeps=steps, precision="fp64", samples=sample_count(expected, per_block))
     if any(data["meta"].get(k) != v for k, v in expected.items()):
         raise ValueError(f"{case.name}: unexpected orbit inputs")
 

@@ -214,20 +214,26 @@ def setup(m):
     return g, p, ix
 
 
-def run(case, *, substeps=None, samples_per_block=None, **options):
-    m = configuration(case, **options)
+def sample_count(m, samples_per_block=None):
+    """Number of observation intervals prescribed by the orbit experiment."""
+    case = m["case"]
     if samples_per_block is not None and (
         case not in ("P3", "P4") or not isinstance(samples_per_block, int) or samples_per_block < 1
     ):
         raise ValueError("Positive samples_per_block is only available for P3 and P4")
+    if "blocks" in m:
+        return (samples_per_block or 16) * m["blocks"]
+    if case in ("M2", "M4"):
+        return 8 * m["bounces"]
+    return 40 if case in ("M3", "T1") else 16
+
+
+def run(case, *, substeps=None, samples_per_block=None, **options):
+    m = configuration(case, **options)
+    samples = sample_count(m, samples_per_block)
     g, p, ix = setup(m)
     pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
     duration = ot.duration(m)
-    samples = 40 if case in ("M3", "T1") else 16
-    if "blocks" in m:
-        samples = (samples_per_block or 16) * m["blocks"]
-    if case in ("M2", "M4"):
-        samples = 8 * m["bounces"]
     ref = ot.exact(m, np.array([0.0]))[0]
     initial = np.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex)
     direction = m.get("direction", 1)

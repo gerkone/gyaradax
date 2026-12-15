@@ -78,7 +78,7 @@ def point(name, options, steps):
 
 def verify(data, options, steps):
     """Reject stale traces and any change to the actual timestep or model."""
-    from verification.wave_run import window
+    from verification.wave_run import sample_count, window
 
     meta, times = data["meta"], data["t"]
     grid = {"ns": options.ns, "nvpar": options.nvpar, "nmu": options.nmu, "vpmax": 4.0}
@@ -92,14 +92,16 @@ def verify(data, options, steps):
         model = theory.wt.model(options.case, beta=options.beta, drive=drive)
         if model.case == "N1":
             end = 2 * np.pi / (1 / np.sqrt(model.beta))
-            if item["amplitude"] != 8.0 or len(times) != 33:
-                raise ValueError("Unexpected N1 amplitude or samples")
+            samples = 32
+            if item["amplitude"] != 8.0:
+                raise ValueError("Unexpected N1 amplitude")
         else:
             start, end, rec = window(model, grid)
+            samples = sample_count(model, end)
             if item["fit_start"] != start or item["t_rec"] != rec:
                 raise ValueError("Unexpected wave fit window")
         if (
-            not np.array_equal(times, np.linspace(0, end, len(times)))
+            not np.array_equal(times, np.linspace(0, end, samples + 1))
             or item["model"] != json.loads(json.dumps(asdict(model)))
             or item["grid"] != grid
             or item["sbp_damping"] != options.damping

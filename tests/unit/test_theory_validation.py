@@ -175,6 +175,11 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
     t = np.linspace(0, th.ot.duration(meta), 17)
     meta.update(precision="fp64", substeps=6, samples=16, dt=t[1] / 6)
     d = dict(meta=meta, t=t, y=th.ot.exact(meta, t).copy(), leakage=np.zeros((len(t), 3)))
+    sparse = {k: v[::2] for k, v in d.items() if k != "meta"}
+    sparse["meta"] = dict(meta, samples=8, dt=2 * meta["dt"])
+    study_io.save(tmp_path, case, sparse, version)
+    with pytest.raises(ValueError, match="unexpected orbit inputs"):
+        study_io.execute(tmp_path, case, "summary")
     study_io.save(tmp_path, case, d, version)
     study.main(["re-score", *args])
     path = tmp_path / "D1.json"

@@ -217,3 +217,7 @@ def test_campaign_rejects_mismatched_timestep():
     meta["dt"] *= 2
     with pytest.raises(ValueError, match="campaign plan"):
         verify(data, args, n)
+    # Internally consistent spacing can still omit half the planned observations.
+    data["t"] = data["t"][::2]
+    with pytest.raises(ValueError, match="campaign plan"):
+        verify(data, args, n)

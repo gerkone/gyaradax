@@ -117,6 +117,17 @@ def window(point, grid):
     return start, end, None if point.drift else rec
 
 
+def sample_count(point, end):
+    """Number of observation intervals required for the selected wave."""
+    samples = 240
+    if point.case in ("K2", "K3"):
+        # The fast electrostatic branch shares this trace with the acoustic
+        # poles. Sample above its Nyquist rate also at physical electron mass.
+        fast = np.sqrt(sum(z**2 * n / m for m, z, _, n, *_ in point.species)) / point.k
+        samples = max(samples, int(np.ceil(end * fast / 2)))
+    return samples
+
+
 def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=None):
     start, end, rec = window(point, grid)
     g, p, pre = setup(point, grid, damping, strength, substeps)
@@ -153,12 +164,7 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
         moments = jnp.einsum("avm,bvm->ab", coeff * gyro * weights, basis)
         return jnp.concatenate((amps, moments.ravel()))
 
-    samples = 240
-    if point.case in ("K2", "K3"):
-        # The fast electrostatic branch shares this trace with the acoustic
-        # poles. Sample above its Nyquist rate also at physical electron mass.
-        fast = np.sqrt(sum(z**2 * n / m for m, z, _, n, *_ in point.species)) / point.k
-        samples = max(samples, int(np.ceil(end * fast / 2)))
+    samples = sample_count(point, end)
     final, trace, dt = integrate(initial, g, p, pre, end, samples, safety, observe, substeps)
     meta = dict(
         code="gyaradax",
