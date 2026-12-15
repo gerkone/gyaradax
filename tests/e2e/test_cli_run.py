@@ -43,15 +43,18 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config):
     _run(tiny_config, *common, "--n-steps", "2", "--output-dir", b)
     _run(b, "--n-steps", "2")
 
-    with (
-        np.load(os.path.join(a, "step_000004.npz")) as ca,
-        np.load(os.path.join(b, "step_000004.npz")) as cb,
+    for name in (
+        "step_000004", "fluxes", "fluxes_em", "growth", "kyspec", "kxspec", "dt_history"
     ):
-        for key in STATE_KEYS:
-            np.testing.assert_array_equal(cb[key], ca[key])
-    with np.load(os.path.join(a, "fluxes.npz")) as fa, np.load(os.path.join(b, "fluxes.npz")) as fb:
-        np.testing.assert_array_equal(fb["step"], fa["step"])
-        np.testing.assert_array_equal(fb["fluxes"], fa["fluxes"])
+        with (
+            np.load(os.path.join(a, f"{name}.npz")) as ca,
+            np.load(os.path.join(b, f"{name}.npz")) as cb,
+        ):
+            assert set(ca.files) == set(cb.files)
+            if name == "step_000004":
+                assert set(STATE_KEYS) <= set(ca.files)
+            for key in ca.files:
+                np.testing.assert_array_equal(cb[key], ca[key], err_msg=f"{name}.{key}")
 
     # only the latest snapshot is kept, the resumed one included
     for run_dir in (a, b):
@@ -67,6 +70,18 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config):
     # the run directory already reached solver.n_steps
     assert main(["run", b]) == 0
     assert not os.path.exists(os.path.join(b, "step_000006.npz"))
+
+
+def test_resume_rejects_missing_growth_window_time(tmp_path, tiny_config):
+    out = tmp_path / "incomplete"
+    _run(tiny_config, "--from-scratch", "--n-steps", "2", "--output-dir", str(out))
+    snapshot = out / "step_000002.npz"
+    with np.load(snapshot) as data:
+        assert data["window_elapsed"] > 0
+        incomplete = {key: data[key] for key in data.files if key != "window_elapsed"}
+    np.savez(snapshot, **incomplete)
+    with pytest.raises(SystemExit, match="lacks growth window time .*window_elapsed"):
+        main(["run", str(out), "--n-steps", "2"])
 
 
 def test_debug_writes_telemetry_and_profile(tmp_path, tiny_config):
