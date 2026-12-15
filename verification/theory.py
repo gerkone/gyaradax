@@ -43,7 +43,9 @@ def parallel_wavenumber(data, i, case):
         return 1.0
     if "kpar" in meta:
         return float(np.broadcast_to(meta["kpar"], (len(data["y"]),))[i])
-    return 1 / float(meta.get("q", kn.K1["q"] if case == "K1" else 1.0))
+    if "q" not in meta:
+        raise ValueError(f"{case} needs kpar or q in trace metadata")
+    return 1 / float(meta["q"])
 
 
 def wave_fit(case, t, y, kpar):

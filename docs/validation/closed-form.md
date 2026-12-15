@@ -39,7 +39,7 @@ metadata and time series, without reading archived scores.
 
 | Case | Trace inputs |
 |---|---|
-| K1, E1 | Complex `y` with `t`, wave coordinates `te_ti` or `kx` for K1 and `kde` for E1. Supply `kpar` or `q` in metadata and `beta`, `me` for E1. |
+| K1, E1 | Complex `y` with `t`, wave coordinates `te_ti` or `kx` for K1 and `kde` for E1. Supply `kpar` or `q` in metadata (GENE slab uses unit parallel wavenumber). E1 requires `beta` and uses the electron-to-deuterium mass ratio unless `me` is supplied. |
 | Z1, Z2, Z3, Z4 | Normalized potential `y` with `t` and the scan axis `eps`, `kx`, `kappa` or `q` respectively. Use the documented scan constants and code-specific start. Z1 and Z4 report both theories for each trace. |
 | C1 | Ion-only pitch scattering with momentum restoration. Supply `eps`, `nu`, `t`, `y` and the driver’s collision metadata. The e-folding measurement uses the XCD threshold. |
 | P1–P4, D1–D3, M1–M4, T1 | Complex orbit snapshots with grid, experiment and time-stepping metadata. See [orbit traces](orbits.md#running-and-scoring). |

@@ -27,14 +27,16 @@ def test_k1_archive_scaled_window_and_dominant_pole(code, kp):
     x = np.arange(0, 20, 0.05)
     y = np.exp((-0.4 - 1.5j) * x) + 0.002 * np.exp((-0.03 - 3j) * x)
     data = dict(meta=dict(code=code, kpar=[20, 22]), t=x/kp, y=np.stack([y, y]))
-    np.testing.assert_allclose(waves.k1_fit(data, 0, code), [1.5, -0.4], atol=1e-8)
+    np.testing.assert_allclose(waves.fit_point(data, 0, "K1"), [1.5, -0.4], atol=1e-8)
 
 
 def test_e1_combined_beta_and_weak_damping():
     b, low = waves.BETAS
     t = np.arange(0, 0.8, 0.002)
     y = np.exp((-14.12715247 - 66.26901843j) * t)
-    data = dict(t=t, y=np.array([y, y*2]), beta=[b, low], kde=np.array([1.0, 0.03]), meta={})
+    data = dict(t=t, y=np.array([y, y*2]), beta=[b, low], kde=np.array([1.0, 0.03]), meta={"q": 1.0})
+    with pytest.raises(ValueError, match="kpar or q"):
+        waves.e1_fits(dict(data, meta={}), b)
     f = waves.e1_fits(data, b)
     np.testing.assert_allclose(f, [[1.0, 66.26901843, -14.12715247]], atol=1e-7)
     scaled = dict(data, meta=dict(kpar=[2.0, 3.0]))

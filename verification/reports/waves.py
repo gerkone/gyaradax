@@ -17,10 +17,6 @@ def fit_point(data, i, case):
     return (np.nan, np.nan) if fit is None else fit
 
 
-def k1_fit(data, i, code):
-    return fit_point(data, i, "K1")
-
-
 def k1_scan(case):
     if case == "k1kx":
         key, points = "kx", kn.K1["kx_scan"]
@@ -37,13 +33,15 @@ def k1_scan(case):
         data = base[code] = load(kn.GROUP, code, case, **required)
         fine[code] = load(kn.GROUP, code, case, "_fine", **required)
         if data is not None:
-            fits[code] = data[key], np.array([k1_fit(data, i, code) for i in range(len(data[key]))])
+            fits[code] = data[key], np.array([fit_point(data, i, "K1") for i in range(len(data[key]))])
         for x, root in zip(points, roots, strict=True):
             matches = np.flatnonzero(np.isclose(data[key], x)) if data is not None else []
             w, g = fits[code][1][matches[0]] if len(matches) else (None, None)
             omega.append(Score(code, f"{key}={x}", w, root.real, 0.02))
             gamma.append(Score(code, f"{key}={x}", g, root.imag, 0.05))
-    return fits, omega, gamma, convergence("K1", base, fine, [key], k1_fit)
+    return fits, omega, gamma, convergence(
+        "K1", base, fine, [key], lambda d, i, _: fit_point(d, i, "K1")
+    )
 
 
 def e1_fits(data, beta):
