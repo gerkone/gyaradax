@@ -90,7 +90,7 @@ def compare(roots, case, pairs, reverse):
                 cwd=root,
                 env=dict(
                     os.environ,
-                    # Use the same candidate fixtures when benchmarking either solver.
+                    # prefer each checkout's own fixtures
                     PYTHONPATH=os.pathsep.join((str(root), str(Path.cwd()))),
                     XLA_PYTHON_CLIENT_PREALLOCATE="false",
                 ),

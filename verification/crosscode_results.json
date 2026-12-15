@@ -1765,7 +1765,7 @@
     }
   },
   "kinetic_miller_rerun": {
-    "deck": "scripts/validation/cyclone_kinetic_miller.yaml",
+    "deck": "verification/cyclone_kinetic_miller.yaml",
     "hardware": "H200",
     "baseline_revision": "5a31042",
     "stack_revision": "b3a74dc",

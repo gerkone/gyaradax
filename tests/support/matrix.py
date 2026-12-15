@@ -27,8 +27,9 @@ class PlanCase:
             adiabatic_electrons=self.electrons == "adiabatic",
             parallel_closure=self.closure,
             linear_arith=self.arithmetic,
-            nlapar=self.fields == "em",
-            beta=0.01 if self.fields == "em" else 0.0,
+            nlapar=self.fields in ("apar", "full-em"),
+            nlbpar=self.fields in ("bpar", "full-em"),
+            beta=0.01 if self.fields != "es" else 0.0,
             collisions=self.collision != "collisionless",
             coll_mom_conservation=self.collision == "momentum",
             fused_linear=self.fusion == "fused",
@@ -44,14 +45,14 @@ def feasible_cases():
         ("adiabatic", "kinetic"),
         ("native", "sbp_4_2_linked"),
         ("fp64", "ds"),
-        ("es", "em"),
+        ("es", "apar", "bpar", "full-em"),
         ("collisionless", "collisional", "momentum"),
         ("plain", "fused"),
         ("single", "vp2"),
         ("linear", "nonlinear"),
     )
     for case in starmap(PlanCase, domain):
-        if case.fields == "em" and case.electrons != "kinetic":
+        if case.fields in ("bpar", "full-em") and case.electrons != "kinetic":
             continue
         if case.closure != "native" and case.mesh != "single":
             continue
@@ -72,7 +73,13 @@ FFT_CASES = tuple(
 MANDATORY = (
     *FFT_CASES,
     PlanCase(
-        "cuda", "kinetic", "native", "fp64", "em", "collisionless", "plain", "single", "linear"
+        "jax", "adiabatic", "native", "fp64", "apar", "collisionless", "plain", "single", "linear"
+    ),
+    PlanCase(
+        "cuda", "kinetic", "native", "fp64", "bpar", "collisionless", "plain", "single", "linear"
+    ),
+    PlanCase(
+        "cuda", "kinetic", "native", "fp64", "full-em", "collisionless", "plain", "single", "linear"
     ),
     PlanCase("cuda", "kinetic", "native", "fp64", "es", "momentum", "fused", "single", "linear"),
     PlanCase("cuda", "kinetic", "native", "ds", "es", "collisional", "fused", "vp2", "nonlinear"),

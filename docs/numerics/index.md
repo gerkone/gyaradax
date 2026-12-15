@@ -304,7 +304,7 @@ Explicit fourth-order Runge-Kutta (GKW `rk4`, {func}`~gyaradax.solver.rk4.gkstep
 
 ## Diagnostics
 
-Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_from_g`). The particle, heat and momentum fluxes per species are the velocity moments of $f$ against the ExB velocity of $\phi$, with the Parseval factor 2 for $k_y > 0$. With $A_\parallel$ the electromagnetic (flutter) fluxes are written separately to `fluxes_em.npz`. The spectra are $\sum_{s,k_x}|\phi|^2$ and $\sum_{s,k_y} P_{k_y}|\phi|^2$ with the same Parseval factor $P_{k_y}$, field-line averaged.
+Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_from_g`). The particle, heat and momentum fluxes per species are the velocity moments of $f$ against the ExB velocity of $\phi$, with the Parseval factor 2 for $k_y > 0$. The magnetic flux sums the enabled $A_\parallel$ flutter and $B_\parallel$ compression terms and is written separately to `fluxes_em.npz`. The spectra are $\sum_{s,k_x}|\phi|^2$ and $\sum_{s,k_y} P_{k_y}|\phi|^2$ with the same Parseval factor $P_{k_y}$, field-line averaged.
 
 ## Differences from GKW
 

@@ -233,7 +233,7 @@ or multi-device communication.
 ### Comparing Python solver changes
 
 Run from the candidate repository root on an idle GPU. The reference tree needs
-its own `gyaradax/`, `configs/` and `tests/conftest.py`. Put the same binary at
+its own `gyaradax/`, `configs/` and compatible `tests/support/` fixtures. Put the same binary at
 `gyaradax/backends/cuda_kernels/libgyaradax_cuda.so` in both trees.
 
 ```bash

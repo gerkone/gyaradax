@@ -1,6 +1,6 @@
 """Interleave two ABI-compatible CUDA builds on the same device and seeded inputs.
 
-Run from the repository root with PYTHONPATH=.. Both builds use the
+Run from the repository root with ``PYTHONPATH=.``. Both builds use the
 same Python backend. Only the FFI target names differ between compilations.
 """
 

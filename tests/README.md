@@ -75,8 +75,8 @@ XLA_FLAGS=--xla_force_host_platform_device_count=4 JAX_PLATFORMS=cpu \
    with or without the hardware.
 2. **Constrained pairwise testing.** [The planning model](support/matrix.py)
    covers backend, electrons, closure, arithmetic, fields, collisions, fusion,
-   mesh and evolution. Its 180 feasible rows project to 152 distinct pairs of
-   axis values. A deterministic greedy selection covers these in 12 rows,
+   mesh and evolution. Its 288 feasible rows project to 181 distinct pairs of
+   axis values. A deterministic greedy selection covers these in 17 rows,
    starting with required higher-order interactions. [The audit](unit/test_solver_matrix.py)
    independently projects the domain to detect coverage holes. Extend the
    constraints and mandatory cases when semantics change. Test invalid requests

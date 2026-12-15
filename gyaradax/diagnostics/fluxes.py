@@ -148,7 +148,7 @@ def calculate_em_fluxes(
                 "calculate_em_fluxes: the 5D (adiabatic) branch implements the "
                 "A_par flutter flux only; the B_par compressional flux is "
                 "implemented in the 6D kinetic branch. Passing bpar here would "
-                "silently drop it (REVIEW.md item 4)."
+                "silently drop it."
             )
         parseval = jnp.asarray(geometry["parseval"], dtype=jnp.float64)
         intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64)

@@ -241,7 +241,7 @@ def test_supported_plan(case, record_property):
     fields = FieldStrategy.JAX
     if sbp:
         fields = FieldStrategy.SBP
-    elif cuda and kinetic and (case.fields == "em" or case.fusion == "fused"):
+    elif cuda and kinetic and (case.fields != "es" or case.fusion == "fused"):
         fields = FieldStrategy.MOMENTS
     assert plan.fields is fields
     collision = CollisionStrategy.OFF
