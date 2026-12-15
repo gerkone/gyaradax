@@ -82,16 +82,16 @@ def prepare(case):
 
 
 def compare(roots, case, pairs, reverse):
+    script = Path(__file__).resolve().relative_to(Path.cwd())
     workers = []
     try:
         for root in reversed(roots) if reverse else roots:
             worker = subprocess.Popen(
-                [sys.executable, __file__, "--worker", case],
+                [sys.executable, str(root / script), "--worker", case],
                 cwd=root,
                 env=dict(
                     os.environ,
-                    # prefer each checkout's own fixtures
-                    PYTHONPATH=os.pathsep.join((str(root), str(Path.cwd()))),
+                    PYTHONPATH=os.pathsep.join((str(root), str(root / "tests"))),
                     XLA_PYTHON_CLIENT_PREALLOCATE="false",
                 ),
                 stdin=subprocess.PIPE,

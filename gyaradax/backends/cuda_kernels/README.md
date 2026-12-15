@@ -232,9 +232,7 @@ or multi-device communication.
 
 ### Comparing Python solver changes
 
-Run from the candidate repository root on an idle GPU. The reference tree needs
-its own `gyaradax/`, `configs/` and compatible `tests/support/` fixtures. Put the same binary at
-`gyaradax/backends/cuda_kernels/libgyaradax_cuda.so` in both trees.
+Run from the candidate repository root on an idle GPU. Both revisions must include the benchmark worker, the same cases and the same binary at `gyaradax/backends/cuda_kernels/libgyaradax_cuda.so`. Each worker uses the solver API, fixtures and configs from its own checkout.
 
 ```bash
 PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_setup.py /path/to/reference --pairs 120
