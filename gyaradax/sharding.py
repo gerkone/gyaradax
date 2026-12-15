@@ -124,6 +124,11 @@ def replicated(fn, x, params, *args):
     )(x, *args)
 
 
+def distributed(x) -> bool:
+    concrete = isinstance(x, jax.Array) and not isinstance(x, jax.core.Tracer)
+    return jax.process_count() > 1 or (concrete and len(x.sharding.device_set) > 1)
+
+
 def splits_velocity(mesh: Mesh | None) -> bool:
     return mesh is not None and max(mesh.shape[_AXIS_VP], mesh.shape[_AXIS_MU]) > 1
 

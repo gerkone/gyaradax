@@ -15,9 +15,10 @@ import pytest
 from gyaradax import sharding
 from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
+from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.prepare import gk_init
+from gyaradax.solver.prepare import _initial_state, gk_init
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import rel_l2
 
@@ -174,3 +175,20 @@ def test_sharded_matches_single_device(model, mesh):
     # only the origin plane and the reduced face values are gathered
     plane = df.nbytes // (df.shape[-1] * df.shape[-2])
     assert max(_all_gather_sizes(run.lower(df_s, state, pre_s).compile().as_text())) <= plane
+
+
+@_need(2)
+def test_initial_state_and_diagnostics_trace():
+    """The initial state and the run diagnostics run as one program, as several processes need."""
+    df, geom, params, _, pre = _case("sbp_4_1", "constrained", "kinetic", "b", True)
+    ref = _initial_state(df, geom, params, pre)
+    diag = state_integrals(ref[0], geom, params, pre)
+
+    df_s, sharded, pre_s = _distribute(df, geom, params, dict(n_gpus_vp=2))
+    out = _initial_state(df_s, geom, sharded, pre_s)
+    diag_s = jax.jit(lambda d, p: state_integrals(d, geom, sharded, p))(out[0], pre_s)
+
+    assert rel_l2(out[0], ref[0]) < 1e-13
+    assert rel_l2(out[1].window_start_amp, ref[1].window_start_amp) < 1e-13
+    for a, b in zip(jax.tree.leaves(diag_s), jax.tree.leaves(diag)):
+        assert rel_l2(a, b) < 1e-13

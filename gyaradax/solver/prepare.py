@@ -16,7 +16,7 @@ from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.operators.sbp_origin import project_origin
-from gyaradax.sharding import GridShape, grid_shape_from, shard_df
+from gyaradax.sharding import GridShape, distributed, grid_shape_from, shard_df
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import advance, default_state, mode_amplitude
 
@@ -94,14 +94,19 @@ def prepare_solver(geometry: dict[str, jax.Array], params: GKParams) -> Prepared
 
 
 def _initial_state(df, geometry, params, pre, time=0.0):
-    origin = pre.origin if pre is not None else None
-    if origin is not None:
-        df = project_origin(jnp.asarray(df), params, origin)
-    phi = calculate_phi(geometry, df, params=params, pre=pre)
+    def start(d, p):
+        origin = p.origin if p is not None else None
+        if origin is not None:
+            d = project_origin(jnp.asarray(d), params, origin)
+        phi = calculate_phi(geometry, d, params=params, pre=p)
+        return d, mode_amplitude(phi, geometry, params.integration.norm_eps)
+
+    # one program, as distributions spanning several processes need
+    df, amplitude = (jax.jit(start) if distributed(df) else start)(df, pre)
     state = dataclasses.replace(
         default_state(nky=len(geometry["krho"])),
         time=jnp.asarray(time, dtype=jnp.float64),
-        window_start_amp=mode_amplitude(phi, geometry, params.integration.norm_eps),
+        window_start_amp=amplitude,
     )
     return df, state
 
