@@ -15,9 +15,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
 from gyaradax.diagnostics.plot_utils import JAX_COLORS
-from verification.statistics import compare_config, compare_linear, load_run, run_window  # noqa: E402
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "notebooks"))
+from validation_stats import compare_config, compare_linear, load_run, run_window  # noqa: E402
 
 OUT = os.path.dirname(os.path.abspath(__file__))
 NONLINEAR = [
@@ -57,10 +58,7 @@ def main(root, runs):
             ax.legend(frameon=False, fontsize=9)
         rt = np.asarray(ref["time"])
         rmask = (rt >= t0) & (rt <= t1)
-        window = run_window(run["time"], ref)
-        if window is None:
-            raise ValueError("Simulation does not span the reference window")
-        s0, s1 = window
+        s0, s1 = run_window(run["time"], ref)
         smask = (run["time"] >= s0) & (run["time"] <= s1)
         for row, (key, rkey, k, xl) in enumerate(
             (("ky_spec", "ky_spectrum", "ky", r"$k_y\rho_i$"), ("kx_spec", "kx_spectrum", "kx", r"$k_x\rho_i$"))

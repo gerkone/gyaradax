@@ -1,8 +1,10 @@
 """Predeclared absolute error limits from the production RK4 regressions."""
 
+from argparse import Namespace
 from dataclasses import dataclass
 
 from verification import orbit_theory as ot
+from verification import theory
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ def wave_options(model, ns, nvpar, nmu, *, beta=None, threshold=False):
     )
 
 
-def cases():
+def regressions():
     for model, options, limit in (
         ("P1", {"nvpar": 12, "nmu": 4, "substeps": 30}, 0.015),
         ("P2", {"direction": -1, "iy": 2, "shear": -1, "substeps": 12}, 0.07),
@@ -120,3 +122,22 @@ def decide(case, rows):
     if checks:
         status = "pass" if all(c["passed"] for c in checks) else "fail"
     return dict(status=status, checks=checks)
+
+
+def run(case):
+    """Produce one trace with the same solver entry points used by the theory CLI."""
+    if case.model in ot.CASES:
+        from verification.orbit_run import run as orbit
+
+        return orbit(case.model, **case.options)
+    from verification.wave_run import run_wave
+
+    args = Namespace(**case.options)
+    return run_wave(args, substeps=args.substeps)
+
+
+def evaluate(case, data):
+    rows = list(theory.score(case.model, data))
+    if not rows:
+        raise ValueError("No measurements")
+    return dict(meta=data["meta"], results=rows, limits=case.limits, **decide(case, rows))

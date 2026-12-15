@@ -4,18 +4,6 @@ These experiments compare the evolution of a complex Fourier coefficient with ch
 
 ## Running and scoring
 
-Run all 12 benchmarks with both closures and write the comparison to `/tmp/orbits/suite/comparison.md`.
-
-~~~sh
-python -m verification.orbit_scan suite /tmp/orbits
-~~~
-
-The suite uses 23 configurations per closure in FP64. Each pair shares its physical inputs, grid, RK4 step and diagnostic times. The additional runs cover reverse transmission, a slow electromagnetic wave, finer velocity quadrature, three more equilibrium profiles, 100 harmonic bounces, a smooth perturbation spanning the separatrix, velocity box changes at fixed spacing and Miller geometry. The suite leaves volume damping off. Each closure directory contains the NPZ traces, JSON scores and an `errors.csv` table.
-
-To split the run across devices, run the suite once with `--closure native` and once with `--closure sbp_4_2_linked` in the same output directory. Then run `python -m verification.orbit_scan report /tmp/orbits`. The report checks for matched inputs and references, labels unresolved returns and flags loss of passive cancellation at the regression threshold. Inspect the distribution error even if the fitted period is accurate.
-
-Run individual experiments or refinement scans as follows.
-
 ~~~sh
 python -m verification.theory orbit P2 --direction -1 --shear -1 --iy 2 --blocks 4
 python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
@@ -25,13 +13,10 @@ python -m verification.theory orbit D1 --drift gradB --charge -2 --temperature 1
 python -m verification.theory orbit M2 --ns 64 --nvpar 128 --bounces 10
 python -m verification.theory orbit M3 --ns 128 --nvpar 256 --substeps 48
 python -m verification.theory orbit T1 --geometry miller --ns 128 --nvpar 256
-python -m verification.orbit_scan M4 /tmp/orbits --substeps 160
 python -m pytest -q tests/unit/test_orbit_validation.py
 ~~~
 
 By default the closure is `sbp_4_2_linked` with zero volume damping. Use `--closure native` for the native stencil. Both accept `--strength` for parallel dissipation. SBP accepts `--damping curvature` or `--damping upwind`. Velocity and perpendicular numerical dissipation, drive gradients, collisions and rotation are zero. An automatic run uses 65% of the estimated RK4 limit, rounded down to reach each sample exactly. `--substeps` fixes the number of RK steps per sample interval instead. The metadata includes the actual timestep, precision, grid and closure.
-
-The scan driver writes an NPZ trace and JSON report per point and an `errors.csv` per case and closure. Choose a step count stable on the finest grid. It varies parallel resolution, time step, applicable velocity coordinates and damping separately. M4 additionally varies the velocity box at constant spacing. P1 ends at a grid-dependent recurrence, so the automated spatial scan keeps its parallel velocity rule fixed. Run additional P1 velocity rules separately.
 
 A trace contains sample times `t`, complex samples `y`, and JSON `meta`. Passive runs include the maximum potential, summed active distribution and third-species signal as `leakage`. P1 and D2 include velocity `weights`. P4 includes `phi` and `apar`. Score reconstructs the reference from the inputs and checks the time grid and initial state. The distribution errors are Euclidean norms on the sampled nodes divided by the initial reference norm. This normalization remains defined after a packet exits. Each scalar is scored separately. Regression bounds detect changes on particular grids and do not certify physical convergence.
 
@@ -144,11 +129,7 @@ with a sine substitution near the turning point. In both tests a separate backwa
 
 ## M3 separatrix controls
 
-The suite and single-case M3 driver default to the smooth M3d perturbation. Run the 16-point separatrix study per closure, or select one control with `--variant`. The two-closure report is written to `/tmp/orbits/separatrix/comparison.md`.
-
 ~~~sh
-python -m verification.orbit_scan separatrix /tmp/orbits
-python -m verification.orbit_scan report /tmp/orbits --campaign separatrix
 python -m verification.theory orbit M3 --variant M3a --ns 128 --nvpar 256
 python -m verification.theory orbit M3 --variant M3b --pitch 0.9 --ns 384 --nvpar 1024 --vpmax 1.5
 python -m verification.theory orbit M3 --variant M3c --pitch 1.05 --ns 192 --nvpar 512 --vpmax 1.5

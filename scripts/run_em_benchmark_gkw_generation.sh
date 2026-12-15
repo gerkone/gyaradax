@@ -2,14 +2,14 @@
 # Generate EM validation GKW data unattended using the registry matrix.
 #
 # By default this generates the linear validation matrix stage-by-stage into the
-# structured registry paths under $GYARADAX_EM_ROOT/<regime>/gkw/<stage>/.
+# structured registry paths under /local00/.../em_validation/<regime>/gkw/<stage>/.
 # Override REGIME=nonlinear or STAGES="window_001 rollout_short rollout_full" as needed.
 
 set -euo pipefail
 
-PYTHON_BIN=${PYTHON_BIN:-python}
-export GYARADAX_EM_ROOT=${GYARADAX_EM_ROOT:-../em_validation}
-LOG_ROOT=${LOG_ROOT:-${GYARADAX_EM_ROOT}/benchmark_generation_logs}
+PYTHON_BIN=${PYTHON_BIN:-/system/apps/userenv/volkmann/gyaradax_env/bin/python}
+OUTPUT_ROOT=${OUTPUT_ROOT:-/local00/bioinf/volkmann/gyrokinetics/em_validation}
+LOG_ROOT=${LOG_ROOT:-${OUTPUT_ROOT}/benchmark_generation_logs}
 GENERATOR=${GENERATOR:-scripts/generate_em_gkw_validation_data.py}
 REGIME=${REGIME:-linear}
 STAGES=${STAGES:-"window_001 rollout_short rollout_full"}
@@ -38,7 +38,7 @@ run_stage() {
 main() {
 	cd "$(git rev-parse --show-toplevel)"
 	echo "[$(date --iso-8601=seconds)] EM GKW generation started"
-	echo "OUTPUT_ROOT=${GYARADAX_EM_ROOT}"
+	echo "OUTPUT_ROOT=${OUTPUT_ROOT}"
 	echo "LOG_ROOT=${LOG_ROOT}"
 	echo "PYTHON_BIN=${PYTHON_BIN}"
 	echo "REGIME=${REGIME}"

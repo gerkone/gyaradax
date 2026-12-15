@@ -27,19 +27,16 @@ import argparse
 import datetime as _dt
 import json
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from verification.rollouts import EM_ROOT, structured_paths
 
 DEFAULT_INPUT_DIR = Path("gkw_ref/em_validation_inputs")
 DEFAULT_TEMPLATE_DIR = Path("tests/data/em_validation/templates")
 DEFAULT_MATRIX = Path("tests/data/em_validation/matrix.json")
 DEFAULT_SETTINGS_DIR = Path("gkw_ref/em_validation_cases")
+DEFAULT_DATA_ROOT = Path("/local00/bioinf/volkmann/gyrokinetics/em_validation")
 TEMPLATE_SUFFIX = ".input.dat"
 REQUIRED_STAGES = ("window_001", "rollout_short", "rollout_full")
 SOURCE_PRIORITY = ("source", "rollout_full", "rollout", "window_001", "fixed_steps")
@@ -221,6 +218,31 @@ def _field_set(control: dict[str, Any]) -> str:
     return "electrostatic"
 
 
+def _legacy_gkw_dir(data_root: Path, case: str) -> Path:
+    if "_steps_" in case:
+        prefix, steps = case.rsplit("_steps_", 1)
+        return data_root / prefix / f"steps_{steps}"
+    if case.endswith("_window_001"):
+        return data_root / "observables_window" / case
+    if case.endswith("_rollout_full"):
+        return data_root / "observables_rollout_full" / case
+    if case.endswith("_rollout_short"):
+        return data_root / "observables_rollout_short" / case
+    if case.startswith(("linear_", "nonlinear_")):
+        return data_root / "observables" / case
+    return data_root / case
+
+
+def _structured_paths(data_root: Path, regime: str, stage: str, case: str) -> dict[str, str]:
+    base = data_root / regime
+    return {
+        "gkw": str(base / "gkw" / stage / case),
+        "gyaradax": str(base / "gyaradax" / stage / case),
+        "checkpoint_comparison": str(base / "comparisons" / "checkpoints" / f"{case}.json"),
+        "rollout_comparison": str(base / "comparisons" / "rollouts" / f"{case}.json"),
+    }
+
+
 def _case_record(input_path: Path, data_root: Path) -> dict[str, Any]:
     case = _case_name(input_path)
     parsed = _parse_input_dat(input_path)
@@ -248,10 +270,8 @@ def _case_record(input_path: Path, data_root: Path) -> dict[str, Any]:
         "setting": _setting(case),
         "field_set": field_set,
         "paths": {
-            "structured": {
-                key: str(value)
-                for key, value in structured_paths(data_root, regime, stage, case).items()
-            },
+            "legacy_gkw": str(_legacy_gkw_dir(data_root, case)),
+            "structured": _structured_paths(data_root, regime, stage, case),
         },
         "physics": {
             "nonlinear": bool(control.get("non_linear", False)),
@@ -613,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--template-dir", type=Path, default=DEFAULT_TEMPLATE_DIR)
     parser.add_argument("--matrix", type=Path, default=DEFAULT_MATRIX)
     parser.add_argument("--settings-dir", type=Path, default=DEFAULT_SETTINGS_DIR)
-    parser.add_argument("--data-root", type=Path, default=EM_ROOT)
+    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument(
         "--materialize", action="store_true", help="create missing matrix templates"
     )

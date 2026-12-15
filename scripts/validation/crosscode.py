@@ -1,6 +1,6 @@
 """Figures of the cross-code comparison in docs/validation/crosscode.md.
 
-Run ``python -m verification.crosscode`` to redraw the figures from the archived JSON.
+Run ``python scripts/validation/crosscode.py`` to redraw the figures from the archived JSON.
 """
 
 import json
@@ -8,8 +8,8 @@ import os
 
 import numpy as np
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE = os.path.join(REPO, "verification", "crosscode_results.json")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CACHE = os.path.join(REPO, "scripts", "validation", "crosscode_results.json")
 FIGS = os.path.join(REPO, "docs", "_static", "figs", "crosscode")
 CODES = ("GENE", "CGYRO", "GX", "GKW")
 DRIFT_TOL = 0.02

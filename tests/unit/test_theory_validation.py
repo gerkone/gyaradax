@@ -110,8 +110,9 @@ def test_invalid_reference_and_trace():
 
 
 def test_registered_limits_and_decisions():
-    from verification.decision import decide
-    from verification.study import CASES, selection
+    from verification.cases import decide, regressions
+
+    CASES = {case.name: case for case in regressions()}
 
     limits = {
         "P1": 0.015,
@@ -151,82 +152,10 @@ def test_registered_limits_and_decisions():
         assert decide(case, rows)["status"] == "pass"
         rows[0]["absolute_error"] = case.limits[rows[0]["observable"]]
         assert decide(case, rows)["status"] == "fail"
-    for family, name in (
-        ("suite", "native/P1"),
-        ("separatrix", "sbp_4_2_linked/M3a_s64"),
-        ("wave", "K4/s24-upwind0.1"),
-    ):
-        assert decide(selection(family)[name], rows)["status"] == "diagnostic"
-
-
-def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
-    from verification import study, study_io
-    from verification.orbit_run import configuration
-
-    case = study.CASES["D1"]
-    version = study_io.revision()
-    monkeypatch.setattr(study_io, "revision", lambda: version)
-    args = [str(tmp_path), "--case", case.name]
-    with pytest.raises(SystemExit, match="1"):
-        study.main(["summary", *args])
-    assert "D1 missing" in capsys.readouterr().out
-
-    meta = configuration(case.model, **{k: v for k, v in case.options.items() if k != "substeps"})
-    t = np.linspace(0, th.ot.duration(meta), 17)
-    meta.update(precision="fp64", substeps=6, samples=16, dt=t[1] / 6)
-    d = dict(meta=meta, t=t, y=th.ot.exact(meta, t).copy(), leakage=np.zeros((len(t), 3)))
-    sparse = {k: v[::2] for k, v in d.items() if k != "meta"}
-    sparse["meta"] = dict(meta, samples=8, dt=2 * meta["dt"])
-    study_io.save(tmp_path, case, sparse, version)
-    with pytest.raises(ValueError, match="unexpected orbit inputs"):
-        study_io.execute(tmp_path, case, "summary")
-    study_io.save(tmp_path, case, d, version)
-    study.main(["re-score", *args])
-    path = tmp_path / "D1.json"
-    assert json.loads(path.read_text())["status"] == "pass"
-    from dataclasses import replace
-
-    revised = dict(version, commit="docs-only", verification="new scorer")
-    stricter = replace(case, limits=dict(case.limits, curvature=0))
-    report = study_io.execute(tmp_path, stricter, "re-score", version=revised)
-    assert report["status"] == "fail"
-    assert report["limits"] == stricter.limits and report["revision"] == revised
-    with pytest.raises(ValueError, match="stale"):
-        study_io.load(tmp_path, case, dict(version, experiments="changed"))
-    d["y"][-1] *= 2
-    study_io.save(tmp_path, case, d, version)
-    with pytest.raises(SystemExit, match="1"):
-        study.main(["summary", *args])
-    assert "D1 fail" in capsys.readouterr().out
-    with pytest.raises(SystemExit, match="1"):
-        study.main(["re-score", *args])
-    record = json.loads(path.read_text())
-    assert record["status"] == "fail" and record["results"]
-    with pytest.raises(ValueError, match="stale"):
-        study_io.load(tmp_path, case, dict(version, gyaradax="changed"))
-    manifest = tmp_path / "D1.run.json"
-    original = manifest.read_text()
-    manifest.write_text("null")
-    with pytest.raises(ValueError, match="invalid run manifest"):
-        study_io.load(tmp_path, case, version)
-    changed = json.loads(original)
-    changed["resolved"]["dt"] *= 2
-    manifest.write_text(json.dumps(changed))
-    with pytest.raises(ValueError, match="resolved inputs"):
-        study_io.load(tmp_path, case, version)
-    manifest.write_text(original)
-    trace = tmp_path / "D1.npz"
-    trace.write_bytes(trace.read_bytes()[:-1])
-    with pytest.raises(ValueError, match="checksum"):
-        study_io.load(tmp_path, case, version)
-    trace.unlink()
-    with pytest.raises(SystemExit, match="1"):
-        study.main(["summary", *args])
-    assert "D1 missing" in capsys.readouterr().out
 
 
 def test_passing_orbit_uses_transit_period():
-    from verification.decision import orbit_case
+    from verification.cases import orbit_case
 
     case = orbit_case("T1", {"geometry": "miller", "pitch": 1.05, "substeps": 54}, 0.68)
     assert case.limits["transit_period"] > 0

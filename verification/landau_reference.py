@@ -1,4 +1,4 @@
-"""Independent Maxwellian Hermite–Laguerre Galerkin reference for C4–C7.
+"""Independent Maxwellian Hermite–Laguerre Galerkin reference for C4 and C5.
 
 Two unit-density, singly charged species at unit temperature. All integrations
 are over R^3. No production collision coefficients or velocity grids are used.
@@ -8,7 +8,6 @@ from functools import cache, lru_cache
 from math import comb, factorial, sqrt
 
 import numpy as np
-from scipy.linalg import block_diag, eigh, null_space
 from scipy.special import eval_hermitenorm, eval_laguerre
 
 
@@ -129,8 +128,8 @@ def stiffness(order, me):
     return (mat + mat.T) / 2
 
 
-def launches(order, me):
-    """C4 zero total momentum, C5 zero net energy, C7 mixed higher moments."""
+def exchange_modes(order, me):
+    """C4 zero total momentum, C5 zero net energy."""
     e = np.eye(len(modes(order)))
 
     def mode(k, j):
@@ -138,38 +137,6 @@ def launches(order, me):
 
     drift = mode(1, 0)
     temp = mode(2, 0) / sqrt(2) - mode(0, 1)
-    stress = sqrt(2) * mode(2, 0) + mode(0, 1)
-    heat = sqrt(1.5) * mode(3, 0) - mode(1, 1)
     flow = np.r_[sqrt(me) * drift, -drift]
     thermal = np.r_[temp, -temp]
-    mixed = (
-        0.25 * flow
-        + 0.4 * thermal
-        + np.r_[stress + 0.5 * heat + 0.2 * mode(4, 0), -0.5 * stress + heat - 0.3 * mode(2, 1)]
-    )
-    return np.stack([flow, thermal, mixed], axis=1)
-
-
-def relaxation(matrix, me, order, times):
-    initial = launches(order, me)
-    values, vectors = eigh(matrix)
-    if np.max(abs(values[:4])) > 1e-10 or values[4] <= 0:
-        raise ArithmeticError("Unexpected continuum null space")
-    return vectors @ (np.exp(-times[:, None, None] * values[:, None]) * (vectors.T @ initial))
-
-
-def acoustics(matrix, me, order):
-    """Project onto zero charge and current at k_parallel v_Ti=1."""
-    idx = modes(order)
-    size = len(idx)
-    stream = np.zeros((size, size))
-    for k, (i, j) in enumerate(idx):
-        if i:
-            stream[k, idx.index((i - 1, j))] = sqrt(i / 2)
-    stream += stream.T
-    e = np.eye(size)
-    charge = np.r_[e[0], -e[0]]
-    current = np.r_[e[1], -e[1] / sqrt(me)]
-    q = null_space(np.stack([charge, current]))
-    adv = block_diag(stream, stream / sqrt(me))
-    return q, q.T @ matrix @ q, q.T @ adv @ q
+    return np.stack([flow, thermal], axis=1)

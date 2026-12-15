@@ -1,1 +1,1 @@
-"""Scientific verification and cross-code comparisons for gyaradax."""
+"""Analytic reference cases, solver inputs and observable errors."""

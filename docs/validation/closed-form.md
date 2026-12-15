@@ -9,7 +9,6 @@ A reference belongs here if it can be obtained independently of a gyrokinetic si
 Run these commands from the repository root with the project environment active. The CLI writes JSON to standard output. Each row identifies the case, section, reference method, observable, inputs, prediction, measurement and absolute error. Zero targets and weak damping remain visible. The reports have no universal pass threshold. The regression tests below enforce specific numerical identities.
 
 ```sh
-python -m verification.orbit_scan suite /tmp/orbits
 python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
 python -m verification.theory score P4 /tmp/p4.npz
 python -m verification.theory slab --ns 36 --strength 0.1
@@ -18,11 +17,11 @@ python -m verification.theory wave E1 --kperp 1 --strength 0.1 --save /tmp/e1.np
 python -m verification.theory score E1 /tmp/e1.npz
 ```
 
-See [collisionless orbit verification](orbits.md) for all 12 orbit experiments, the fixed-step refinement driver and trace definitions.
+See [collisionless orbit verification](orbits.md) for all 12 orbit cases, the independent references and trace definitions.
 
 See [transport, nonlinear interactions and time integration](coupling.md) for signed fluxes, N2–N4, rotation, pressure drift, the finite kinetic spectrum and adaptive RK4.
 
-See [wave experiments](waves.md) for all 13 cases, the K4 threshold scan, complex polarization, the collision reference and nonlinear mode transfer. The live driver now uses an exactly uniform periodic slab with a prescribed parallel harmonic. The archived notebook scans below use near-uniform circular geometry and their original scalar fit windows.
+See [wave cases](waves.md) for all 13 cases, the K4 threshold scan, complex polarization, the collision reference and nonlinear mode transfer. The live driver now uses an exactly uniform periodic slab with a prescribed parallel harmonic. The archived notebook scans below use near-uniform circular geometry and their original scalar fit windows.
 
 Use `score CASE PATH` on NPZ files produced by the [existing drivers](analytical.md) or equivalent traces in the same units. The scorer uses the scan coordinates, metadata and time series, without reading archived scores.
 
@@ -137,7 +136,7 @@ The [recurrence loss estimate](../numerics/sbp-upwind.md#a-prediction-for-artifi
 | Magnetic drift and mirror force | Convergence of the distribution and drift phase near the separatrix, and pressure-induced changes to the equilibrium itself. The pressure test isolates the explicit drift at fixed shape. |
 | Gradient drive and rotation | Finite-rotation equilibria and centrifugal effects beyond the low-flow Coriolis and velocity-gradient terms. |
 | Fields and electrons | Convergence of weak damping and field cancellation at physical mass ratio across the E1–E3 range. |
-| [Collisions and species](relaxation.md) | C3–C7 cover finite-time test-particle diffusion, interspecies exchange, mixed relaxation and acoustic transients. Weakly collisional acoustic poles, unequal backgrounds and nonuniform magnetic fields need further checks. |
+| [Collisions and species](relaxation.md) | C4 and C5 compare initial relative flow and temperature decay with analytic exchange rates. |
 | Nonlinear dynamics | Secondary instability growth and saturation beyond the isolated N3 triad and N4 passive carrier. |
 | Diagnostics | Dimensional transport normalization and turbulent statistics beyond the prescribed waves in species units. |
 | Time integration and mode extraction | Long-time adaptive accuracy in broadband turbulence and mode separation for closely spaced branches. |

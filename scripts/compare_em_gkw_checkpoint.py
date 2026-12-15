@@ -11,7 +11,7 @@ state/evolution differences from same-state diagnostic differences.
 Examples:
 
     python scripts/compare_em_gkw_checkpoint.py \
-      "$GYARADAX_EM_ROOT"/linear/gkw/window_001/linear_apar_b01_window_001
+      /local00/bioinf/volkmann/gyrokinetics/em_validation/observables_window/linear_apar_b01_window_001
 
     python scripts/compare_em_gkw_checkpoint.py CASE_DIR --json
 """
@@ -21,14 +21,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
+import re
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _runtime_config_loader import configure_runtime_env
 
@@ -50,10 +49,21 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from gyaradax import load_geometry, prepare_solver
-from gyaradax.diagnostics.fluxes import state_integrals
+import jax.numpy as jnp
+
+from gyaradax import load_geometry
+from gyaradax.operators.fields import _compute_fields, g_to_f
+from gyaradax.diagnostics.fluxes import calculate_em_fluxes, get_integrals
 from gyaradax.core.params import gkparams_from_input_and_geometry
-from verification.rollouts import flux_channels, gkw_control, load_gkw_table, normalization_disabled
+from gyaradax.operators.precompute import linear_precompute
+from gyaradax.solver.initialization import init_f
+from gyaradax.solver.rk4 import default_state, gksolve
+from gyaradax.io.gkw import load_gkw_dump, parse_input_dat
+
+
+def _as_flat_real_array(x: Any) -> np.ndarray:
+    arr = np.asarray(x)
+    return arr.reshape(-1)
 
 
 def _relative_l2(pred: Any, ref: Any) -> float:
@@ -115,42 +125,135 @@ def _column_metrics(pred: np.ndarray, ref: np.ndarray) -> list[dict[str, Any]]:
     return out
 
 
+def _load_numeric_table(path: Path) -> np.ndarray:
+    """Load GKW ASCII numeric output, accepting overflowed exponents.
+
+    GKW legacy diagnostics use a narrow ``es13.5`` format. Values with
+    three-digit exponents can appear as ``1.14010+100`` rather than
+    ``1.14010E+100``. Insert the missing exponent marker before NumPy parsing.
+    """
+    raw_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not raw_lines:
+        return np.empty((0, 0), dtype=float)
+    text = "\n".join(raw_lines)
+    text = re.sub(r"(?<=[0-9.])([+-][0-9]{2,})(?=\s|$)", r"E\1", text)
+    arr = np.asarray(np.loadtxt(StringIO(text)))
+    if arr.ndim == 0:
+        return arr.reshape(1, 1)
+    if arr.ndim == 1:
+        if len(raw_lines) == 1:
+            return arr.reshape(1, -1)
+        return arr.reshape(-1, 1)
+    return arr
+
+
 def _load_reference_row(path: Path, row_index: int) -> np.ndarray | None:
-    data = load_gkw_table(path)
-    if data is None:
+    if not path.exists():
+        return None
+    data = _load_numeric_table(path)
+    if data.size == 0:
         return None
     idx = min(max(row_index, 0), data.shape[0] - 1)
     return np.asarray(data[idx]).reshape(-1)
 
 
-def _reference_row_index(case_dir: Path, dump_time: float) -> int:
-    times = load_gkw_table(case_dir / "time.dat")
-    if times is None:
+def _reference_row_index(case_dir: Path, dump_time: float | None) -> int:
+    time_path = case_dir / "time.dat"
+    if dump_time is None or not time_path.exists():
+        return -1
+    times = _load_numeric_table(time_path)
+    if times.size == 0:
         return -1
     return int(np.argmin(np.abs(times[:, 0] - dump_time)))
 
 
+def _input_control(case_dir: Path) -> dict[str, Any]:
+    parsed = parse_input_dat(str(case_dir / "input.dat"))
+    control = parsed.get("control", {})
+    return control if isinstance(control, dict) else {}
+
+
+def _default_small_steps(case_dir: Path) -> int:
+    control = _input_control(case_dir)
+    ntime = int(control.get("ntime", 1))
+    naverage = int(control.get("naverage", 1))
+    return ntime * naverage
+
+
+def _normalization_disabled_by_gkw(case_dir: Path) -> bool:
+    control = _input_control(case_dir)
+    return bool(
+        control.get("normalized") is False and control.get("normalize_per_toroidal_mode") is False
+    )
+
+
+def _load_case(case_dir: Path) -> tuple[dict[str, Any], Any, int, tuple[int, ...]]:
+    geometry = load_geometry(str(case_dir))
+    params = gkparams_from_input_and_geometry(str(case_dir / "input.dat"), geometry)
+    nsp = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
+    shape = (
+        len(geometry["vpgr"]),
+        len(geometry["mugr"]),
+        len(geometry["sgrid"]),
+        len(geometry["kxrh"]),
+        len(geometry["krho"]),
+    )
+    return geometry, params, nsp, shape
+
+
+def _diagnostics(df_mixed: Any, geometry: dict[str, Any], params: Any, pre: Any) -> dict[str, Any]:
+    """Return ES/EM diagnostics using GKW mixed-variable semantics."""
+    phi, apar, bpar = _compute_fields(df_mixed, geometry, params, pre)
+    diag_df = df_mixed
+    if params.nlapar:
+        diag_df = g_to_f(df_mixed, apar, params, pre)
+
+    _, es_fluxes = get_integrals(
+        diag_df,
+        geometry,
+        params=params,
+        pre=pre,
+    )
+    result: dict[str, Any] = {"es": _as_flat_real_array(es_fluxes)}
+
+    if apar is not None:
+        result["em"] = _as_flat_real_array(
+            calculate_em_fluxes(geometry, diag_df, apar, params=params, bpar=None, pre=pre)
+        )
+    if bpar is not None:
+        result["bpar"] = _as_flat_real_array(
+            calculate_em_fluxes(geometry, diag_df, None, params=params, bpar=bpar, pre=pre)
+        )
+    return result
+
+
 def compare_case(case_dir: Path, n_steps: int | None, disable_normalization: str) -> dict[str, Any]:
     case_dir = case_dir.resolve()
-    control = gkw_control(case_dir)
     if n_steps is None:
-        n_steps = int(control.get("ntime", 1)) * int(control.get("naverage", 1))
+        n_steps = _default_small_steps(case_dir)
 
-    geometry = load_geometry(str(case_dir))
-    params0 = gkparams_from_input_and_geometry(str(case_dir / "input.dat"), geometry)
+    geometry, params0, nsp, shape = _load_case(case_dir)
     original_naverage = int(params0.naverage)
-    disabled_by_gkw = normalization_disabled(control)
+    disabled_by_gkw = _normalization_disabled_by_gkw(case_dir)
     should_disable = disable_normalization == "always" or (
         disable_normalization == "auto" and disabled_by_gkw
     )
     params = replace(params0, naverage=10**9) if should_disable else params0
 
-    solver = prepare_solver(geometry, params)
-    checkpoint = solver.load_gkw(str(case_dir / "FDS"))
-    gkw_df = checkpoint.df
-    dump_time = float(checkpoint.time_state.time)
-    evolved = solver.run(solver.initialize(), steps=n_steps)
-    evolved_df = evolved.state.df
+    pre = linear_precompute(geometry, params)
+    gkw_df, dump_info = load_gkw_dump(str(case_dir / "FDS"), shape, n_species=nsp)
+    dump_time_value = dump_info.get("time")
+    dump_time = float(dump_time_value) if dump_time_value is not None else None
+
+    df0 = init_f(
+        geometry,
+        finit=params.finit,
+        amp_init_real=params.amp_init,
+        norm_eps=params.norm_eps,
+        params=params,
+    )
+    state0 = default_state(nky=len(geometry["krho"]))
+    evolved_df, _, state = gksolve(df0, geometry, params, state0, n_steps=n_steps, pre=pre)
 
     evolved_np = np.asarray(evolved_df)
     gkw_np = np.asarray(gkw_df)
@@ -160,9 +263,8 @@ def compare_case(case_dir: Path, n_steps: int | None, disable_normalization: str
             _state_metrics(evolved_np[i], gkw_np[i]) for i in range(evolved_np.shape[0])
         ]
 
-    _, gkw_es = state_integrals(gkw_df, solver.geometry, params, solver.pre)
-    diag_gkw_state = flux_channels(solver, gkw_df, gkw_es)
-    diag_evolved = flux_channels(solver, evolved_df, evolved.fluxes)
+    diag_gkw_state = _diagnostics(gkw_df, geometry, params, pre)
+    diag_evolved = _diagnostics(evolved_df, geometry, params, pre)
 
     ref_idx = _reference_row_index(case_dir, dump_time)
     ref_rows = {
@@ -192,9 +294,9 @@ def compare_case(case_dir: Path, n_steps: int | None, disable_normalization: str
         "original_naverage": original_naverage,
         "normalization_disabled_by_gkw": disabled_by_gkw,
         "normalization_disabled_for_gyaradax": should_disable,
-        "n_species": solver.grid.nsp,
+        "n_species": nsp,
         "dump_time": dump_time,
-        "gyaradax_time": float(evolved.state.time_state.time),
+        "gyaradax_time": float(state.time),
         "reference_row_index": ref_idx,
         "state_comparison": state_comparison,
         "diagnostic_comparison": diagnostic_comparison,

@@ -5,7 +5,7 @@ description: Benchmark and validate a change to the gyaradax solver or its CUDA 
 
 # Benchmarking and kernel development
 
-References: `docs/performance/index.md` (configs, kernel options, throughput tables), `docs/validation/development.md` (the optimisation loop), `CONTRIBUTING.md` (showing parity), `notebooks/validation.ipynb` with `verification/statistics.py` (long-run comparison).
+References: `docs/performance/index.md` (configs, kernel options, throughput tables), `docs/validation/development.md` (the optimisation loop), `CONTRIBUTING.md` (showing parity), `notebooks/validation.ipynb` with `notebooks/validation_stats.py` (long-run comparison).
 
 **The rule: bitwise identical and faster is enough. Anything not bitwise identical needs the long-run checks below.**
 

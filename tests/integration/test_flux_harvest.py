@@ -65,30 +65,3 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
     reference = _harvest(geom, f, phi, state, params=params, apar=apar, bpar=bpar, pre=pre)
     np.testing.assert_allclose(fluxes, reference["fluxes_kxy_sp"], rtol=2e-13, atol=1e-16)
     np.testing.assert_array_equal(ion_heat, fluxes[0, 1])
-
-
-def test_rollout_channels_match_physical_distribution():
-    from gyaradax import prepare_solver
-    from gyaradax.diagnostics.fluxes import calculate_em_fluxes
-    from gyaradax.operators.fields import _compute_fields, g_to_f
-    from gyaradax.solver.prepare import SolverState
-    from verification.rollouts import flux_channels
-
-    df, geom, params, history = noisy_case(
-        "em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3),
-        overrides={"nlbpar": True}, backend="jax", mixed_precision=False,
-    )
-    solver = prepare_solver(geom, params)
-    result = solver.run(SolverState(df, history), steps=1)
-    g = result.state.df
-    channels = flux_channels(solver, g, result.fluxes)
-    assert set(channels) == {"es", "em", "bpar"}
-    phi, a, b = _compute_fields(g, geom, params, solver.pre)
-    f = g_to_f(g, a, params, solver.pre)
-    expected = {
-        "es": calculate_fluxes_kinetic(geom, f, phi, pre=solver.pre),
-        "em": calculate_em_fluxes(geom, f, a, params, pre=solver.pre),
-        "bpar": calculate_em_fluxes(geom, f, None, params, b, solver.pre),
-    }
-    for key, flux in expected.items():
-        np.testing.assert_allclose(channels[key], np.ravel(flux), rtol=2e-13, atol=1e-16)

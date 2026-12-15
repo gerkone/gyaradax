@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from verification import orbit_theory as ot
-from verification import study, study_io
+from verification.cases import evaluate, regressions, run
 from verification.orbit_run import configuration, setup
 
 pytestmark = pytest.mark.verification
@@ -23,7 +23,7 @@ def test_torus(model):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", ["P1", "P4", "D1", "M1", "K4"])
-def test_rk4(name, tmp_path):
-    case = study.CASES[name]
-    report = study_io.execute(tmp_path, case)
+def test_rk4(name):
+    case = next(c for c in regressions() if c.name == name)
+    report = evaluate(case, run(case))
     assert report["status"] == "pass", report["checks"]

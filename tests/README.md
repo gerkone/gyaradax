@@ -1,6 +1,6 @@
 # Solver tests and scientific verification
 
-Start with the claim and the fault a check would catch. A restart can reproduce the distribution yet forget the growth window. A restart test therefore compares history and diagnostics too. Estimating the error in that growth rate calls for a separate verification study with a reference solution.
+Start with the claim and the fault a check would catch. A restart can reproduce the distribution yet forget the growth window. A restart test therefore compares history and diagnostics too. Estimating the error in that growth rate calls for a case with an independently predicted growth rate.
 
 ## Where a check belongs
 
@@ -12,7 +12,7 @@ Choose the smallest scope that can expose the fault. Give a reproducible numeric
 | [integration](integration) | Do real components work together? | Prepare, initialize and advance two blocks. Compare the whole state with one uninterrupted run. |
 | [regression](regression) | Does a named numerical result stay within its stated bound? | Compare an orbit with independent characteristics or a restart with the next GKW dump. |
 | [e2e](e2e) | Can a user complete the workflow? | Run the CLI from YAML, resume from disk and inspect checkpoints and flux history. |
-| [verification](../verification/README.md) | How accurate is an observable in a specified regime? | Run matched grid and timestep refinements, save traces and re-score the same windows. |
+| [verification](../verification/README.md) | Does a measured quantity agree with its analytic prediction? | Compare K4 growth with the dispersion root. |
 
 The evidence matters independently of the directory. Backend parity and GKW agreement can miss shared errors. **Code verification** checks the equations against independent solutions or identities. **Solution verification** estimates numerical error for a particular calculation. **Physical validation** requires independent measurements and quantified experimental and numerical uncertainty. These studies make no experimental validation claim. Keep parameter calibration separate from its evaluation, and put timing measurements in benchmarks.
 
@@ -48,8 +48,6 @@ XLA_FLAGS=--xla_force_host_platform_device_count=4 JAX_PLATFORMS=cpu \
 3. **Metamorphic testing.** [Prepared solver checks](integration/test_prepared_solver.py) compare split and uninterrupted evolution and equivalent FFT layouts. Check the resolved strategy before comparing values so a fallback cannot impersonate a requested implementation.
 4. **Generated properties.** [Spectrum tests](unit/test_spectral_properties.py) generate 64 real-source spectra on two fixed grids, including zero and constant inputs. NumPy supplies an independent layout oracle. Bound the number of JIT shapes, fix seeds and retain minimal failing examples.
 
-## Scientific evidence
+## Analytic cases
 
-Keep small checks of references and estimators in pytest. Share the scorer and decision criteria with the [study drivers](../verification/README.md). For example, K4 has a dispersion root, a fit against synthetic signals, a production RK4 regression and matched refinements. Each answers a different question. Declare the error metric, bounds, observable, units and comparison window before running. Report diagnostics and missing evidence separately.
-
-The nine migrated [reports](../verification/README.md#saved-data-reports) read saved data. Put new estimators and decisions in Python with tests. Exploratory notebooks such as sensitivity analysis and inverse problems remain examples.
+Keep the independent prediction, solver input and observable definition together in [verification](../verification/README.md). Test the estimator with a synthetic trace before running a solver regression. For K4 these checks recover a known complex pole and compare the production RK4 trajectory with the dispersion root. Record the units, fit window and error limits. A missing measurement cannot count as a pass.
