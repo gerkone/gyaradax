@@ -39,9 +39,9 @@ def build_mesh(params) -> Mesh | None:
         The mesh, or None when all three are 1. Raises when more devices are
         requested than JAX sees.
     """
-    p_sp = int(getattr(params, "n_gpus_sp", 1))
-    p_vp = int(getattr(params, "n_gpus_vp", 1))
-    p_mu = int(getattr(params, "n_gpus_mu", 1))
+    p_sp = int(params.n_gpus_sp)
+    p_vp = int(params.n_gpus_vp)
+    p_mu = int(params.n_gpus_mu)
     total = p_sp * p_vp * p_mu
     if total == 1:
         return None
@@ -273,15 +273,6 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
     )
 
 
-def shard_pre(pre: GKPre, mesh: Mesh | None, grid: GridShape | None) -> GKPre:
-    """Place existing coefficients using the same layouts as distributed preparation."""
-    if mesh is None:
-        return pre
-    if grid is None:
-        raise ValueError("shard_pre requires a grid on a device mesh")
-    return jax.device_put(pre, _coefficient_shardings(pre, mesh, grid))
-
-
 def sharded_coefficients(geometry, params, mesh: Mesh) -> GKPre:
     """Compile coefficient construction directly onto the mesh, including optional tables."""
     from gyaradax.operators.precompute import _linear_coefficients
@@ -318,9 +309,9 @@ def grid_shape_from(params, geometry) -> GridShape:
     ns = int(jnp.asarray(geometry["ints"]).shape[0])
     nkx = int(jnp.asarray(geometry["kxrh"]).shape[0])
     nky = int(jnp.asarray(geometry["krho"]).shape[0])
-    if getattr(params, "adiabatic_electrons", True):
+    if params.physics.adiabatic_electrons:
         nsp = 1
     else:
-        mas = getattr(params, "mas", 1.0)
+        mas = params.physics.mas
         nsp = int(jnp.atleast_1d(jnp.asarray(mas)).shape[0])
     return GridShape(nsp=nsp, nvpar=nvpar, nmu=nmu, ns=ns, nkx=nkx, nky=nky)

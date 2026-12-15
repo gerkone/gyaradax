@@ -50,7 +50,7 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 
         @jax.jit
         def fn(d, p):
-            return ops.linear_rhs(d, p, geom, params, pre)
+            return ops.linear_rhs(d, p, geom, params)
 
         out = fn(df, phi)
         rel_l2 = check_accuracy(out, baseline, "output")

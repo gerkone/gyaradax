@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from einops import rearrange
 from jax.scipy.special import i0e
 
+from gyaradax.core.config import SBP
 from gyaradax.core.constants import EPS
 from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.bessel import j0
@@ -49,10 +50,10 @@ def geom_tensors(
     mugr = rearrange(geometry["mugr"], "mu -> 1 1 mu 1 1 1")
     bn = rearrange(geometry["bn"], "s -> 1 1 1 s 1 1")
     ffun = rearrange(geometry["ffun"], "s -> 1 1 1 s 1 1")
-    if getattr(params, "parallel_closure", "native") != "native":
+    if params is not None and isinstance(params.numerics.parallel, SBP):
         from gyaradax.operators.sbp_parallel import block_weights
 
-        norm = block_weights(params.parallel_closure, len(geometry["ints"]))[:, None, None]
+        norm = block_weights(params.numerics.parallel.closure, len(geometry["ints"]))[:, None, None]
         measure = norm / (bn * jnp.abs(ffun))
         zonal_weights = measure / jnp.sum(measure)
     efun = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")
@@ -61,8 +62,8 @@ def geom_tensors(
     parseval = rearrange(geometry["parseval"], "y -> 1 1 1 1 1 y")
 
     def scalar(name):
-        if params is not None and hasattr(params, name):
-            val = getattr(params, name)
+        if params is not None:
+            val = getattr(params.physics, name)
         else:
             val = jnp.asarray(geometry[name])
             if val.ndim:
@@ -517,7 +518,7 @@ def calculate_phi(
     Returns:
         Potential, (ns, nkx, nky).
     """
-    if pre is None and getattr(params, "sbp_origin", None) == "constrained":
+    if pre is None and params is not None and params.constrained_origin:
         from gyaradax.operators.precompute import stage_coefficients
 
         if isinstance(geometry, GeometryTensors):
@@ -529,7 +530,7 @@ def calculate_phi(
     if isinstance(geometry, GeometryTensors):
         return _phi_adiabatic(geometry, df)
 
-    adiabatic = params.adiabatic_electrons if params is not None else (df.ndim == 5)
+    adiabatic = params.physics.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
         gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
         return _phi_adiabatic(gt, df)

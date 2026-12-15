@@ -101,7 +101,7 @@ def _bench_phase(
             # --- build jitted function ----------------------------------------
             @jax.jit
             def fn(d, s):
-                return gkstep_single(d, geom, params, s, pre, ops=ops)
+                return gkstep_single(d, geom, params, s, ops)
 
             # --- warmup -------------------------------------------------------
             for _ in range(N_WARMUP):

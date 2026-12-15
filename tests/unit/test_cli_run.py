@@ -146,3 +146,12 @@ def test_batched_run_matches_single_runs(tmp_path, tiny_config):
             np.testing.assert_array_equal(fb["fluxes"], fs["fluxes"])
         with open(os.path.join(member, "run_info.jsonl")) as fh:
             assert [json.loads(line)["start_step"] for line in fh] == [0, 4]
+
+
+def test_config_returns_ready_solver(tiny_config):
+    from gyaradax import gk_from_config
+
+    solver, initial = gk_from_config(tiny_config, backend="jax")
+    result = solver.run(initial, steps=1)
+    assert int(result.state.time_state.step) == 1
+    assert result.state.df.shape == solver.shape

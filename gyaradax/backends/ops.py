@@ -79,10 +79,10 @@ class SolverOps(ABC):
         return cls(pre, use_z2z=use_z2z, mixed_precision=mixed_precision, mesh=mesh)
 
     @abstractmethod
-    def plan(self, dg, params, pre: GKPre) -> ExecutionPlan:
+    def plan(self, dg, params) -> ExecutionPlan:
         """Resolve static stage decisions for the supplied distribution layout."""
 
-    def rk_stage(self, dg, fields, params, pre, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
         """Apply a fused update only for plans that explicitly request one."""
         raise NotImplementedError(f"{type(self).__name__} cannot execute {plan.rk}")
 
@@ -138,7 +138,6 @@ class SolverOps(ABC):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
@@ -153,7 +152,6 @@ class SolverOps(ABC):
             phi: Electrostatic potential (ns, nkx, nky)
             geometry: Geometry dict with grid and metric data
             params: GKParams with physical parameters
-            pre: GKPre with precomputed coefficients
             apar: Parallel vector potential (ns, nkx, nky), None for electrostatic
             bpar: Parallel magnetic perturbation (ns, nkx, nky), or None
 
@@ -165,13 +163,14 @@ class SolverOps(ABC):
         """
         raise NotImplementedError
 
-    def compute_fields(self, dg: jnp.ndarray, geometry, params, pre, *, strategy=None):
+    def compute_fields(self, dg: jnp.ndarray, geometry, params, *, strategy=None):
+        pre = self.pre
         return _compute_fields(dg, geometry, params, pre)
 
-    def linear_stage(self, dg, geometry, params, pre, *, carry=None, plan=None):
+    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
         """Apply the field-coupled linear stage to the evolved distribution."""
-        phi, apar, bpar = self.compute_fields(dg, geometry, params, pre)
-        slope = self.linear_rhs_from_g(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        phi, apar, bpar = self.compute_fields(dg, geometry, params)
+        slope = self.linear_rhs_from_g(dg, phi, geometry, params, apar=apar, bpar=bpar)
         return slope, phi, apar, bpar
 
     def linear_rhs_from_g(
@@ -180,7 +179,6 @@ class SolverOps(ABC):
         phi: jnp.ndarray,
         geometry: Dict[str, jnp.ndarray],
         params,
-        pre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
@@ -193,7 +191,6 @@ class SolverOps(ABC):
             phi: Potential, (ns, nkx, nky).
             geometry: Geometry dict.
             params: Run parameters.
-            pre: Precomputed coefficients.
             apar: A_par, (ns, nkx, nky), or None.
             bpar: B_par, (ns, nkx, nky), or None.
 
@@ -201,5 +198,6 @@ class SolverOps(ABC):
             The linear RHS, same shape as ``dg``.
         """
         # backends may fuse the g -> f conversion
+        pre = self.pre
         df = g_to_f(dg, apar, params, pre) if apar is not None else dg
-        return self.linear_rhs(df, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        return self.linear_rhs(df, phi, geometry, params, apar=apar, bpar=bpar)

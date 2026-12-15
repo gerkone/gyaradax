@@ -23,7 +23,7 @@ from gyaradax.backends.planning import (
 )
 from gyaradax.core.config import LinearArithmetic
 from gyaradax.core.params import GKParams
-from gyaradax.core.state import GKPre, GridCoefficients, SpeciesCoefficients, StreamingTables
+from gyaradax.core.state import GridCoefficients, SpeciesCoefficients, StreamingTables
 from gyaradax.operators.collisions import collision_term, collisions_on
 from gyaradax.operators.fields import g_to_f, sbp_stage_fields
 from gyaradax.operators.sbp_origin import origin_rate
@@ -39,12 +39,8 @@ class JAXOps(LinearStencils, SolverOps):
     species; large grids loop over species and vpar chunks in the bracket.
     """
 
-    def __init__(self, pre: GKPre, use_z2z: bool = False, mixed_precision: bool = True, mesh=None):
-        if mesh is not None and pre.sbp is not None:
-            raise NotImplementedError("SBP parallel closure does not support a multi-GPU mesh")
-        super().__init__(pre, use_z2z, mixed_precision, mesh)
-
-    def plan(self, dg, params: GKParams, pre: GKPre) -> ExecutionPlan:
+    def plan(self, dg, params: GKParams) -> ExecutionPlan:
+        pre = self.pre
         diagnostics = []
         if params.execution.linear_arith is LinearArithmetic.DS:
             diagnostics.append("Double-single arithmetic requires CUDA. JAX uses FP64.")
@@ -62,7 +58,7 @@ class JAXOps(LinearStencils, SolverOps):
             else CollisionStrategy.OFF,
             bracket=(
                 BracketPlan(BracketStrategy.JAX, pre.spectral.mrad, pre.spectral.mphi)
-                if params.non_linear
+                if params.physics.non_linear
                 else BracketPlan(BracketStrategy.OFF)
             ),
         )
@@ -164,11 +160,11 @@ class JAXOps(LinearStencils, SolverOps):
         else:
             assert sp.dmaxwel_fm_ek is not None
             drive = sp.dmaxwel_fm_ek
-        term_V_drive_chi = 1j * params.drive_scale * drive * gyro_chi
+        term_V_drive_chi = 1j * params.physics.drive_scale * drive * gyro_chi
 
         # term VIII: curvature drift × F_M × phi (NOT chi -- verified vs GKW iphi_ga)
         # In the SBP energy the magnetic drift acts on h, even at zero gradient drive.
-        curvature_scale = params.drive_scale if streaming is not None else 1.0
+        curvature_scale = params.physics.drive_scale if streaming is not None else 1.0
         curvature = (
             -1j * curvature_scale * sp.signz0 * kdotvd * (sp.fmaxwl / jnp.maximum(sp.tmp0, 1e-15))
         )
@@ -208,7 +204,7 @@ class JAXOps(LinearStencils, SolverOps):
         else:
             out_d1, out_d4 = vpar_d
         term_IV_trapping = sp.utrap * out_d1 / grid.dvp
-        term_IV_vp_diss = params.disp_vp * sp.abs_dum2_vp * out_d4 / grid.dvp
+        term_IV_vp_diss = params.numerics.disp_vp * sp.abs_dum2_vp * out_d4 / grid.dvp
         term_X_bpar_par = (
             jnp.zeros_like(df)
             if gyro_bpar_scaled is None
@@ -244,12 +240,13 @@ class JAXOps(LinearStencils, SolverOps):
             "collisions": term_collisions,
         }
 
-    def linear_stage(self, dg, geometry, params, pre, *, carry=None, plan=None):
+    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
+        pre = self.pre
         if pre.sbp is None:
-            return super().linear_stage(dg, geometry, params, pre)
+            return super().linear_stage(dg, geometry, params)
         moments, (phi, apar, bpar) = sbp_stage_fields(dg, params, pre, carry)
         df = g_to_f(dg, apar, params, pre)
-        slope = self.linear_rhs(df, phi, geometry, params, pre, apar, bpar, moments=moments)
+        slope = self.linear_rhs(df, phi, geometry, params, apar, bpar, moments=moments)
         return slope, phi, apar, bpar
 
     def linear_rhs(
@@ -258,12 +255,12 @@ class JAXOps(LinearStencils, SolverOps):
         phi: jnp.ndarray,
         geometry: dict[str, jnp.ndarray],
         params: GKParams,
-        pre: GKPre,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
         *,
         moments=None,
     ) -> jnp.ndarray:
+        pre = self.pre
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         vpar_d = None

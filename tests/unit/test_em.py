@@ -763,7 +763,7 @@ class TestBParallelLowRiskDeltas:
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
 
         ops = create_ops(pre, replace(params, backend="jax"))
-        rhs = ops.linear_rhs(dg, phi, geometry, params, pre, apar=apar, bpar=bpar)
+        rhs = ops.linear_rhs(dg, phi, geometry, params, apar=apar, bpar=bpar)
         sp, streaming = jax.tree.map(lambda x: x[0], (pre.species, pre.native.streaming))
         bpar_factor = pre.fields.bpar_chi_factor[0]
         terms = ops._linear_rhs_terms(
@@ -1040,7 +1040,7 @@ class TestEMBackwardsCompat:
         df = df.astype(jnp.complex128)
         state = default_state(nky=nky)
 
-        next_df, (phi, _), next_state = gkstep_single(df, geometry, params_es, state, pre)
+        next_df, (phi, _), next_state = gkstep_single(df, geometry, params_es, state, create_ops(pre, params_es))
 
         assert jnp.all(jnp.isfinite(next_df))
         assert jnp.all(jnp.isfinite(phi))
@@ -1106,7 +1106,7 @@ class TestEMFDSParity:
         df = init_f(geom, finit="cosine2", amp_init_real=params.amp_init, n_species=nsp)
         state = default_state(nky=nky)
         for _ in range(params.naverage):
-            df, _, state = gkstep_single(df, geom, params, state, pre)
+            df, _, state = gkstep_single(df, geom, params, state, create_ops(pre, params))
 
         # Correlation (mode shape match, amplitude-independent)
         def _corr(a, b):
@@ -1365,7 +1365,7 @@ class TestGeneratedEMValidationData:
         assert dt > 0
         advance = jax.jit(gkstep_single)
         for _ in range(n_steps):
-            dg, _, state = advance(dg, geometry, params, state, pre, dt_override=dt)
+            dg, _, state = advance(dg, geometry, params, state, create_ops(pre, params), dt_override=dt)
         np.testing.assert_allclose(state.time, info["time"], rtol=1e-14, atol=0)
 
         rel_l2 = float(jnp.linalg.norm((dg - dg_gkw).ravel()) / jnp.linalg.norm(dg_gkw.ravel()))

@@ -41,7 +41,7 @@ def _run(name, fused, grid=GRID):
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
-    rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params, pre))(df)
+    rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df)
     out, _, _, _ = jax.jit(lambda d, s: gk_run(d, geometry, params, s, 20, pre=pre))(df, state)
     return np.asarray(rhs), np.asarray(out)
 
@@ -84,7 +84,7 @@ def test_vmap_matches_single_calls(fused):
     phis = dfs[:, 0, 0, 0] * 0.1
 
     def rhs(d, p):
-        return ops.linear_rhs(d, p, geometry, params, pre)
+        return ops.linear_rhs(d, p, geometry, params)
 
     batched = np.asarray(jax.jit(jax.vmap(rhs))(dfs, phis))
     single = np.stack([np.asarray(jax.jit(rhs)(dfs[i], phis[i])) for i in range(2)])

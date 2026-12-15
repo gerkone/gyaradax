@@ -45,7 +45,7 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
             name = "linear_rhs_ds_ffi" if rk is None else "linear_rhs_ds_rk_ffi"
         case LinearStrategy.ES:
             tables = electrostatic_tables(
-                pre, df.shape, float(params.disp_vp), float(params.drive_scale), fuse
+                pre, df.shape, float(params.numerics.disp_vp), float(params.physics.drive_scale), fuse
             )
             name = "linear_rhs_es_ffi" if rk is None else "linear_rhs_es_rk_ffi"
         case _:
@@ -197,7 +197,7 @@ def collision_rhs(mesh, df, params, pre):
         return out if kinetic else out[None]
 
     term = apply(pre.collisions.stencil)
-    if (params.coll_mom_conservation or params.coll_ene_conservation) and (
+    if (params.physics.coll_mom_conservation or params.physics.coll_ene_conservation) and (
         pre.collisions.mom_factor is not None
     ):
         # the correction is taken from the self-collision part, as in collision_term

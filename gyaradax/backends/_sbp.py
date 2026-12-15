@@ -304,19 +304,19 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
     if data.link_matrix is not None:
         data = replace(data, trace=jnp.pad(data.trace, (0, 1)))
     upwind = data.damping == SBPDamping.UPWIND
-    damping = params.disp_par / (64 if upwind else 12)
+    damping = params.numerics.disp_par / (64 if upwind else 12)
     # the two incident upwind corrections share the window weight
     volume_damping = damping / 2 if upwind else damping
 
     # cell coefficients omit both Fourier axes
-    diss = params.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
+    diss = params.numerics.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
     taps = jnp.stack([k + c * diss for k, c in zip(data.skew_taps, VPAR_D4)], axis=-1)
     coeff = jnp.stack(
         [
             data.maxwell,
             data.face_scale,
             data.inv_metric * pre.fields.field_vp,
-            params.drive_scale * pre.species.drive_per_ky,
+            params.physics.drive_scale * pre.species.drive_per_ky,
             pre.species.drift_x,
             pre.species.drift_y,
         ],

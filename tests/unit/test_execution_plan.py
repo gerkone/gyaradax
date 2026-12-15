@@ -52,7 +52,7 @@ def _plan(
         ds=ds,
     )
     ops = CUDAOps(pre, mesh=mesh)
-    return ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params, pre)
+    return ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params)
 
 
 @pytest.mark.parametrize("arith", ["fp64", "ds"])
@@ -136,12 +136,12 @@ def test_native_ffi_trace(arith, target):
     )
     pre = stage_coefficients(geometry, params)
     ops = CUDAOps(pre)
-    plan = ops.plan(df, params, pre)
+    plan = ops.plan(df, params)
 
     def trace(g):
-        fields = ops.compute_fields(g, geometry, params, pre)
-        slope = ops.linear_rhs(g, fields[0], geometry, params, pre)
-        acc, stage, _ = ops.rk_stage(g, fields, params, pre, g, g, 0.1, 0.2, None, plan=plan)
+        fields = ops.compute_fields(g, geometry, params)
+        slope = ops.linear_rhs(g, fields[0], geometry, params)
+        acc, stage, _ = ops.rk_stage(g, fields, params, g, g, 0.1, 0.2, None, plan=plan)
         return slope, acc, stage
 
     graph = jax.make_jaxpr(trace)(df)
@@ -172,7 +172,7 @@ def test_sbp_stage_aliases(damping):
 
     def advance(g):
         carry = stage_carry(g, params, pre)
-        return run_stages(g, geometry, params, pre, ops, 0.01, carry, ops.plan(g, params, pre)).df
+        return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params)).df
 
     graph = jax.make_jaxpr(advance)(df)
     calls = [e for e in graph.jaxpr.eqns if e.params.get("target_name") == "sbp_volume_ffi"]

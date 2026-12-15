@@ -37,13 +37,13 @@ class _ScalarOps:
         )
         self.calls = []
 
-    def linear_stage(self, dg, geometry, params, pre, *, carry, plan):
+    def linear_stage(self, dg, geometry, params, *, carry, plan):
         return dg, dg, None, None
 
-    def compute_fields(self, dg, geometry, params, pre, *, strategy):
+    def compute_fields(self, dg, geometry, params, *, strategy):
         return dg, None, None
 
-    def rk_stage(self, dg, fields, params, pre, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
         assert plan is self.execution
         self.calls.append((prev, acc, c_acc, c_stage, moments))
         if c_acc is not None:
@@ -70,7 +70,8 @@ def test_running_sum_and_buffers(strategy):
         fields=FieldCoefficients(phi_mu_weight=-df, phi_diag=1.0),
     )
     carry = ((df, df, None), None) if sbp else None
-    result = run_stages(df, {}, GKParams(), pre, ops, dt, carry, ops.execution)
+    ops.pre = pre
+    result = run_stages(df, {}, GKParams(), ops, dt, carry, ops.execution)
     k1 = df
     k2 = df + 0.5 * dt * k1
     k3 = df + 0.5 * dt * k2
@@ -102,10 +103,11 @@ def test_running_sum_and_buffers(strategy):
 
 def test_explicit_barriers_only_on_intermediate_stages():
     ops = _ScalarOps(RKStrategy.EXPLICIT)
+    ops.pre = SimpleNamespace(sbp=None)
 
     def advance(df, dt):
         return run_stages(
-            df, {}, GKParams(), SimpleNamespace(sbp=None), ops, dt, None, ops.execution
+            df, {}, GKParams(), ops, dt, None, ops.execution
         ).df
 
     graph = jax.make_jaxpr(advance)(1.0, 0.25)

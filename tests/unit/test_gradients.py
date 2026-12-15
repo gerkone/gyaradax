@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from conftest import JAX_BACKENDS  # type: ignore[import-not-found]
 
+from gyaradax.backends import create_ops
 from gyaradax.core.params import GKParams
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import gkstep_single, default_state
@@ -28,7 +29,7 @@ def test_gkstep_gradient_validity(lin_geom, lin_shape, backend, use_z2z, mixed_p
 
     def loss_fn(alpha):
         scaled_df = df0 * alpha
-        next_df, _, _ = gkstep_single(scaled_df, lin_geom, params, state, pre)
+        next_df, _, _ = gkstep_single(scaled_df, lin_geom, params, state, create_ops(pre, params))
         return jnp.sum(jnp.abs(next_df) ** 2)
 
     grad_fn = jax.grad(loss_fn)
@@ -58,7 +59,7 @@ def test_nonlinear_gradient_validity(nonlin_geom, nonlin_shape, backend, use_z2z
 
     def loss_fn(alpha):
         scaled_df = df0 * alpha
-        next_df, _, _ = gkstep_single(scaled_df, nonlin_geom, params, state, pre)
+        next_df, _, _ = gkstep_single(scaled_df, nonlin_geom, params, state, create_ops(pre, params))
         return jnp.sum(jnp.abs(next_df) ** 2)
 
     grad_fn = jax.grad(loss_fn)

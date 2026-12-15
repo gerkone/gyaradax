@@ -30,7 +30,7 @@ def _rhs(name, linear_arith, grid=GRID):
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
-    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params, pre))(df))
+    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df))
 
 
 @pytest.mark.parametrize("name", list(CASES))

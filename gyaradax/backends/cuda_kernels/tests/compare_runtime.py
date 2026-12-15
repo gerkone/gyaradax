@@ -83,18 +83,18 @@ def compare(case, libraries, pairs, isolated):
     g, geom, params, _ = benchmark_case(case)
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, params)
-    plan = ops.plan(g, params, pre)
+    plan = ops.plan(g, params)
     if plan.rk is RKStrategy.EXPLICIT:
         raise RuntimeError(f"Fused RK unavailable for {case}")
 
-    def stage(x, acc, coefficients):
+    def stage(x, acc, ops):
         if sbp:
-            moments, fields = sbp_stage_fields(x, params, coefficients)
+            moments, fields = sbp_stage_fields(x, params, ops.pre)
         else:
-            moments, fields = None, ops.compute_fields(x, geom, params, coefficients)
-        return ops.rk_stage(x, fields, params, coefficients, x, acc, 0.01, 0.03, moments, plan=plan)
+            moments, fields = None, ops.compute_fields(x, geom, params)
+        return ops.rk_stage(x, fields, params, x, acc, 0.01, 0.03, moments, plan=plan)
 
-    inputs = (g, 2 * g, pre)
+    inputs = (g, 2 * g, ops)
     measure(case + " RK", [lib.compile(stage, inputs) for lib in libraries], inputs, pairs)
     if isolated:
         # Capture actual operands and aliases at each eager FFI boundary.

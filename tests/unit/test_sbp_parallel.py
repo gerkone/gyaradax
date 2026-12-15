@@ -8,7 +8,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from gyaradax.backends import _sbp, create_ops
+from gyaradax.backends import create_ops
+from gyaradax.backends import _sbp
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.cuda.library import is_available, register_ffi
@@ -166,7 +167,7 @@ def _dense_correction(sbp, i, nvp):
 
 
 def _stage(g, geom, params, pre, ops):
-    phi, apar, bpar = ops.compute_fields(g, geom, params, pre)
+    phi, apar, bpar = ops.compute_fields(g, geom, params)
     f = g_to_f(g, apar, params, pre)
     z = np.asarray(params.signz).reshape((-1, 1, 1, 1, 1, 1) if g.ndim == 6 else ())
     temp = np.asarray(params.tmp).reshape(z.shape)
@@ -395,7 +396,7 @@ def test_direct_stencil_and_stage_transpose(scheme, model, ns):
     )
 
     def stage(x):
-        return ops.linear_stage(x, geom, params, pre)[0]
+        return ops.linear_stage(x, geom, params)[0]
 
     direction = jnp.roll(g, 1, axis=-3) * (0.25 + 0.75j)
     grad = jax.jit(jax.grad(lambda x: jnp.vdot(g, stage(x)).real))(g)
@@ -438,7 +439,7 @@ def _check_box_work(geom, params, pre, ops):
     nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
     assert pre.sbp.mu_basis.shape[0] == nopen
     assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)
-    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
     nl = ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
 
@@ -511,7 +512,7 @@ def test_adiabatic_electron_temperature_work(scheme):
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
-    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
     work = np.vdot(h, metric * rhs).real
     face, square = _box_losses(f, h, geom, params, pre)
@@ -608,7 +609,7 @@ def test_sampled_geometry_face_work(scheme, degree):
     ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * geom["parseval"]
     reference = {**geom, **{"face_" + k: v for k, v in exact.items()}}
     face, square = _box_losses(f, h, reference, params, pre)
@@ -788,8 +789,8 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
     np.testing.assert_allclose(
         contracted, parallel_moment(raw, pre.fields.field_vp), rtol=2e-12, atol=2e-13
     )
-    standalone = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
-    np.testing.assert_allclose(ops.linear_stage(g, geom, params, pre)[0], standalone, rtol=2e-13)
+    standalone = ops.linear_rhs(f, phi, geom, params, apar, bpar)
+    np.testing.assert_allclose(ops.linear_stage(g, geom, params)[0], standalone, rtol=2e-13)
 
 
 @pytest.mark.parametrize("scheme", (*SCHEMES, "sbp_4_2_linked"))
@@ -826,7 +827,7 @@ def _direct_stage(g, geom, params, pre, ops):
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre.fields.bpar_mu_weight * q, axis=(0, 1, 2)) / pre.fields.phi_diag
-    rhs = ops.linear_rhs(f, phi, geom, params, pre, apar, bpar)
+    rhs = ops.linear_rhs(f, phi, geom, params, apar, bpar)
     if params.non_linear:
         rhs = rhs + ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
     return rhs, phi, apar
@@ -872,10 +873,10 @@ def test_em_skin_moments(scheme, model, nvpar, idisp):
 
     rhs, direct_phi, _ = _direct_stage(g, geom, params, pre, ops)
     _assert_close(phi, direct_phi, 1e-14)
-    slope = ops.linear_stage(g, geom, params, pre)[0]
+    slope = ops.linear_stage(g, geom, params)[0]
     _assert_close(slope, rhs, 2e-13)
     uncorrected = replace(pre, sbp=replace(sbp, skin_t=jnp.zeros_like(sbp.skin_t)))
-    wrong = ops.linear_stage(g, geom, params, uncorrected)[0]
+    wrong = create_ops(uncorrected, params).linear_stage(g, geom, params)[0]
     assert np.linalg.norm(wrong - rhs) > 1e-6 * np.linalg.norm(rhs)
 
 
@@ -890,7 +891,7 @@ def test_em_rk_step_on_physical_f(non_linear):
     g = _state(pre)
     dt = jnp.asarray(params.dt)
     next_g, (phi, _), _ = jax.jit(
-        lambda x: gkstep_single(x, geom, params, state, pre, ops, dt_override=dt)
+        lambda x: gkstep_single(x, geom, params, state, ops, dt_override=dt)
     )(g)
 
     k1 = _direct_stage(g, geom, params, pre, ops)[0]
@@ -909,7 +910,7 @@ def test_em_ky_slice_stage(model, damping):
     """The per-ky CFL blocks slice the precomputed skin moments with the operator."""
     geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients, damping=damping)
     g = _state(pre)
-    full = ops.linear_stage(g, geom, params, pre)[0]
+    full = ops.linear_stage(g, geom, params)[0]
     assert pre.sbp.damping is SBPDamping(damping)
     sliced = jax.jit(slice_sbp_ky)
     for iky in range(g.shape[-1]):
@@ -920,7 +921,7 @@ def test_em_ky_slice_stage(model, damping):
         assert coeff.sbp.damping is pre.sbp.damping
         assert coeff.sbp.skin_t.shape[-1] == 1
         col = slice(iky, iky + 1)
-        part = create_ops(coeff, params).linear_stage(g[..., col], block, params, coeff)[0]
+        part = create_ops(coeff, params).linear_stage(g[..., col], block, params)[0]
         _assert_close(part, full[..., col], 1e-13)
 
 
@@ -942,7 +943,7 @@ def test_sbp_scan_moments(scheme, model, nonlinear):
         _, phi0, apar0 = _direct_stage(g, geom, params, pre, ops)
         dt0 = estimate_timestep(phi0, pre, params.dt, params, apar=apar0)
         np.testing.assert_allclose(info["dt_used"][0], dt0, rtol=1e-13)
-    step = jax.jit(lambda x, s, dt: gkstep_single(x, geom, params, s, pre, dt_override=dt))
+    step = jax.jit(lambda x, s, dt: gkstep_single(x, geom, params, s, create_ops(pre, params), dt_override=dt))
     for dt in info["dt_used"]:
         g, (restarted_phi, _), state = step(g, state, dt)
     np.testing.assert_allclose(out, g, rtol=2e-12, atol=2e-13)
@@ -1030,10 +1031,10 @@ def test_cuda_upwind_volume(scheme, model):
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs, phi, apar, bpar = ref.linear_stage(g, geom, params, pre)
+    rhs, phi, apar, bpar = ref.linear_stage(g, geom, params)
     f = g_to_f(g, apar, params, pre)
-    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
@@ -1061,36 +1062,36 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
-    plan = ops.plan(g, params, pre)
+    plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
     moments, fields = sbp_stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
-    rhs = ref.linear_stage(g, geom, params, pre)[0]
-    _assert_close(ops.linear_rhs(f, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, pre, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_stage(g, geom, params, pre)[0], rhs, 5e-14)
+    rhs = ref.linear_stage(g, geom, params)[0]
+    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
     if params.non_linear:
         rhs = rhs + ref.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
     empty, half, carry = ops.rk_stage(
-        g, fields, params, pre, g, None, None, 0.03, moments, plan=plan
+        g, fields, params, g, None, None, 0.03, moments, plan=plan
     )
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)
     second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
-    second = ref.linear_stage(half, geom, params, pre)[0]
+    second = ref.linear_stage(half, geom, params)[0]
     if params.non_linear:
         phi2, apar2, bpar2 = second_fields
         second += ref.nonlinear_term_iii(half, phi2, geom, apar=apar2, bpar=bpar2)
     total, _, _ = ops.rk_stage(
-        half, second_fields, params, pre, g, None, 0.02, 0.03, second_moments, plan=plan
+        half, second_fields, params, g, None, 0.02, 0.03, second_moments, plan=plan
     )
     _assert_close(total, g + 0.01 * rhs + 0.02 * second, 5e-14)
     for prev in (g, None):
         acc, stage, sums = ops.rk_stage(
-            g, fields, params, pre, prev, 2 * g, 0.01, 0.03, moments, plan=plan
+            g, fields, params, prev, 2 * g, 0.01, 0.03, moments, plan=plan
         )
         _assert_close(acc, 2 * g + 0.01 * rhs, 5e-14)
         if prev is None:
@@ -1167,8 +1168,8 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
     g = _state(pre)
     cuda = create_ops(pre, replace(params, backend="cuda"))
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs = cuda.linear_stage(g, geom, params, pre)[0]
-    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+    rhs = cuda.linear_stage(g, geom, params)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params)[0], 5e-14)
 
 
 @pytest.mark.skipif(not is_available(), reason="CUDA not available")
@@ -1218,11 +1219,11 @@ def test_cuda_sbp_collisions_and_mask(damping):
     )
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, replace(params, backend="auto"))
-    plan = ops.plan(g, params, pre)
+    plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
     ref = create_ops(pre, replace(params, backend="jax"))
-    rhs = ops.linear_stage(g, geom, params, pre)[0]
-    _assert_close(rhs, ref.linear_stage(g, geom, params, pre)[0], 5e-14)
+    rhs = ops.linear_stage(g, geom, params)[0]
+    _assert_close(rhs, ref.linear_stage(g, geom, params)[0], 5e-14)
     np.testing.assert_array_equal(rhs[..., pre.grid.ixzero, pre.grid.iyzero], 0)
 
 
@@ -1274,9 +1275,9 @@ def test_cuda_constrained_origin(model, collisions, scheme, damping):
     g = _state(pre).at[..., ix, iy].set(origin.fm * noise)
     cuda = create_ops(pre, replace(params, backend="cuda"))
     ref = create_ops(pre, replace(params, backend="jax"))
-    expected = ref.linear_stage(g, geom, params, pre)[0]
+    expected = ref.linear_stage(g, geom, params)[0]
     assert np.any(expected[..., ix, iy])
-    actual = cuda.linear_stage(g, geom, params, pre)[0]
+    actual = cuda.linear_stage(g, geom, params)[0]
     _assert_close(actual[..., ix, iy], expected[..., ix, iy], 5e-14)
     out, (phi, _), _ = gksolve(g, geom, params, state, 2, pre)
     reference, (potential, _), _ = gksolve(g, geom, replace(params, backend="jax"), state, 2, pre)
@@ -1411,7 +1412,7 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
     direction = jnp.roll(g, 1, axis=-3) * (0.25 + 0.75j)
 
     def stage(u):
-        return ops.linear_stage(u, geom, params, pre)[0]
+        return ops.linear_stage(u, geom, params)[0]
 
     grad = jax.jit(jax.grad(lambda u: jnp.vdot(g, stage(u)).real))(g)
     np.testing.assert_allclose(
@@ -1498,9 +1499,9 @@ def test_upwind_dense_work(model, scheme):
                 loss += np.dot(abs(lam), abs(z) ** 2) / 128
     assert loss > 0
     up = create_ops(pre, p)
-    rhs = up.linear_stage(g, geo, p, pre)[0]
+    rhs = up.linear_stage(g, geo, p)[0]
     zero = replace(p, sbp_damping="curvature", disp_par=0.0)
-    undamped = ops.linear_stage(g, geo, zero, base)[0]
+    undamped = ops.linear_stage(g, geo, zero)[0]
     work = np.vdot(h * s.mass * s.norm, rhs - undamped).real
     np.testing.assert_allclose(work, -p.disp_par * loss, rtol=2e-12)
 
@@ -1553,10 +1554,10 @@ def test_upwind_constrained_landau(model):
     noise = np.random.default_rng(42).standard_normal(origin.fm.shape)
     state = _state(base).at[..., ix, iy].set(origin.fm * noise)
     g = project_origin(state, params, origin)
-    ref = create_ops(base, params).linear_stage(g, geom, params, base)[0]
+    ref = create_ops(base, params).linear_stage(g, geom, params)[0]
     upwind = replace(params, sbp_damping="upwind")
     pre = stage_coefficients(geom, upwind)
-    rhs = create_ops(pre, upwind).linear_stage(g, geom, upwind, pre)[0]
+    rhs = create_ops(pre, upwind).linear_stage(g, geom, upwind)[0]
     assert np.any(ref[..., ix, iy])
     np.testing.assert_array_equal(rhs[..., ix, iy], ref[..., ix, iy])
     assert np.linalg.norm(rhs - ref) > 0

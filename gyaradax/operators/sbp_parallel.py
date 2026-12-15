@@ -510,7 +510,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     shape = np.broadcast_shapes(mass.shape, pre.species.bessel.shape)
     ns, nx, ny = shape[-3:]
     nvp, nmu = shape[-5:-3]
-    nsp = 1 if params.adiabatic_electrons else shape[0]
+    nsp = 1 if params.physics.adiabatic_electrons else shape[0]
     vel = np.asarray(sbp.velocity).reshape(nsp, nvp)
     v_full = np.asarray(geometry["vpgr"]).ravel()
     field_vp = np.asarray(pre.fields.field_vp).ravel()
@@ -530,7 +530,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
 
     x_list = [root_mu * fz0 * bessel]
     y_list = [(phi_w / ell) / root_mu]
-    if params.nlbpar:
+    if params.physics.nlbpar:
         bpar_chi = np.asarray(pre.fields.bpar_chi_factor).reshape(nsp, nmu, ns, nx, ny)
         bpar_w = np.asarray(pre.fields.bpar_mu_weight).reshape(nsp, nmu, ns, nx, ny)
         x_list.append(root_mu * fz0 * bpar_chi)
@@ -540,7 +540,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     v0 = np.where(active, x_list[0], 0.0)
     n0 = np.linalg.norm(v0, axis=1, keepdims=True)
     q0 = np.where(n0 > 0, v0 / np.where(n0 > 0, n0, 1.0), 0.0)
-    if params.nlbpar and nmu > 1:
+    if params.physics.nlbpar and nmu > 1:
         v1 = np.where(active, x_list[1], 0.0)
         v1 = v1 - np.sum(q0 * v1, axis=1, keepdims=True) * q0
         n1 = np.linalg.norm(v1, axis=1, keepdims=True)
@@ -586,7 +586,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
     lam_e = np.moveaxis(lam_e, -1, 0)
     one_plus_e = 1.0 + lam_e
 
-    if params.nlapar:
+    if params.physics.nlapar:
         p1_raw = v_full[hi] * p0_raw
         norm_o = float(np.linalg.norm(p1_raw))
         p_o = p1_raw / norm_o
@@ -1036,20 +1036,20 @@ def _upwind_rate(x, sbp):
 
 def _kinetic_metric(geometry, params, fmax):
     def species(x):
-        return np.asarray(x).reshape(() if params.adiabatic_electrons else (-1, 1, 1, 1, 1, 1))
+        return np.asarray(x).reshape(() if params.physics.adiabatic_electrons else (-1, 1, 1, 1, 1, 1))
 
     vp = np.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)
     mu = np.asarray(geometry["intmu"]).reshape(-1, 1, 1, 1)
     ffun = np.abs(geometry["ffun"]).reshape(-1, 1, 1)
-    mass = species(params.de) * species(params.tmp) * vp * mu / (ffun * fmax)
+    mass = species(params.physics.de) * species(params.physics.tmp) * vp * mu / (ffun * fmax)
     if not np.all(np.isfinite(mass) & (mass > 0)):
         raise ValueError("SBP requires positive finite kinetic quadrature")
-    return mass, species(params.signz) * fmax / species(params.tmp)
+    return mass, species(params.physics.signz) * fmax / species(params.physics.tmp)
 
 
 def _field_diagonal(pre, params):
     fields = pre.fields
-    if params.adiabatic_electrons:
+    if params.physics.adiabatic_electrons:
         return (
             fields.phi_de_e / fields.phi_tmp_e
             + fields.phi_signz**2 * fields.phi_de * (1 - fields.phi_gamma) / fields.phi_tmp
@@ -1068,11 +1068,11 @@ def _mode_response(pre, params, mass, fz):
     gyro = [np.asarray(pre.species.bessel)]
     weights = [np.asarray(pre.fields.phi_mu_weight)]
     ell = np.asarray(_field_diagonal(pre, params)).reshape(ns, nx, ny)
-    if params.nlbpar:
+    if params.physics.nlbpar:
         gyro.append(np.asarray(pre.fields.bpar_chi_factor))
         weights.append(np.asarray(pre.fields.bpar_mu_weight))
     magnetic = None
-    if params.nlapar:
+    if params.physics.nlapar:
         magnetic = (
             np.asarray(pre.fields.g2f_factor),
             np.asarray(pre.fields.apar_weight),
@@ -1145,10 +1145,10 @@ def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
     mu = face["mugr"].reshape(-1, 1, 1, 1)
     bn = face["bn"].reshape(-1, 1, 1)
     de = face["de"].reshape(-1, 1, 1, 1, 1, 1)
-    fmax = maxwellian(de, params.dgrid, vp**2, bn, mu)
+    fmax = maxwellian(de, params.numerics.dgrid, vp**2, bn, mu)
     # The parallel quadrature (including its field mask) is identical on faces.
     even_face = {**face, "intvp": jnp.ones(1)}
-    if params.adiabatic_electrons:
+    if params.physics.adiabatic_electrons:
         bessel, fmax = bessel[0], fmax[0]
         fields = cell_pre.fields
         kwargs = dict(
@@ -1160,21 +1160,21 @@ def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
             phi_gamma=i0e(b[0]),
         )
         kwargs["phi_mu_weight"] = _adiabatic_charge_weight(
-            params.signz,
-            params.de,
+            params.physics.signz,
+            params.physics.de,
             face["intmu"].reshape(-1, 1, 1, 1),
             even_face["intvp"].reshape(-1, 1, 1, 1, 1),
             bessel,
             bn,
         )
-    elif params.nlbpar:
+    elif params.physics.nlbpar:
         kwargs = precompute_bpar(even_face, params, bessel)
         kwargs["phi_mu_weight"] = kwargs.pop("phi_weight")
         kwargs["bpar_mu_weight"] = kwargs.pop("bpar_weight")
     else:
         weight, diag = _kinetic_phi_weights(even_face, bessel, b)
         kwargs = {"phi_mu_weight": weight, "phi_diag": diag}
-    if params.nlapar:
+    if params.physics.nlapar:
         kwargs.update(apar_response(face, params, bessel, fmax))
     pre = replace(
         cell_pre,
@@ -1193,7 +1193,7 @@ def _field_data(geometry, pre, params, sbp, paired):
     velocity = np.asarray(sbp.velocity).reshape(-1, nvp)
     cells = _mode_response(pre, params, mass, fz)
     average = zonal_lift = surface_diag = inv_ell = None
-    if params.adiabatic_electrons:
+    if params.physics.adiabatic_electrons:
         inv_ell = np.asarray(1 / _field_diagonal(pre, params)).reshape(ns, nx, ny)
         surface_diag = np.asarray(
             pre.fields.phi_tmp_e / pre.fields.phi_de_e - jnp.sum(pre.fields.phi_corr_weight, axis=2)
@@ -1201,7 +1201,7 @@ def _field_data(geometry, pre, params, sbp, paired):
         average = np.asarray(pre.fields.phi_ints).reshape(ns)
         zonal_lift = np.zeros((ns, nx, ny))
 
-    rows = np.zeros((1 + int(params.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))
+    rows = np.zeros((1 + int(params.physics.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))
     geometry_ky = np.asarray(pre.grid.ky_b).ravel()
     for ix, iy in np.ndindex(nx, ny):
         if not sbp.active[ix, iy]:
@@ -1278,7 +1278,7 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     velocity = speed[..., :1, :, :] / scale[..., :1, :, :]
     if not np.allclose(speed, scale * velocity, rtol=2e-13, atol=0):
         raise ValueError("SBP requires a separable streaming speed of fixed orientation")
-    if not np.isfinite(params.disp_par) or params.disp_par < 0:
+    if not np.isfinite(params.numerics.disp_par) or params.numerics.disp_par < 0:
         raise ValueError("SBP damping requires nonnegative disp_par")
 
     stencil = _parallel_stencil(params.parallel_closure, norm, minus, plus)
@@ -1303,7 +1303,7 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
         sbp = replace(sbp, ky_face_indices=slots)
     device = jax.tree.map(jnp.asarray, sbp)
     device = _volume_factors(geometry, params, pre, device, paired)
-    if params.nlapar:
+    if params.physics.nlapar:
         # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
         q, t, speed_q = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
         device = replace(device, skin_q=q, skin_t=t, skin_speed_q=speed_q)
@@ -1466,7 +1466,7 @@ def _volume_factors(geometry, params, pre, sbp, paired):
         return sbp
     speed_v = None
     speed = np.asarray(pre.species.abs_dum2_par)
-    if abs(params.idisp) == 1:
+    if abs(params.numerics.idisp) == 1:
         # Use the largest speed, including on grids with a zero node.
         far = int(np.argmax(abs(v.ravel())))
         speed0 = np.take(speed, [far], axis=-5) / abs(v[far])
@@ -1716,13 +1716,13 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
         traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
         penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
         orbit = sbp.face_scale * (sbp.velocity * _derivative_numerator(x, sbp) - penalty)
-        orbit += params.disp_par * _upwind_rate(x, sbp)
+        orbit += params.numerics.disp_par * _upwind_rate(x, sbp)
     else:
-        orbit = _spatial_rate(df, psi, sbp, params.disp_par / 12)
+        orbit = _spatial_rate(df, psi, sbp, params.numerics.disp_par / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
-    diss = params.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
+    diss = params.numerics.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
     local = sum(
         (k + c * diss) * u for k, c, u in zip(sbp.skew_taps, VPAR_D4, _velocity_window(df))
     )
@@ -1730,7 +1730,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
     adjoint = pre.fields.field_vp * _adjoint_response(t, psi, pre)
     result = orbit + local + lift * psi - 0.5 * adjoint * sbp.inv_metric
     if sbp.damping is SBPDamping.UPWIND or (
-        isinstance(params.disp_par, (int, float)) and params.disp_par == 0
+        isinstance(params.numerics.disp_par, (int, float)) and params.numerics.disp_par == 0
     ):
         return result
 
@@ -1739,4 +1739,4 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
     if sbp.speed_v is not None:
         q = speed_q
     projected = _project(_curvature_rate(q, sbp), pre)
-    return result - (params.disp_par / 12) * sbp.maxwell * projected
+    return result - (params.numerics.disp_par / 12) * sbp.maxwell * projected

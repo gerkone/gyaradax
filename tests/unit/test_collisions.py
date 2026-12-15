@@ -470,10 +470,10 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
 
     vpgr = jnp.asarray(geom["vpgr"], dtype=jnp.float64)
     df = ((_fmax(geom) * vpgr[:, None, None])[:, :, :, None, None] + 0j).astype(jnp.complex128)
-    phi, apar, bpar = ops_on.compute_fields(df, geom, p_on, pre_on)
+    phi, apar, bpar = ops_on.compute_fields(df, geom, p_on)
 
-    rhs_on = ops_on.linear_rhs(df, phi, geom, p_on, pre_on, apar=apar, bpar=bpar)
-    rhs_off = ops_off.linear_rhs(df, phi, geom, p_off, pre_off, apar=apar, bpar=bpar)
+    rhs_on = ops_on.linear_rhs(df, phi, geom, p_on, apar=apar, bpar=bpar)
+    rhs_off = ops_off.linear_rhs(df, phi, geom, p_off, apar=apar, bpar=bpar)
     expected = collision_term(df, p_on, pre_on.collisions)
 
     assert float(jnp.max(jnp.abs(expected))) > 0

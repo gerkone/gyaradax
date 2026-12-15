@@ -141,14 +141,14 @@ def _precompute_shared(geometry, params, kx, ky):
         lxinv = jnp.where(
             ixz_arr + 1 < nkx,
             jnp.abs(kx[idx]) / (2.0 * jnp.pi),
-            jnp.asarray(params.kxmax / (2.0 * jnp.pi), dtype=jnp.float64),
+            jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64),
         )
     else:
-        lxinv = jnp.asarray(params.kxmax / (2.0 * jnp.pi), dtype=jnp.float64)
+        lxinv = jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64)
     lyinv = (
         ky[1] / (2.0 * jnp.pi)
         if nky > 1
-        else jnp.asarray(params.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
+        else jnp.asarray(params.numerics.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
     )
 
     # Normalize dissipation on the actual grid. A nominal box size from the
@@ -156,19 +156,19 @@ def _precompute_shared(geometry, params, kx, ky):
     kymax_n = jnp.asarray(geometry["kymax"], dtype=jnp.float64)
     kxmax_n = jnp.asarray(geometry["kxmax"], dtype=jnp.float64)
     hyper = -(
-        jnp.abs(params.disp_y)
-        * (ky_b / jnp.maximum(kymax_n, EPS)) ** jnp.where(params.disp_y < 0.0, 2.0, 4.0)
-        + jnp.abs(params.disp_x)
-        * (kx_b / jnp.maximum(kxmax_n, EPS)) ** jnp.where(params.disp_x < 0.0, 2.0, 4.0)
+        jnp.abs(params.numerics.disp_y)
+        * (ky_b / jnp.maximum(kymax_n, EPS)) ** jnp.where(params.numerics.disp_y < 0.0, 2.0, 4.0)
+        + jnp.abs(params.numerics.disp_x)
+        * (kx_b / jnp.maximum(kxmax_n, EPS)) ** jnp.where(params.numerics.disp_x < 0.0, 2.0, 4.0)
     )
 
     grid = GridCoefficients(
-        kx_b=kx_b if params.adiabatic_electrons else kx_b[None],
-        ky_b=ky_b if params.adiabatic_electrons else ky_b[None],
+        kx_b=kx_b if params.physics.adiabatic_electrons else kx_b[None],
+        ky_b=ky_b if params.physics.adiabatic_electrons else ky_b[None],
         hyper=hyper,
         dvp=_static(float, geometry["dvp"], "geometry['dvp']"),
         vpmax=jnp.max(jnp.abs(vpgr)),
-        vthrat_max=jnp.max(jnp.abs(jnp.asarray(params.vthrat, dtype=jnp.float64))),
+        vthrat_max=jnp.max(jnp.abs(jnp.asarray(params.physics.vthrat, dtype=jnp.float64))),
         sgr_dist=_static(float, geometry["sgr_dist"], "geometry['sgr_dist']"),
         ixzero=ixzero,
         iyzero=iyzero,
@@ -197,12 +197,12 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     if ky.ndim == 2:
         ky = ky[:, 0]
 
-    if params.nlbpar and params.adiabatic_electrons:
+    if params.physics.nlbpar and params.physics.adiabatic_electrons:
         raise NotImplementedError(
             "B_parallel with adiabatic electrons is not supported by the current field solve"
         )
 
-    layout = SpeciesLayout.ADIABATIC if params.adiabatic_electrons else SpeciesLayout.KINETIC
+    layout = SpeciesLayout.ADIABATIC if params.physics.adiabatic_electrons else SpeciesLayout.KINETIC
     scheme = params.numerics.parallel
     execution = params.execution
     if execution.linear_arith == LinearArithmetic.DS and (
@@ -243,7 +243,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     if execution.linear_arith == LinearArithmetic.DS:
         from gyaradax.backends._ds import ds_tables
 
-        return replace(pre, ds=ds_tables(pre, params.disp_vp, params.drive_scale))
+        return replace(pre, ds=ds_tables(pre, params.numerics.disp_vp, params.physics.drive_scale))
     return pre
 
 

@@ -151,7 +151,7 @@ def test_filtered_cap_against_the_full_operator(model, collisions):
 
     def column(x):
         g = jnp.broadcast_to(x.reshape(shape[:-1] + (1,)), shape)
-        return ops.linear_stage(g, geo, p, pre)[0].reshape(n, shape[-1])
+        return ops.linear_stage(g, geo, p)[0].reshape(n, shape[-1])
 
     cols = jax.jit(jax.vmap(column))(jnp.eye(n, dtype=jnp.complex128))
     spectrum = np.linalg.eigvals(np.asarray(cols).transpose(2, 1, 0)).ravel()
@@ -197,7 +197,7 @@ def test_filtered_cap_on_origin_only_collisional_grid():
     n = np.prod(shape)
 
     def column(x):
-        return ops.linear_stage(x.reshape(shape), geo, p, pre)[0].reshape(n)
+        return ops.linear_stage(x.reshape(shape), geo, p)[0].reshape(n)
 
     cols = jax.jit(jax.vmap(column))(jnp.eye(n, dtype=jnp.complex128))
     spectrum = np.linalg.eigvals(np.asarray(cols).T)

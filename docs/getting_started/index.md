@@ -18,8 +18,8 @@ The same from Python:
 ```python
 import gyaradax as gyx
 
-df, geometry, params, state, pre = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
-df, phi, fluxes, state = gyx.gk_run(df, geometry, params, state, 400, pre=pre)
+solver, state = gyx.gk_from_config("configs/adiabatic/nonlinear/itg_high_shear.yaml")
+result = solver.run(state, steps=400)
 ```
 
 The pages below cover the installation (including the CUDA kernels), the quickstart, running and resuming simulations with the command reference, the config sections and the example runs and notebooks.

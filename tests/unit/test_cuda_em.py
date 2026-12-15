@@ -97,7 +97,7 @@ def test_linear_rhs_from_g_matches_jax(name, grid):
     out = _per_backend(
         pre,
         False,
-        lambda ops, d, p, a, b: ops.linear_rhs_from_g(d, p, geometry, params, pre, apar=a, bpar=b),
+        lambda ops, d, p, a, b: ops.linear_rhs_from_g(d, p, geometry, params, apar=a, bpar=b),
         df, phi, apar, bpar,
     )
     assert rel_l2(out["cuda"], out["jax"]) < 1e-12
@@ -121,8 +121,8 @@ def test_linear_rhs_optional_term_matches_jax(name, off):
         _per_backend(
             prc,
             False,
-            lambda ops, d, p, a, b, prm=prm, prc=prc: ops.linear_rhs_from_g(
-                d, p, geometry, prm, prc, apar=a, bpar=b
+            lambda ops, d, p, a, b, prm=prm: ops.linear_rhs_from_g(
+                d, p, geometry, prm, apar=a, bpar=b
             ),
             df, phi, apar, bpar,
         )
@@ -141,7 +141,7 @@ def test_linear_rhs_physical_f_with_apar_matches_jax(name):
     out = _per_backend(
         pre,
         False,
-        lambda ops, d, p, a, b: ops.linear_rhs(d, p, geometry, params, pre, apar=a, bpar=b),
+        lambda ops, d, p, a, b: ops.linear_rhs(d, p, geometry, params, apar=a, bpar=b),
         f, phi, apar, bpar,
     )
     assert rel_l2(out["cuda"], out["jax"]) < 1e-12
@@ -405,11 +405,11 @@ def test_plane_rk_stage_matches_jax_update(monkeypatch, config, nkx, arith, cons
     )
     pre = stage_coefficients(geometry, params)
     ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=True))
-    plan = ops.plan(df, params, pre)
+    plan = ops.plan(df, params)
     assert plan.rk is not RKStrategy.EXPLICIT
 
     def step(d, backend):
-        return gkstep_single(d, geometry, params, state, backend.pre, backend)[0]
+        return gkstep_single(d, geometry, params, state, backend)[0]
 
     fused = jax.jit(step).lower(df, ops)
     target = "linear_rhs_ds_rk_ffi" if arith == "ds" else "linear_rhs_es_rk_ffi"

@@ -40,7 +40,7 @@ def species_geometry(geometry, params: GKParams):
     return {
         **geometry,
         **{
-            name: jnp.asarray(getattr(params, name), dtype=jnp.float64).reshape(-1)
+            name: jnp.asarray(getattr(params.physics, name), dtype=jnp.float64).reshape(-1)
             for name in ("mas", "signz", "tmp", "de", "vthrat", "rlt", "rln")
         },
     }
@@ -69,22 +69,22 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     ky_b = jnp.reshape(ky, layout.value + (1, 1, 1, 1, -1))
 
     values = (
-        params.mas,
-        params.signz,
-        params.vthrat,
-        params.tmp,
-        params.de,
-        params.rln,
-        params.rlt,
+        params.physics.mas,
+        params.physics.signz,
+        params.physics.vthrat,
+        params.physics.tmp,
+        params.physics.de,
+        params.physics.rln,
+        params.physics.rlt,
     )
-    uprim = jnp.asarray(params.uprim, dtype=jnp.float64).reshape(-1)
+    uprim = jnp.asarray(params.physics.uprim, dtype=jnp.float64).reshape(-1)
     match layout:
         case SpeciesLayout.ADIABATIC:
             mas, signz, vthrat, tmp, de, rln, rlt = values
             uprim = uprim[0]
             species_shape = ()
         case SpeciesLayout.KINETIC:
-            nsp = jnp.asarray(params.mas).size
+            nsp = jnp.asarray(params.physics.mas).size
             shape = (nsp, 1, 1, 1, 1, 1)
             mas, signz, vthrat, tmp, de, rln, rlt = (
                 jnp.asarray(value, dtype=jnp.float64).reshape(shape) for value in values
@@ -108,7 +108,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     # Maxwellian (GKW init.f90:1977-1979): fmax = (de/dgrid)*exp(-vp²-2*B*mu)/π^{3/2}.
     # GKW always sets tmp/tgrid = 1, so no t_rat appears. vpgr is in species-normalized
     # units (v_ths); streaming = vthrat*vpgr gives v in v_thi.
-    fmax = maxwellian(de, params.dgrid, vp2, bn_b, mu)
+    fmax = maxwellian(de, params.numerics.dgrid, vp2, bn_b, mu)
     et = (vp2 + 2.0 * bn_b * mu) - 1.5
     # rotation: uprim (toroidal velocity gradient) drive in the Maxwellian
     # gradient bracket (GKW dmaxwel, linear_terms.f90:4769-4771):
@@ -134,7 +134,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     # only drift_y picks up the term. The 1D geometry 'efun' passed in here
     # is -efun(1,2) (assembly.py / loaded.py store the negated E^psi,zeta
     # for the drive-term convention), hence the minus sign below.
-    betaprime = params.betaprime
+    betaprime = params.physics.betaprime
     gradp_type = params.physics.drift_gradp_type
     # betaprime is a static field (python float); skip entirely when zero so
     # the default is a strict no-op (bit-identical drift coefficients).
@@ -145,7 +145,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     # rotation: Coriolis drift (GKW drift(), linear_terms.f90:4200-4203):
     # 2*mas*vthrat*vpar*vcor*hfun / signz, added to the curvature drift.
     if hfun is not None:
-        vcor = jnp.asarray(params.vcor, dtype=jnp.float64)
+        vcor = jnp.asarray(params.physics.vcor, dtype=jnp.float64)
         drift_x = drift_x + 2.0 * mas * vthrat * vp * vcor * along_s(hfun[:, 0]) / sz
         drift_y = drift_y + 2.0 * mas * vthrat * vp * vcor * along_s(hfun[:, 1]) / sz
 
@@ -159,7 +159,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     else:
         vp_rms = jnp.sqrt(jnp.mean(vpgr**2))
         mu_rms = jnp.sqrt(jnp.mean(mugr**2))
-    idisp = jnp.asarray(params.idisp, dtype=jnp.int32)
+    idisp = jnp.asarray(params.numerics.idisp, dtype=jnp.int32)
     use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
     abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))

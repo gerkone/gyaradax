@@ -46,17 +46,10 @@ def test_build_mesh_single_device():
     assert sharding.build_mesh(p) is None
 
 
-def test_shard_helpers_identity_on_single_device():
-    """shard_df / shard_pre pass through unchanged when mesh is None."""
-    df, geometry, params, _ = _build()
-    pre = linear_precompute(geometry, params)
-    mesh = sharding.build_mesh(params)
-    assert mesh is None
-    # Helpers return the same object (identity) when mesh is None.
-    df2 = sharding.shard_df(df, mesh, None)
-    pre2 = sharding.shard_pre(pre, mesh, None)
-    assert df2 is df
-    assert pre2 is pre
+def test_single_device_distribution_is_not_copied():
+    df = object()
+    mesh = sharding.build_mesh(GKParams().execution)
+    assert sharding.shard_df(df, mesh, None) is df
 
 
 def test_grid_shape_inference():
@@ -109,7 +102,7 @@ def test_sharded_run_matches_single_device(kinetic, mesh_axes):
         distributed,
         state,
         n_steps=steps,
-        pre=sharding.shard_pre(pre, mesh, grid),
+        pre=linear_precompute(geometry, distributed),
     )
     assert rel_l2(df_sh, df_ref) < 1e-8
     assert rel_l2(phi_sh, phi_ref) < 1e-8
@@ -239,13 +232,13 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     phi = df[0, 0, 0] * 0.1
 
     def stage(ops, d, p):
-        plan = ops.plan(d, p, ops.pre)
+        plan = ops.plan(d, p)
         assert plan.rk is RKStrategy.NATIVE
         fields = (phi, None, None)
-        return ops.rk_stage(d, fields, p, ops.pre, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
+        return ops.rk_stage(d, fields, p, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
 
     ref = jax.jit(lambda d: stage(create_ops(pre, params), d, params))(df)
-    ops = create_ops(sharding.shard_pre(pre, mesh, grid), sharded)
+    ops = create_ops(linear_precompute(geometry, sharded), sharded)
     out = jax.jit(lambda d: stage(ops, d, sharded))(sharding.shard_df(df, mesh, grid))
     for a, b in zip(out, ref):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))

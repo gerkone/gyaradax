@@ -207,7 +207,7 @@ def _ivp_reference(geom, params, pre, n_species, max_blocks=400, tol=1e-5):
 
     p_nonorm = replace(params, disable_per_ky_norm=True)
     phi0, _, _ = _compute_fields(df, geom, params, pre)
-    df1, (phi1, _), _ = gkstep_single(df, geom, p_nonorm, state, pre)
+    df1, (phi1, _), _ = gkstep_single(df, geom, p_nonorm, state, create_ops(pre, p_nonorm))
     # a ky slab splits into independent connected-kx chains and the per-ky
     # normalization holds them all at equal amplitude, so the phase must be
     # read on the kx=0 chain, the one last_growth_rate is measured on
@@ -373,7 +373,7 @@ class TestSubdominantResiduals:
             ky_select=1,
         )
         ops = create_ops(pre, params)
-        mv = _build_rhs_matvec(geom, params, pre, ops)
+        mv = _build_rhs_matvec(geom, params, ops)
         for i in range(4):
             v = jnp.asarray(eigvecs[i])
             lv = mv(v)

@@ -58,7 +58,7 @@ DEFAULT_NSTEPS = 50  # default scan length
 # ---------------------------------------------------------------------------
 
 
-def _build_scan_fn(geom, params, pre, ops):
+def _build_scan_fn(geom, params, ops):
     """Return a jitted function that runs N RK4 steps under lax.scan.
 
     The scan carries (df, state) and discards per-step diagnostics to
@@ -74,8 +74,7 @@ def _build_scan_fn(geom, params, pre, ops):
             geom,
             params,
             state,
-            pre,
-            ops=ops,
+            ops,
         )
         # Carry forward only what the next step needs.
         # Store a scalar diagnostic (e.g. phi norm) so we can sanity-check
@@ -96,12 +95,12 @@ def _build_scan_fn(geom, params, pre, ops):
     return scan_fn
 
 
-def _build_single_fn(geom, params, pre, ops):
+def _build_single_fn(geom, params):
     """Single-step jitted reference (for fusion speedup comparison)."""
 
     @functools.partial(jax.jit, static_argnames=("ops",))
     def fn(df, state, ops):
-        return gkstep_single(df, geom, params, state, pre, ops=ops)
+        return gkstep_single(df, geom, params, state, ops)
 
     return fn
 
@@ -159,7 +158,7 @@ def _bench_scan_phase(
             # ==================================================================
             print("\n     [A] Single-step reference")
 
-            single_fn = _build_single_fn(geom, params, pre, ops)
+            single_fn = _build_single_fn(geom, params)
 
             for _ in range(N_WARMUP):
                 jax.block_until_ready(single_fn(df, state, ops))
@@ -179,7 +178,7 @@ def _bench_scan_phase(
             # ==================================================================
             print(f"\n     [B] Scan-fused  ({nsteps} steps)")
 
-            scan_fn = _build_scan_fn(geom, params, pre, ops)
+            scan_fn = _build_scan_fn(geom, params, ops)
 
             # Warmup
             print(f"         compiling scan HLO ({nsteps} steps)...")
@@ -300,7 +299,7 @@ def _sweep_nsteps(
             print(f"\n  Backend: {bname.upper()} ({z2z_label})")
 
             # Single-step baseline
-            single_fn = _build_single_fn(geom, params, pre, ops)
+            single_fn = _build_single_fn(geom, params)
             for _ in range(N_WARMUP):
                 jax.block_until_ready(single_fn(df, state, ops))
             timer = BenchTimer(lambda: jax.block_until_ready(single_fn(df, state, ops)))
@@ -313,7 +312,7 @@ def _sweep_nsteps(
             )
             print(f"  {'─' * 6}  {'─' * 10}  {'─' * 12}  {'─' * 10}  {'─' * 8}  {'─' * 6}")
 
-            scan_fn = _build_scan_fn(geom, params, pre, ops)
+            scan_fn = _build_scan_fn(geom, params, ops)
 
             for n in nsteps_list:
                 for _ in range(N_WARMUP):
