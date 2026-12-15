@@ -4,11 +4,12 @@ import argparse
 import hashlib
 import json
 import subprocess
+import warnings
 from dataclasses import asdict
 from pathlib import Path
 
 from verification import common, theory
-from verification.decision import decide
+from verification.decision import Case, decide
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,20 +19,47 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def source_digest(paths):
+    source = hashlib.sha256()
+    for path in sorted(paths):
+        source.update(str(path.relative_to(ROOT)).encode())
+        source.update(digest(path).encode())
+    return source.hexdigest()
+
+
 def revision():
-    """Identify both the checkout and uncommitted solver/reference edits."""
+    """Track trace producers separately from offline scoring and checkout metadata."""
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], check=False, cwd=ROOT, capture_output=True, text=True
     )
-    versions = {"commit": head.stdout.strip() if head.returncode == 0 else None}
-    for folder in ("gyaradax", "verification"):
-        paths = (ROOT / folder).rglob("*.py")
-        source = hashlib.sha256()
-        for path in sorted(paths):
-            source.update(str(path.relative_to(ROOT)).encode())
-            source.update(digest(path).encode())
-        versions[folder] = source.hexdigest()
-    return versions
+    commit = head.stdout.strip() if head.returncode == 0 else None
+    if not commit:
+        warnings.warn("Unknown Git revision. Recording source hashes only.", stacklevel=2)
+    folder = ROOT / "verification"
+    # Model definitions and orbit characteristics also supply initial conditions.
+    drivers = (
+        "orbit_run",
+        "orbit_theory",
+        "wave_run",
+        "wave_theory",
+        "sbp_slab",
+        "electromagnetic",
+        "kinetic",
+        "common",
+    )
+    return dict(
+        commit=commit,
+        gyaradax=source_digest((ROOT / "gyaradax").rglob("*.py")),
+        experiments=source_digest(folder / f"{name}.py" for name in drivers),
+        linear=digest(folder / "linear_run.py"),
+        verification=source_digest(folder.rglob("*.py")),
+    )
+
+
+def controls(case):
+    values = asdict(case)
+    values.pop("limits", None)
+    return values
 
 
 def write_json(path, record):
@@ -41,7 +69,7 @@ def write_json(path, record):
 
 
 def input_digest(case, meta):
-    payload = json.dumps([asdict(case), meta], sort_keys=True, allow_nan=False)
+    payload = json.dumps([controls(case), meta], sort_keys=True, allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -54,7 +82,7 @@ def save(root, case, data, version):
     write_json(
         root / f"{case.name}.run.json",
         dict(
-            case=asdict(case),
+            case=controls(case),
             revision=version,
             resolved=data["meta"],
             inputs_sha256=input_digest(case, data["meta"]),
@@ -69,7 +97,11 @@ def save(root, case, data, version):
 def load(root, case, version):
     trace = root / f"{case.name}.npz"
     record = json.loads((root / f"{case.name}.run.json").read_text())
-    if record["case"] != asdict(case) or record["revision"] != version:
+    producer = "experiments" if isinstance(case, Case) else "linear"
+    saved = record["revision"]
+    if record["case"] != controls(case) or any(
+        not saved.get(key) or saved[key] != version[key] for key in ("gyaradax", producer)
+    ):
         raise ValueError(f"{case.name}: stale case or source revision")
     if record["trace_sha256"] != digest(trace):
         raise ValueError(f"{case.name}: trace checksum mismatch")
@@ -93,11 +125,13 @@ def verify_orbit(case, data):
         raise ValueError(f"{case.name}: unexpected orbit inputs")
 
 
-def score(case, data):
+def score(case, data, version):
     rows = list(theory.score(case.model, data))
     if not rows:
         raise ValueError("No measurements")
-    return dict(meta=data["meta"], results=rows, **decide(case, rows))
+    return dict(
+        meta=data["meta"], results=rows, revision=version, limits=case.limits, **decide(case, rows)
+    )
 
 
 def execute(root, case, action="run", *, version=None):
@@ -118,15 +152,17 @@ def execute(root, case, action="run", *, version=None):
         if action == "run":
             import jax
 
-            data = theory.run_wave(args, substeps=steps)
+            from verification.wave_run import run_wave
+
+            data = run_wave(args, substeps=steps)
             data["meta"].update(
                 device=jax.devices()[0].device_kind,
                 substeps=steps or round(data["t"][1] / data["meta"]["dt"]),
             )
             save(root, case, data, version)
         data = load(root, case, version)
-        verify(data, args, steps or data["meta"]["substeps"])
-    record = score(case, data)
+        verify(data, args, steps)
+    record = score(case, data, version)
     if action != "summary":
         write_json(root / f"{case.name}.json", record)
     return record

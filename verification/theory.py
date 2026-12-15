@@ -467,47 +467,6 @@ def experiment_results(case, d):
         yield from mode_results(d)
 
 
-def run_wave(args, *, substeps=None):
-    from verification import wave_run
-
-    nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
-    if args.nu is not None and args.case != "C2":
-        raise ValueError("--nu applies only to C2")
-    if args.amplitude is not None and args.case != "N1":
-        raise ValueError("--amplitude applies only to N1")
-    if (
-        args.ns < 8
-        or nvpar < 4
-        or args.nmu < 2
-        or not 0 < args.safety <= 1
-        or not np.isfinite(args.strength)
-        or args.strength < 0
-    ):
-        raise ValueError("Invalid grid, damping or timestep safety")
-    grid = dict(ns=args.ns, nvpar=nvpar, nmu=args.nmu, vpmax=4.0)
-    config = dict(
-        k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
-    )
-    options = (grid, args.damping, args.strength, args.safety)
-    if args.threshold:
-        if args.case != "K4" or args.drive is not None:
-            raise ValueError("--threshold selects the K4 drives automatically")
-        traces = [
-            wave_run.run(wt.model("K4", drive=f, **config), *options, substeps=substeps)
-            for f in (0.9, 0.97, 1.0, 1.03, 1.1)
-        ]
-        data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
-        for key in ("signals", "final_f"):
-            data[key] = np.stack([d[key] for d in traces])
-        return data
-    point = wt.model(args.case, drive=args.drive, **config)
-    if args.case == "N1":
-        return wave_run.collide(
-            point, *options, 8.0 if args.amplitude is None else args.amplitude, substeps=substeps
-        )
-    return wave_run.run(point, *options, substeps=substeps)
-
-
 def slab_results(ns, strength):
     from verification.sbp_slab import check, recurrence
 
@@ -621,6 +580,8 @@ def main():
 
             data = run_orbit(**{k: v for k, v in vars(args).items() if k not in ("action", "save")})
         else:
+            from verification.wave_run import run_wave
+
             data = run_wave(args)
         if args.save:
             cm.save_npz(args.save.resolve(), **data)

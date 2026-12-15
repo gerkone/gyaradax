@@ -175,14 +175,14 @@ def test_wave_selection_requires_verified_evidence(tmp_path, monkeypatch):
     from verification import study_io
 
     monkeypatch.setattr(c, "WAVES", ("K4",))
-    version = {"commit": "abc"}
+    version = study_io.revision()
     case = c.wave_case(12, "K4", 0.1)
     assert case.options["ns"] == 12 and case.options["strength"] == 0.1
     assert c.wave_case(48, "K4", 0.1).options["substeps"] == 2 * case.options["substeps"]
     study_io.save(tmp_path, case, {"meta": {}, "t": np.arange(2)}, version)
     (tmp_path / f"{case.name}.json").write_text("{}")
     with pytest.raises(ValueError, match="stale"):
-        c.wave_shifts(tmp_path, 12, 0.1, {"commit": "def"})
+        c.wave_shifts(tmp_path, 12, 0.1, dict(version, gyaradax="changed"))
     (tmp_path / f"{case.name}.npz").write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="checksum"):
         c.wave_shifts(tmp_path, 12, 0.1, version)

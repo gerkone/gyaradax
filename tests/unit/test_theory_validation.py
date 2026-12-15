@@ -164,7 +164,7 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
     from verification.orbit_run import configuration
 
     case = study.CASES["D1"]
-    version = {"commit": "abc"}
+    version = study_io.revision()
     monkeypatch.setattr(study_io, "revision", lambda: version)
     args = [str(tmp_path), "--case", case.name]
     with pytest.raises(SystemExit, match="1"):
@@ -184,6 +184,15 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
     study.main(["re-score", *args])
     path = tmp_path / "D1.json"
     assert json.loads(path.read_text())["status"] == "pass"
+    from dataclasses import replace
+
+    revised = dict(version, commit="docs-only", verification="new scorer")
+    stricter = replace(case, limits=dict(case.limits, curvature=0))
+    report = study_io.execute(tmp_path, stricter, "re-score", version=revised)
+    assert report["status"] == "fail"
+    assert report["limits"] == stricter.limits and report["revision"] == revised
+    with pytest.raises(ValueError, match="stale"):
+        study_io.load(tmp_path, case, dict(version, experiments="changed"))
     d["y"][-1] *= 2
     study_io.save(tmp_path, case, d, version)
     with pytest.raises(SystemExit, match="1"):
@@ -194,7 +203,7 @@ def test_study_replay_and_integrity(tmp_path, monkeypatch, capsys):
     record = json.loads(path.read_text())
     assert record["status"] == "fail" and record["results"]
     with pytest.raises(ValueError, match="stale"):
-        study_io.load(tmp_path, case, {"commit": "def"})
+        study_io.load(tmp_path, case, dict(version, gyaradax="changed"))
     manifest = tmp_path / "D1.run.json"
     original = manifest.read_text()
     changed = json.loads(original)

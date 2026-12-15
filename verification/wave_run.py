@@ -70,12 +70,18 @@ def setup(point, grid, damping, strength, substeps):
     return g, p, build(g, p)
 
 
+def stable_substeps(interval, safety, limit):
+    if not np.isfinite(limit) or limit <= 0 or not 0 < safety <= 1:
+        raise ValueError("Invalid timestep limit or safety factor")
+    return max(1, int(np.ceil(interval / (safety * limit))))
+
+
 def integrate(initial, g, p, pre, duration, samples, safety, observe, substeps):
     """Return measurements including t=0. Only diagnostics cross the device boundary."""
     dt_sample = duration / samples
     nsub = substeps
     if nsub is None:
-        nsub = max(1, int(np.ceil(dt_sample / (safety * float(pre.linear_dt_limit)))))
+        nsub = stable_substeps(dt_sample, safety, float(pre.linear_dt_limit))
     elif not isinstance(nsub, int) or nsub < 1:
         raise ValueError("Expected positive integer substeps")
     dt = dt_sample / nsub
@@ -171,6 +177,7 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
         model=asdict(point),
         grid=grid,
         dt=dt,
+        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         fit_start=float(start),
         t_rec=rec,
         parallel_closure=p.parallel_closure,
@@ -200,7 +207,11 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
     vp = g["vpgr"][:, None]
     fm = jnp.exp(-(vp**2) - 2 * g["mugr"][None, :]) / np.pi**1.5
     # Lift prescribed phi and psi into the discrete density and current moments.
-    density = jnp.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex).at[0, :, :, :, 3, 0].set(fm[..., None])
+    density = (
+        jnp.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex)
+        .at[0, :, :, :, 3, 0]
+        .set(fm[..., None])
+    )
     current = jnp.zeros_like(density).at[1, :, :, :, 3, 0].set((vp * fm)[..., None])
     even = fm / _compute_fields(density, g, p, pre)[0][0, 3, 0]
     odd = vp * fm / (2 * va * _compute_fields(current, g, p, pre)[1][0, 3, 0])
@@ -229,6 +240,7 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
         model=asdict(point),
         grid=grid,
         dt=dt,
+        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         modes=COLLISION_MODES,
         amplitude=amplitude,
         parallel_closure=p.parallel_closure,
@@ -237,3 +249,44 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
         precision="fp64",
     )
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
+
+
+def run_wave(args, *, substeps=None):
+    from verification import wave_theory as wt
+
+    nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
+    if args.nu is not None and args.case != "C2":
+        raise ValueError("--nu applies only to C2")
+    if args.amplitude is not None and args.case != "N1":
+        raise ValueError("--amplitude applies only to N1")
+    if (
+        args.ns < 8
+        or nvpar < 4
+        or args.nmu < 2
+        or not 0 < args.safety <= 1
+        or not np.isfinite(args.strength)
+        or args.strength < 0
+    ):
+        raise ValueError("Invalid grid, damping or timestep safety")
+    grid = dict(ns=args.ns, nvpar=nvpar, nmu=args.nmu, vpmax=4.0)
+    config = dict(
+        k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
+    )
+    options = (grid, args.damping, args.strength, args.safety)
+    if args.threshold:
+        if args.case != "K4" or args.drive is not None:
+            raise ValueError("--threshold selects the K4 drives automatically")
+        traces = [
+            run(wt.model("K4", drive=f, **config), *options, substeps=substeps)
+            for f in (0.9, 0.97, 1.0, 1.03, 1.1)
+        ]
+        data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
+        for key in ("signals", "final_f"):
+            data[key] = np.stack([d[key] for d in traces])
+        return data
+    point = wt.model(args.case, drive=args.drive, **config)
+    if args.case == "N1":
+        return collide(
+            point, *options, 8.0 if args.amplitude is None else args.amplitude, substeps=substeps
+        )
+    return run(point, *options, substeps=substeps)

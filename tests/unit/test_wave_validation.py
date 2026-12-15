@@ -214,6 +214,11 @@ def test_campaign_rejects_mismatched_timestep():
     meta.update(fit_start=start, t_rec=rec, dt=end / 240 / n)
     data = {"meta": meta, "t": np.linspace(0, end, 241)}
     verify(data, args, n)
+    meta["linear_dt_limit"] = end / 240 / (n - 0.5) / args.safety
+    verify(data, args, None)
+    meta["linear_dt_limit"] *= 2
+    with pytest.raises(ValueError, match="step count"):
+        verify(data, args, None)
     meta["dt"] *= 2
     with pytest.raises(ValueError, match="campaign plan"):
         verify(data, args, n)

@@ -6,6 +6,7 @@ import json
 import traceback
 from dataclasses import asdict
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -78,12 +79,14 @@ def point(name, options, steps):
 
 def verify(data, options, steps):
     """Reject stale traces and any change to the actual timestep or model."""
-    from verification.wave_run import sample_count, window
+    from verification.wave_run import sample_count, stable_substeps, window
 
     meta, times = data["meta"], data["t"]
     grid = {"ns": options.ns, "nvpar": options.nvpar, "nmu": options.nmu, "vpmax": 4.0}
     drives = (0.9, 0.97, 1.0, 1.03, 1.1) if options.threshold else (None,)
     points = meta.get("scan", [meta])
+    if steps is None:
+        steps = stable_substeps(times[1], options.safety, meta["linear_dt_limit"])
     if steps < 1 or len(points) != len(drives) or meta["substeps"] != steps:
         raise ValueError("Unexpected drive scan or step count")
     if options.threshold and any(meta[k] != v for k, v in points[2].items()):
@@ -145,7 +148,7 @@ def summarize(output):
         if not np.array_equal(windows.setdefault(label, data["t"]), data["t"]):
             raise ValueError(f"Inconsistent sample times in {label}")
         meta = data["meta"]
-        record = study_io.score(case, data)
+        record = study_io.score(case, data, version)
         study_io.write_json(output / f"{name}.json", record)
         results = record["results"]
         fits.extend(fit_windows(name, data, results))
@@ -187,6 +190,7 @@ def summarize(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--rerun", action="store_true", help="Replace selected traces")
     parser.add_argument("--group", choices=STEPS, help="Run just one group")
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--count", type=int, default=1)
@@ -215,12 +219,23 @@ def main():
         parser.error("Empty shard")
     for name, options, steps in selected:
         case = point(name, options, steps)
-        action = "re-score" if (args.output / f"{name}.run.json").exists() else "run"
+        saved = (args.output / f"{name}.run.json").exists()
+        action = "re-score" if saved and not args.rerun else "run"
         print(action, name, flush=True)
         try:
             study_io.execute(args.output, case, action, version=version)
             print("done", name, flush=True)
-        except (ValueError, RuntimeError, FloatingPointError, np.linalg.LinAlgError):
+        except (
+            OSError,
+            BadZipFile,
+            ValueError,
+            KeyError,
+            TypeError,
+            IndexError,
+            RuntimeError,
+            ArithmeticError,
+            np.linalg.LinAlgError,
+        ):
             failed.append(name)
             traceback.print_exc()
     if failed:
