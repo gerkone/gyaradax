@@ -423,15 +423,15 @@ def test_conservation_maxwellian_is_the_species_own():
 )
 def test_gkw_import_collision_defaults(tmp_path, extra, refused):
     """GKW import takes GKW's namelist defaults and refuses options gyaradax lacks."""
-    from gyaradax.io.gkw import load_runtime_params
+    from gyaradax.io.gkw import parse_input_dat, runtime_params
 
     path = tmp_path / "input.dat"
     path.write_text(f"&control\n collisions = .true.\n/\n&collisions\n nref = 10.0\n {extra}\n/\n")
     if refused:
         with pytest.raises(NotImplementedError, match=refused):
-            load_runtime_params(str(path))
+            runtime_params(parse_input_dat(str(path)))
         return
-    rt = load_runtime_params(str(path))
+    rt = runtime_params(parse_input_dat(str(path)))
     assert not (rt["coll_freq_override"] or rt["coll_mass_conserve"])
     assert not (rt["coll_mom_conservation"] or rt["coll_ene_conservation"])
     assert (rt["coll_freq"], rt["coll_rref"], rt["coll_nref"], rt["coll_tref"]) == (0, 1, 10, 1)

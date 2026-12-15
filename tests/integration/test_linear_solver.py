@@ -1,4 +1,3 @@
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -8,13 +7,9 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import LINEAR_SOLVERS
+from tests.support.solver import step_jitted
 
 pytestmark = pytest.mark.reference
-
-
-@jax.jit
-def _step_jitted(prev_df, geom, params, state, pre):
-    return gksolve(prev_df, geom, params, state, n_steps=1, pre=pre)
 
 
 def test_geometry_has_connectivity_and_active_linear_keys(lin_geom):
@@ -81,7 +76,7 @@ def test_gksolve_zero_input_invariance(lin_geom, lin_shape, backend):
     state = default_state(nky=len(lin_geom["krho"]))
 
     pre = linear_precompute(lin_geom, params)
-    next_df, (phi, fluxes), next_state = _step_jitted(prev_df, lin_geom, params, state, pre)
+    next_df, (phi, fluxes), next_state = step_jitted(prev_df, lin_geom, params, state, pre)
 
     assert jnp.allclose(next_df, 0.0)
     assert jnp.allclose(phi, 0.0)

@@ -6,11 +6,11 @@ smaller ``gyaradax.geometry`` submodules.
 """
 
 import os
+from typing import Any, Dict, Mapping, cast
 
-import numpy as np
 import jax
 import jax.numpy as jnp
-from typing import Dict, Any, Mapping, cast
+import numpy as np
 
 from gyaradax.geometry.assembly import assemble_geometry_dict
 from gyaradax.geometry.circular import register_circular_geometry_models
@@ -31,11 +31,12 @@ from gyaradax.geometry.spec import (
 )
 from gyaradax.geometry.tensors import _calc_geom_tensors
 from gyaradax.geometry.topology import (
-    connection_flip,
     _build_mode_connectivity,
     _build_parallel_shift_maps,
     _build_pos_par_grid_classes,
+    connection_flip,
 )
+from gyaradax.io.gkw import grid_axis
 
 
 def _f64(x):
@@ -44,14 +45,6 @@ def _f64(x):
 
 def _i32(x):
     return jnp.array(x, dtype=jnp.int32)
-
-
-def _load_1d_array(path):
-    """Load a GKW grid file and flatten to 1-d (files may have nky rows)."""
-    data = np.loadtxt(path)
-    if data.ndim > 1:
-        data = data[0]
-    return np.atleast_1d(data)
 
 
 def compute_geometry(
@@ -451,7 +444,11 @@ def geometry_spec_from_input_dat(input_dat_path: str) -> GeometrySpec:
     """
     from gyaradax.io.gkw import parse_input_dat
 
-    inp = parse_input_dat(input_dat_path)
+    return geometry_spec_from_namelist(parse_input_dat(input_dat_path), os.path.dirname(input_dat_path))
+
+
+def geometry_spec_from_namelist(inp, data_dir, *, reference=False):
+    """Use saved grid extents when available, preserving the reference grid defaults."""
     geom_sec = inp.get("geom", {})
     grid_sec = inp.get("gridsize", {})
     mode_sec = inp.get("mode", {})
@@ -465,26 +462,24 @@ def geometry_spec_from_input_dat(input_dat_path: str) -> GeometrySpec:
     geom_type = str(geom_sec.get("geom_type", "s-alpha")).strip("'\"").lower()
 
     mode_box = mode_sec.get("mode_box", False)
-    if not mode_box and "kthrho" in mode_sec and nky == 1:
+    if not reference and not mode_box and "kthrho" in mode_sec and nky == 1:
         krhomax = float(mode_sec["kthrho"])
     else:
         krhomax = float(mode_sec.get("krhomax", 1.4))
 
-    data_dir = os.path.dirname(input_dat_path)
-
     kxrh_path = os.path.join(data_dir, "kxrh")
     if os.path.exists(kxrh_path):
-        kxmax = float(_load_1d_array(kxrh_path)[-1])
+        kxmax = float(grid_axis(kxrh_path)[-1])
     else:
         dky = krhomax / (nky - 1) if nky > 1 else krhomax
         kxmax = 2 * np.pi * abs(shat) * dky / ikxspace * (nkx - 1) / 2
 
     vpgr_path = os.path.join(data_dir, "vpgr.dat")
     if os.path.exists(vpgr_path):
-        vpgr_data = _load_1d_array(vpgr_path)
+        vpgr_data = grid_axis(vpgr_path)
         vpar_max = float(vpgr_data[-1] + np.mean(np.diff(vpgr_data)) / 2)
     else:
-        vpar_max = 3.0
+        vpar_max = float(grid_sec.get("vpmax", 3.0)) if reference else 3.0
 
     # Miller shape parameters (only used when geom_type='miller'); the alias
     # map handles GKW's case-insensitive namelist vs. the JAX entry-point.
@@ -565,7 +560,7 @@ def geometry_from_geom_dat_and_input(input_dat_path: str) -> Dict[str, Any]:
     Returns:
         Geometry dict.
     """
-    from gyaradax.io.gkw import parse_input_dat, load_geom_dat_file
+    from gyaradax.io.gkw import load_geom_dat_file, parse_input_dat
 
     data_dir = os.path.dirname(input_dat_path)
     ref_dir = os.path.join(data_dir, "reference")
@@ -574,40 +569,12 @@ def geometry_from_geom_dat_and_input(input_dat_path: str) -> Dict[str, Any]:
         raise FileNotFoundError(f"geom.dat not found at {geom_dat_path}")
 
     gd: Mapping[str, Any] = load_geom_dat_file(geom_dat_path)
-    inp = parse_input_dat(input_dat_path)
-    geom_sec = inp.get("geom", {})
-    grid_sec = inp.get("gridsize", {})
-    mode_sec = inp.get("mode", {})
-
-    q = float(geom_sec.get("q", 1.0))
-    shat = float(geom_sec.get("shat", 0.0))
-    eps = float(geom_sec.get("eps", 0.0))
-    nkx = int(grid_sec.get("nx", 1))
-    nky = int(grid_sec.get("nmod", 1))
-    nvpar = int(grid_sec.get("n_vpar_grid", 32))
-    nmu = int(grid_sec.get("n_mu_grid", 8))
-    ns = int(grid_sec.get("n_s_grid", 16))
-    # GKW gridsize namelist default (grid.F90:416): absent -> single turn
-    nperiod = int(grid_sec.get("nperiod", 1))
-    krhomax = float(mode_sec.get("krhomax", 1.4))
-    ikxspace = int(mode_sec.get("ikxspace", 5))
-    signB = float(geom_sec.get("signb", 1.0))
-    signJ = float(geom_sec.get("signj", 1.0))
-    Rref = 100.0
-
-    kxrh_path = os.path.join(data_dir, "kxrh")
-    if os.path.exists(kxrh_path):
-        kxmax = float(_load_1d_array(kxrh_path)[-1])
-    else:
-        dky = krhomax / (nky - 1) if nky > 1 else krhomax
-        kxmax = 2 * np.pi * abs(shat) * dky / ikxspace * (nkx - 1) / 2
-
-    vpgr_path = os.path.join(data_dir, "vpgr.dat")
-    if os.path.exists(vpgr_path):
-        vpgr_data = _load_1d_array(vpgr_path)
-        vpar_max = float(vpgr_data[-1] + np.mean(np.diff(vpgr_data)) / 2)
-    else:
-        vpar_max = float(grid_sec.get("vpmax", 3.0))
+    spec = geometry_spec_from_namelist(parse_input_dat(input_dat_path), data_dir, reference=True)
+    q, shat, eps = spec.q, spec.shat, spec.eps
+    nkx, nky, nvpar, nmu, ns = spec.nkx, spec.nky, spec.nvpar, spec.nmu, spec.ns
+    nperiod, ikxspace, signB, signJ = spec.nperiod, spec.ikxspace, spec.signB, spec.signJ
+    kxmax, krhomax, vpar_max = spec.kxmax, spec.krhomax, spec.vpar_max
+    Rref = spec.Rref
 
     vpgr, mugr, intvp, intmu = _build_velocity_grids(nvpar, nmu, vpar_max)
     kxrh, krho_raw = _build_wavevector_grids(nkx, nky, kxmax, krhomax)

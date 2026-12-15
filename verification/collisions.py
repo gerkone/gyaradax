@@ -525,15 +525,17 @@ def gkw_s1(gname, cores):
             "diagnostic": {"lcalc_freq": None, "lcalc_fluxes": None},
         },
     )
-    nr = cm.gkw_ranks(text)
+    from gyaradax.io.gkw import gkw_ranks
+    nr = gkw_ranks(text)
     probe = d + "_probe"
     if not cm.gkw_done(probe):
         cm.gkw_write(probe, text.replace(f"naverage = {nseg}", "naverage = 1"))
         subprocess.run(["bash", "-c", cm.gkw_command(nr)], cwd=probe, check=True)
         if not cm.gkw_done(probe):
             raise RuntimeError(f"GKW probe failed; see {probe}/gkw.log")
-    vperp = np.loadtxt(os.path.join(probe, "vperp.dat"), ndmin=2)[:, 0]
-    freqs = np.loadtxt(os.path.join(probe, "CollFreqs"), ndmin=2)
+    from gyaradax.io.gkw import load_gkw_table
+    vperp = load_gkw_table(os.path.join(probe, "vperp.dat"))[:, 0]
+    freqs = load_gkw_table(os.path.join(probe, "CollFreqs"))
     gam_ie = float(freqs[(freqs[:, 0] == 1) & (freqs[:, 1] == 2), 2][0])
     vp = -g["vpmax"] + (np.arange(nv) + 0.5) * 2 * g["vpmax"] / nv
     f0 = np.exp(-((vp[:, None] - S1["u0"]) ** 2 + vperp[None, :] ** 2) / S1["width"] ** 2)

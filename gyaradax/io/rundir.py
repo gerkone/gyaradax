@@ -1,6 +1,8 @@
 """Run-directory output: diagnostic histories, restart snapshots, run metadata."""
 
 import os
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Dict, cast
 
 import jax.numpy as jnp
@@ -10,6 +12,31 @@ from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.diag import phi_spectra
 from gyaradax.diagnostics.fluxes import _compute_em_fluxes_arr
+
+
+def load_run(run, fields=("fluxes", "ky_spec", "kx_spec", "growth")):
+    """Load available histories on their own time axes. Fluxes have an explicit species axis."""
+    if isinstance(run, Mapping):
+        return run
+    data = {}
+    for key in fields:
+        name = key.replace("_spec", "spec")
+        try:
+            with np.load(Path(run) / f"{name}.npz") as archive:
+                values = archive[key]
+                if key == "fluxes" and values.ndim == 2:
+                    values = values[:, None, :]
+                data[key] = values
+                data["time" if key == "fluxes" else key + "_time"] = archive["time"]
+        except FileNotFoundError:
+            continue
+    return data
+
+
+def window_mask(t, window, *, tolerance=1e-9):
+    """Samples in a closed physical time interval, allowing for timestamp roundoff."""
+    t = np.asarray(t)
+    return (t >= window[0] - tolerance) & (t <= window[1] + tolerance)
 
 
 def _append_history(path, rows):

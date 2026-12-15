@@ -2,6 +2,7 @@
 
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from enum import IntEnum, StrEnum
 from typing import Any
@@ -29,11 +30,14 @@ from gyaradax.core.config import (
 )
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.io.gkw import (
+    ParsedInput,
     as_int,
-    load_runtime_params,
     load_scalars,
     parse_input_dat,
+    runtime_params,
+    species_arrays,
     species_blocks,
+    species_scalars,
 )
 
 enable_x64()
@@ -435,6 +439,7 @@ _COLLISIONS = (
 )
 _CONTROLS = (
     "naverage",
+    "disable_per_ky_norm",
     "disp_par",
     "disp_vp",
     "disp_x",
@@ -516,12 +521,12 @@ def gkparams_from_input_dat(input_dat_path: str, **overrides: Any) -> GKParams:
         Configured GKParams instance.
     """
     directory = os.path.dirname(input_dat_path)
-    scalars = load_scalars(directory)
+    scalars = load_scalars(directory, parse_input_dat(input_dat_path))
     return gkparams_from_runtime(scalars, **overrides)
 
 
 def gkparams_from_input_and_geometry(
-    input_dat_path: str, geometry: dict[str, Any], **overrides: Any
+    input_dat_path: str | ParsedInput, geometry: dict[str, Any], **overrides: Any
 ) -> GKParams:
     """Build GKParams from a GKW ``input.dat`` and a computed geometry dict.
 
@@ -530,15 +535,15 @@ def gkparams_from_input_and_geometry(
     only the ion species; every species block becomes a collision background.
 
     Args:
-        input_dat_path: Path to the GKW ``input.dat``.
+        input_dat_path: GKW namelist or path to ``input.dat``.
         geometry: Geometry dict, e.g. from :func:`gyaradax.geometry.compute_geometry_from_input`.
         overrides: Parameter overrides.
 
     Returns:
         GKParams.
     """
-    runtime = load_runtime_params(input_dat_path)
-    inp = parse_input_dat(input_dat_path)
+    inp = input_dat_path if isinstance(input_dat_path, Mapping) else parse_input_dat(input_dat_path)
+    runtime = runtime_params(inp)
 
     scalars: dict[str, Any] = {
         key: float(np.asarray(geometry[key]).reshape(-1)[0]) for key in _GEOMETRY if key in geometry
@@ -547,24 +552,14 @@ def gkparams_from_input_and_geometry(
     num_sp = as_int(inp.get("gridsize", {}).get("number_of_species", 1), 1)
     blocks = species_blocks(inp)
     if blocks[:num_sp]:
-        background = {
-            key: np.array([float(sp.get(source, 1.0)) for sp in blocks])
-            for key, source in (("mas", "mass"), ("tmp", "temp"), ("de", "dens"), ("signz", "z"))
-        }
-        background["vthrat"] = np.sqrt(background["tmp"] / background["mas"])
-        scalars.update({f"coll_bg_{key}": values for key, values in background.items()})
-        targets = {key: values[:num_sp] for key, values in background.items()}
-        for key in ("rlt", "rln"):
-            targets[key] = np.array([float(sp.get(key, 0.0)) for sp in blocks[:num_sp]])
+        arrays = species_arrays(blocks)
+        for key in ("mas", "tmp", "de", "signz", "vthrat"):
+            scalars["coll_bg_" + key] = arrays[key]
+        targets = {key: values[:num_sp] for key, values in arrays.items()}
         ions = targets["signz"] > 0
         if runtime["adiabatic_electrons"] and ions.any():
             targets = {key: values[ions] for key, values in targets.items()}
-        scalars.update(
-            {
-                key: float(values[0]) if len(values) == 1 else values
-                for key, values in targets.items()
-            }
-        )
+        scalars.update(species_scalars(targets))
     return gkparams_from_runtime(scalars | runtime | overrides)
 
 
@@ -602,7 +597,6 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "adaptive_dt",
         "mixed_precision",
         "use_z2z",
-        "disable_per_ky_norm",
     )
     params_dict: dict[str, Any] = {"fac_dtim_nl": 0.95} | _scalars(solver, solver_names)
     params_dict.update(_scalars(grid_cfg, ("adiabatic_electrons",)))

@@ -7,12 +7,12 @@ import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
 from gyaradax.diagnostics.diag import project_all_modes_to_kx0
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import LINEAR_SOLVERS
 from tests.support.cases import rel_l2
-from tests.support.references import PHASES, read_dump_dtim, read_dump_time, reference_pair
+from tests.support.references import PHASES, reference_pair
 
 pytestmark = pytest.mark.reference
 
@@ -53,10 +53,10 @@ def test_linear_trajectory_parity(lin_dir, lin_geom, lin_shape, backend, phase):
     """A linear run from one GKW dump reproduces the next one, chain by chain."""
     start, end = reference_pair(lin_dir, phase)
     params = gkparams_from_input_dat(f"{lin_dir}/input.dat", non_linear=False)
-    dt = read_dump_dtim(f"{lin_dir}/{start}.dat")
+    dt = dump_scalar(f"{lin_dir}/{start}.dat", "DTIM")
     params = replace(params, dt=dt, backend=backend)
-    t_start = read_dump_time(f"{lin_dir}/{start}.dat")
-    steps = int(round((read_dump_time(f"{lin_dir}/{end}.dat") - t_start) / dt))
+    t_start = dump_scalar(f"{lin_dir}/{start}.dat", "TIME")
+    steps = int(round((dump_scalar(f"{lin_dir}/{end}.dat", "TIME") - t_start) / dt))
 
     start_df, _ = load_gkw_dump(f"{lin_dir}/{start}", lin_shape)
     end_df, _ = load_gkw_dump(f"{lin_dir}/{end}", lin_shape)

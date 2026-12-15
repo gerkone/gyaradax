@@ -11,17 +11,13 @@ from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
 from gyaradax.io.gkw import load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.rk4 import default_state, gksolve
+from gyaradax.solver.rk4 import default_state
 from tests.support.backends import CUDA_BRACKETS, NONLINEAR_SOLVERS
 from tests.support.cases import rel_l2
 from tests.support.references import reference_dumps
+from tests.support.solver import step_jitted
 
 pytestmark = pytest.mark.reference
-
-
-@jax.jit
-def _step_jitted(prev_df, geom, params, state, pre):
-    return gksolve(prev_df, geom, params, state, n_steps=1, pre=pre)
 
 
 @pytest.mark.slow
@@ -45,8 +41,8 @@ def test_nonlinear_scaling(backend, use_z2z, mixed_precision, nonlin_geom, nonli
 
     def get_nl_part(amp):
         df = amp * df_rand
-        next_nl, _, _ = _step_jitted(df, nonlin_geom, params_nl, state, pre_nl)
-        next_lin, _, _ = _step_jitted(df, nonlin_geom, params_lin, state, pre_lin)
+        next_nl, _, _ = step_jitted(df, nonlin_geom, params_nl, state, pre_nl)
+        next_lin, _, _ = step_jitted(df, nonlin_geom, params_lin, state, pre_lin)
         return next_nl - next_lin
 
     diff1 = get_nl_part(1e-5)

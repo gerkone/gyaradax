@@ -306,12 +306,13 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     import jax.numpy as jnp
     import numpy as np
 
-    from gyaradax import load_config, sharding as _sharding
-    from gyaradax.geometry import compute_geometry_from_config
+    from gyaradax import load_config
+    from gyaradax import sharding as _sharding
     from gyaradax.core.params import gkparams_from_config
-    from gyaradax.solver.prepare import SolverState, prepare_solver
     from gyaradax.core.state import GKState
-    from gyaradax.io.gkw import load_geometry, read_gkw_dump_dtim
+    from gyaradax.geometry import compute_geometry_from_config
+    from gyaradax.io.gkw import dump_scalar, load_geometry, load_gkw_table
+    from gyaradax.solver.prepare import SolverState, prepare_solver
 
     cfg = load_config(config_path)
     facts = _peek_config(config_path)
@@ -362,7 +363,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     if snapshot is not None and not os.path.isfile(snapshot):
         raise SystemExit(f"error: snapshot {snapshot} not found")
     if k_path is not None:
-        actual_dt = read_gkw_dump_dtim(k_path + ".dat")
+        actual_dt = dump_scalar(k_path + ".dat", "DTIM", default=0.0)
         if 0 < actual_dt < params.dt:
             params = replace(params, dt=actual_dt)
 
@@ -447,7 +448,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
         n_steps = cfg_steps
     elif kinetic and data_dir:
         try:
-            ref_times = np.loadtxt(os.path.join(data_dir, "time.dat"))
+            ref_times = load_gkw_table(os.path.join(data_dir, "time.dat"))[:, 0]
             n_steps = max(block_size, int((ref_times[-1] - float(state.time)) / params.dt))
         except (FileNotFoundError, OSError):
             n_steps = 100 * block_size
@@ -903,8 +904,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 def _cmd_info(args: argparse.Namespace) -> int:
     configure_runtime_env(device=-1, device_list=args.device_list)
 
-    import jax
     from importlib.metadata import version
+
+    import jax
 
     import gyaradax
     from gyaradax.backends.cuda import library
@@ -963,42 +965,31 @@ def _report(output_dir: str, data_dir: str, name: str, kinetic: bool) -> None:
     """Compare time-averaged fluxes against a GKW reference directory."""
     import numpy as np
 
-    flux_path = os.path.join(output_dir, "fluxes.npz")
-    growth_path = os.path.join(output_dir, "growth.npz")
-    if not os.path.exists(flux_path):
+    from gyaradax.io.gkw import load_gkw_table
+    from gyaradax.io.rundir import load_run
+
+    run = load_run(output_dir, fields=("fluxes",))
+    if "fluxes" not in run:
         print("diagnostics not found, skipping comparison")
         return
 
-    fluxes_data = np.load(flux_path)["fluxes"]
-    sim_times = np.load(growth_path)["time"]
     try:
-        ref_fluxes = np.loadtxt(os.path.join(data_dir, "fluxes.dat"))
-        ref_time = np.loadtxt(os.path.join(data_dir, "time.dat"))
-    except (FileNotFoundError, OSError):
+        ref_fluxes = load_gkw_table(os.path.join(data_dir, "fluxes.dat"))
+        ref_time = load_gkw_table(os.path.join(data_dir, "time.dat"))[:, 0]
+    except OSError:
         print("reference data not found, skipping comparison")
         return
 
-    if kinetic and fluxes_data.ndim == 3:
-        avg_start = max(0, len(fluxes_data) - len(fluxes_data) // 4)
-        n_avg = len(fluxes_data) - avg_start
-        print(f"\n{name} time-averaged eflux (last {n_avg} blocks):")
-        for sp_idx, (sp_name, ref_col) in {0: ("ion", 1), 1: ("electron", 4)}.items():
-            if sp_idx >= fluxes_data.shape[1]:
-                continue
-            sim_avg = np.mean(fluxes_data[avg_start:, sp_idx, 1])
-            ref_avg = np.mean(
-                [ref_fluxes[np.argmin(np.abs(ref_time - t)), ref_col] for t in sim_times[avg_start:]]
-            )
-            rel_err = abs(sim_avg - ref_avg) / max(abs(ref_avg), 1e-15)
-            print(f"  {sp_name:>10s}: sim={sim_avg:.4e}  ref={ref_avg:.4e}  rel_err={rel_err:.2e}")
-    else:
-        avg_count = 80
-        sim_avg = np.mean(fluxes_data[-avg_count:, 1])
-        ref_avg = np.mean(
-            [ref_fluxes[np.argmin(np.abs(ref_time - t)), 1] for t in sim_times[-avg_count * 3 :]]
-        )
-        print(f"\n{name} time-averaged eflux (last {avg_count}):")
-        print(f"  sim={sim_avg:.4e}  ref={ref_avg:.4e}  abs_err={abs(sim_avg - ref_avg):.2e}")
+    fluxes = run["fluxes"]
+    count = max(1, len(fluxes) // 4) if kinetic else min(80, len(fluxes))
+    samples = [np.argmin(np.abs(ref_time - t)) for t in run["time"][-count:]]
+    print(f"\n{name} time-averaged eflux (last {count} blocks):")
+    for i, species in enumerate(("ion", "electron")[:fluxes.shape[1]]):
+        sim_avg = np.mean(fluxes[-count:, i, 1])
+        ref_avg = np.mean(ref_fluxes[samples, 3 * i + 1])
+        error = abs(sim_avg - ref_avg)
+        metric = f"rel_err={error / max(abs(ref_avg), 1e-15):.2e}" if kinetic else f"abs_err={error:.2e}"
+        print(f"  {species:>10s}: sim={sim_avg:.4e}  ref={ref_avg:.4e}  {metric}")
 
 
 # ---------------------------------------------------------------------------

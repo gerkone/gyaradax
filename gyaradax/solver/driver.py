@@ -427,12 +427,9 @@ def gk_from_gkw_dir(
     Returns:
         ``(solver, initial_state)``.
     """
-    from gyaradax.core.params import gkparams_from_input_and_geometry
-    from gyaradax.io.gkw import K_files
+    from gyaradax.io.gkw import K_files, run_inputs
 
-    input_dat = os.path.join(gkw_dir, "input.dat")
-    geometry = load_geometry(gkw_dir)
-    params = gkparams_from_input_and_geometry(input_dat, geometry, **overrides)
+    geometry, params, _ = run_inputs(gkw_dir, **overrides)
     solver = prepare_solver(geometry, params)
     k_files = K_files(gkw_dir)
     if k_files:

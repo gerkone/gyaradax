@@ -342,7 +342,8 @@ def gkw_uniform_deck(
             },
         },
     )
-    return text, cm.gkw_ranks(text)
+    from gyaradax.io.gkw import gkw_ranks
+    return text, gkw_ranks(text)
 
 
 def gkw_project(rundir, ns, field="Phi"):
@@ -376,7 +377,8 @@ def gkw_restart_start(rundir, text, nsp, grid, init, amp=1e-4):
         ptext = ptext.replace(f"kykxs_{field} = .true.", f"kykxs_{field} = .false.")
     if not os.path.exists(os.path.join(probe, "FDS")):
         cm.gkw_write(probe, ptext)
-        subprocess.run(["bash", "-c", cm.gkw_command(cm.gkw_ranks(ptext))], cwd=probe, check=True)
+        from gyaradax.io.gkw import gkw_ranks
+        subprocess.run(["bash", "-c", cm.gkw_command(gkw_ranks(ptext))], cwd=probe, check=True)
     f = np.fromfile(os.path.join(probe, "FDS"), "<c16").reshape(nv, nm, ns, 3, 2, nsp, order="F")
     fm = np.abs(f[:, :, :, 2, 0, 0]) / (amp / 2)
     sgr = (np.arange(ns) + 0.5) / ns - 0.5

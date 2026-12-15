@@ -524,7 +524,8 @@ def gkw_zonal_deck(
             "diagnostic": {"lcalc_freq": None, "lcalc_fluxes": None},
         },
     )
-    return text, cm.gkw_ranks(text)
+    from gyaradax.io.gkw import gkw_ranks
+    return text, gkw_ranks(text)
 
 
 def gkw_points(case, gname):

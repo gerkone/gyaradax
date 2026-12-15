@@ -16,7 +16,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from gyaradax.geometry.spec import MILLER_KEYS, miller_gradp_from_config
+from gyaradax.geometry.spec import MILLER_KEYS, miller_gradp_from_config, section_get
 
 GEOMETRY_MODELS = ("circ", "s-alpha", "miller", "slab")
 DISSIPATION_KEYS = ("disp_par", "disp_vp", "disp_x", "disp_y", "idisp", "disp_par_conserve", "disp_par_conserve_kycut")
@@ -152,14 +152,6 @@ class Case:
 
 
 
-def _get(section: Any, key: str, default: Any = None) -> Any:
-    if section is None:
-        return default
-    if isinstance(section, Mapping):
-        return section.get(key, default)
-    return getattr(section, key, default)
-
-
 def _as_list(v: Any, n: int | None = None) -> list[float]:
     if v is None:
         return []
@@ -185,80 +177,80 @@ def case_from_config(config: Any, name: str | None = None) -> Case:
     Returns:
         The case.
     """
-    run, sol, phys, geo, grid = (_get(config, k, {}) or {} for k in ("run", "solver", "physics", "geometry", "grid"))
-    rotation = _get(config, "rotation", {})
+    run, sol, phys, geo, grid = (section_get(config, k, {}) or {} for k in ("run", "solver", "physics", "geometry", "grid"))
+    rotation = section_get(config, "rotation", {})
     for section, key in ((phys, "vcor"), (phys, "uprim"), (phys, "shear_rate"),
                          (rotation, "vcor"), (rotation, "uprim"), (rotation, "shear_rate")):
-        if any(_as_list(_get(section, key))):
+        if any(_as_list(section_get(section, key))):
             raise NotImplementedError(f"{key} (rotation or flow shear) is outside the interop case model")
-    adiabatic = bool(_get(grid, "adiabatic_electrons", True))
+    adiabatic = bool(section_get(grid, "adiabatic_electrons", True))
     keys = ("signz", "mas", "tmp", "de", "rlt", "rln")
     defaults = {"signz": 1.0, "mas": 1.0, "tmp": 1.0, "de": 1.0, "rlt": 1.0, "rln": 1.0}
-    raw = {k: _as_list(_get(phys, k, defaults[k])) for k in keys}
+    raw = {k: _as_list(section_get(phys, k, defaults[k])) for k in keys}
     nsp = max(len(v) for v in raw.values())
     vals = {k: _as_list(v, nsp) for k, v in raw.items()}
     species = tuple(Species(*(vals[k][i] for k in keys)) for i in range(nsp))
     if any(s.dens != 1.0 for s in species) or any(
-        density != 1.0 for density in _as_list(_get(phys, "dgrid", 1.0))
+        density != 1.0 for density in _as_list(section_get(phys, "dgrid", 1.0))
     ):
         raise NotImplementedError(KINETIC_DENSITY_LIMIT)
     if adiabatic and nsp != 1:
         raise ValueError("adiabatic electrons take exactly one kinetic species")
     ion = species[0]
-    te_ad = float(_get(phys, "tmp_e", ion.temp)) if adiabatic else 1.0
-    ne_ad = float(_get(phys, "de_e", ion.z * ion.dens)) if adiabatic else 1.0
-    model = str(_get(geo, "geometry_model", "circ"))
+    te_ad = float(section_get(phys, "tmp_e", ion.temp)) if adiabatic else 1.0
+    ne_ad = float(section_get(phys, "de_e", ion.z * ion.dens)) if adiabatic else 1.0
+    model = str(section_get(geo, "geometry_model", "circ"))
     if model not in GEOMETRY_MODELS:
         raise ValueError(f"geometry_model {model!r} is not one of {GEOMETRY_MODELS}")
-    shape = {k: float(_get(geo, k)) for k in MILLER_KEYS if _get(geo, k) is not None} if model == "miller" else {}
+    shape = {k: float(section_get(geo, k)) for k in MILLER_KEYS if section_get(geo, k) is not None} if model == "miller" else {}
     gradp_type = gradp = None
     if model == "miller":
         pressure = miller_gradp_from_config(geo, phys)
         if pressure:
-            gradp_type = str(_get(geo, "gradp_type")).strip().lower()
+            gradp_type = str(section_get(geo, "gradp_type")).strip().lower()
             if gradp_type != "beta_prime":
                 gradp = pressure["gradp"]
-    coll = _get(config, "collisions", None)
+    coll = section_get(config, "collisions", None)
     collisions = None
-    if coll is not None and bool(_get(coll, "enabled", True)):
-        collisions = {k: _get(coll, k) for k in COLLISION_KEYS if _get(coll, k) is not None}
-    diss = {k: float(_get(sol, k)) for k in DISSIPATION_KEYS if _get(sol, k) is not None}
+    if coll is not None and bool(section_get(coll, "enabled", True)):
+        collisions = {k: section_get(coll, k) for k in COLLISION_KEYS if section_get(coll, k) is not None}
+    diss = {k: float(section_get(sol, k)) for k in DISSIPATION_KEYS if section_get(sol, k) is not None}
     return Case(
-        name=name or str(_get(run, "name", "case")),
+        name=name or str(section_get(run, "name", "case")),
         species=species,
         adiabatic=adiabatic,
         te_ad=te_ad,
         ne_ad=ne_ad,
         model=model,
-        q=float(_get(geo, "q", 1.0)),
-        shat=float(_get(geo, "shat", 0.0)),
-        eps=float(_get(geo, "eps", 0.0)),
+        q=float(section_get(geo, "q", 1.0)),
+        shat=float(section_get(geo, "shat", 0.0)),
+        eps=float(section_get(geo, "eps", 0.0)),
         shape=shape,
-        signB=float(_get(geo, "signB", 1.0)),
-        signJ=float(_get(geo, "signJ", 1.0)),
-        beta=float(_get(phys, "beta", 0.0)),
-        betaprime=float(_get(phys, "betaprime", 0.0)),
+        signB=float(section_get(geo, "signB", 1.0)),
+        signJ=float(section_get(geo, "signJ", 1.0)),
+        beta=float(section_get(phys, "beta", 0.0)),
+        betaprime=float(section_get(phys, "betaprime", 0.0)),
         gradp_type=gradp_type,
         gradp=gradp,
-        drift_gradp_type=str(_get(phys, "drift_gradp_type", "full_drift")),
-        nlapar=bool(_get(sol, "nlapar", False)),
-        nlbpar=bool(_get(sol, "nlbpar", False)),
+        drift_gradp_type=str(section_get(phys, "drift_gradp_type", "full_drift")),
+        nlapar=bool(section_get(sol, "nlapar", False)),
+        nlbpar=bool(section_get(sol, "nlbpar", False)),
         collisions=collisions,
-        ns=int(_get(grid, "ns", 16)),
-        nperiod=int(_get(grid, "nperiod", 1)),
-        nvpar=int(_get(grid, "nvpar", 32)),
-        nmu=int(_get(grid, "nmu", 8)),
-        vpar_max=float(_get(grid, "vpar_max", 3.0)),
-        nkx=int(_get(grid, "nkx", 1)),
-        nky=int(_get(grid, "nky", 2)),
-        krhomax=float(_get(grid, "krhomax", 1.4)),
-        ikxspace=int(_get(grid, "ikxspace", 5)),
-        kxmax=float(_get(geo, "kxmax", 0.0)),
-        dt=float(_get(sol, "dt", 0.01)),
-        n_steps=int(_get(sol, "n_steps", 1000)),
-        naverage=int(_get(sol, "naverage", 40)),
-        non_linear=bool(_get(sol, "non_linear", False)),
-        adaptive_dt=bool(_get(sol, "adaptive_dt", False)),
+        ns=int(section_get(grid, "ns", 16)),
+        nperiod=int(section_get(grid, "nperiod", 1)),
+        nvpar=int(section_get(grid, "nvpar", 32)),
+        nmu=int(section_get(grid, "nmu", 8)),
+        vpar_max=float(section_get(grid, "vpar_max", 3.0)),
+        nkx=int(section_get(grid, "nkx", 1)),
+        nky=int(section_get(grid, "nky", 2)),
+        krhomax=float(section_get(grid, "krhomax", 1.4)),
+        ikxspace=int(section_get(grid, "ikxspace", 5)),
+        kxmax=float(section_get(geo, "kxmax", 0.0)),
+        dt=float(section_get(sol, "dt", 0.01)),
+        n_steps=int(section_get(sol, "n_steps", 1000)),
+        naverage=int(section_get(sol, "naverage", 40)),
+        non_linear=bool(section_get(sol, "non_linear", False)),
+        adaptive_dt=bool(section_get(sol, "adaptive_dt", False)),
         dissipation=diss,
     )
 

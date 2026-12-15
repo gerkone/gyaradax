@@ -3,7 +3,7 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 from gyaradax.core.params import gkparams_from_config, gkparams_from_runtime
-from gyaradax.io.gkw import load_runtime_params
+from gyaradax.io.gkw import parse_input_dat, runtime_params
 
 
 def _write_input(tmp_path: Path, control_body: str) -> Path:
@@ -37,7 +37,7 @@ def test_gkw_runtime_fac_dtim_est_and_fac_dtim_nl_parse_separately(tmp_path: Pat
         tmp_path,
         "NON_LINEAR = .true.\nNL_DTIM_EST = .true.\nFAC_DTIM_EST = 0.77\nFAC_DTIM_NL = 0.33\n",
     )
-    runtime = load_runtime_params(str(input_path))
+    runtime = runtime_params(parse_input_dat(str(input_path)))
     params = gkparams_from_runtime(runtime)
 
     assert params.adaptive_dt is True

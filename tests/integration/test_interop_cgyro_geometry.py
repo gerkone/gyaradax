@@ -11,6 +11,7 @@ from gyaradax.geometry import geometry_spec_from_config, get_geometry_model
 from gyaradax.geometry.tensors import _calc_geom_tensors
 from gyaradax.interop import cgyro, config_from_case
 from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
+from tests.support.cases import rel_max
 
 GEO_DECK = dict(
     rmin=0.5,
@@ -154,11 +155,6 @@ GEO = {
 }
 
 
-def _rel(a, b):
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    return float(np.max(np.abs(a - b)) / np.max(np.abs(b)))
-
-
 def test_beta_star_map_matches_cgyro_geo(tmp_path):
     """gyaradax Miller with gradp_type beta_prime and betaprime = -beta_* RMAJ b_u^2 against GEO numbers."""
     model = get_geometry_model("miller")
@@ -210,7 +206,7 @@ def test_beta_star_map_matches_cgyro_geo(tmp_path):
         "D^zeta": (np.asarray(dfun[:, 1]) * bn, -kq * geo["gq"] * curv),
     }
     for k, (a, b) in checks.items():
-        assert _rel(a, b) < 1e-4, f"{k}: {_rel(a, b):.2e}"
+        assert rel_max(a, b) < 1e-4, f"{k}: {rel_max(a, b):.2e}"
 
     # pressure term of the curvature drift in precompute: bn drift_y(vpar 1) - drift_y(mu 1)
     def drift(vp, mu):
@@ -235,4 +231,4 @@ def test_beta_star_map_matches_cgyro_geo(tmp_path):
 
     vp2 = drift(1.0, 0.0)
     bmu = drift(0.0, 1.0)
-    assert _rel(vp2 * bn - bmu, kq * geo["gq"] * geo["gcos2"]) < 1e-4
+    assert rel_max(vp2 * bn - bmu, kq * geo["gq"] * geo["gcos2"]) < 1e-4

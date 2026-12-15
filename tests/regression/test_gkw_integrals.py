@@ -5,15 +5,15 @@ import numpy as np
 import pytest
 
 from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic, get_integrals
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi, calculate_phi_kinetic, geom_tensors
-from tests.support.references import PHASES, read_dump_time, reference_pair
+from tests.support.references import PHASES, reference_pair
 
 pytestmark = pytest.mark.reference
 
 
 def _matched_time(directory, dump):
-    time = read_dump_time(os.path.join(directory, f"{dump}.dat"))
+    time = dump_scalar(os.path.join(directory, f"{dump}.dat"), "TIME")
     times = np.loadtxt(os.path.join(directory, "time.dat"))
     index = np.argmin(np.abs(times - time))
     if not np.isclose(times[index], time, rtol=1e-4):

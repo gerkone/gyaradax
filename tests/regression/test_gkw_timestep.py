@@ -3,11 +3,11 @@ import os
 import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.cfl import estimate_timestep
-from tests.support.references import read_dump_dtim, reference_pair
+from tests.support.references import reference_pair
 
 pytestmark = pytest.mark.reference
 
@@ -22,7 +22,7 @@ def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_geom, kinetic
 
     dat_path = os.path.join(kinetic_dir, f"{first}.dat")
 
-    gkw_dtim = read_dump_dtim(dat_path)
+    gkw_dtim = dump_scalar(dat_path, "DTIM")
 
     df, _ = load_gkw_dump(os.path.join(kinetic_dir, first), kinetic_shape, n_species=2)
     params = gkparams_from_input_dat(

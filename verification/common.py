@@ -7,9 +7,7 @@ v_th,ref = sqrt(2 T_ref / m_ref), time in R_ref / v_th,ref, wavenumbers in
 """
 
 import json
-import math
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -24,10 +22,6 @@ GKW_BIN = os.environ.get("GKW_BIN", "gkw.x")
 GKW_ENV = os.environ.get("GKW_ENV", "")
 GKW_VERSION = "GKW d3c02d8a (0.4-b1-1250), CPU build"
 MPI_FLAGS = os.environ.get("VALIDATION_MPI_FLAGS", "")
-
-
-def gkw_ranks(text):
-    return math.prod(int(v) for v in re.findall(r"^\s*n_procs_\w+\s*=\s*(\d+)", text, re.M))
 
 
 def plasma_dispersion(x):
@@ -297,34 +291,15 @@ def gkw_done(rundir):
 
 def gkw_rhtest(rundir):
     """Time and the FSA ky = 0 potential of each kx from GKW's ``rhtest`` diagnostic (finit zonal / gam)."""
-    t = np.loadtxt(os.path.join(rundir, "time.dat"), ndmin=2)[:, 0]
-    re = np.loadtxt(os.path.join(rundir, "rhtest_real"), ndmin=2)
-    im = np.loadtxt(os.path.join(rundir, "rhtest_imag"), ndmin=2)
+    from gyaradax.io.gkw import grid_axis, load_gkw_table
+
+    t = load_gkw_table(os.path.join(rundir, "time.dat"))[:, 0]
+    re = load_gkw_table(os.path.join(rundir, "rhtest_real"))
+    im = load_gkw_table(os.path.join(rundir, "rhtest_imag"))
     n = min(len(t), len(re))
     # one row of kx per binormal mode
-    kx = np.loadtxt(os.path.join(rundir, "kxrh"), ndmin=2)[0]
+    kx = grid_axis(os.path.join(rundir, "kxrh"))
     return t[:n], re[:n] + 1j * im[:n], kx
 
 
 CODES = ("gyaradax", "GKW", "CGYRO", "GENE")
-
-
-def code_style(code):
-    """Marker style of each code: gyaradax filled blue circles, the reference codes open markers."""
-    from gyaradax.diagnostics.plot_utils import JAX_COLORS
-
-    styles = {
-        "gyaradax": dict(
-            marker="o", color=JAX_COLORS["blue"], mfc=JAX_COLORS["blue"], ms=6, ls="none", zorder=6
-        ),
-        "GKW": dict(
-            marker="s", color=JAX_COLORS["red"], mfc="none", ms=8, mew=1.3, ls="none", zorder=5
-        ),
-        "CGYRO": dict(
-            marker="^", color=JAX_COLORS["green"], mfc="none", ms=8, mew=1.3, ls="none", zorder=5
-        ),
-        "GENE": dict(
-            marker="D", color=JAX_COLORS["purple"], mfc="none", ms=7, mew=1.3, ls="none", zorder=5
-        ),
-    }
-    return styles[code]

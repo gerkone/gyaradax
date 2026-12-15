@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-
-
-def _run_fresh_python(code: str) -> None:
-    subprocess.run([sys.executable, "-c", code], check=True)
+from tests.support.process import run_fresh_python
 
 
 def test_import_gyaradax_keeps_heavy_modules_lazy_in_fresh_process() -> None:
-    _run_fresh_python(
+    run_fresh_python(
         """
 import sys
 import jax
@@ -32,7 +27,7 @@ for name in (
 
 
 def test_top_level_solver_export_is_lazy_and_cached_in_fresh_process() -> None:
-    _run_fresh_python(
+    run_fresh_python(
         """
 import sys
 import gyaradax
@@ -48,7 +43,7 @@ assert gksolve is first
 
 
 def test_common_top_level_imports_still_work_in_fresh_process() -> None:
-    _run_fresh_python(
+    run_fresh_python(
         """
 from gyaradax import GKParams, GKPre, gk_init, gksolve, load_config
 assert callable(load_config)
@@ -61,7 +56,7 @@ assert GKPre.__name__ == 'GKPre'
 
 
 def test_current_all_exports_resolve_lazily_in_fresh_process() -> None:
-    _run_fresh_python(
+    run_fresh_python(
         """
 import gyaradax
 for name in gyaradax.__all__:

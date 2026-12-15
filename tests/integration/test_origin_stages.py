@@ -176,7 +176,6 @@ def test_parallel_damping_matches_production(scheme):
 
 
 def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
-    from gyaradax.core import params as config
     from gyaradax.io import gkw
     from gyaradax.solver import driver
     from gyaradax.solver.rk4 import mode_amplitude
@@ -186,8 +185,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
     o = pre.sbp.origin
     values = np.random.default_rng(42).normal(size=(*o.fm.shape, 1, 2))
     raw = jnp.asarray(values, dtype=jnp.complex128)
-    monkeypatch.setattr(driver, "load_geometry", lambda path: geom)
-    monkeypatch.setattr(config, "gkparams_from_input_and_geometry", lambda *args: p)
+    monkeypatch.setattr(gkw, "run_inputs", lambda path: (geom, p, {}))
     monkeypatch.setattr(gkw, "K_files", lambda path: ["K"])
     monkeypatch.setattr(gkw, "load_gkw_dump", lambda *args, **kwargs: (raw, {"time": 0.0}))
     _, (df, state) = driver.gk_from_gkw_dir(str(tmp_path))

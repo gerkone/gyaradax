@@ -19,6 +19,28 @@ import sys
 import numpy as np
 
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from gyaradax.io.rundir import load_run
+
+
+def frame_diagnostics(diag_dir, snapshots, times):
+    """First species heat flux and the nearest spectrum to each rendered snapshot."""
+    run = load_run(diag_dir, ("fluxes", "ky_spec", "kx_spec"))
+    if "fluxes" in run:
+        heat, clock = run["fluxes"][:, 0, 1], run["time"]
+    else:
+        heat = np.array([np.sum(np.abs(s["phi"]) ** 2) for s in snapshots])
+        clock = np.asarray(times)
+
+    def spectrum(key, axes):
+        if key not in run:
+            return np.array([np.sum(np.abs(s["phi"]) ** 2, axis=axes) for s in snapshots])
+        indices = [np.argmin(np.abs(run[key + "_time"] - t)) for t in times]
+        return run[key][indices]
+
+    return heat, clock, spectrum("ky_spec", (0, 1)), spectrum("kx_spec", (0, 2))
+
+
 def load_snapshots(output_dir, last_only=False):
     files = sorted(glob.glob(os.path.join(output_dir, "step_*.npz")))
     if not files:
@@ -103,33 +125,7 @@ def generate_mp4(
     if vmax_skk < 1e-30:
         vmax_skk = 1.0
 
-    # load diagnostics from the snapshot directory
-    # diag_dir is passed as a parameter
-    eflux_trace = growth_all = kyspec_all = kxspec_all = diag_times = None
-    try:
-        fd = np.load(os.path.join(diag_dir, "fluxes.npz"))
-        eflux_trace = fd["fluxes"][:, 1]
-        diag_times = fd.get("time", np.load(os.path.join(diag_dir, "growth.npz"))["time"])
-    except (FileNotFoundError, KeyError):
-        pass
-    try:
-        growth_all = np.load(os.path.join(diag_dir, "growth.npz"))["growth"]
-    except (FileNotFoundError, KeyError):
-        pass
-    try:
-        kyspec_all = np.load(os.path.join(diag_dir, "kyspec.npz"))["ky_spec"]
-        kxspec_all = np.load(os.path.join(diag_dir, "kxspec.npz"))["kx_spec"]
-    except (FileNotFoundError, KeyError):
-        pass
-
-    if eflux_trace is None:
-        eflux_trace = np.array([float(np.sum(np.abs(s["phi"]) ** 2)) for s in snapshots])
-        diag_times = np.array(times)
-    if kyspec_all is None:
-        kyspec_all = np.array([np.sum(np.abs(s["phi"]) ** 2, axis=(0, 1)) for s in snapshots])
-        kxspec_all = np.array([np.sum(np.abs(s["phi"]) ** 2, axis=(0, 2)) for s in snapshots])
-    if growth_all is None:
-        growth_all = np.zeros((len(times), nky))
+    eflux_trace, diag_times, kyspec_all, kxspec_all = frame_diagnostics(diag_dir, snapshots, times)
 
     # torus mesh — seamless: use endpoint=False, then append first column
     n_t, n_z = max(nx, 80), max(ny, 200)
@@ -312,8 +308,8 @@ def generate_mp4(
         ax_flux.set_ylim(0, max(ef_now * 1.3, 1e-6))
 
         # spectra: ylim adapts to current frame
-        ky_now = kyspec_all[di]
-        kx_now = kxspec_all[di]
+        ky_now = kyspec_all[fi]
+        kx_now = kxspec_all[fi]
         kyspec_line.set_data(np.arange(len(ky_now)), ky_now)
         kxspec_line.set_data(np.arange(len(kx_now)), kx_now)
         ky_max_now = max(float(np.max(ky_now)), 1e-30)
@@ -363,26 +359,7 @@ def generate_html_viewer(snapshots, output_path, R0=3.0, a=1.0, diag_dir=".", dr
     if vmax < 1e-30:
         vmax = 1.0
 
-    # load diagnostics
-    eflux_trace = kyspec_all = kxspec_all = diag_times = None
-    try:
-        fd = np.load(os.path.join(diag_dir, "fluxes.npz"))
-        eflux_trace = fd["fluxes"][:, 1].tolist()
-        diag_times = fd.get("time", np.load(os.path.join(diag_dir, "growth.npz"))["time"]).tolist()
-    except (FileNotFoundError, KeyError):
-        pass
-    try:
-        kyspec_all = np.load(os.path.join(diag_dir, "kyspec.npz"))["ky_spec"].tolist()
-        kxspec_all = np.load(os.path.join(diag_dir, "kxspec.npz"))["kx_spec"].tolist()
-    except (FileNotFoundError, KeyError):
-        pass
-
-    if eflux_trace is None:
-        eflux_trace = [float(np.sum(np.abs(s["phi"]) ** 2)) for s in snapshots]
-        diag_times = times
-    if kyspec_all is None:
-        kyspec_all = [np.sum(np.abs(s["phi"]) ** 2, axis=(0, 1)).tolist() for s in snapshots]
-        kxspec_all = [np.sum(np.abs(s["phi"]) ** 2, axis=(0, 2)).tolist() for s in snapshots]
+    eflux_trace, diag_times, kyspec_all, kxspec_all = frame_diagnostics(diag_dir, snapshots, times)
 
     # serialize frames as flat float lists
     phi_flat = [f.ravel().tolist() for f in frames_phi]
@@ -461,10 +438,10 @@ const R0={R0}, AA={a}, NX={nx}, NY={ny};
 const VMAX={vmax};
 const TIMES={_json.dumps([round(t, 3) for t in times])};
 const PHI={_json.dumps(phi_flat)};
-const FLUX_T={_json.dumps([round(t, 3) for t in diag_times])};
-const FLUX={_json.dumps([round(v, 6) for v in eflux_trace])};
-const KYSPEC={_json.dumps(kyspec_all)};
-const KXSPEC={_json.dumps(kxspec_all)};
+const FLUX_T={_json.dumps([round(float(t), 3) for t in diag_times])};
+const FLUX={_json.dumps([round(float(v), 6) for v in eflux_trace])};
+const KYSPEC={_json.dumps(kyspec_all.tolist())};
+const KXSPEC={_json.dumps(kxspec_all.tolist())};
 const NF=TIMES.length;
 
 let scene,camera,renderer,mesh,frameIdx=NF-1,playing=false,playInterval;
@@ -611,8 +588,8 @@ function updateFrame(fi) {{
   for(let i=0;i<FLUX_T.length;i++){{ let d=Math.abs(FLUX_T[i]-TIMES[fi]); if(d<minD){{minD=d;di=i;}} }}
 
   drawLine('c-flux',FLUX.slice(0,di+1),di,false,FLUX[di]);
-  if(KYSPEC[di]) drawSpectrum('c-ky',KYSPEC[di],true);
-  if(KXSPEC[di]) drawSpectrum('c-kx',KXSPEC[di],true);
+  if(KYSPEC[fi]) drawSpectrum('c-ky',KYSPEC[fi],true);
+  if(KXSPEC[fi]) drawSpectrum('c-kx',KXSPEC[fi],true);
   drawPhi(fi);
 
   document.getElementById('time-label').textContent='t = '+TIMES[fi].toFixed(1);

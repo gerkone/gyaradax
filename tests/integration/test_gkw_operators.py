@@ -7,7 +7,7 @@ import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
 from gyaradax.diagnostics.diag import term_iii_fft_pack_roundtrip, term_iii_rhs
-from gyaradax.io.gkw import load_gkw_dump, load_runtime_params
+from gyaradax.io.gkw import load_gkw_dump, parse_input_dat, runtime_params
 from gyaradax.operators.poisson import calculate_phi, calculate_phi_kinetic, geom_tensors
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver.cfl import estimate_linear_timestep, estimate_nl_timestep, estimate_timestep
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.reference
 
 def test_runtime_params_types_and_values(nonlin_dir):
     """verify that runtime parameters are parsed with correct types."""
-    runtime = load_runtime_params(os.path.join(nonlin_dir, "input.dat"))
+    runtime = runtime_params(parse_input_dat(os.path.join(nonlin_dir, "input.dat")))
 
     assert isinstance(runtime["dtim"], float)
     assert isinstance(runtime["naverage"], int)

@@ -3,31 +3,9 @@
 import hashlib
 import json
 import os
-import re
 from functools import cache
 
 import pytest
-
-
-def read_dump_time(dat_path):
-    """read simulation TIME from a gkw .dat metadata file."""
-    with open(dat_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    m = re.search(r"TIME\s*=\s*([0-9eE+\-.]+)", text)
-    if m is None:
-        raise ValueError(f"TIME not found in {dat_path}")
-    return float(m.group(1))
-
-
-def read_dump_dtim(dat_path):
-    """read the actual DTIM from a gkw dump .dat metadata file."""
-    with open(dat_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    m = re.search(r"DTIM\s*=\s*([0-9eE+\-.]+)", text)
-    if m is None:
-        raise ValueError(f"DTIM not found in {dat_path}")
-    return float(m.group(1))
-
 
 REPO_ID = "gerkone/gyaradax-tests"
 DATA_ROOT = os.path.abspath(

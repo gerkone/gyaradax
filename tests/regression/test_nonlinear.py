@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import CUDA_BRACKETS, NONLINEAR_SOLVERS
 from tests.support.cases import rel_l2
-from tests.support.references import PHASES, read_dump_dtim, read_dump_time, reference_pair
+from tests.support.references import PHASES, reference_pair
 
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
@@ -56,8 +56,8 @@ def test_iteration_parity(
 
     params = gkparams_from_input_dat(f"{nonlin_dir}/input.dat", non_linear=True)
     params = replace(params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
-    t_start = read_dump_time(f"{nonlin_dir}/{start_name}.dat")
-    steps = int(round((read_dump_time(f"{nonlin_dir}/{end_name}.dat") - t_start) / params.dt))
+    t_start = dump_scalar(f"{nonlin_dir}/{start_name}.dat", "TIME")
+    steps = int(round((dump_scalar(f"{nonlin_dir}/{end_name}.dat", "TIME") - t_start) / params.dt))
     nky = len(nonlin_geom["krho"])
     state = replace(default_state(nky), time=jnp.array(t_start, dtype=jnp.float64))
 
@@ -83,7 +83,7 @@ def _kinetic_params_from_dir(kinetic_dir, dump_name):
     The dump metadata records the dtim that was actually used.
     """
     # Read the actual dtim from the dump metadata
-    actual_dt = read_dump_dtim(os.path.join(kinetic_dir, f"{dump_name}.dat"))
+    actual_dt = dump_scalar(os.path.join(kinetic_dir, f"{dump_name}.dat"), "DTIM")
     return gkparams_from_input_dat(
         os.path.join(kinetic_dir, "input.dat"),
         non_linear=True,
@@ -195,8 +195,8 @@ def test_kinetic_iteration_parity(
     params = replace(params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
 
     # Compute exact step count from time difference and actual dtim
-    t_start = read_dump_time(os.path.join(kinetic_dir, f"{start_name}.dat"))
-    t_end = read_dump_time(os.path.join(kinetic_dir, f"{end_name}.dat"))
+    t_start = dump_scalar(os.path.join(kinetic_dir, f"{start_name}.dat"), "TIME")
+    t_end = dump_scalar(os.path.join(kinetic_dir, f"{end_name}.dat"), "TIME")
     steps = int(round((t_end - t_start) / params.dt))
 
     nky = len(kinetic_geom["krho"])

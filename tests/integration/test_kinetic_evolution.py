@@ -5,11 +5,11 @@ import jax.numpy as jnp
 import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import NONLINEAR_SOLVERS
-from tests.support.references import read_dump_time, reference_pair
+from tests.support.references import reference_pair
 
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
@@ -94,7 +94,7 @@ def test_adaptive_dt_kinetic_no_nan(
     df, _ = load_gkw_dump(os.path.join(kinetic_dir, first), kinetic_shape, n_species=n_species)
 
     dat_path = os.path.join(kinetic_dir, f"{first}.dat")
-    t_start = read_dump_time(dat_path)
+    t_start = dump_scalar(dat_path, "TIME")
 
     params = gkparams_from_input_dat(
         os.path.join(kinetic_dir, "input.dat"),

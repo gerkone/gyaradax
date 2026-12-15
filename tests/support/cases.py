@@ -5,6 +5,11 @@ import os
 import numpy as np
 
 
+def rel_max(a, b):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    return float(np.max(np.abs(a - b)) / np.max(np.abs(b)))
+
+
 def rel_l2(pred, ref, eps=1e-30):
     """relative l2 error between two arrays."""
     return float(

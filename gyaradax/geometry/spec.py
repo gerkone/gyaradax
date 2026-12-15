@@ -13,7 +13,7 @@ from typing import Any, Mapping
 from warnings import warn
 
 
-def _section_get(section: Any, key: str, default: Any = None) -> Any:
+def section_get(section: Any, key: str, default: Any = None) -> Any:
     """Read a value from either an OmegaConf-style object or a mapping."""
     if isinstance(section, Mapping):
         return section.get(key, default)
@@ -49,39 +49,6 @@ class GeometrySpec:
     Rref: float = 100.0
     model_params: Mapping[str, Any] = field(default_factory=dict)
 
-    @property
-    def geom_type(self) -> str:
-        """Compatibility alias for the historical ``compute_geometry`` name."""
-        return self.model
-
-    def compute_kwargs(self) -> dict[str, Any]:
-        """Keyword arguments of :func:`~gyaradax.geometry.geom.compute_geometry` for this spec.
-
-        Returns:
-            Dict of keyword arguments, model parameters included.
-        """
-        return {
-            "q": self.q,
-            "shat": self.shat,
-            "eps": self.eps,
-            "ns": self.ns,
-            "nkx": self.nkx,
-            "nky": self.nky,
-            "nvpar": self.nvpar,
-            "nmu": self.nmu,
-            "vpar_max": self.vpar_max,
-            "nperiod": self.nperiod,
-            "kxmax": self.kxmax,
-            "krhomax": self.krhomax,
-            "ikxspace": self.ikxspace,
-            "signB": self.signB,
-            "signJ": self.signJ,
-            "Rref": self.Rref,
-            "geom_type": self.model,
-            **dict(self.model_params),
-        }
-
-
 MILLER_KEYS = ("kappa", "delta", "square", "skappa", "sdelta", "ssquare", "Zmil", "dRmil", "dZmil")
 GRADP_TYPES = ("alpha", "alpha_mhd", "pprime", "beta_prime_input", "beta_prime")
 
@@ -101,8 +68,8 @@ def miller_gradp_from_config(geometry: Any, physics: Any) -> dict[str, Any]:
     Returns:
         ``{"gradp", "gradp_type"}`` for the Miller model, empty without either key.
     """
-    gradp = _section_get(geometry, "gradp", None)
-    gradp_type = _section_get(geometry, "gradp_type", None)
+    gradp = section_get(geometry, "gradp", None)
+    gradp_type = section_get(geometry, "gradp_type", None)
     if gradp is None and gradp_type is None:
         return {}
     if gradp_type is None:
@@ -113,7 +80,7 @@ def miller_gradp_from_config(geometry: Any, physics: Any) -> dict[str, Any]:
     if gradp_type == "beta_prime":
         if gradp is not None:
             raise ValueError("geometry: gradp_type beta_prime reads physics.betaprime; drop gradp")
-        betaprime = _section_get(physics, "betaprime", None)
+        betaprime = section_get(physics, "betaprime", None)
         if betaprime is None:
             raise ValueError("geometry: gradp_type beta_prime needs physics.betaprime")
         return {"gradp": float(betaprime), "gradp_type": "beta_prime_input"}
@@ -204,8 +171,8 @@ def geometry_spec_from_config(cfg: Any) -> GeometrySpec:
     Returns:
         GeometrySpec.
     """
-    gc = _section_get(cfg, "geometry", {})
-    gr = _section_get(cfg, "grid")
+    gc = section_get(cfg, "geometry", {})
+    gr = section_get(cfg, "grid")
     kwargs: dict[str, Any] = {}
     int_keys = {"ns", "nkx", "nky", "nvpar", "nmu", "nperiod", "ikxspace"}
     for key, section in [
@@ -226,19 +193,19 @@ def geometry_spec_from_config(cfg: Any) -> GeometrySpec:
         ("krhomax", gr),
         ("ikxspace", gr),
     ]:
-        val = _section_get(section, key, None)
+        val = section_get(section, key, None)
         if val is not None:
             kwargs[key] = int(val) if key in int_keys else float(val)
 
-    gm = _section_get(gc, "geometry_model", None)
+    gm = section_get(gc, "geometry_model", None)
     if gm is not None:
         kwargs["geom_type"] = str(gm)
     if kwargs.get("geom_type") == "miller":
         for key in MILLER_KEYS:
-            val = _section_get(gc, key, None)
+            val = section_get(gc, key, None)
             if val is not None:
                 kwargs[key] = float(val)
-        kwargs.update(miller_gradp_from_config(gc, _section_get(cfg, "physics", {})))
-    elif any(_section_get(gc, key) is not None for key in ("gradp", "gradp_type")):
+        kwargs.update(miller_gradp_from_config(gc, section_get(cfg, "physics", {})))
+    elif any(section_get(gc, key) is not None for key in ("gradp", "gradp_type")):
         warn("geometry: gradp and gradp_type apply only to Miller geometry", stacklevel=2)
     return geometry_spec_from_compute_kwargs(**kwargs)

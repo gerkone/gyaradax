@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 
 from gyaradax.core.params import gkparams_from_input_dat
-from gyaradax.io.gkw import load_gkw_dump
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve
 from tests.support.backends import NONLINEAR_SOLVERS
 from tests.support.cases import rel_l2
-from tests.support.references import read_dump_time, reference_pair
+from tests.support.references import reference_pair
 
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
@@ -48,7 +48,7 @@ def test_init_f_trajectory_parity(
     nky = len(nonlin_geom["krho"])
 
     first, _ = reference_pair(nonlin_dir, "early")
-    steps = int(round(read_dump_time(f"{nonlin_dir}/{first}.dat") / params.dt))
+    steps = int(round(dump_scalar(f"{nonlin_dir}/{first}.dat", "TIME") / params.dt))
     state = default_state(nky=nky)
     pred_df, _, _ = gksolve(df_init, nonlin_geom, params, state, steps)
 

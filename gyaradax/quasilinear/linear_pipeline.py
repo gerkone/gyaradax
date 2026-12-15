@@ -1,37 +1,10 @@
 """QL inputs from a GKW run directory (`linear_from_fds`) and the spectra harvest of one linear run."""
 
-import dataclasses
 import os
-import re
-from io import StringIO
 
 import jax.numpy as jnp
-import numpy as np
 
-
-def _fix_fortran_floats(line):
-    # "1.234-100" -> "1.234E-100" for malformed Fortran output
-    return re.sub(r"(?<=\d)([+-]\d{2,3})", r"E\1", line)
-
-
-def _robust_loadtxt(path):
-    try:
-        return np.loadtxt(path)
-    except Exception:
-        with open(path) as f:
-            lines = [_fix_fortran_floats(line) for line in f]
-        return np.loadtxt(StringIO("".join(lines)))
-
-
-def _setup_params(gkw_dir):
-    from gyaradax.core.params import gkparams_from_input_and_geometry
-    from gyaradax.io.gkw import load_geometry
-
-    geometry = load_geometry(gkw_dir)
-    params = gkparams_from_input_and_geometry(os.path.join(gkw_dir, "input.dat"), geometry)
-    if not params.integration.disable_per_ky_norm:
-        params = dataclasses.replace(params, disable_per_ky_norm=True)
-    return geometry, params
+from gyaradax.io.gkw import load_gkw_table, run_inputs
 
 
 def _harvest(geometry, df, phi, state, *, params, apar, bpar, pre):
@@ -140,11 +113,11 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     Returns:
         Dict of the QL inputs (growth rates, spectra, per-mode fluxes, geometry).
     """
+    from gyaradax.io.gkw import load_gkw_dump
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.operators.precompute import stage_coefficients
-    from gyaradax.io.gkw import load_gkw_dump
 
-    geometry, params = _setup_params(gkw_dir)
+    geometry, params, _ = run_inputs(gkw_dir, disable_per_ky_norm=True)
     physics = params.physics
     n_species = 1 if physics.adiabatic_electrons else int(jnp.asarray(physics.mas).size)
 
@@ -156,8 +129,8 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
 
     # converged γ from growth.dat last row
-    growth = _robust_loadtxt(os.path.join(gkw_dir, "growth.dat"))
-    gamma = growth[-1, :] if growth.ndim > 1 else growth
+    growth = load_gkw_table(os.path.join(gkw_dir, "growth.dat"))
+    gamma = growth[-1]
     nky = int(len(geometry["krho"]))
     if gamma.shape[0] == nky + 1:
         gamma = gamma[1:]
