@@ -166,7 +166,7 @@ def apply(
             **attrs,
         )
         if plane:
-            # XLA owns the per-call gradient buffer, including under graph capture.
+            # per-call gradient buffer owned by XLA during graph capture
             scratch = jax.ShapeDtypeStruct((a_pot.shape[0], mrad, mphi), jnp.complex64)
             call = ffi.ffi_call(kernel_name, (spec, scratch), vmap_method="sequential")
             out, _ = call(*operands, **common)

@@ -59,7 +59,7 @@ def _projection(geometry, params: GKParams, layout: SpeciesLayout, sp, ky):
     mode: DissipationProjection = params.numerics.disp_par_conserve
     match mode:
         case DissipationProjection.ABS_VELOCITY:
-            # CGYRO cgyro_upwind.F90 uses one even |vpar|-weighted density moment.
+            # even |vpar|-weighted density moment from CGYRO cgyro_upwind.F90
             av = jnp.abs(vp)
             gaa = jnp.sum(w * av**2 * bessel * fmax, axis=axes, keepdims=True)
             w0 = w * av
@@ -80,7 +80,7 @@ def _projection(geometry, params: GKParams, layout: SpeciesLayout, sp, ky):
 
     kycut = float(params.numerics.disp_par_conserve_kycut)
     if kycut > 0.0:
-        # Keep plain dissipation for zonal modes (Rosenbluth-Hinton residual).
+        # unprojected dissipation for zonal modes
         kth = jnp.asarray(geometry.get("kthnorm", 1.0), dtype=jnp.float64)
         mask = ((ky * kth <= kycut) & (ky > 0.0)).astype(jnp.float64)
         e0 = e0 * mask

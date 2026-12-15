@@ -20,8 +20,7 @@ from gyaradax.operators.prepare.species import SpeciesLayout, species_geometry
 def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
     """Prepare Poisson or the coupled magnetic solve, and optional Ampere response."""
     out = {}
-    # SBP applies the even field rows to a shared integral over v_parallel.
-    # Build only the remaining mu weights, including for the coupled B solve.
+    # mu weights after the shared SBP integral over v_parallel
     unit_vp = None
     if isinstance(params.numerics.parallel, SBP):
         vp = jnp.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)

@@ -46,8 +46,7 @@ def prepare(case):
     hlo = step.as_text()
     if hlo is None or memory is None:
         raise RuntimeError("The benchmark requires compiled HLO and buffer statistics")
-    # Compare compiled instruction shapes and operation counts independently of
-    # source locations, parameter order and compiler-generated instruction names.
+    # signature of instruction shapes and opcodes without compiler-generated names
     ops = sorted(re.findall(r"^  (?:ROOT )?%[^ ]+ = (.+? [a-z-]+)\(", hlo, flags=re.MULTILINE))
     signature = hashlib.sha256("\n".join(ops).encode()).hexdigest()
     print(

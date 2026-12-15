@@ -106,7 +106,7 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     velocity: T
     amplitude: T
 
-    # Field inverse and surface correction (vpar contracted).
+    # field inverse and surface correction after vpar contraction
     inverse_rows: T | None = None  # leading field axis
     average: T | None = None  # (s, 1, 1)
     zonal_lift: T | None = None  # (s, kx, ky)
@@ -117,7 +117,7 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     face_even_odd: T | None = None  # (face, parity, row, column)
     face_correction: T | None = None  # (face, row, column)
 
-    # Trapping, streaming and the orbit adjoint.
+    # trapping, streaming and the orbit adjoint
     skew_lift: T | None = None
     skew_taps: T | None = None  # leading velocity tap axis
     stream_gradient: T | None = None
@@ -137,13 +137,13 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     stream_sum: T | None = None
     stream_taps: T | None = None  # leading spatial tap axis
 
-    # Curvature or upwind volume dissipation.
+    # curvature or upwind volume dissipation
     curvature_rows: T | None = None  # s includes one halo on either side
     speed_v: T | None = None
     volume_basis: T | None = None  # (species, mu, rank, s, kx, ky)
     volume_upwind: UpwindFactors[T] | None = None
 
-    # Compact skin moments and constrained Fourier origin.
+    # compact skin moments and constrained Fourier origin
     skin_q: T | None = None
     skin_t: T | None = None
     skin_speed_q: T | None = None

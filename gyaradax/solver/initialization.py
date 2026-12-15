@@ -70,7 +70,7 @@ def init_f(
         return df
 
     if mesh is not None:
-        # Partition the producer (including PRNG) before allocating the phase-space array.
+        # shard the random draw and the phase-space array together
         initialize = jax.jit(initialize, out_shardings=distribution_sharding(mesh, grid, shape))
     return initialize(geometry, amp_init_real, amp_init_imag, seed)
 
@@ -113,7 +113,7 @@ def _distribution(geometry, finit, amp_init_real, amp_init_imag, seed, shape, ix
             df = jnp.broadcast_to((prof_s * density)[..., None, None], shape)
 
         case "zonal":
-            # Rosenbluth-Hinton: excite kx = ±1 for ions only (GKW init.f90).
+            # ion modes kx = ±1 for the Rosenbluth-Hinton test (GKW init.f90)
             envelope = _maxwellian(geometry)
             if kinetic:
                 signz = jnp.asarray(geometry.get("signz", jnp.ones(n_species)))

@@ -1324,7 +1324,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     pairs = link_slot = None
     if sbp.link_matrix is not None:
         assert minus is not None and plus is not None
-        # Use local kx as a fixed-width slot and mask open ends.
+        # local kx slots with masked open ends
         ix = jnp.arange(len(minus), dtype=jnp.int32)
         pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
         link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
@@ -1342,7 +1342,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     face_slot = plane(sbp.face_slot)
     if slots.shape[0]:
         assert face_slot is not None
-        # Padded entries are never picked by the local slot map.
+        # the local slot map excludes padding
         match = (face_slot[..., None] == slots) & (slots >= 0)
         face_slot = jnp.where(jnp.any(match, -1), jnp.argmax(match, -1), -1).astype(jnp.int32)
 
