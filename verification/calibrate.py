@@ -10,34 +10,28 @@ import numpy as np
 from scipy.stats import linregress
 from scipy.stats import t as student
 
-from verification import campaign, common, theory
+from verification import campaign, common, study_io
 from verification.minimum import STRENGTHS, TURN
 
 WAVES = ("K4", "E2-high", "E4")
 
 
-def waves(directory, ns, label, strengths):
-    import jax
-
-    # Match the campaign models and increase the step counts for the finer grids.
+def wave_case(ns, label, strength):
+    """Match the campaign model and increase step counts on finer grids."""
     options = next(opt for name, opt, _ in campaign.plan() if name == f"{label}/s24-upwind0")
     options.ns = ns
+    options.strength = strength
     steps = campaign.STEPS[label] * (2 if ns > 36 else 1)
+    return campaign.point(f"{label}/n{ns}-e{strength:g}", options, steps)
+
+
+def waves(directory, ns, label, strengths):
+    version = study_io.revision()
     for eps in strengths:
-        options.strength = eps
-        path = directory / label / f"n{ns}-e{eps:g}.npz"
-        if path.exists():
-            data = common.load_npz(path)
-        else:
-            data = theory.run_wave(options, substeps=steps)
-            data["meta"].update(
-                device=jax.devices()[0].device_kind, jax=jax.__version__, substeps=steps
-            )
-            common.save_npz(path, **data)
-            data = common.load_npz(path)
-        campaign.verify(data, options, steps)
-        results = campaign.score_trace(path.with_suffix(".json"), data)
-        print(ns, label, eps, results[1]["measured"], flush=True)
+        case = wave_case(ns, label, eps)
+        action = "re-score" if (directory / f"{case.name}.run.json").exists() else "run"
+        record = study_io.execute(directory, case, action, version=version)
+        print(ns, label, eps, record["results"][1]["measured"], flush=True)
 
 
 @dataclass(frozen=True)
@@ -133,28 +127,19 @@ def select(rows, tol):
     }
 
 
-def wave_shifts(directory, ns, eps):
+def wave_shifts(directory, ns, eps, version):
+    """Recompute shifts from verified traces, ignoring any cached score files."""
     shifts = {}
     for label in WAVES:
 
         def score(strength, label=label):
-            path = directory / label / f"n{ns}-e{strength:g}.json"
-            d = json.loads(path.read_text())
-            m = d["meta"]
-            if (
-                m["disp_par"] != strength
-                or m["grid"]["ns"] != ns
-                or m["sbp_damping"] != "upwind"
-                or m["model"]["case"] != label[:2]
-                or (label == "E2-high" and m["model"]["beta"] != 10.0)
-                or m["parallel_closure"] != "sbp_4_2_linked"
-            ):
-                raise ValueError(f"Mismatched wave trace {path}")
-            return m, {x["observable"]: x for x in d["results"][:2]}
+            case = wave_case(ns, label, strength)
+            record = study_io.execute(directory, case, "summary", version=version)
+            return record["meta"], {x["observable"]: x for x in record["results"]}
 
         meta, measured = score(eps)
-        control, off = score(0.0)
-        if any(meta[k] != control[k] for k in ("grid", "model", "dt", "fit_start", "precision")):
+        control, off = score(0.0) if eps else (meta, measured)
+        if meta["dt"] != control["dt"]:
             raise ValueError("Unmatched control")
         for key in ("omega", "gamma"):
             observable = off[key]
@@ -226,6 +211,7 @@ def summarize(directory, slab, grids, ref_n, ref_eps, start, count, tol, name, e
     meta = json.loads(slab.read_text())
     limits = {r["ns"]: r for r in meta["rows"]}
     reference = trace(directory / "cbc", ref_n, ref_eps)
+    version = study_io.revision()
     rows, choices = [], {}
     for ns in grids:
         ref = blocks(reference, ns, start, count)
@@ -242,7 +228,7 @@ def summarize(directory, slab, grids, ref_n, ref_eps, start, count, tol, name, e
                 **comparison(b, ref, "high"),
                 **budget(data, start),
                 **accumulation(b),
-                **wave_shifts(directory / "waves", ns, eps),
+                **wave_shifts(directory / "waves", ns, eps, version),
             )
             row.update(
                 accepted=passes(row, tol, interval=False), supported=passes(row, tol, interval=True)

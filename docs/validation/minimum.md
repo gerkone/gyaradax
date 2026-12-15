@@ -133,7 +133,10 @@ to lie inside the respective limits.
 Run in the project environment with the repository on PYTHONPATH. Replace
 OUT with a scratch directory. On GPU select one assigned device per process
 and keep the CPU backend available. Commands for different grids can run
-independently. Use a separate output directory for each turbulence model.
+independently. Use a separate output directory for each turbulence model
+and revision. The wave scan saves a manifest and trace for each point.
+Selection re-scores those traces and verifies their checksums and source
+revision. Regenerate any wave archives that lack manifests.
 
 ~~~bash
 export PYTHONPATH=. OPENBLAS_NUM_THREADS=1

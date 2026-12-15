@@ -168,3 +168,21 @@ def test_seed_equivalence_requires_precision_and_absolute_energy():
         refinement.equivalence(y[:2], y[:2], 0.2)
     with pytest.raises(ValueError, match="distinct"):
         refinement.compare(None, None, (24, 24), (0.1, 0.1), [11, 23, 11], 160, 8)
+
+
+def test_wave_selection_requires_verified_evidence(tmp_path, monkeypatch):
+    """A cached diagnostic cannot replace its original trace."""
+    from verification import study_io
+
+    monkeypatch.setattr(c, "WAVES", ("K4",))
+    version = {"commit": "abc"}
+    case = c.wave_case(12, "K4", 0.1)
+    assert case.options["ns"] == 12 and case.options["strength"] == 0.1
+    assert c.wave_case(48, "K4", 0.1).options["substeps"] == 2 * case.options["substeps"]
+    study_io.save(tmp_path, case, {"meta": {}, "t": np.arange(2)}, version)
+    (tmp_path / f"{case.name}.json").write_text("{}")
+    with pytest.raises(ValueError, match="stale"):
+        c.wave_shifts(tmp_path, 12, 0.1, {"commit": "def"})
+    (tmp_path / f"{case.name}.npz").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="checksum"):
+        c.wave_shifts(tmp_path, 12, 0.1, version)

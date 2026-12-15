@@ -113,14 +113,6 @@ def verify(data, options, steps):
             raise ValueError("Trace does not match the campaign plan")
 
 
-def score_trace(report, data):
-    """Export a diagnostic wave fit for matched refinements and calibration."""
-    case = Case(report.stem, data["meta"]["model"]["case"], {}, {})
-    record = study_io.score(case, data)
-    study_io.write_json(report, record)
-    return record["results"]
-
-
 def fit_windows(name, data, results):
     """Test late-time sensitivity without changing the registered primary fit."""
     meta, t = data["meta"], data["t"]
@@ -153,7 +145,9 @@ def summarize(output):
         if not np.array_equal(windows.setdefault(label, data["t"]), data["t"]):
             raise ValueError(f"Inconsistent sample times in {label}")
         meta = data["meta"]
-        results = score_trace(output / f"{name}.json", data)
+        record = study_io.score(case, data)
+        study_io.write_json(output / f"{name}.json", record)
+        results = record["results"]
         fits.extend(fit_windows(name, data, results))
         for result in results:
             inputs = result.pop("inputs")
