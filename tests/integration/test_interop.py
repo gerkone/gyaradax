@@ -161,7 +161,7 @@ def test_reference_algebra():
     assert g.final()["gamma"][0] == pytest.approx(0.2 * gxr.rate)
 
 
-def test_gkw_species_block_order(tmp_path):
+def test_gkw_species_block_order():
     c = case_from_config(_cfg())
     text = gkw.write_input(c)
     assert text.count("&species") == 2 and "adiabatic_electrons = .true." in text

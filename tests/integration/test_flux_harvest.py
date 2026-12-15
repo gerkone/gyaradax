@@ -51,18 +51,23 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
 
     @jax.jit
     def harvest(initial):
-        spec, _, _, _, fluxes, final = _linear_harvest(
-            params, geom, initial.shape[-5:], n_steps_linear=1, early_stop=False,
-            early_stop_opts=None, df0=initial,
+        spec, _, _, gamma, fluxes, final = _linear_harvest(
+            params,
+            geom,
+            initial.shape[-5:],
+            n_steps_linear=1,
+            early_stop=False,
+            early_stop_opts=None,
+            df0=initial,
         )
-        g, phi, state, _, _ = final
-        return spec["flux_kxy"], fluxes, g, phi, state
+        g, phi, _, _, _ = final
+        return spec["flux_kxy"], fluxes, g, phi, gamma
 
-    ion_heat, fluxes, g, phi, state = harvest(df)
+    ion_heat, fluxes, g, phi, gamma = harvest(df)
     pre = linear_precompute(geom, params)
     _, apar, bpar = _compute_fields(g, geom, params, pre)
     f = g_to_f(g, apar, params, pre)
-    reference = _harvest(geom, f, phi, state, params=params, apar=apar, bpar=bpar, pre=pre)
+    reference = _harvest(geom, f, phi, gamma, params=params, apar=apar, bpar=bpar, pre=pre)
     np.testing.assert_allclose(fluxes, reference["fluxes_kxy_sp"], rtol=2e-13, atol=1e-16)
     np.testing.assert_array_equal(ion_heat, fluxes[0, 1])
 

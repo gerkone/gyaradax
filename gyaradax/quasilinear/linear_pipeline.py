@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from gyaradax.io.gkw import load_gkw_table, run_inputs
 
 
-def _harvest(geometry, df, phi, state, *, params, apar, bpar, pre):
+def _harvest(geometry, df, phi, growth_rate, *, params, apar, bpar, pre):
     """Compute QL inputs from a linear-sim end-state.
 
     Handles adiabatic (5D df) and kinetic (6D df) transparently, and adds
@@ -75,7 +75,7 @@ def _harvest(geometry, df, phi, state, *, params, apar, bpar, pre):
     kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
 
     out = {
-        "growth_rate": state.last_growth_rate,
+        "growth_rate": growth_rate,
         "phi": phi,
         "phi2": phi2,
         "phi2_kxy": phi2_kxy,
@@ -116,14 +116,12 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     from gyaradax.io.gkw import load_gkw_dump
     from gyaradax.operators.fields import _compute_fields
     from gyaradax.operators.precompute import stage_coefficients
+    from gyaradax.sharding import grid_shape_from
 
     geometry, params, _ = run_inputs(gkw_dir, disable_per_ky_norm=True)
-    physics = params.physics
-    n_species = 1 if physics.adiabatic_electrons else int(jnp.asarray(physics.mas).size)
-
-    res = tuple(int(len(geometry[k])) for k in ("intvp", "intmu", "ints", "kxrh", "krho"))
-    df_raw, _ = load_gkw_dump(os.path.join(gkw_dir, dump), res, n_species=n_species)
-    df = jnp.asarray(df_raw, dtype=jnp.complex128)
+    grid = grid_shape_from(params, geometry)
+    df, _ = load_gkw_dump(os.path.join(gkw_dir, dump), grid[1:], n_species=grid.nsp)
+    df = df.reshape(grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons))
 
     pre = stage_coefficients(geometry, params)
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
@@ -131,19 +129,15 @@ def linear_from_fds(gkw_dir, dump="FDS"):
     # converged γ from growth.dat last row
     growth = load_gkw_table(os.path.join(gkw_dir, "growth.dat"))
     gamma = growth[-1]
-    nky = int(len(geometry["krho"]))
-    if gamma.shape[0] == nky + 1:
+    if gamma.shape[0] == grid.nky + 1:
         gamma = gamma[1:]
     gamma = jnp.asarray(gamma)
-
-    class _S:
-        last_growth_rate = gamma
 
     out = _harvest(
         geometry,
         df,
         phi,
-        _S(),
+        gamma,
         params=params,
         apar=apar,
         bpar=bpar,

@@ -209,7 +209,7 @@ def _ivp_reference(geom, params, pre, n_species, max_blocks=400, tol=1e-5):
 
     p_nonorm = replace(params, disable_per_ky_norm=True)
     phi0, _, _ = _compute_fields(df, geom, params, pre)
-    df1, (phi1, _), _ = gkstep_single(df, geom, p_nonorm, state, create_ops(pre, p_nonorm))
+    _, (phi1, _), _ = gkstep_single(df, geom, p_nonorm, state, create_ops(pre, p_nonorm))
     # a ky slab splits into independent connected-kx chains and the per-ky
     # normalization holds them all at equal amplitude, so the phase must be
     # read on the kx=0 chain, the one last_growth_rate is measured on
