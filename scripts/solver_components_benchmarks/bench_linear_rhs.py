@@ -5,12 +5,10 @@ import argparse
 import sys
 from pathlib import Path
 
-from _runtime_config_loader import configure_runtime_env
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _runtime_config_loader import COMPONENT_CONFIG, component_parser
 
-_p = argparse.ArgumentParser(add_help=False)
-_p.add_argument("--device", type=int, default=1)
-_early, _ = _p.parse_known_args()
-configure_runtime_env(device=_early.device)
+_runtime_parser = component_parser()
 
 import jax
 from dataclasses import replace
@@ -18,7 +16,6 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-sys.path.insert(0, str(Path(__file__).parent))
 from common import (
     load_setup,
     BenchTimer,
@@ -29,7 +26,7 @@ from common import (
 )
 
 
-def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precision=False):
+def run(config=COMPONENT_CONFIG, mixed_precision=False):
     print(f"\n{'=' * 60}")
     print("C3: linear_rhs  (full linear operator)")
     print(f"{'=' * 60}")
@@ -73,11 +70,6 @@ def run(config="configs/adiabatic/nonlinear/itg_high_shear.yaml", mixed_precisio
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--device", type=int, default=1)
-    parser.add_argument(
-        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
-    )
-    parser.add_argument("--mp", action="store_true")
+    parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
     run(args.config, args.mp)

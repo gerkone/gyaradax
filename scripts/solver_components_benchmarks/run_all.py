@@ -11,20 +11,15 @@ import os
 import sys
 from pathlib import Path
 
-from _runtime_config_loader import configure_runtime_env
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _runtime_config_loader import component_parser
 
-_p = argparse.ArgumentParser(add_help=False)
-_p.add_argument("--device", type=int, default=1)
-_early, _ = _p.parse_known_args()
-configure_runtime_env(device=_early.device)
+_runtime_parser = component_parser()
 
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-sys.path.insert(0, str(Path(__file__).parent))
-
-CONFIG = "configs/adiabatic/nonlinear/itg_high_shear.yaml"
 
 COMPONENTS = [
     ("C1 _apply_parallel", "bench_apply_parallel"),
@@ -38,10 +33,7 @@ COMPONENTS = [
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--device", type=int, default=1)
-    parser.add_argument("--config", type=str, default=CONFIG)
-    parser.add_argument("--mp", action="store_true", help="enable mixed precision")
+    parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
 
     import subprocess

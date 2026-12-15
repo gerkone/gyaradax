@@ -18,18 +18,9 @@ import json
 import argparse
 from typing import Any
 
-from _runtime_config_loader import configure_runtime_env
+from _runtime_config_loader import runtime_parser
 
-
-def _configure_device_from_argv() -> None:
-    """Apply --device before importing JAX so CUDA device visibility is honored."""
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--device", type=int, default=None)
-    args, _ = parser.parse_known_args()
-    configure_runtime_env(device=args.device)
-
-
-_configure_device_from_argv()
+_runtime_parser = runtime_parser(default_device=None)
 
 import numpy as np
 
@@ -41,7 +32,7 @@ from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from gyaradax import load_geometry, GKParams, gk_init, gksolve
+from gyaradax import load_geometry, gk_init, gksolve
 from gyaradax.operators.fields import _compute_phi
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.backends import create_ops
@@ -217,47 +208,16 @@ def estimate_flops_per_step(grid_shape, non_linear=True, n_species=1):
     return int(step_flops)
 
 
-def benchmark_gyaradax(
-    config_path: str,
-    n_steps: int = 120,
-    n_blocks: int = 5,
-    device: int | None = None,
-    args: argparse.Namespace | None = None,
-    mp: bool = False,
-    dp: bool = False,
-    z2z: bool | None = None,
-    backend: str = "jax",
-) -> dict[str, Any]:
-    """Run full gyaradax benchmark. Returns a results dict."""
-    if device is not None:
-        configure_runtime_env(device=device, preallocate=None)
-
+def benchmark_gyaradax(config_path: str, args: argparse.Namespace) -> dict[str, Any]:
+    """Run the nonlinear solver with the selected precision and FFT settings."""
+    n_steps, n_blocks = args.steps, args.blocks
     cfg = load_config(config_path)
-    overrides: dict[str, Any] = {}
-    if args is not None:
-        if args.dp:
-            overrides["mixed_precision"] = False
-        elif args.mp:
-            overrides["mixed_precision"] = True
-        if args.z2z is not None:
-            overrides["use_z2z"] = args.z2z
-        if args.backend:
-            overrides["backend"] = args.backend
-    else:
-        if dp:
-            overrides["mixed_precision"] = False
-        elif mp:
-            overrides["mixed_precision"] = True
-        if z2z is not None:
-            overrides["use_z2z"] = z2z
-        if backend:
-            overrides["backend"] = backend
+    overrides = dict(non_linear=True, backend=args.backend)
+    if args.dp or args.mp:
+        overrides["mixed_precision"] = not args.dp
+    if args.z2z is not None:
+        overrides["use_z2z"] = args.z2z
     params = gkparams_from_config(cfg, **overrides)
-
-    # force nonlinear for fair comparison
-    params_values: dict[str, Any] = {k: getattr(params, k) for k in params.__dataclass_fields__}
-    params_values["non_linear"] = True
-    params = GKParams(**params_values)
 
     # geometry
     if hasattr(cfg.run, "data_dir") and os.path.exists(cfg.run.data_dir):
@@ -473,7 +433,7 @@ def print_gkw_summary(data_dir: str, label: str = "GKW") -> dict[str, Any]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Paper benchmark: gyaradax vs GKW")
+    parser = argparse.ArgumentParser(parents=[_runtime_parser], description="Paper benchmark: gyaradax vs GKW")
     parser.add_argument("--config", type=str, required=True, help="gyaradax config yaml")
     parser.add_argument("--kinetic-config", type=str, default=None, help="optional kinetic config")
     parser.add_argument(
@@ -485,7 +445,6 @@ def main():
     )
     parser.add_argument("--steps", type=int, default=120, help="steps per block")
     parser.add_argument("--blocks", type=int, default=5, help="number of timed blocks")
-    parser.add_argument("--device", type=int, default=None, help="GPU device index")
     parser.add_argument(
         "--backend",
         type=str,
@@ -536,28 +495,14 @@ def main():
     print(f"\n{'=' * 60}")
     print("gyaradax (adiabatic)")
     print(f"{'=' * 60}")
-    results_adiabatic = benchmark_gyaradax(
-        args.config,
-        n_steps=args.steps,
-        n_blocks=args.blocks,
-        device=args.device,
-        args=args,
-        backend=args.backend,
-    )
+    results_adiabatic = benchmark_gyaradax(args.config, args)
     all_results["gyaradax_adiabatic"] = results_adiabatic
 
     if args.kinetic_config:
         print(f"\n{'=' * 60}")
         print("gyaradax (kinetic)")
         print(f"{'=' * 60}")
-        results_kinetic = benchmark_gyaradax(
-            args.kinetic_config,
-            n_steps=args.steps,
-            n_blocks=args.blocks,
-            device=args.device,
-            args=args,
-            backend=args.backend,
-        )
+        results_kinetic = benchmark_gyaradax(args.kinetic_config, args)
         all_results["gyaradax_kinetic"] = results_kinetic
 
     # --- comparison table ---

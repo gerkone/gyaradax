@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
+from _runtime_config_loader import COMPONENT_CONFIG
 
 # ── must be imported after CUDA_VISIBLE_DEVICES is set by the caller ────────
 import jax
@@ -70,7 +71,7 @@ BASELINES_DIR = Path(__file__).parent / "baselines"
 
 
 def load_setup(
-    config_path: str = "configs/adiabatic/nonlinear/itg_high_shear.yaml",
+    config_path: str = COMPONENT_CONFIG,
     mixed_precision: bool = False,
 ):
     """Load real solver state from config + K-file checkpoint.
@@ -215,6 +216,12 @@ def roofline_report(
 
 
 # per-class stencil table (..., s, class, 9) -> (9, ..., s, kx, ky)
+def measure_stencil(label, fn, *inputs):
+    """Time one or both JAX outputs. CUDA applies these stencils inside the fused RHS."""
+    mean_ms, _ = BenchTimer(lambda: fn(*inputs)).run()
+    print(f"  {label} [JAX] {mean_ms:7.3f} ms")
+
+
 def full_stencil(pre, table) -> jnp.ndarray:
     cls = pre.native.par_stencil_class
     s_idx = jnp.arange(cls.shape[0])[:, None, None]

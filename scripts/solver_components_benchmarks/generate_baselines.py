@@ -19,14 +19,10 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from _runtime_config_loader import configure_runtime_env
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _runtime_config_loader import component_parser
 
-# parse --device before JAX import
-_p = argparse.ArgumentParser(add_help=False)
-_p.add_argument("--device", type=int, default=1)
-_p.add_argument("--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml")
-_early, _ = _p.parse_known_args()
-configure_runtime_env(device=_early.device)
+_runtime_parser = component_parser(baseline=True)
 
 import jax
 from gyaradax.core.jax_config import enable_x64
@@ -34,7 +30,6 @@ from gyaradax.core.jax_config import enable_x64
 enable_x64()
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).parent))
 from common import full_stencil, load_setup, BASELINES_DIR
 
 BASELINES_DIR.mkdir(exist_ok=True)
@@ -47,11 +42,7 @@ def save(name: str, **arrays: Any) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--device", type=int, default=1)
-    parser.add_argument(
-        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
-    )
+    parser = argparse.ArgumentParser(parents=[_runtime_parser])
     args = parser.parse_args()
 
     print(f"Device: {jax.devices()[0]}")

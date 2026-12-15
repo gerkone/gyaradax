@@ -23,15 +23,10 @@ import functools
 from pathlib import Path
 from dataclasses import replace
 
-from _runtime_config_loader import configure_runtime_env
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _runtime_config_loader import COMPONENT_CONFIG, component_parser
 
-# ---------------------------------------------------------------------------
-# Early device selection (before any JAX import)
-# ---------------------------------------------------------------------------
-_p = argparse.ArgumentParser(add_help=False)
-_p.add_argument("--device", type=int, default=1)
-_early, _ = _p.parse_known_args()
-configure_runtime_env(device=_early.device)
+_runtime_parser = component_parser()
 
 import jax  # noqa: E402
 import jax.lax  # noqa: E402
@@ -40,7 +35,6 @@ from gyaradax.core.jax_config import enable_x64  # noqa: E402
 enable_x64()
 import jax.numpy as jnp  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).parent))
 from common import (  # noqa: E402
     load_setup,
     BenchTimer,
@@ -338,7 +332,7 @@ def _sweep_nsteps(
 # Entry point
 # ---------------------------------------------------------------------------
 def run(
-    config: str = "configs/adiabatic/nonlinear/itg_high_shear.yaml",
+    config: str = COMPONENT_CONFIG,
     mixed_precision: bool = False,
     backend_forced: str | None = None,
     nsteps: int = DEFAULT_NSTEPS,
@@ -418,14 +412,10 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
+        parents=[_runtime_parser],
         description="Benchmark N-step fused RK4 via jax.lax.scan: CUDA vs JAX",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--device", type=int, default=1, help="CUDA device index")
-    parser.add_argument(
-        "--config", type=str, default="configs/adiabatic/nonlinear/itg_high_shear.yaml"
-    )
-    parser.add_argument("--mp", action="store_true", help="Enable mixed-precision mode")
     parser.add_argument(
         "--backend",
         type=str,
