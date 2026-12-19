@@ -10,7 +10,7 @@ from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
 from gyaradax.backends.cuda import library
-from gyaradax.backends.cuda.dispatch import velocity_axes
+from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
 from gyaradax.backends.cuda.tables import collision_table, electrostatic_tables
 from gyaradax.backends.planning import CollisionStrategy, ExecutionPlan, LinearStrategy
 from gyaradax.operators.collisions import conservation_correction
@@ -46,7 +46,11 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
             name = "gyaradax.stencil.linear_rhs_ds"
         case LinearStrategy.ES:
             tables = electrostatic_tables(
-                pre, df.shape, float(params.numerics.disp_vp), float(params.physics.drive_scale), fuse
+                pre,
+                df.shape,
+                float(params.numerics.disp_vp),
+                float(params.physics.drive_scale),
+                fuse,
             )
             name = "gyaradax.stencil.linear_rhs_es"
         case _:
@@ -89,9 +93,11 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
     )
     prev = None
     results = (True,)
+    aliases = {}
     if rk is not None:
         name += "_rk"
-        prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage = rk
+        prev, acc, bracket, collision_rhs, c_acc, c_stage = rk
+        aliases = rk_aliases(len(operands) + 1, df, prev, acc, bracket, collision_rhs)
         want_stage = prev is not None
         coef = jnp.stack([jnp.asarray(c_acc, jnp.float64), jnp.asarray(c_stage, jnp.float64)])
         operands += (
@@ -99,20 +105,22 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
             (acc.astype(jnp.complex128), vel),
             (
                 (jnp.zeros((1,), jnp.complex128), ())
-                if extra is None
-                else (extra.astype(jnp.complex128), vel)
+                if bracket is None
+                else (bracket.astype(jnp.complex128), vel)
             ),
-            (jnp.zeros((1,), jnp.complex64), ()) if spectrum is None else (spectrum, vel),
+            (jnp.zeros((1,), jnp.complex128), ())
+            if collision_rhs is None
+            else (collision_rhs, vel),
             (coef, ()),
         )
         attrs.update(
-            has_extra=np.int32(extra is not None),
-            spectrum_scale=spectrum_scale,
+            has_bracket=np.int32(bracket is not None),
+            has_collision_rhs=np.int32(collision_rhs is not None),
             has_stage=np.int32(want_stage),
         )
         results = (True, want_stage)
     args, axes = zip(*operands)
-    out = _velocity_call(mesh, name, args, axes, attrs, results, fuse)
+    out = _velocity_call(mesh, name, args, axes, attrs, results, fuse, aliases=aliases)
     if rk is None:
         return out[0]
     return out[0], out[1] if prev is not None else None, None
@@ -141,7 +149,7 @@ def _shard_halos(mesh, f, with_mu):
     return vp_halo, sharding.halo_planes(edges, 2, "mu", n_mu, width=1)
 
 
-def _velocity_call(mesh, name, args, axes, attrs, results, with_mu):
+def _velocity_call(mesh, name, args, axes, attrs, results, with_mu, *, aliases=None):
     """Call the velocity-stencil kernel ``name`` on df = args[0], per (sp, vp, mu) block when sharded.
 
     ``axes`` gives the mesh axes of each argument's leading dims. The kernel also takes the vpar
@@ -158,7 +166,7 @@ def _velocity_call(mesh, name, args, axes, attrs, results, with_mu):
             jax.ShapeDtypeStruct(xs[0].shape if r else (1,), jnp.complex128) for r in results
         )
         return tuple(
-            ffi.ffi_call(name, outs, vmap_method="expand_dims")(
+            ffi.ffi_call(name, outs, vmap_method="expand_dims", input_output_aliases=aliases)(
                 *xs,
                 none if vp_halo is None else vp_halo,
                 none if mu_halo is None else mu_halo,

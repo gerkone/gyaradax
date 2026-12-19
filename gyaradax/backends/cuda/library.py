@@ -16,8 +16,14 @@ log = logging.getLogger(__name__)
 _CUDA_KERNELS_DIR = Path(__file__).parent.parent / "cuda_kernels"
 LIB_PATH = _CUDA_KERNELS_DIR / "libgyaradax_cuda.so"
 _ffi_registered = False
-# kernel-side fallbacks (e.g. a cuFFT callback the plan-time probe found skipped) report here
-_WARN_HOOK = ctypes.CFUNCTYPE(None, ctypes.c_char_p)(lambda msg: warn_once(log, msg.decode()))
+
+
+@ctypes.CFUNCTYPE(None, ctypes.c_bool, ctypes.c_char_p)
+def _log_cuda(warning, message):
+    if warning:
+        warn_once(log, message.decode())
+    else:
+        log.debug(message.decode())
 
 
 _PLANNED = {
@@ -76,7 +82,7 @@ def register_ffi() -> None:
         return
 
     # resolve the entire CUDA symbol set before registration
-    names = ("bracket_mixed_ffi", "bracket_fp64_ffi", "bracket_spectrum_ffi")
+    names = ("bracket_mixed_ffi", "bracket_fp64_ffi")
     try:
         lib = ctypes.cdll.LoadLibrary(str(LIB_PATH))
         for probe in (
@@ -84,15 +90,15 @@ def register_ffi() -> None:
             "gyaradax_moment_chunks",
             "gyaradax_cufftdx_archs",
             "gyaradax_cufftdx_sizes",
-            "gyaradax_fft_workspace",
-            "gyaradax_set_warn_hook",
+            "gyaradax_column_workspace",
+            "gyaradax_set_log_hook",
         ):
             getattr(lib, probe)
         register_targets(lib, (*names, *_PLANNED))
     except (OSError, AttributeError) as exc:
         raise RuntimeError(f"Cannot load CUDA kernels. Rebuild {LIB_PATH} ({exc})") from exc
 
-    lib.gyaradax_set_warn_hook(_WARN_HOOK)
+    lib.gyaradax_set_log_hook(_log_cuda)
     _ffi_registered = True
 
 
@@ -145,8 +151,10 @@ def cufftdx_build(fp64: bool, sm: Optional[int] = None) -> Tuple[Tuple[int, ...]
 
 
 @functools.cache
-def fft_workspace(m, stride, fp64):
+def column_workspace(m, stride, count, fp64):
     probe = _probe(
-        "gyaradax_fft_workspace", ctypes.c_longlong, (ctypes.c_int, ctypes.c_longlong, ctypes.c_int)
+        "gyaradax_column_workspace",
+        ctypes.c_longlong,
+        (ctypes.c_int, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_int),
     )
-    return probe(m, stride, int(fp64))
+    return probe(m, stride, count, int(fp64))

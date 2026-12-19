@@ -9,6 +9,7 @@ from jax import ffi
 from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
+from gyaradax.backends.cuda.dispatch import rk_aliases
 from gyaradax.backends.cuda.native import field_moments, pack_shift_maps
 from gyaradax.backends.cuda.tables import SpeciesLayout, collision_table
 from gyaradax.core.state import GKPre
@@ -194,29 +195,33 @@ def linear_rhs(
     }
     args = tuple(x for x, _ in inputs.values())
     if rk is not None:
-        prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage = rk
+        prev, acc, bracket, collision_rhs, c_acc, c_stage = rk
+        aliases = rk_aliases(len(args) + 3, df, prev, acc, bracket, collision_rhs)
         outputs = (
             jax.ShapeDtypeStruct(df.shape, jnp.complex128),
             jax.ShapeDtypeStruct(df.shape if prev is not None else (1,), jnp.complex128),
         )
         total, stage = ffi.ffi_call(
-            "gyaradax.stencil.linear_rhs_fused", outputs, vmap_method="expand_dims"
+            "gyaradax.stencil.linear_rhs_fused",
+            outputs,
+            vmap_method="expand_dims",
+            input_output_aliases=aliases,
         )(
             *args,
             collision_table(pre.collisions.stencil, df.shape) if collisions else dummy_r,
             jnp.asarray([c_acc, c_stage], jnp.float64),
             prev.astype(jnp.complex128) if prev is not None else dummy_c,
             acc.astype(jnp.complex128),
-            extra.astype(jnp.complex128) if extra is not None else dummy_c,
-            spectrum if spectrum is not None else jnp.zeros((1,), jnp.complex64),
+            bracket.astype(jnp.complex128) if bracket is not None else dummy_c,
+            collision_rhs if collision_rhs is not None else dummy_c,
             nsp=np.int32(nsp),
             nv=np.int32(nv),
             nmu=np.int32(nmu),
             has_halo=np.int32(0),
             has_stage=np.int32(prev is not None),
-            has_extra=np.int32(extra is not None),
+            has_bracket=np.int32(bracket is not None),
             has_coll=np.int32(collisions),
-            spectrum_scale=spectrum_scale,
+            has_collision_rhs=np.int32(collision_rhs is not None),
             **attrs,
         )
         return total, stage if prev is not None else None, None

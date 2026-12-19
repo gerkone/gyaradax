@@ -40,13 +40,17 @@ At plan initialization the backend resolves one C++ specialization for the activ
 
 The CUDA backend requires cuFFTDx. CMake locates the headers in `nvidia-mathdx` or at `CUFFTDX_INCLUDE_DIR`. The default `CUFFTDX_NKY_MAX=192` controls the generated row lengths. For a smaller build through 257 × 65, use `-DCUFFTDX_NKY_MAX=65`. Run `gyaradax info` to see which lengths run without a cuFFTDx workspace on the current GPU in each precision. The planner keeps the native Y size when available, otherwise it selects the smallest compiled length at least `3 * nky - 2`.
 
+Each tile covers one species, one magnetic moment and up to eight parallel velocities at all spatial positions. The final velocity tile is zero-padded and only its live planes are stored.
+
 1. The inverse cuFFT column pass transforms only the signed retained Y bands. Packing combines both derivatives into one complex transform and projects the zero Y mode onto Hermitian symmetry.
 2. cuFFTDx transforms the potential rows once. For separable electromagnetic runs, two batches hold the gradients of `J0 * phi` plus the optional B_parallel correction and of `J0 * A_parallel`. The distribution kernel combines them with the signed velocity factor. It fuses the inverse row transforms, bracket and a paired real forward transform. An odd local batch uses a zero partner for its final plane.
-3. The forward cuFFT column pass transforms only the retained nonnegative Y band. Its store masks the zero mode when requested and applies any static real outer factor in FP64.
+3. Each row pair writes its result over its own nonnegative Y bands. The forward cuFFT column pass keeps the inverse pitch and transforms only these bands. Its store masks the zero mode when requested and applies any static real outer factor in FP64.
 
-FP64 uses cuFFT load and store callbacks. Mixed precision can select them with `fused_bracket`. Explicit packing uses the same device routines and also handles cuFFT plans that skip a callback during the initial probe. `GYARADAX_BRACKET_MRAD=auto` tests both local strides for single-pass column transforms. Use `native` to keep the GKW length.
+FP64 uses cuFFT load and store callbacks. Mixed precision can select them with `fused_bracket`. Explicit packing uses the same device routines and also handles cuFFT plans that skip a callback during the initial probe. `GYARADAX_BRACKET_MRAD=auto` checks the pitch and transform count of each local column pass for single-pass execution. Use `native` to keep the GKW length.
 
-The public mixed and FP64 operators return `complex128`. Fused native and SBP RK stages can instead consume the unscaled mixed `complex64` spectrum and apply the FFT scale in FP64. Only a full-size result can alias the outgoing SBP stage. Plans and buffers belong to a device and CUDA stream.
+Mixed and FP64 brackets both scale directly into complex128 RK storage. The nonlinear native and SBP stencils overwrite the bracket with the next stage or, on stage four, the final result. Each lane consumes its own bracket value before writing. Never alias the distribution that supplies neighbouring stencil values. When adding a device allocation, report its size and lifetime and check whether an existing buffer can be reused.
+
+Each device keeps one allocation for the largest tile seen, shared by all grids, precisions and streams. A mutex orders submissions and a CUDA event orders reuse on the GPU. Growth frees the old allocation first. The plans have automatic allocation disabled and use the same work area after the tile. The potential and distribution column passes reuse the same storage. Only the real-space potential gradients survive across velocity tiles, with velocity-dependent potentials refreshed for each tile.
 
 ## Constrained origin collisions
 
@@ -69,7 +73,7 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 `types/physics.cuh` describes the terms used by each sweep. The FFI initializer selects the terms and a schedule once. `kernels/recipe.cuh` binds the resulting argument type and kernel in both build modes. Each recipe spells out the dependencies, evaluation order and fusion boundary. There is no automatic fusion search or timing-based tuning.
 
 - `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus index width and mode tiling. The standalone RHS can load velocity halos. For A_parallel alone without projection or velocity halos, it targets two blocks per SM with up to 384 threads each and an 80-register floor. It reads the stencil class at every row and the shift map only for taps crossing an end. For `ns >= 5` this schedules six map reads per column instead of `5 * ns`. The single-device RK recipe reconstructs physical samples on load, reuses three velocity taps for collisions and writes the mixed accumulator and optional next stage. The per-species projection emits only partial sums.
-- `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output, raw bracket spectrum and velocity schedule.
+- `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output and velocity schedule.
 - `sbp::VolumeSweep` selects halo depth, upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
 
 ### Shared operators and schedules

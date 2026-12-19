@@ -2,9 +2,7 @@
 
 import functools
 import logging
-import math
 import os
-from typing import Tuple
 
 from gyaradax.backends.cuda import library
 from gyaradax.backends.planning import BracketPlan, BracketStrategy
@@ -13,7 +11,9 @@ from gyaradax.operators.precompute import prime_factors_smallereq_than
 log = logging.getLogger(__name__)
 
 
-def _bracket_mrad(native: int, nkx: int, ixzero: int, strides: Tuple[int, int], fp64: bool) -> int:
+def _bracket_mrad(
+    native: int, nkx: int, ixzero: int, strides: tuple[tuple[int, int], ...], fp64: bool
+) -> int:
     """Padded kx size of the bracket: the smallest alias-free 7-smooth single-kernel length.
 
     Retained modes -kn..kp alias below m_min = max(2 kp + kn, 2 kn + kp) + 1, and every size from
@@ -54,10 +54,12 @@ def row_size(fp64: bool, mphi: int, nky: int) -> int:
 
 
 @functools.lru_cache(maxsize=None)
-def _single_kernel_mrad(native: int, m_min: int, strides: Tuple[int, int], fp64: bool) -> int:
+def _single_kernel_mrad(
+    native: int, m_min: int, strides: tuple[tuple[int, int], ...], fp64: bool
+) -> int:
     for m in range(m_min, native + 1):
         if prime_factors_smallereq_than(m, 7) and all(
-            library.fft_workspace(m, s, fp64) == 0 for s in strides
+            library.column_workspace(m, pitch, count, fp64) == 0 for pitch, count in strides
         ):
             if m != native:
                 log.info("bracket: kx FFT size %d instead of %d (single cuFFT kernel)", m, native)
@@ -65,25 +67,28 @@ def _single_kernel_mrad(native: int, m_min: int, strides: Tuple[int, int], fp64:
     return native
 
 
-def resolve(shape, pre, *, fp64, devices, vp_devices, n_pot_v, apar_batch) -> BracketPlan:
+def tile_velocities(nv: int) -> int:
+    return min(nv, 8)
+
+
+def resolve(shape, pre, *, fp64, vp_devices, n_pot_v, apar_batch) -> BracketPlan:
     """Resolve the row length and local column strides before tracing a kernel."""
     nkx, nky = shape[-2:]
     mphi = pre.spectral.mphi
     ixzero = int(pre.grid.ixzero)
     mrad = pre.spectral.mrad
-    nsp = shape[0] if len(shape) == 6 else 1
-    b_df = math.prod(shape[:-2])
-    b_inner = n_pot_v * shape[-4] * shape[-3]
     row = row_size(fp64, mphi, nky)
-    b_pot = nsp * b_inner * (1 + apar_batch)
-    b_df //= devices
-    b_pot //= devices // vp_devices if n_pot_v == 1 else devices
-    strides = ((b_df + b_pot) * (2 * nky - 1), b_df * nky)
+    ns = shape[-3]
+    b_df = tile_velocities(shape[-5] // vp_devices) * ns
+    b_pot = (1 + apar_batch) * ns if n_pot_v == 1 else b_df
+    pot = b_pot * (2 * nky - 1)
+    pitch = b_df * (2 * nky - 1)
+    strides = tuple(dict.fromkeys(((pot, pot), (pitch, pitch), (pitch, b_df * nky))))
     nx = _bracket_mrad(mrad, nkx, ixzero, strides, fp64)
     return BracketPlan(BracketStrategy.CUFFTDX, nx, row)
 
 
-def stage_bracket(params, shape, pre, *, fp64, devices, vp_devices) -> BracketPlan:
+def stage_bracket(params, shape, pre, *, fp64, vp_devices) -> BracketPlan:
     if not params.physics.non_linear:
         return BracketPlan(BracketStrategy.OFF)
     # gyroaverages and compression weights are constant along v_parallel
@@ -94,7 +99,6 @@ def stage_bracket(params, shape, pre, *, fp64, devices, vp_devices) -> BracketPl
         shape,
         pre,
         fp64=fp64,
-        devices=devices,
         vp_devices=vp_devices,
         n_pot_v=n_pot_v,
         apar_batch=batch,

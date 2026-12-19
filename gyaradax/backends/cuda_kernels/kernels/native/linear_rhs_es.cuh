@@ -4,7 +4,7 @@
 #include <gyaradax/execution/native/sweep.cuh>
 #include <gyaradax/ops/native/arithmetic.cuh>
 #include <gyaradax/ops/collision.cuh>
-#include <gyaradax/ops/native/rk_extra.cuh>
+#include <gyaradax/ops/native/rk_stage.cuh>
 #include <gyaradax/ops/native/tables.cuh>
 #include <gyaradax/ops/complex.cuh>
 #include <gyaradax/types/physics.cuh>
@@ -35,14 +35,8 @@ struct Args {
     const Scalar* kx_vals;    // (nkx,)
     const Scalar* ky_vals;    // (nky,)
     const Scalar* coll;       // (nsp, 9, nv, nmu, ns) collision stencil, when fused
-    double2* rhs_out;
-    // rk mode (acc_out set): acc_out = acc_in + coef[0] k, stage_out = prev + coef[1] k, k = rhs + extra
-    const double2* prev;
-    const double2* acc_in;
-    RkExtra extra;
-    const double* coef;
-    double2* acc_out;
-    double2* stage_out;
+    double2* out;
+    RkStage rk;
     // sharded (vpar, mu) blocks: neighbour planes past the block edges, else null
     const double2* vp_halo;
     const double2* mu_halo;
@@ -103,8 +97,8 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     const Scalar ky_val = Math::load(a.ky_vals + ky);
     const Scalar hyper_val = Math::load(&a.hyper[kx * nky + ky]);
     const Scalar* w = a.wvp + ((sp * nmu + mu) * ns + s) * ring_size;
-    const double c_acc = Op::terms.rk ? __ldg(&a.coef[0]) : 0.0;
-    const double c_stage = Op::terms.rk ? __ldg(&a.coef[1]) : 0.0;
+    const double c_acc = Op::terms.rk ? __ldg(&a.rk.coef[0]) : 0.0;
+    const double c_stage = Op::terms.rk ? __ldg(&a.rk.coef[1]) : 0.0;
 
     auto load_plane = [&](int v, bool inside) {
         if (inside) return Math::read(a.df, base0 + v * plane);
@@ -123,8 +117,6 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     #pragma unroll 1
     for (int v = v0; v < v1; ++v) {
         const int field = base0 + v * plane;
-        // overlap the spectrum load with the stencil, including padded lanes
-        const float2 nl = Op::terms.spectrum ? __ldg(a.extra.spectrum + field) : make_float2(0, 0);
         const int vn = v + Velocity5::upper;
         ring(vn % ring_size, tid) = load_plane(vn, vn < nv);
         __syncthreads();
@@ -187,24 +179,23 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
         double2 k = rhs.finish(a, row_vms, row_vms * nky + ky, kx_val, ky_val, hyper_val, my_df, my_gyro);
         if (!live) continue;
         if constexpr (!Op::terms.rk) {
-            a.rhs_out[field] = k;
+            a.out[field] = k;
         } else {
-            a.extra.template add<Op::terms.spectrum>(field, nl, k.x, k.y);
-            const double2 q = __ldg(&a.acc_in[field]);
-            a.acc_out[field] = stencil::axpy(q, c_acc, k);
-            if (a.stage_out) {
-                const double2 pv = __ldg(&a.prev[field]);
-                a.stage_out[field] = stencil::axpy(pv, c_stage, k);
+            a.rk.add(field, k.x, k.y);
+            const double2 q = a.rk.acc[field];
+            a.out[field] = stencil::axpy(q, c_acc, k);
+            if (a.rk.stage) {
+                const double2 pv = __ldg(&a.rk.prev[field]);
+                a.rk.stage[field] = stencil::axpy(pv, c_stage, k);
             }
         }
     }
 }
 
-template <bool DS, bool Collisions, bool RK, bool Spectrum, bool Sharded, int Chunk, bool Tall>
+template <bool DS, bool Collisions, bool RK, bool Sharded, int Chunk, bool Tall>
 struct Electrostatic {
     static constexpr auto name = "electrostatic::Electrostatic";
-    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK, Spectrum};
-    static_assert(!Spectrum || RK);
+    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK};
     using Math = std::conditional_t<terms.double_single, DoubleSingle, Fp64>;
     static constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
     using Family = SweepFamily<terms.compact(), edges>;

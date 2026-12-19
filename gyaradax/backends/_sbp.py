@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import ffi
 
+from gyaradax.backends.cuda.dispatch import rk_aliases
 from gyaradax.backends.cuda.tables import collision_table
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
@@ -401,10 +402,10 @@ def volume(
     else:
         raise ValueError(f"Unsupported SBP collision strategy {collision}")
 
-    prev = acc = extra = None
-    spectrum_scale = c_acc = c_stage = 0.0
+    prev = acc = bracket = None
+    c_acc = c_stage = 0.0
     if rk is not None:
-        prev, acc, extra, spectrum_scale, c_acc, c_stage = rk
+        prev, acc, bracket, c_acc, c_stage = rk
 
     defer = c_acc is None
     if defer:
@@ -440,21 +441,14 @@ def volume(
         coll,
         _complex(prev),
     )
-    # only pointwise inputs may be overwritten, never the distribution read by halos
-    aliases = {}
-    # stage four writes directly into the scan result
-    if prev is not None and acc is not None and acc is not g:
-        aliases[len(inputs)] = 0
-    # the unscaled complex64 spectrum cannot alias a complex128 stage
-    if not spectrum_scale and extra is not None and prev is not None and extra is not g:
-        aliases[len(inputs) + 1] = 1
+    aliases = rk_aliases(len(inputs), g, prev, acc, bracket)
     call = ffi.ffi_call(
         "gyaradax.stencil.sbp_volume", out, vmap_method="sequential", input_output_aliases=aliases
     )
     total, stage, charge, dual, speed, current = call(
         *inputs,
         _complex(acc),
-        extra if spectrum_scale else _complex(extra),
+        _complex(bracket),
         _real(bessel),
         _real(vfac),
         _real(pre.fields.apar_v_weight if has_apar and rk is not None else None),
@@ -478,7 +472,6 @@ def volume(
         _complex(rate),
         data.face_slot,
         *up,
-        spectrum_scale=spectrum_scale,
         mixed=np.int32(mixed and has_apar),
         has_coll=np.int32(collision is CollisionStrategy.FUSED),
         layout=np.int32(VolumeLayout(layout)),

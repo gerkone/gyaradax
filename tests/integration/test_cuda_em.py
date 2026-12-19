@@ -323,6 +323,35 @@ def test_bracket_odd_em_planes(mixed, vp, mu):
     assert rel_l2(actual, expected) < (1e-5 if mixed else 1e-12)
 
 
+@pytest.mark.parametrize("mixed,fused", [(False, False), (True, True), (True, False)])
+def test_bracket_partial_velocity_tile(mixed, fused):
+    """Check a full tile and one remaining velocity across species and magnetic moments."""
+    df, geometry, params, _, pre = _setup("kinetic_apar_bpar", grid="nky23")
+    phi, apar, bpar = _fields(df, geometry, params, pre)
+    df = df[:, :9]
+    fields = replace(
+        pre.fields,
+        apar_chi_vfac=pre.fields.apar_chi_vfac[:, :9],
+        apar_chi_factor=pre.fields.apar_chi_factor[:, :9],
+    )
+    pre = replace(pre, fields=fields)
+    chi = em_chi_correction(df.ndim, pre, apar, bpar)
+    cuda = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed, fused_bracket=fused))
+    reference = create_ops(pre, GKParams(backend="jax", mixed_precision=False))
+
+    def apply(ops, d):
+        return ops.nonlinear_term_iii(d, phi, geometry, apar=apar, bpar=bpar)
+
+    expected = jax.jit(apply)(reference, df)
+    actual = jax.jit(apply)(cuda, df)
+    explicit = jax.jit(lambda d, c: cuda.nonlinear_term_iii(d, phi, geometry, chi_correction=c))(
+        df, chi
+    )
+    for result in (actual, explicit):
+        assert rel_l2(result, expected) < (1e-5 if mixed else 1e-12)
+        assert rel_l2(result[:, -1], expected[:, -1]) < (1e-5 if mixed else 1e-12)
+
+
 @pytest.mark.parametrize("name", ["kinetic_es", "kinetic_apar"])
 @pytest.mark.parametrize("fused", [False, True], ids=("unfused", "fused"))
 def test_cufftdx_96_point_rows(name, fused):
@@ -465,10 +494,11 @@ def test_cufftdx_matches_jax(monkeypatch, dynamic, mixed, config, nkx, nky, apar
         "kinetic-linked",
     ],
 )
-def test_spectrum_rk_stage_matches_jax_update(
-    monkeypatch, config, grid, arith, physics, closure, record_property
+@pytest.mark.parametrize("mixed", [False, True], ids=("fp64", "mixed"))
+def test_bracket_rk_stage_matches_jax_update(
+    monkeypatch, config, grid, arith, physics, closure, mixed, record_property
 ):
-    """Check direct spectrum consumption against a separately scaled bracket."""
+    """Compare in-place fused stages with explicit RK updates."""
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
     opts = {
         "parallel_closure": closure,
@@ -481,7 +511,7 @@ def test_spectrum_rk_stage_matches_jax_update(
     if closure == "sbp_4_2_linked":
         opts.update(sbp_damping="upwind", nlapar=True, beta=0.01)
     df, geometry, params, state = noisy_case(
-        config, {"nvpar": 8, "nmu": 2, **grid}, opts, seed=3, backend="cuda", mixed_precision=True
+        config, {"nvpar": 8, "nmu": 2, **grid}, opts, seed=3, backend="cuda", mixed_precision=mixed
     )
     pre = stage_coefficients(geometry, params)
     ops = create_ops(pre, params)
@@ -506,32 +536,18 @@ def test_spectrum_rk_stage_matches_jax_update(
         target = f"gyaradax.stencil.linear_rhs_{precision}_rk"
     else:
         target = "gyaradax.stencil.sbp_volume"
-    assert fused.as_text().count("@bracket_spectrum_ffi") == 4
+    precision = "mixed" if mixed else "fp64"
+    assert fused.as_text().count(f"@bracket_{precision}_ffi") == 4
     stages = [line for line in fused.as_text().splitlines() if f"@{target}" in line]
     assert len(stages) == 4
     shape = "x".join(map(str, df.shape))
-    assert all(f"tensor<{shape}xcomplex<f32>>" in line for line in stages)
+    assert all(f"tensor<{shape}xcomplex<f32>>" not in line for line in stages)
+    assert all("output_operand_aliases" in line for line in stages)
     actual = fused.compile()(df, ops)
     linked = closure == "sbp_4_2_linked"
-    from gyaradax.backends.cuda import fft
-
-    apply = fft.apply
-
-    def scaled(*args, **kwargs):
-        return apply(*args, **{**kwargs, "raw_spectrum": False})
-
-    with monkeypatch.context() as patch:
-        patch.setattr(fft, "apply", scaled)
-        scaled_step = jax.jit(lambda d, o: step(d, o)).lower(df, ops)
-        assert scaled_step.as_text().count("@bracket_mixed_ffi") == 4
-        scaled_result = scaled_step.compile()(df, ops)
-        np.testing.assert_array_equal(
-            np.asarray(actual).view(np.uint64), np.asarray(scaled_result).view(np.uint64)
-        )
-
     monkeypatch.setattr(ops, "plan", lambda *args: replace(plan, rk=RKStrategy.EXPLICIT))
     reference = jax.jit(lambda d: step(d, ops))(df)
-    assert rel_l2(actual, reference) < (1e-10 if linked else 1e-13)
+    assert rel_l2(actual, reference) < (1e-10 if linked and mixed else 1e-13)
 
 
 @pytest.mark.parametrize("mrad", ["auto", "294"])

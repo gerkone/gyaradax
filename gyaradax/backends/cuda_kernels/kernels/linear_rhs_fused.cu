@@ -41,24 +41,23 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
     auto out = layout.output();
     const bool rk = rets.size() == 2;
     Port<const double> coll{}, coef{};
-    Port<const double2> prev{}, acc{}, extra{};
-    Port<const float2> spectrum{};
+    Port<const double2> prev{}, acc{}, bracket{}, collision_rhs{};
     Port<double2> stage{};
-    bool collisions = false, write_stage = false, has_extra = false;
-    double spectrum_scale = 0;
+    bool collisions = false, write_stage = false, has_bracket = false;
+    bool has_collision_rhs = false;
     if (rk) {
         if (halo) return ffi::Error::InvalidArgument("native RK requires local velocities");
         coll = layout.input<double>();
         coef = layout.input<double>();
         prev = layout.input<double2>();
         acc = layout.input<double2>();
-        extra = layout.input<double2>();
-        spectrum = layout.input<float2>();
+        bracket = layout.input<double2>();
+        collision_rhs = layout.input<double2>();
         stage = layout.output();
         collisions = layout.integer(attr::has_coll);
         write_stage = layout.integer(attr::has_stage);
-        has_extra = layout.integer(attr::has_extra);
-        spectrum_scale = layout.real(attr::spectrum_scale);
+        has_bracket = layout.integer(attr::has_bracket);
+        has_collision_rhs = layout.integer(attr::has_collision_rhs);
     } else {
         df_halo = layout.input<double2>();
         fm_halo = layout.input<double>();
@@ -73,7 +72,7 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
         };
         if (!fits(acc, points) || !fits(coef, 2) ||
             (write_stage && (!fits(prev, points) || !fits(stage, points))) ||
-            (has_extra && !fits(extra, points)) || (spectrum_scale && !fits(spectrum, points)) ||
+            (has_bracket && !fits(bracket, points)) || (has_collision_rhs && !fits(collision_rhs, points)) ||
             (collisions && !fits(coll, size_t(nsp) * collision_width * nv * nmu * ns)))
             return ffi::Error::InvalidArgument("inconsistent native RK buffers");
     }
@@ -93,10 +92,11 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
                     g2f_vfac(b, i), bpar(b, i), bpar_chi(b, i), disp(b, i), m0(b, i), m1(b, i), e0(b, i),
                     e1(b, i), out(b, i), nsp, nv, nmu, ns, nkx, nky, n_class, modes, d1, d4,
                     dvp, disp_vp, drive_scale, halo ? df_halo(b, i) : nullptr,
-                    halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr, {}};
+                    halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr, nullptr, {}};
                 if constexpr (RK) {
-                    a.rk = {collisions ? coll(b, i) : nullptr, coef(b, i), prev(b, i), acc(b, i),
-                            {has_extra ? extra(b, i) : nullptr, spectrum_scale ? spectrum(b, i) : nullptr, spectrum_scale},
+                    a.coll = collisions ? coll(b, i) : nullptr;
+                    a.rk = {coef(b, i), prev(b, i), acc(b, i), has_bracket ? bracket(b, i) : nullptr,
+                            has_collision_rhs ? collision_rhs(b, i) : nullptr,
                             write_stage ? stage(b, i) : nullptr};
                 }
                 return a;

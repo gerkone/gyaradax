@@ -109,14 +109,19 @@ def test_ds_missing_tables_and_explicit_ds(record_property):
         explicit.rk = RKStrategy.NATIVE
 
 
-def test_collision_and_field_selection():
+def test_collision_and_field_selection(caplog):
+    caplog.set_level("DEBUG", logger="gyaradax.backends._cuda")
     params = GKParams(adiabatic_electrons=False, fused_linear=True, collisions=True)
-    features = dict(shape=(2, 8, 2, 8, 7, 4), collisions=True, phi_weight=True)
+    features = dict(
+        shape=(2, 8, 2, 8, 7, 4), collisions=SimpleNamespace(self_stencil=None), phi_weight=True
+    )
     plan = _plan(params, **features)
     assert plan.fields is FieldStrategy.MOMENTS
     assert plan.collisions is CollisionStrategy.FUSED
+    assert "collision RHS" not in caplog.text
     conservative = _plan(replace(params, coll_mom_conservation=True), **features)
     assert conservative.collisions is CollisionStrategy.CUDA
+    assert "collision RHS" in caplog.text and "114,688 bytes" in caplog.text
     plain = _plan(replace(params, fused_linear=False), **features)
     assert plain.collisions is CollisionStrategy.JAX and plain.fields is FieldStrategy.JAX
     default_sbp = _plan(replace(params, fused_linear=False), sbp=object(), **features)
@@ -141,7 +146,6 @@ def test_bracket_dealiasing(fp64, nkx, nky, mrad, mphi, expected):
         (3, 1, 5, nkx, nky),
         pre,
         fp64=fp64,
-        devices=1,
         vp_devices=1,
         n_pot_v=1,
         apar_batch=False,
@@ -165,7 +169,7 @@ def test_bracket_summary_and_local_strides(monkeypatch, fft_strides):
     mesh = SimpleNamespace(shape={"vp": 2, "mu": 1})
     plan = _plan(params, shape, mesh, **pre).bracket
     assert str(plan) == "cufftdx (128 x 96)"
-    assert fft_strides == [(64 + 16) * 63, 64 * 32]
+    assert fft_strides == [(504, 504), (2016, 2016), (2016, 1024)]
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "native")
     assert _plan(params, shape, **pre).bracket.mrad == 144
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "126")
@@ -173,8 +177,8 @@ def test_bracket_summary_and_local_strides(monkeypatch, fft_strides):
         _plan(params, shape, **pre)
 
 
-@pytest.mark.parametrize("n_pot_v, apar_batch, local_pot", [(1, True, 32), (6, False, 48)])
-def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch, local_pot):
+@pytest.mark.parametrize("n_pot_v, apar_batch", [(1, True), (6, False)])
+def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch):
     pre = SimpleNamespace(
         grid=SimpleNamespace(ixzero=42), spectral=SimpleNamespace(mphi=96, mrad=144)
     )
@@ -183,12 +187,25 @@ def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch, local_pot)
         (2, 6, 2, 8, 85, 32),
         pre,
         fp64=False,
-        devices=4,
         vp_devices=2,
         n_pot_v=n_pot_v,
         apar_batch=apar_batch,
     )
-    assert fft_strides == [(48 + local_pot) * 63, 48 * 32]
+    expected = [(1512, 1512), (1512, 768)]
+    if apar_batch:
+        expected.insert(0, (1008, 1008))
+    assert fft_strides == expected
+
+
+@pytest.mark.parametrize("nv,nmu,nsp", [(8, 1, 1), (48, 8, 2), (97, 16, 3)])
+def test_bracket_workspace_stops_growing_at_eight_velocities(fft_strides, nv, nmu, nsp):
+    pre = SimpleNamespace(
+        grid=SimpleNamespace(ixzero=128), spectral=SimpleNamespace(mphi=196, mrad=392)
+    )
+    bracket.resolve(
+        (nsp, nv, nmu, 48, 257, 65), pre, fp64=False, vp_devices=1, n_pot_v=1, apar_batch=True
+    )
+    assert fft_strides == [(12384, 12384), (49536, 49536), (49536, 24960)]
 
 
 @pytest.mark.parametrize("arith,target", [("fp64", "es"), ("ds", "ds")])
@@ -220,6 +237,54 @@ def test_native_ffi_trace(arith, target):
     assert (len(rhs.invars), len(rk.invars)) == (18, 23)
     assert [v.aval for v in rhs.invars[:16]] == [v.aval for v in rk.invars[:16]]
     assert rhs.invars[2].aval.dtype == (jnp.float32 if arith == "ds" else jnp.float64)
+
+
+@pytest.mark.parametrize("arith, em", [("fp64", False), ("ds", False), ("fp64", True)])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_native_stage_reuses_bracket(arith, em, mixed):
+    from gyaradax.solver.stages import run_stages
+
+    df, geometry, params, _ = noisy_case(
+        "kinetic/nonlinear/benchmark.yaml",
+        dict(nvpar=8, nmu=4, ns=8, nkx=7, nky=4),
+        dict(
+            backend="cuda",
+            fused_linear=True,
+            linear_arith=arith,
+            non_linear=True,
+            nlapar=em,
+            nlbpar=em,
+            beta=0.01,
+            disp_par_conserve=2 if em else 0,
+            collisions=True,
+            coll_freq=1e-3,
+            coll_mom_conservation=not em,
+        ),
+    )
+    ops = CUDAOps(stage_coefficients(geometry, params), mixed_precision=mixed)
+    plan = ops.plan(df, params)
+    assert plan.rk is RKStrategy.NATIVE
+
+    def advance(g):
+        return run_stages(g, geometry, params, ops, 0.01, None, plan).df
+
+    graph = jax.make_jaxpr(advance)(df)
+    calls = [e for e in graph.jaxpr.eqns if e.primitive.name == "ffi_call"]
+    brackets = [e for e in calls if e.params["target_name"].startswith("bracket_")]
+    stages = [e for e in calls if "linear_rhs" in e.params["target_name"]]
+    assert len(brackets) == len(stages) == 4
+    for i, (bracket_call, stage) in enumerate(zip(brackets, stages, strict=True)):
+        index = stage.invars.index(bracket_call.outvars[0])
+        aliases = {index: 0 if i == 3 else 1}
+        if i in (1, 2):
+            aliases[index - 1] = 0
+        assert dict(stage.params["input_output_aliases"]) == aliases
+        assert stage.invars[index].aval.dtype == jnp.complex128
+        if em:
+            assert stage.invars[0] is bracket_call.invars[0]
+    for call in calls:
+        if call.params["target_name"].endswith("field_moments"):
+            assert len(call.outvars) == 1
 
 
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
@@ -256,12 +321,11 @@ def test_sbp_stage_aliases(damping, collisions, mixed):
         collision = call.invars[7].aval
         assert collision.shape == ((1, 9, 8, 4, 16) if collisions else (0,))
         assert collision.dtype == (jnp.float64 if collisions else jnp.complex128)
-    stage = {} if mixed else {10: 1}
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
-        stage,
-        stage,
-        {9: 0, **stage},
-        {},
+        {10: 1},
+        {10: 1},
+        {9: 0, 10: 1},
+        {10: 0},
     ]
 
 
@@ -294,7 +358,7 @@ def test_supported_plan(case, record_property):
         spectral=SimpleNamespace(mrad=16, mphi=16),
         phi_weight=True if kinetic else None,
         sbp=True if sbp else None,
-        collisions=True if params.collisions else None,
+        collisions=SimpleNamespace(self_stencil=None) if params.collisions else None,
         ds=True if case.arithmetic == "ds" else None,
     )
     record_property("requested_plan", case.id)

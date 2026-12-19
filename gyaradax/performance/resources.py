@@ -138,7 +138,6 @@ def specialization(manifest, tile, apar, bpar, rk, collisions):
             collisions,
             rk,
             False,
-            False,
             tile["velocity_chunk"],
             tile["launch_bound_blocks"] == 1,
         )
