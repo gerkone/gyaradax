@@ -25,6 +25,7 @@ from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.io.gkw import load_geometry
 from gyaradax.io.rundir import save_dumps as save_dumps_fn
+from gyaradax.sharding import distributed
 from gyaradax.solver.prepare import PreparedSolver, SolverState, prepare_solver
 from gyaradax.backends.ops import SolverOps
 from gyaradax.backends.planning import ExecutionPlan
@@ -211,6 +212,14 @@ def gksimulate_batched(
     )
 
 
+def _integrals(df, run):
+    def integrals(d, pre):
+        return state_integrals(d, run["geometry"], run["params"], pre)
+
+    # one program, as distributions spanning several processes need
+    return (jax.jit(integrals) if distributed(df) else integrals)(df, run["pre"])
+
+
 def _member(tree, i):
     return jax.tree_util.tree_map(lambda x: x[i], tree)
 
@@ -252,7 +261,7 @@ def _simulate(
         if out is not None and not written:
             os.makedirs(out, exist_ok=True)
             d = view(df, i)
-            phi_init, fluxes_init = state_integrals(d, run["geometry"], run["params"], run["pre"])
+            phi_init, fluxes_init = _integrals(d, run)
             save_dumps_fn(
                 out,
                 d,
@@ -397,8 +406,7 @@ def _simulate(
 
     if current_phi is None:
         diags = [
-            state_integrals(view(df, i), run["geometry"], run["params"], run["pre"])
-            for i, run in enumerate(runs)
+            _integrals(view(df, i), run) for i, run in enumerate(runs)
         ]
         if batched:
             current_phi = jnp.stack([p for p, _ in diags])

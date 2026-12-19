@@ -537,12 +537,14 @@ def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=
     args = (df,) + stencils + weights
 
     def one(f, stencil, *rest, halo=None, reduce=None):
-        term = collision_rhs(f, stencil, halo)
-        if conserve:
-            base = collision_rhs(f, rest[0], halo) if self_part else term
-            w = rest[1:] if self_part else rest
-            term = term + conservation_correction(base, *w, reduce=reduce)
-        return term
+        return collision_rhs(
+            f,
+            stencil,
+            self_stencil=rest[0] if self_part else None,
+            weights=rest[1:] if self_part else rest,
+            halo=halo,
+            reduce=reduce,
+        )
 
     if mesh is None or not sharding.splits_velocity(mesh):
         return one(*args) if df.ndim == 5 else jax.vmap(one)(*args)
@@ -571,41 +573,33 @@ def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=
     return sharding.velocity_map(local, mesh, args, axes, PartitionSpec(*vel))
 
 
-def collision_rhs(df: jnp.ndarray, stencil: jnp.ndarray, halo=None) -> jnp.ndarray:
-    """Apply the 9-point collision stencil to a 5D distribution.
+def _apply_stencil(ext, stencil):
+    """Apply the nine velocity shifts to a block with one exterior plane per side."""
+    nv, nmu = ext.shape[0] - 2, ext.shape[1] - 2
+    out = jnp.zeros((nv, nmu, *ext.shape[2:]), dtype=ext.dtype)
+    for k, (di, dj) in enumerate(_SHIFTS):
+        shifted = ext[1 + di : 1 + di + nv, 1 + dj : 1 + dj + nmu]
+        out = out + stencil[k][:, :, :, None, None] * shifted
+    return out
 
-    Neighbours outside the grid contribute zero.
+
+def collision_rhs(
+    df: jnp.ndarray, stencil: jnp.ndarray, *, self_stencil=None, weights=(), halo=None, reduce=None
+) -> jnp.ndarray:
+    """Apply the nine-point stencil and optional conservation correction to one species.
 
     Args:
         df: Distribution, (nv, nmu, ns, nkx, nky).
         stencil: Collision stencil, (9, nv, nmu, ns).
-        halo: Inside ``shard_map``, extends the local block by one plane per side in
-            vpar and mu instead of the zero padding.
-
-    Returns:
-        The collision RHS, same shape as ``df``.
+        self_stencil: Self-collision stencil for the conserved moments, if distinct.
+        weights: Momentum and energy correction factors and quadrature weights.
+        halo: Extend a local block by one plane per side, zero outside the grid.
+        reduce: Combine velocity moments across the mesh.
     """
-    if halo is None and jnp.iscomplexobj(df):
-        # real and imaginary parts apart run faster than one complex pass (same values)
-        return jax.lax.complex(collision_rhs(df.real, stencil), collision_rhs(df.imag, stencil))
-    nv, nmu = df.shape[0], df.shape[1]
-    out = jnp.zeros_like(df)
-    if halo is not None:
-        ext = halo(df)
-        for k, (di, dj) in enumerate(_SHIFTS):
-            shifted = ext[1 + di : 1 + di + nv, 1 + dj : 1 + dj + nmu]
-            out = out + stencil[k][:, :, :, None, None] * shifted
-        return out
-    iv = jnp.arange(nv)
-    imu = jnp.arange(nmu)
-    for k, (di, dj) in enumerate(_SHIFTS):
-        v_idx = jnp.clip(iv + di, 0, nv - 1)
-        mu_idx = jnp.clip(imu + dj, 0, nmu - 1)
-        v_valid = (iv + di >= 0) & (iv + di < nv)
-        mu_valid = (imu + dj >= 0) & (imu + dj < nmu)
-        valid = v_valid[:, None] & mu_valid[None, :]
-        shifted = jnp.take(df, v_idx, axis=0)
-        shifted = jnp.take(shifted, mu_idx, axis=1)
-        shifted = jnp.where(valid[:, :, None, None, None], shifted, 0.0)
-        out = out + stencil[k][:, :, :, None, None] * shifted
-    return out
+    # share the exterior planes between the total and self-collision stencils
+    ext = jnp.pad(df, ((1, 1), (1, 1), (0, 0), (0, 0), (0, 0))) if halo is None else halo(df)
+    term = _apply_stencil(ext, stencil)
+    if not weights:
+        return term
+    base = term if self_stencil is None else _apply_stencil(ext, self_stencil)
+    return term + conservation_correction(base, *weights, reduce=reduce)

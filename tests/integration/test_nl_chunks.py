@@ -6,12 +6,16 @@ import jax
 import numpy as np
 import pytest
 
+from gyaradax import load_config
 from gyaradax.backends import create_ops
 from gyaradax.backends.jax import spectral
+from gyaradax.core.params import gkparams_from_config
+from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.operators.fields import _compute_fields
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import _linear_coefficients, linear_precompute
+from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.solver import rk4
-from tests.support.cases import noisy_case
+from tests.support.cases import config_path, noisy_case
 
 GRID = {"nvpar": 8, "nmu": 2, "ns": 8, "nkx": 11, "nky": 5}
 
@@ -32,6 +36,28 @@ def _setup(name, mixed_precision):
         cfg_name, GRID, overrides, seed=5, backend="jax", mixed_precision=mixed_precision
     )
     return df, geometry, params, state, linear_precompute(geometry, params)
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_kinetic_fft_batching(mixed):
+    """Trace the benchmark without allocating its distribution or FFT workspace."""
+    cfg = load_config(config_path("kinetic/nonlinear/benchmark.yaml"))
+    params = gkparams_from_config(
+        cfg, backend="jax", parallel_closure="sbp_4_2", mixed_precision=mixed
+    )
+    geom = species_geometry(compute_geometry_from_config(cfg), params)
+    pre = jax.eval_shape(lambda: _linear_coefficients(geom, params))
+    shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
+    df = jax.ShapeDtypeStruct(shape, np.complex128)
+    phi = jax.ShapeDtypeStruct(shape[-3:], np.complex128)
+
+    def apply(f, p, coeff):
+        return create_ops(coeff, params).nonlinear_term_iii(f, p, geom)
+
+    code = jax.make_jaxpr(apply)(df, phi, pre)
+    # the FP64 batch exceeds the workspace budget and loops over species
+    loops = [eq.params["length"] for eq in code.jaxpr.eqns if eq.primitive.name == "scan"]
+    assert loops == ([] if mixed else [shape[0]])
 
 
 @pytest.mark.parametrize("override", ["bessel", "chi_correction"])

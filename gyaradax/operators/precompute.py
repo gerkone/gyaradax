@@ -245,19 +245,28 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
 
 def stage_coefficients(geometry, params) -> GKPre:
     """Prepare a stage on its velocity mesh, including concrete SBP factors."""
-    from gyaradax.sharding import build_mesh, sharded_coefficients
+    from gyaradax.sharding import (
+        build_mesh,
+        grid_shape_from,
+        shard_coefficients,
+        sharded_coefficients,
+    )
 
     mesh = build_mesh(params.execution)
-    if mesh is not None:
-        return sharded_coefficients(geometry, params, mesh)
-    pre = _linear_coefficients(geometry, params)
     scheme = params.numerics.parallel
-    if isinstance(scheme, SBP):
-        sbp = precompute_sbp_parallel(geometry, params, pre)
-        if scheme.origin == SBPOrigin.CONSTRAINED:
-            sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
-        return replace(pre, sbp=sbp)
-    return pre
+    if not isinstance(scheme, SBP):
+        if mesh is not None:
+            return sharded_coefficients(geometry, params, mesh)
+        return _linear_coefficients(geometry, params)
+    # the SBP tables are assembled on the host from concrete coefficients
+    pre = _linear_coefficients(geometry, params)
+    sbp = precompute_sbp_parallel(geometry, params, pre)
+    if scheme.origin == SBPOrigin.CONSTRAINED:
+        sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
+    pre = replace(pre, sbp=sbp)
+    if mesh is None:
+        return pre
+    return shard_coefficients(pre, mesh, grid_shape_from(params, geometry))
 
 
 def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:
@@ -272,27 +281,10 @@ def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKP
 def pack_half_spectrum(
     spec_kxky: jnp.ndarray, jind: jnp.ndarray, mrad: int, mphiw3: int
 ) -> jnp.ndarray:
-    """Scatter modes into the zero-padded half spectrum of the dealiased grid.
+    """Gather FFT rows, including a zero row for padding, in one batched operation.
 
-    Args:
-        spec_kxky: Modes, (..., nkx, nky).
-        jind: FFT-order index of each kx mode.
-        mrad: Dealiased x length.
-        mphiw3: Half-spectrum y length.
-
-    Returns:
-        Half spectrum, (..., mrad, mphiw3).
-    """
-    out_shape = spec_kxky.shape[:-2] + (mrad, mphiw3)
-    out = jnp.zeros(out_shape, dtype=jnp.complex128)
-    nky = spec_kxky.shape[-1]
-    return out.at[..., jind, :nky].set(spec_kxky)
-
-
-def pack_half_spectrum_gather(
-    spec_kxky: jnp.ndarray, jind: jnp.ndarray, mrad: int, mphiw3: int
-) -> jnp.ndarray:
-    """:func:`pack_half_spectrum` as a gather, which stays one kernel under ``vmap``.
+    Inverting the small index vector avoids scattering every velocity batch
+    into a full complex128 workspace under vmap.
 
     Args:
         spec_kxky: Modes, (..., nkx, nky).

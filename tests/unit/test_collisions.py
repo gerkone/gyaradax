@@ -8,12 +8,32 @@ import numpy as np
 import pytest
 
 from gyaradax.operators.collisions import (
+    _SHIFTS,
     _collision_pairs,
     collision_rhs,
     collision_term,
     precompute_collisions,
 )
 from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
+
+
+@pytest.mark.parametrize("nv,nmu", [(1, 1), (2, 3), (5, 4)])
+def test_collision_stencil_and_transpose_at_boundaries(nv, nmu):
+    """Compare the complex stencil and its adjoint with a dense zero-exterior operator."""
+    rng = np.random.default_rng(42)
+    stencil = rng.normal(size=(len(_SHIFTS), nv, nmu, 1))
+    matrix = np.zeros((nv * nmu, nv * nmu))
+    for i, j in np.ndindex(nv, nmu):
+        for k, (di, dj) in enumerate(_SHIFTS):
+            if 0 <= i + di < nv and 0 <= j + dj < nmu:
+                matrix[i * nmu + j, (i + di) * nmu + j + dj] = stencil[k, i, j, 0]
+
+    shape = (nv, nmu, 1, 2, 3)
+    x = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    y, transpose = jax.vjp(jax.jit(collision_rhs), jnp.asarray(x), jnp.asarray(stencil))
+    for actual, op in ((y, matrix), (transpose(x)[0], matrix.T)):
+        expected = (op @ x.reshape(nv * nmu, -1)).reshape(shape)
+        np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-14)
 
 
 def test_full_operator_preserves_maxwellian():

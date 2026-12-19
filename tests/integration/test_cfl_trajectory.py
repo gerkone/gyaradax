@@ -5,14 +5,17 @@ import jax.numpy as jnp
 import numpy as np
 
 import gyaradax.solver.cfl as cfl
-from gyaradax.operators.precompute import (
-    linear_precompute,
-    pack_half_spectrum,
-)
+from gyaradax.backends.jax import spectral
+from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import noisy_case
 
 GRID = dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5)
+
+
+def _reference_pack(x, jind, mrad, width):
+    out = jnp.zeros((*x.shape[:-2], mrad, width), dtype=jnp.complex128)
+    return out.at[..., jind, : x.shape[-1]].set(x)
 
 
 def _bits(x):
@@ -44,7 +47,7 @@ def test_nl_timestep_matches_scatter(monkeypatch):
         )
         fields.append((jnp.asarray(phi), jnp.asarray(apar)))
     new = [estimate(p, a) for p, a in fields] + [estimate(p, None) for p, _ in fields]
-    monkeypatch.setattr(cfl, "pack_half_spectrum_gather", pack_half_spectrum)
+    monkeypatch.setattr(cfl, "pack_half_spectrum", _reference_pack)
     jax.clear_caches()
     old = [estimate(p, a) for p, a in fields] + [estimate(p, None) for p, _ in fields]
     for a, b in zip(new, old):
@@ -70,7 +73,8 @@ def test_adaptive_trajectory_matches_scatter(monkeypatch):
         return df_out, phi, dt_used, dt_nl
 
     new = run()
-    monkeypatch.setattr(cfl, "pack_half_spectrum_gather", pack_half_spectrum)
+    monkeypatch.setattr(cfl, "pack_half_spectrum", _reference_pack)
+    monkeypatch.setattr(spectral, "pack_half_spectrum", _reference_pack)
     old = run()
     for a, b in zip(new, old):
         np.testing.assert_array_equal(_bits(a), _bits(b))

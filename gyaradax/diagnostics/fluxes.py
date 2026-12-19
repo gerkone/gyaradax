@@ -12,6 +12,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi, geom_tensors
+from gyaradax.operators.prepare.species import species_geometry
 
 
 @partial(jax.jit, static_argnames=("reduce",))
@@ -89,19 +90,21 @@ def calculate_fluxes_kinetic(
     Returns:
         (nsp, 3), or (nsp, 3, nkx, nky) without ``reduce``; columns pflux, eflux, vflux.
     """
-    nsp = df.shape[0]
 
-    def _flux_single(isp):
-        sp_geom = dict(geometry)
-        for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
-            if k in geometry and jnp.asarray(geometry[k]).ndim > 0:
-                sp_geom[k] = jnp.asarray(geometry[k])[isp : isp + 1]
-        bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
-        gt = geom_tensors(sp_geom, bessel=bessel)
-        pflux, eflux, vflux = calculate_fluxes(gt, df[isp], phi, reduce=reduce)
-        return jnp.stack([pflux, eflux, vflux])  # (3,) or (3, nkx, nky)
+    def flux(f, species, bessel):
+        gt = geom_tensors({**geometry, **species}, bessel=None if bessel is None else bessel[None])
+        return jnp.stack(calculate_fluxes(gt, f, phi, reduce=reduce))
 
-    return jnp.stack([_flux_single(i) for i in range(nsp)])  # (nsp, 3) or (nsp, 3, nkx, nky)
+    # keep species batched through the velocity reduction
+    bessel = pre.species.bessel if pre is not None else None
+    return jax.vmap(flux)(df, _flux_species(geometry, df.shape[0]), bessel)
+
+
+def _flux_species(geometry, nsp):
+    return {
+        key: jnp.broadcast_to(jnp.asarray(geometry[key]).reshape(-1), (nsp,))
+        for key in ("mas", "tmp", "de", "signz", "vthrat")
+    }
 
 
 def calculate_em_fluxes(
@@ -202,70 +205,33 @@ def calculate_em_fluxes(
     else:
         if bpar is not None and (pre is None or pre.fields.bpar_chi_factor is None):
             raise ValueError("B_parallel flux requires precomputed compression coefficients")
-        nsp = df.shape[0]
-        results = []
-        for isp in range(nsp):
-            sp_geom = dict(geometry)
-            for k in ("mas", "tmp", "de", "signz", "vthrat", "rlt", "rln"):
-                vals = jnp.asarray(getattr(params.physics, k), dtype=jnp.float64).reshape(-1)
-                idx = isp if vals.shape[0] == nsp else 0
-                sp_geom[k] = vals[idx : idx + 1]
-            vthrat_sp = jnp.asarray(sp_geom["vthrat"])[0]
-            bessel = pre.species.bessel[isp : isp + 1] if pre is not None else None
-            gt = geom_tensors(sp_geom, bessel=bessel)
 
-            parseval = gt.parseval
-            vpgr_6 = gt.vpgr
-            mugr_6 = gt.mugr
-            bn_6 = gt.bn
-            ints_6 = gt.ints
-            efun_6 = gt.efun
-            krho_6 = gt.krho
-            intvp_6 = gt.intvp
-            intmu_6 = gt.intmu
-            d2X_6 = gt.d2X
-            bessel_6 = gt.bessel
+        def flux(f, species, bessel, bpar_chi):
+            gt = geom_tensors(
+                {**geometry, **species}, bessel=None if bessel is None else bessel[None]
+            )
+            d3v = gt.d2X * gt.intmu * gt.bn * gt.intvp
+            dum = gt.parseval * gt.ints * (gt.efun * gt.krho) * f
+            axes = tuple(range(dum.ndim if reduce else dum.ndim - 2))
 
-            d3v = d2X_6 * intmu_6 * bn_6 * intvp_6
-            dum = parseval * ints_6 * (efun_6 * krho_6) * df[isp]
+            def moments(x):
+                value = jnp.imag(x)
+                energy = gt.vpgr**2 * value + 2 * gt.mugr * gt.bn * value
+                momentum = value * gt.vpgr * gt.rfun * gt.bt_frac * gt.signB
+                return jnp.stack([jnp.sum(d3v * m, axis=axes) for m in (value, energy, momentum)])
 
-            rfun_6 = gt.rfun
-            bt_frac_6 = gt.bt_frac
-            signB_6 = gt.signB
-
-            # gt tensors are 6D (1, vpar, mu, s, kx, ky); df[isp] broadcasts to 6D too.
-            # reduce=True: sum every axis -> scalar. reduce=False: keep (kx, ky) -> sum (0,1,2,3).
-            sum_axes_6 = (0, 1, 2, 3, 4, 5) if reduce else (0, 1, 2, 3)
-            zero_sp = jnp.zeros(() if reduce else df.shape[-2:], dtype=jnp.float64)
-            sp_pf, sp_ef, sp_vf = zero_sp, zero_sp, zero_sp
+            result = 0
             if apar is not None:
-                apar_b = apar.reshape(1, 1, *apar.shape)
-                apar_ga = bessel_6 * apar_b
-                dum_a = -2.0 * vthrat_sp * vpgr_6 * dum * jnp.conj(apar_ga)
-                sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_a), axis=sum_axes_6)
-                sp_ef = sp_ef + jnp.sum(
-                    d3v * (vpgr_6**2 * jnp.imag(dum_a) + 2 * mugr_6 * bn_6 * jnp.imag(dum_a)),
-                    axis=sum_axes_6,
-                )
-                sp_vf = sp_vf + jnp.sum(
-                    d3v * (jnp.imag(dum_a) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
-                    axis=sum_axes_6,
-                )
+                flutter = -2.0 * species["vthrat"] * gt.vpgr * dum * jnp.conj(gt.bessel * apar)
+                result = moments(flutter)
             if bpar is not None:
-                bpar_b = bpar.reshape(1, 1, *bpar.shape)
-                bpar_chi = pre.fields.bpar_chi_factor[isp]
-                dum_b = dum * bpar_chi * jnp.conj(bpar_b)
-                sp_pf = sp_pf + jnp.sum(d3v * jnp.imag(dum_b), axis=sum_axes_6)
-                sp_ef = sp_ef + jnp.sum(
-                    d3v * (vpgr_6**2 * jnp.imag(dum_b) + 2 * mugr_6 * bn_6 * jnp.imag(dum_b)),
-                    axis=sum_axes_6,
-                )
-                sp_vf = sp_vf + jnp.sum(
-                    d3v * (jnp.imag(dum_b) * vpgr_6 * rfun_6 * bt_frac_6 * signB_6),
-                    axis=sum_axes_6,
-                )
-            results.append(jnp.stack([sp_pf / fsa, sp_ef / fsa, sp_vf / fsa]))
-        return jnp.stack(results)  # (nsp, 3) or (nsp, 3, nkx, nky)
+                result = result + moments(dum * bpar_chi * jnp.conj(bpar))
+            return result / fsa
+
+        species = _flux_species(species_geometry(geometry, params), df.shape[0])
+        bessel = pre.species.bessel if pre is not None else None
+        bpar_chi = pre.fields.bpar_chi_factor if bpar is not None else None
+        return jax.vmap(flux)(df, species, bessel, bpar_chi)
 
 
 def get_integrals(

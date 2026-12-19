@@ -10,7 +10,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import i0e
+from jax.sharding import NamedSharding, PartitionSpec
 
+from gyaradax import sharding
 from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.sbp import SBPCoefficients, SBPStencil, UpwindFactors
 from gyaradax.core.state import FieldCoefficients, GKPre
@@ -876,7 +878,7 @@ def _zolotarev_paired(hl, hr, up):
 
 def _zolotarev_general(hl, hr, up):
     """Apply the matrix-free Zolotarev-Woodbury core on an unpaired velocity grid."""
-    nsp, nvp, rank, ns, nx, ny = hl.shape
+    nsp, nvp, _, ns, nx, ny = hl.shape
     y = jnp.stack((hl.real, hl.imag, hr.real, hr.imag), axis=3)
     coef_e, lam_e, one_plus_e = up.coef_e, up.lam_e, up.one_plus_e
     omega = up.omega
@@ -959,7 +961,40 @@ def _zolotarev_general(hl, hr, up):
     )
 
 
-def _upwind_flux(d, sbp):
+def _upwind_planes(up, plane):
+    """Transform the Fourier-dependent factors, leaving velocity tables whole."""
+    return {
+        "coef_e": plane(up.coef_e),
+        "lam_e": plane(up.lam_e),
+        "one_plus_e": plane(up.one_plus_e),
+        "coef_o": plane(up.coef_o),
+        "lam_o": plane(up.lam_o),
+        "one_plus_o": plane(up.one_plus_o),
+    }
+
+
+def _solve_upwind_modes(solve, hl, hr, up, mesh):
+    """Exchange the projected modes before expanding the velocity solve over poles."""
+
+    def ky(x):
+        return None if x is None else PartitionSpec(*([None] * (x.ndim - 1)), ("mu", "sp"))
+
+    # reduce mu into ky tiles, then exchange species for independent ky solves
+    projected = NamedSharding(mesh, PartitionSpec("sp", None, None, None, None, "mu"))
+    whole = jax.tree.map(lambda _: PartitionSpec(), up)
+    factors = replace(whole, **_upwind_planes(up, ky))
+    local = jax.shard_map(
+        solve,
+        mesh=mesh,
+        in_specs=(ky(hl), ky(hr), factors),
+        out_specs=(ky(hl), ky(hr)),
+        check_vma=False,
+    )
+    hl, hr = jax.lax.with_sharding_constraint((hl, hr), projected)
+    return jax.lax.with_sharding_constraint(local(hl, hr, up), projected)
+
+
+def _upwind_flux(d, sbp, mesh):
     """Average the two central cells' absolute forms on each third difference."""
     adi = d.ndim == 5
     d6 = d[None] if adi else d
@@ -987,7 +1022,16 @@ def _upwind_flux(d, sbp):
 
     up = sbp.volume_upwind
     solve = _zolotarev_paired if up.paired else _zolotarev_general
-    ol, or_ = solve(hl, hr, up)
+    # a second velocity transpose would replicate the projections across devices
+    if (
+        mesh is not None
+        and mesh.shape["mu"] > 1
+        and mesh.shape["vp"] == 1
+        and hl.shape[-1] % mesh.size == 0
+    ):
+        ol, or_ = _solve_upwind_modes(solve, hl, hr, up, mesh)
+    else:
+        ol, or_ = solve(hl, hr, up)
 
     on = _forward(or_, plus)
     valid = _complete_windows(d6.shape[-3], sbp)
@@ -1017,9 +1061,9 @@ def _upwind_flux(d, sbp):
     return flux[0] if adi else flux
 
 
-def _upwind_rate(x, sbp):
+def _upwind_rate(x, sbp, mesh):
     """Unit-strength characteristic upwind contribution to dg/dt for x = A h."""
-    flux = _upwind_flux(_third(x, sbp), sbp)
+    flux = _upwind_flux(_third(x, sbp), sbp, mesh)
     return -sbp.face_scale * _third_transpose(flux, sbp, masked=True) / 64
 
 
@@ -1292,7 +1336,9 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
             slots[iy, : len(indices)] = indices
         sbp = replace(sbp, ky_face_indices=slots)
     device = jax.tree.map(jnp.asarray, sbp)
-    device = _volume_factors(geometry, params, pre, device, paired)
+    # only pair nodes within a shard for volume moments
+    pair_moments = paired and params.execution.n_gpus_vp == 1
+    device = _volume_factors(geometry, params, pre, device, pair_moments)
     if params.physics.nlapar:
         # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
         q, t, speed_q = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
@@ -1320,11 +1366,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     up = sbp.volume_upwind
     if sbp.damping is SBPDamping.UPWIND:
         assert up is not None
-        up = replace(
-            up,
-            coef_e=plane(up.coef_e), lam_e=plane(up.lam_e), one_plus_e=plane(up.one_plus_e),
-            coef_o=plane(up.coef_o), lam_o=plane(up.lam_o), one_plus_o=plane(up.one_plus_o),
-        )
+        up = replace(up, **_upwind_planes(up, plane))
     assert sbp.ky_face_indices is not None and sbp.faces is not None
     slots = sbp.ky_face_indices[iky]
     indices = jnp.maximum(slots, 0)
@@ -1371,11 +1413,14 @@ def _gyro_field(phi, bpar, pre):
     return psi
 
 
-def _velocity_window(x):
+def _velocity_window(x, n_vp=1):
     """Five parallel-velocity neighbours with zero exterior samples."""
-    pad = [(0, 0)] * x.ndim
-    pad[-5] = (2, 2)
-    ext = jnp.pad(x, pad)
+    if n_vp > 1:
+        ext = sharding.halo(x, x.ndim - 5, "vp", n_vp)
+    else:
+        pad = [(0, 0)] * x.ndim
+        pad[-5] = (2, 2)
+        ext = jnp.pad(x, pad)
     return tuple(jax.lax.slice_in_dim(ext, i, i + x.shape[-5], axis=-5) for i in range(5))
 
 
@@ -1684,7 +1729,23 @@ def _spatial_rate(f, psi, sbp, damping):
     return rate + sbp.velocity_envelope * field + faces
 
 
-def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
+def _velocity_rate(df, taps, diss, mesh):
+    """Apply the skew stencil and D4 with one shared two-plane halo."""
+    n_vp = mesh.shape["vp"] if mesh is not None else 1
+
+    def apply(f, weights, damping):
+        window = _velocity_window(f, n_vp)
+        return sum((k + c * damping) * u for k, c, u in zip(weights, VPAR_D4, window))
+
+    if n_vp == 1:
+        return apply(df, taps, diss)
+    axes = ("sp", "vp", "mu") if df.ndim == 6 else ("vp", "mu")
+    return sharding.velocity_map(
+        apply, mesh, (df, taps, diss), (axes, (None, *axes), axes), PartitionSpec(*axes)
+    )
+
+
+def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     """SBP transport, trapping and dissipation on physical stage f and its moments."""
     sbp = pre.sbp
     assert sbp is not None and sbp.face_scale is not None
@@ -1698,16 +1759,14 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments):
         traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
         penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
         orbit = sbp.face_scale * (sbp.velocity * _derivative_numerator(x, sbp) - penalty)
-        orbit += params.numerics.disp_par * _upwind_rate(x, sbp)
+        orbit += params.numerics.disp_par * _upwind_rate(x, sbp, mesh)
     else:
         orbit = _spatial_rate(df, psi, sbp, params.numerics.disp_par / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
     diss = params.numerics.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
-    local = sum(
-        (k + c * diss) * u for k, c, u in zip(sbp.skew_taps, VPAR_D4, _velocity_window(df))
-    )
+    local = _velocity_rate(df, sbp.skew_taps, diss, mesh)
     lift = sbp.skew_lift + 0.5 * sbp.stream_v * sbp.stream_gradient
     adjoint = pre.fields.field_vp * _adjoint_response(t, psi, pre)
     result = orbit + local + lift * psi - 0.5 * adjoint * sbp.inv_metric

@@ -46,6 +46,8 @@ class CUDAOps(SolverOps):
     fused_bracket: bool = field(kw_only=True, default=False, metadata={"static": True})
 
     def __post_init__(self):
+        if self.mesh is not None and self.pre.sbp is not None:
+            raise NotImplementedError("Multi-device SBP requires backend='jax'")
         library.register_ffi()
         self.fused_bracket = self.mixed_precision and self.fused_bracket
 

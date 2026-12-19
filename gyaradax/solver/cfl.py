@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from gyaradax.core.constants import EPS
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.state import GKPre
-from gyaradax.operators.precompute import pack_half_spectrum_gather
+from gyaradax.operators.precompute import pack_half_spectrum
 from gyaradax.solver.filtered_probe import block_stability_limit
 from gyaradax.solver.krylov import slice_ky_geometry
 
@@ -39,7 +39,7 @@ def _gradient_maximum(pre: GKPre):
 
         def _to_real(spec):
             return jnp.fft.irfft2(
-                pack_half_spectrum_gather(spec[None, None, :, :], jind, mrad, mphiw3),
+                pack_half_spectrum(spec[None, None, :, :], jind, mrad, mphiw3),
                 s=(mrad, mphi),
                 axes=(-2, -1),
                 norm="backward",
