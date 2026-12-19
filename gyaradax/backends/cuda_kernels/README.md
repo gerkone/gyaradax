@@ -104,6 +104,8 @@ PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
     es ds collisions curvature upwind --isolated --pairs 40
 ```
 
+For a shape sweep use `curvature upwind --isolated` with repeated options such as `--grid 16 8 19 43 16 --grid 16 8 24 43 16`. Dimensions are parallel velocities, magnetic moments, spatial rows, kx and ky. Add `--collisions` to include the same collision frequency as the standalone collision benchmark.
+
 This checks all outputs bitwise and times a linear RK stage including the field solve. Both libraries receive the same seeded data through the JAX backend. The optional `--isolated` pass also measures the individual FFI calls with their actual operands. The script alternates warmed execution order and reports host elapsed time per call with a device wait per batch. Positive paired changes mean the candidate was slower. The percentiles describe run-to-run variation. Repeat noisy results before drawing conclusions. This check does not exercise nonlinear FFTs or multi-device communication.
 
 ## Kernel files
