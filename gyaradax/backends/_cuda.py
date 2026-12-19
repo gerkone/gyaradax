@@ -111,9 +111,26 @@ class CUDAOps(SolverOps):
                 )
             case RKStrategy.NATIVE:
                 extra, plane = (None, nl) if plane_scale else (nl, None)
+                f, dproj = dg, None
+                if plan.linear is LinearStrategy.GENERAL:
+                    f, dproj = general.stage_inputs(dg, apar, params, pre)
                 if plan.collisions is CollisionStrategy.CUDA:
-                    coll = native.collision_rhs(self.mesh, dg, params, pre)
+                    coll = native.collision_rhs(self.mesh, f, params, pre)
                     extra = coll if extra is None else extra + coll
+                rk = (prev, acc, extra, plane, plane_scale, c_acc, c_stage)
+                if plan.linear is LinearStrategy.GENERAL:
+                    return general.linear_rhs(
+                        self.mesh,
+                        f,
+                        phi,
+                        pre,
+                        params,
+                        apar,
+                        bpar,
+                        dproj=dproj,
+                        rk=rk,
+                        collisions=plan.collisions is CollisionStrategy.FUSED,
+                    )
                 return native.electrostatic(
                     self.mesh,
                     dg,
@@ -121,7 +138,7 @@ class CUDAOps(SolverOps):
                     pre,
                     params,
                     plan,
-                    rk=(prev, acc, extra, plane, plane_scale, c_acc, c_stage),
+                    rk=rk,
                 )
             case _:
                 raise ValueError(f"Expected a fused RK stage, got {plan.rk}")
@@ -233,9 +250,12 @@ class CUDAOps(SolverOps):
                 )
             case _:
                 raise ValueError(f"Expected a CUDA stencil, got {plan.linear}")
-        if plan.collisions in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
+        collision = plan.collisions
+        if plan.linear is LinearStrategy.GENERAL and collision is CollisionStrategy.FUSED:
+            collision = CollisionStrategy.CUDA
+        if collision in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
             f_phys = physical_f() if f_phys is None else f_phys
-            if plan.collisions is CollisionStrategy.CUDA:
+            if collision is CollisionStrategy.CUDA:
                 rhs = rhs + native.collision_rhs(self.mesh, f_phys, params, pre)
             else:
                 rhs = rhs + collision_term(f_phys, params, pre.collisions, self.mesh)

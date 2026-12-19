@@ -211,13 +211,16 @@ def collision_rhs(mesh, df, params, pre):
     return term if kinetic else term[0]
 
 
-def field_moments(mesh, g, weights, g2f=None, apar=None):
-    """Moments sum_{sp,v,mu} w * f per spatial point for each weight, f = g + g2f*apar if given."""
+def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
+    """Sum w*f over velocity, optionally retaining species and the reconstructed f."""
     ns, nkx, nky = g.shape[3:]
     n_w = len(weights)
     use_g2f = g2f is not None
     if use_g2f and apar is None:
         raise ValueError("Mixed-variable field moments require A_parallel")
+    if per_species and (mesh is not None or n_w != 2):
+        raise ValueError("Parallel projection requires two local moments per species")
+    emit_physical = per_species and use_g2f
     w = [jnp.broadcast_to(x, g.shape).astype(jnp.float64) for x in weights]
     args = (
         g.astype(jnp.complex128),
@@ -232,31 +235,41 @@ def field_moments(mesh, g, weights, g2f=None, apar=None):
     )
 
     def moments(g_l, w0, w1, g2f_l, apar_l):
-        n_rows, n_spatial = int(np.prod(g_l.shape[:3])), ns * nkx * nky
+        batch = g_l.shape[:1] if per_species else ()
+        n_rows = int(np.prod(g_l.shape[1:3] if per_species else g_l.shape[:3]))
+        n_spatial = ns * nkx * nky
         n_chunks = library.moment_chunks(n_rows, n_spatial)
-        partial = ffi.ffi_call(
+        outputs = (jax.ShapeDtypeStruct((*batch, n_chunks, n_w, n_spatial), jnp.complex128),)
+        if emit_physical:
+            outputs += (jax.ShapeDtypeStruct(g_l.shape, jnp.complex128),)
+        partial, *physical = ffi.ffi_call(
             "gyaradax.stencil.field_moments",
-            jax.ShapeDtypeStruct((n_chunks, n_w, n_spatial), jnp.complex128),
-            vmap_method="expand_dims",
+            outputs,
+            vmap_method="sequential" if per_species else "expand_dims",
         )(
             g_l,
             w0,
             w1,
             g2f_l,
-            apar_l,
+            apar_l[None] if per_species else apar_l,
             n_rows=np.int32(n_rows),
             n_spatial=np.int32(n_spatial),
             n_chunks=np.int32(n_chunks),
             n_w=np.int32(n_w),
             use_g2f=np.int32(use_g2f),
         )
-        m = jnp.sum(partial, axis=0)
+        m = jnp.sum(partial, axis=-3)
         if mesh is not None:
             m = jax.lax.psum(m, axis_name=tuple(mesh.axis_names))
+        if per_species:
+            m = m.reshape(*batch, n_w, ns, nkx, nky)
+            return (physical[0] if emit_physical else g_l), (m[:, 0], m[:, 1])
         return m
 
     if mesh is None:
         m = moments(*args)
+        if per_species:
+            return m
     else:
         vel = ("sp", "vp", "mu")
         m = sharding.velocity_map(moments, mesh, args, (vel, vel, vel, vel, ()), PartitionSpec())

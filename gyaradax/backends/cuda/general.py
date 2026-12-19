@@ -9,10 +9,26 @@ from jax import ffi
 from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
-from gyaradax.backends.cuda.native import pack_shift_maps
-from gyaradax.backends.cuda.tables import SpeciesLayout
+from gyaradax.backends.cuda.native import field_moments, pack_shift_maps
+from gyaradax.backends.cuda.tables import SpeciesLayout, collision_table
 from gyaradax.core.state import GKPre
 from gyaradax.operators import stencils
+from gyaradax.operators.fields import g_to_f
+
+
+def stage_inputs(g, apar, params, pre):
+    """Reduce both projection weights per species and reuse physical f for the stage."""
+    proj = pre.native.streaming.projection
+    if proj is None:
+        return g_to_f(g, apar, params, pre), None
+
+    def species(x):
+        return x if g.ndim == 6 else x[None]
+
+    skin = species(pre.fields.g2f_factor) if apar is not None else None
+    weights = (species(proj.dproj_w0), species(proj.dproj_w1))
+    f, values = field_moments(None, species(g), weights, skin, apar, per_species=True)
+    return f.reshape(g.shape), values
 
 
 def linear_rhs(
@@ -25,7 +41,10 @@ def linear_rhs(
     bpar: Optional[jnp.ndarray] = None,
     df_is_g: bool = False,
     dproj: Optional[Tuple[jnp.ndarray, jnp.ndarray]] = None,
-) -> jnp.ndarray:
+    *,
+    rk=None,
+    collisions=False,
+):
     """Fused linear RHS kernel, all species in one launch.
 
     df is 5D (adiabatic) or 6D (kinetic). With apar, df_is_g selects whether
@@ -84,7 +103,9 @@ def linear_rhs(
         vel = (nsp, nv, 1, 1, 1, 1)
         chi_vfac = table(pre.fields.apar_chi_vfac, vel, (nsp, nv))
         # g2f = 0 makes the in-kernel g -> f conversion the identity
-        if df_is_g:
+        if rk is not None:
+            g2f_vfac = dummy_r
+        elif df_is_g:
             g2f_vfac = table(pre.fields.g2f_vfac, vel, (nsp, nv))
         else:
             g2f_vfac = jnp.zeros((nsp, nv), dtype=jnp.float64)
@@ -175,8 +196,38 @@ def linear_rhs(
         "dproj_e0": (dproj_e0, sp_v_mu),
         "dproj_e1": (dproj_e1, sp_v_mu),
     }
-    names = tuple(inputs)
     args = tuple(x for x, _ in inputs.values())
+    if rk is not None:
+        if df_is_g:
+            raise ValueError("Native RK requires physical inputs")
+        prev, acc, extra, plane, scale, c_acc, c_stage = rk
+        outputs = (
+            jax.ShapeDtypeStruct(df.shape, jnp.complex128),
+            jax.ShapeDtypeStruct(df.shape if prev is not None else (1,), jnp.complex128),
+        )
+        total, stage = ffi.ffi_call(
+            "gyaradax.stencil.linear_rhs_fused", outputs, vmap_method="expand_dims"
+        )(
+            *args,
+            collision_table(pre.collisions.stencil, df.shape) if collisions else dummy_r,
+            jnp.asarray([c_acc, c_stage], jnp.float64),
+            prev.astype(jnp.complex128) if prev is not None else dummy_c,
+            acc.astype(jnp.complex128),
+            extra.astype(jnp.complex128) if extra is not None else dummy_c,
+            plane if plane is not None else jnp.zeros((1,), jnp.complex64),
+            nsp=np.int32(nsp),
+            nv=np.int32(nv),
+            nmu=np.int32(nmu),
+            has_halo=np.int32(0),
+            has_stage=np.int32(prev is not None),
+            has_extra=np.int32(extra is not None),
+            has_coll=np.int32(collisions),
+            plane_scale=scale,
+            **attrs,
+        )
+        return total, stage if prev is not None else None, None
+
+    names = tuple(inputs)
     axes = tuple(ax for _, ax in inputs.values())
     n_vp = mesh.shape["vp"] if mesh is not None else 1
     v_axis = 1 if kinetic else 0

@@ -12,7 +12,7 @@ from compare_codegen import loop_accesses
 
 def main(bundle, family, sm):
     variants = {
-        "native": ("native::Parallel", "1,1,1,0,0,1", "1,0,1,0,0,1", "linear_rhs_fused_kernel"),
+        "native": ("native::Parallel", "1,1,1,0,0,1,1,1", "1,0,1,0,0,1,0,0", "linear_rhs_fused_kernel"),
         "es": (
             "electrostatic::Electrostatic",
             "0,1,1,0,0,16,0",

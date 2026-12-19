@@ -102,7 +102,7 @@ def compare(case, libraries, grid, args):
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, params)
     plan = ops.plan(g, params)
-    if plan.rk is RKStrategy.EXPLICIT and case != "em":
+    if plan.rk is RKStrategy.EXPLICIT:
         raise RuntimeError(f"Fused RK unavailable for {case}")
 
     baseline = plan
@@ -112,8 +112,6 @@ def compare(case, libraries, grid, args):
         baseline = replace(plan, collisions=CollisionStrategy.JAX)
 
     def stage(x, acc, ops, *, plan):
-        if case == "em":
-            return ops.linear_stage(x, geom, params, plan=plan)
         if sbp:
             moments, fields = sbp_stage_fields(x, params, ops.pre)
         else:
@@ -121,7 +119,7 @@ def compare(case, libraries, grid, args):
         return ops.rk_stage(x, fields, params, x, acc, 0.01, 0.03, moments, plan=plan)
 
     inputs = (g, 2 * g, ops)
-    label = case + (" linear" if case == "em" else " RK")
+    label = case + " RK"
     timed = partial(measure, pairs=args.pairs, tolerance=args.tolerance)
     functions = [
         lib.compile(partial(stage, plan=p), inputs)

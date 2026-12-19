@@ -8,7 +8,7 @@ struct Fields {
 
 struct ParallelTerms {
     Fields fields;
-    bool conservative;
+    bool conservative, rk, collisions;
 };
 
 struct ElectrostaticTerms {

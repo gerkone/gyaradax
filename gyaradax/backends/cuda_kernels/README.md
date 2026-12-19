@@ -67,7 +67,7 @@ For EM runs, the potential launch transforms two contiguous batches in local (sp
 
 The single-batch specialization handles ES, B_parallel alone and explicit velocity-dependent corrections. Such corrections require one potential plane per distribution plane.
 
-`bracket_plane_fp32_ffi` returns the masked spectrum and gradient scratch as `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96. The public nonlinear operator widens it to `complex128` before applying the scale, so JAX can fuse both operations into the RK4 update. The fused native electrostatic and SBP RK kernels read the raw spectrum and apply the scale in FP64 when adding the nonlinear term. SBP uses one bracket operand for either the raw `complex64` spectrum or a scaled `complex128` cuFFT result. Only the latter can share storage with the outgoing stage. The SBP collision operand carries either nine real FP64 weights per velocity cell and spatial row (`has_coll=1`), a complex FP64 contribution for conservation corrections, or an empty buffer.
+`bracket_plane_fp32_ffi` returns the masked spectrum and gradient scratch as `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96. The public nonlinear operator widens it to `complex128` before applying the scale, so JAX can fuse both operations into the RK4 update. The fused native and SBP RK kernels read the raw spectrum and apply the scale in FP64 when adding the nonlinear term. SBP uses one bracket operand for either the raw `complex64` spectrum or a scaled `complex128` cuFFT result. Only the latter can share storage with the outgoing stage. The SBP collision operand carries either nine real FP64 weights per velocity cell and spatial row (`has_coll=1`), a complex FP64 contribution for conservation corrections, or an empty buffer.
 
 ## Constrained origin collisions
 
@@ -89,7 +89,7 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 
 `types/physics.cuh` describes the terms used by each sweep. The FFI initializer selects the terms and a schedule once. `kernels/recipe.cuh` binds the resulting argument type and kernel in both build modes. Each recipe spells out the dependencies, evaluation order and fusion boundary. There is no automatic fusion search or timing-based tuning.
 
-- `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus halo access, index width and mode tiling.
+- `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus index width and mode tiling. The standalone RHS can load velocity halos. The single-device RK recipe reads physical samples, reuses three velocity taps for collisions and writes the mixed accumulator and optional next stage. The per-species projection emits physical samples when it reconstructs them from the mixed variable.
 - `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output, plane spectrum and velocity schedule.
 - `sbp::VolumeSweep` selects halo depth, upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
 
@@ -142,7 +142,7 @@ PYTHONPATH=. python gyaradax/backends/cuda_kernels/tests/compare_runtime.py \
     --grid 32 12 18 191 32 --grid 16 8 19 43 16
 ```
 
-The script checks each floating-point output against its own reference peak magnitude, rejects nonfinite values and requires zero error for all-zero outputs. The default `--tolerance 5e-14` targets FP64 stages. It then times a stage including the field solve. The native `em` case uses the general linear RHS with both magnetic fields and conservative dissipation. The other cases use a fused RK stage. Both libraries receive the same seeded data through the JAX backend. The optional `--isolated` pass also measures the individual FFI calls with their actual operands. The script alternates warmed execution order and reports host elapsed time per call with a device wait per batch. Positive paired changes mean the candidate was slower. The percentiles describe run-to-run variation. Repeat noisy results before drawing conclusions. This check does not exercise nonlinear FFTs or multi-device communication.
+The script checks each floating-point output against its own reference peak magnitude, rejects nonfinite values and requires zero error for all-zero outputs. The default `--tolerance 5e-14` targets FP64 stages. It then times a stage including the field solve. The native `em` case times a fused RK stage with both magnetic fields and conservative dissipation. Both libraries receive the same seeded data through the JAX backend. The optional `--isolated` pass also measures the individual FFI calls with their actual operands. The script alternates warmed execution order and reports host elapsed time per call with a device wait per batch. Positive paired changes mean the candidate was slower. The percentiles describe run-to-run variation. Repeat noisy results before drawing conclusions. This check does not exercise nonlinear FFTs or multi-device communication.
 
 ## Kernel files
 
@@ -152,7 +152,7 @@ The script checks each floating-point output against its own reference peak magn
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.
 - `kernels/sbp_upwind.cu` projects third differences and applies the reduced Zolotarev-Woodbury solves. The paired rank-two FP64 tensor core kernel specializes two species and a full velocity tile. One warp per incident direction halves the number of channels in shared memory per warp. Partial velocity tiles retain their bounds checks.
-- `kernels/linear_rhs_fused.cu` runs the general native RHS with optional A_parallel, B_parallel and conservative parallel dissipation.
+- `kernels/linear_rhs_fused.cu` runs the general native RHS or a fused RK stage with optional A_parallel, B_parallel and conservative parallel dissipation.
 - `kernels/collision_rhs.cu` evaluates the separate native collision stencil. It shares the tap ordering in `ops/collision.cuh` and halo layout in `execution/native/shard_halo.cuh` with the native sweep.
 - `kernels/field_moments.cu` computes velocity moments for the kinetic EM field solve.
 - `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).

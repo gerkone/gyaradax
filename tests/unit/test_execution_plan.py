@@ -75,13 +75,23 @@ def test_stencil_limits_are_local_and_shared(arith):
     assert _plan(params, (8, 2, 600, 7, 4), **features).linear is strategy
     for blocked in (
         _plan(params, (8, 2, 601, 7, 4), **features),
-        _plan(params, projection=SimpleNamespace(s_disp_par_tab=jnp.zeros(9)), **features),
-        _plan(replace(params, nlapar=True), **features),
-        _plan(replace(params, nlbpar=True), **features),
+        _plan(
+            params, mesh=mesh, projection=SimpleNamespace(s_disp_par_tab=jnp.zeros(9)), **features
+        ),
+        _plan(replace(params, nlapar=True), mesh=mesh, **features),
+        _plan(replace(params, nlbpar=True), mesh=mesh, **features),
     ):
         assert blocked.linear is LinearStrategy.GENERAL
         assert blocked.rk is RKStrategy.EXPLICIT
         assert blocked.diagnostics
+    for supported in (
+        _plan(params, projection=SimpleNamespace(s_disp_par_tab=jnp.zeros(9)), **features),
+        _plan(replace(params, nlapar=True), **features),
+        _plan(replace(params, nlbpar=True), **features),
+    ):
+        assert supported.linear is LinearStrategy.GENERAL
+        assert supported.rk is RKStrategy.NATIVE
+        assert bool(supported.diagnostics) == (arith == "ds")
 
 
 def test_ds_missing_tables_and_explicit_ds(record_property):
@@ -254,6 +264,8 @@ def test_supported_plan(case, record_property):
         expected = LinearStrategy.JAX, RKStrategy.EXPLICIT
     elif sbp:
         expected = LinearStrategy.SBP, RKStrategy.SBP
+    elif case.fusion == "fused" and case.fields != "es":
+        expected = LinearStrategy.GENERAL, RKStrategy.NATIVE
     else:
         expected = _CUDA_NATIVE[case.arithmetic, case.fusion]
     assert (plan.linear, plan.rk) == expected

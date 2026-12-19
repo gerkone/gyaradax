@@ -2,6 +2,8 @@
 
 #include <gyaradax/execution/launch.cuh>
 #include <gyaradax/ops/velocity.cuh>
+#include <gyaradax/ops/collision.cuh>
+#include <gyaradax/ops/native/rk_extra.cuh>
 
 #include <gyaradax/execution/native/parallel.cuh>
 #include <gyaradax/ops/native/em.cuh>
@@ -51,6 +53,12 @@ struct LinearRhsArgs {
     const double2* df_halo;       // (nsp, 4, nmu, ns, nkx, nky)
     const double*  fm_halo;       // (nsp, 4, nmu, ns)
     const double*  g2f_halo;      // (nsp, 4)
+    struct Stage {
+        const double *coll, *coef;
+        const double2 *prev, *acc;
+        RkExtra extra;
+        double2* next;
+    } rk;
 };
 
 template <ParallelTerms Terms, class Bounds, bool HALO, bool Tiled>
@@ -58,6 +66,7 @@ __global__ __launch_bounds__(Bounds::threads, Bounds::blocks)
 void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     using Offset = typename Bounds::offset_type;
     constexpr bool APAR = Terms.fields.apar, BPAR = Terms.fields.bpar, DPC = Terms.conservative;
+    constexpr bool mixed = APAR && !Terms.rk;
     const int ns = a.ns, nky = a.nky, ky_tile = Tiled ? a.modes.width : nky;
     const int nv = a.nv, nmu = a.nmu, nkx = a.nkx;
     const int nv_nmu = nv * nmu;
@@ -95,8 +104,8 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         s_recip[1] = 1.0 / a.dvp;
         s_recip[2] = 1.0 / fmax(tmp0, 1e-15);
     }
-    __syncthreads();
-    const double inv_tmp0 = s_recip[0];
+    if constexpr (mixed) __syncthreads();
+    const double inv_tmp0 = mixed ? s_recip[0] : 0.;
 
     // bessel dependency: (sp, mu, s, kx, ky)
     const double* bessel_mu = a.bessel + ((Offset)sp * nmu + mu_idx) * spatial_stride;
@@ -107,8 +116,9 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     const NativeEm em{a.g2f_vfac, a.fmaxwl, inv_tmp0};
     const double2 apar_val  = APAR ? __ldg(&a.apar[spatial_idx]) : make_double2(0.0, 0.0);
 
+    // the RK stage shares physical f with the projection and collision terms
     double2 my_df = __ldg(&a.df[field_idx]);
-    if (APAR) my_df = em.physical(my_df, sp_v_idx, v_mu_s_idx, bes, apar_val);
+    if constexpr (mixed) my_df = em.physical(my_df, sp_v_idx, v_mu_s_idx, bes, apar_val);
     smem_df[local_tid] = my_df;
 
     const NativeFields<Terms.fields> fields{a.phi, a.bpar, bpar_chi_mu};
@@ -132,7 +142,10 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
 
     #pragma unroll
     for (int i = first_tap; i < end_tap; ++i) {
-        const int2   map_val = __ldg(&a.packed_maps[(Offset)i * spatial_stride + spatial_idx]);
+        // native topology changes Fourier modes only across a field-line end
+        const int row = s + i - parallel_width / 2;
+        const int2 map_val = Terms.rk && unsigned(row) < unsigned(ns) ? int2{row, kx}
+            : __ldg(&a.packed_maps[(Offset)i * spatial_stride + spatial_idx]);
         const int    src_s   = map_val.x;
         if (src_s >= 0) {
             const int    src_kx = map_val.y;
@@ -151,7 +164,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
                 v_df = __ldg(&a.df[slab_base + src_spatial_idx]);
 
                 double bes_src = __ldg(&bessel_mu[src_spatial_idx]);
-                if (APAR) {
+                if constexpr (mixed) {
                     v_df = em.physical(v_df, sp_v_idx, v_mu_s_idx - s + src_s,
                                        bes_src, __ldg(&a.apar[src_spatial_idx]));
                 }
@@ -177,13 +190,13 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         if (v >= 0 && v < nv) {
             Offset av = sp_v_idx + dv;
             double2 g = __ldg(a.df + (av * nmu + mu_idx) * spatial_stride + spatial_idx);
-            if constexpr (!APAR) return g;
+            if constexpr (!mixed) return g;
             return em.physical(g, av, (av * nmu + mu_idx) * ns + s, bes, apar_val);
         }
         if constexpr (HALO) {
             Offset av = VelocityHalo::index(sp, v, nv);
             double2 g = __ldg(a.df_halo + (av * nmu + mu_idx) * spatial_stride + spatial_idx);
-            if constexpr (!APAR) return g;
+            if constexpr (!mixed) return g;
             NativeEm halo{a.g2f_halo, a.fm_halo, inv_tmp0};
             return halo.physical(g, av, (av * nmu + mu_idx) * ns + s, bes, apar_val);
         }
@@ -236,14 +249,40 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         res.y -= acc_dp_i;
     }
 
-    if (live) a.rhs_out[field_idx] = res;
+    if (!live) return;
+    if constexpr (Terms.collisions) {
+        const Offset pitch = Offset(nv_nmu) * ns;
+        auto weights = a.rk.coll + (collision_width - 1) * sp * pitch + v_mu_s_idx;
+        fp64 sum{};
+        CollisionStencil<fp64, Offset>{weights, pitch}.apply(sum, fv, [&](int2 d) {
+            const int v = v_phys + d.x, m = mu_idx + d.y;
+            if (v < 0 || v >= nv || m < 0 || m >= nmu) return double2{};
+            const Offset row = (Offset(sp) * nv + v) * nmu + m;
+            return __ldg(a.df + row * spatial_stride + spatial_idx);
+        });
+        res = axpy(res, 1, sum.value);
+    }
+    if constexpr (Terms.rk) {
+        if (a.rk.extra.plane)
+            a.rk.extra.add<true>(field_idx, __ldg(a.rk.extra.plane + field_idx), res.x, res.y);
+        else
+            a.rk.extra.add<false>(field_idx, {}, res.x, res.y);
+        a.rhs_out[field_idx] = axpy(__ldg(a.rk.acc + field_idx), __ldg(a.rk.coef), res);
+        if (a.rk.next)
+            a.rk.next[field_idx] = axpy(__ldg(a.rk.prev + field_idx), __ldg(a.rk.coef + 1), res);
+    } else {
+        a.rhs_out[field_idx] = res;
+    }
 }
 
-template <bool Apar, bool Bpar, bool Conservative, bool Halo, bool Wide, bool Tiled>
+template <bool Apar, bool Bpar, bool Conservative, bool Halo, bool Wide, bool Tiled, bool RK, bool Collisions>
 struct Parallel {
     static constexpr auto name = "native::Parallel";
-    static constexpr ParallelTerms terms{{Apar, Bpar}, Conservative};
-    using Bounds = std::conditional_t<Wide, WideColumns, CompactColumns>;
+    static_assert(!Collisions || RK);
+    static_assert(!RK || !Halo);
+    static constexpr ParallelTerms terms{{Apar, Bpar}, Conservative, RK, Collisions};
+    using Bounds = std::conditional_t<Wide, WideColumns,
+                    std::conditional_t<RK, StageColumns, CompactColumns>>;
     using Storage = ParallelScratch<terms.conservative>;
     using Argument = LinearRhsArgs;
     static auto kernel() { return linear_rhs_fused_kernel<terms, Bounds, Halo, Tiled>; }
