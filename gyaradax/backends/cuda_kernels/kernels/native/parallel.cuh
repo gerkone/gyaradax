@@ -67,6 +67,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     using Offset = typename Bounds::offset_type;
     constexpr bool APAR = Terms.fields.apar, BPAR = Terms.fields.bpar, DPC = Terms.conservative;
     constexpr bool mixed = APAR && !Terms.rk;
+    constexpr bool direct_rows = Terms.rk || local_apar<Terms, HALO>;
     const int ns = a.ns, nky = a.nky, ky_tile = Tiled ? a.modes.width : nky;
     const int nv = a.nv, nmu = a.nmu, nkx = a.nkx;
     const int nv_nmu = nv * nmu;
@@ -144,7 +145,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     for (int i = first_tap; i < end_tap; ++i) {
         // native topology changes Fourier modes only across a field-line end
         const int row = s + i - parallel_width / 2;
-        const int2 map_val = Terms.rk && unsigned(row) < unsigned(ns) ? int2{row, kx}
+        const int2 map_val = direct_rows && unsigned(row) < unsigned(ns) ? int2{row, kx}
             : __ldg(&a.packed_maps[(Offset)i * spatial_stride + spatial_idx]);
         const int    src_s   = map_val.x;
         if (src_s >= 0) {
@@ -281,8 +282,7 @@ struct Parallel {
     static_assert(!Collisions || RK);
     static_assert(!RK || !Halo);
     static constexpr ParallelTerms terms{{Apar, Bpar}, Conservative, RK, Collisions};
-    using Bounds = std::conditional_t<Wide, WideColumns,
-                    std::conditional_t<RK, StageColumns, CompactColumns>>;
+    using Bounds = std::conditional_t<Wide, WideColumns, ShortColumns<terms, Halo>>;
     using Storage = ParallelScratch<terms.conservative>;
     using Argument = LinearRhsArgs;
     static auto kernel() { return linear_rhs_fused_kernel<terms, Bounds, Halo, Tiled>; }

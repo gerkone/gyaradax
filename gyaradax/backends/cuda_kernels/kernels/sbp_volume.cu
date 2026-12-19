@@ -208,12 +208,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         };
         return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
     };
-    return specialize([&]<bool FourRowClosure, bool Apar, bool RK, bool Coll>() {
-        constexpr int closure = FourRowClosure ? 4 : 3;
-        if (upwind_rank == 2) return run.template operator()<VolumeTerms{closure, 2, Apar, RK, Coll}>();
-        if (upwind_rank == 1) return run.template operator()<VolumeTerms{closure, 1, Apar, RK, Coll}>();
-        return run.template operator()<VolumeTerms{closure, 0, Apar, RK, Coll}>();
-    }, width == 4, bool(layout.size(apar)), is_rk, fused);
+    return dispatch_volume(width, upwind_rank, bool(layout.size(apar)), is_rk, fused, run);
 }
 } // namespace
 

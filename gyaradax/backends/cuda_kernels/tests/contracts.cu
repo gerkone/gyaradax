@@ -101,10 +101,11 @@ static_assert(ModeTile{2, 18}.lane(17, 1, 35).ky == 34);
 static_assert(!ModeTile{2, 18}.lane(17, 1, 35).live);
 static_assert(ModeTile{1, 32}.lane<false>(35, 0, 32).row == 1);
 
+template <class Short>
 constexpr bool columns() {
     for (int rows = 1; rows <= ParallelFamily::max_rows; ++rows) {
         for (int modes : {1, 17, 32, 63, 65}) {
-            bool valid = ParallelFamily::select(rows, modes, [&]<class Bounds>(ModeTile tile) {
+            bool valid = ParallelFamily::plan<Short>(rows, modes, false, [&]<class Bounds>(ModeTile tile) {
                 return tile.width * rows <= Bounds::threads &&
                        tile.count * tile.width >= modes &&
                        (tile.count - 1) * tile.width < modes &&
@@ -115,9 +116,12 @@ constexpr bool columns() {
     }
     return true;
 }
-static_assert(columns());
+static_assert(columns<CompactColumns>());
+static_assert(columns<AparColumns>());
+static_assert(AparColumns::threads == 384 && AparColumns::blocks == 2);
+static_assert(ModeTile::plan(48, 24, AparColumns::threads).width == 8);
 constexpr bool wide_offsets() {
-    return ParallelFamily::plan(8, 8, true, [&]<class Policy>(ModeTile) {
+    return ParallelFamily::plan<CompactColumns>(8, 8, true, [&]<class Policy>(ModeTile) {
         return std::same_as<typename Policy::offset_type, size_t>;
     });
 }

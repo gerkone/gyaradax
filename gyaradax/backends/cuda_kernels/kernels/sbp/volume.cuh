@@ -6,11 +6,12 @@
 namespace sbp {
 
 template <VolumeTerms N, class Schedule>
-__global__ __launch_bounds__(Schedule::threads, (volume_launch_blocks<N, Schedule>))
+__global__ __launch_bounds__(Schedule::threads, (VolumePolicy<N, Schedule>::launch_blocks(target_sm)))
 void sbp_volume(Volume<N> p) {
     using namespace stencil;
     constexpr bool rk = N.rk;
     using Tile = typename Schedule::tile_type;
+    constexpr bool defer = VolumePolicy<N, Schedule>::defer(target_sm);
     using Stream = typename Tile::Stream;
     using Ring = typename Tile::Ring;
     constexpr int modes = Tile::modes, halo_rows = Tile::halo_rows, planes = Velocity5::size;
@@ -128,17 +129,30 @@ void sbp_volume(Volume<N> p) {
     for (int v = 0; v < p.nv; ++v) {
         size_t off = base + v * stride, i = off + j;
         int av = a * p.nv + v, c = (av * p.nm + mu) * p.ns + s;
+        if constexpr (defer) {
+            if (live) {
+                auto prefetch = [i](const Z *ptr) {
+                    if (ptr) asm volatile("prefetch.global.L2 [%0];" :: "l"(ptr + i));
+                };
+                prefetch(p.extra.value);
+                prefetch(p.prev.value);
+                prefetch(p.acc.value);
+            }
+        }
         OptionalField<rk, float2> nl{};
         if constexpr (!N.upwind() && rk) {
             if (live && p.spectrum.value) nl.value = __ldg(p.spectrum.value + i);
         }
-        if (live) [[likely]] {
-            auto current = layout.at(a, av, mu, s, j);
-            sample.interior(row, (v + 2) % planes) =
-                v + 2 < p.nv
-                    ? physical<N>(p, i + 2 * stride, layout.advance(current, 2))
-                    : Z{};
-        }
+        auto fill_future = [&] {
+            if (live) [[likely]] {
+                auto current = layout.at(a, av, mu, s, j);
+                sample.interior(row, (v + 2) % planes) =
+                    v + 2 < p.nv
+                        ? physical<N>(p, i + 2 * stride, layout.advance(current, 2))
+                        : Z{};
+            }
+        };
+        if constexpr (!defer) fill_future();
         int plane = v % planes;
         if constexpr (!N.upwind()) {
             if (row < 2 * halo_rows) {
@@ -148,6 +162,7 @@ void sbp_volume(Volume<N> p) {
         }
         // Publish this plane before filling the alternate correction buffer.
         __syncthreads();
+        if constexpr (defer) fill_future();
         if constexpr (N.upwind()) {
             if (v + 1 < p.nv) [[likely]] {
                 if (row < 2 * halo_rows) {

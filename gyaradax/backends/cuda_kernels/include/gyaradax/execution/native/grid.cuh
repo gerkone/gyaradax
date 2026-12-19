@@ -30,7 +30,6 @@ struct ModeTile {
 template <class Compact, class Tall>
 struct ColumnFamily {
     static_assert(Compact::threads <= Tall::threads);
-    static constexpr int max_rows = Tall::threads;
 
     template <class Submit>
     static constexpr auto select(int ns, int nky, Submit submit) {

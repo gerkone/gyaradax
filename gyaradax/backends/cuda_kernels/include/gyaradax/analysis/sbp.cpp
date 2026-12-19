@@ -148,7 +148,7 @@ int main() try {
          << R"(,"open_faces":)" << open << R"(,"linked_faces":)" << linked
          << R"(,"synthesis_faces":)" << synthesis << R"(},"volume":{)";
 
-    auto volume = [&]<class Schedule, bool Up>(Plan<Schedule> plan, int outputs, bool large) {
+    auto volume = [&]<class Schedule>(Plan<Schedule> plan, int outputs, bool large) {
         using Tile = typename Schedule::tile_type;
         launch(Tile::grid(na, nm, nk, plan.strips()), plan.threads(), Schedule::bytes(plan, outputs));
         Sweep sweep{chain, {plan.strips(), plan.rows()}};
@@ -159,49 +159,56 @@ int main() try {
                 int s = right ? strip.stop + depth : strip.start - 1 - depth;
                 int width = s >= 0 && s < ns ? Tile::Stream::upper : trace;
                 int correction = right ? Tile::Correction::upper : -Tile::Correction::lower;
-                if (depth < width) sweep.halo(s, k, Up && depth < correction);
+                if (depth < width) sweep.halo(s, k, upwind && depth < correction);
             }
         });
         sweep.report();
         cout << R"(,"wide":)" << std::boolalpha << large
-             << R"(,"correction_loads":)" << (Up ? ns * nk + sweep.corrections : 0);
+             << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
-    specialize([&]<bool Four, bool Up, bool Coll>() {
-        using Family = VolumeFamily<VolumeTerms{Four ? 4 : 3, int(Up), false, false, Coll}>;
+    auto with_terms = [&](bool coll, bool rk, auto visit) {
+        dispatch_volume(trace, rank, upwind && rk && moments == 3, rk, coll, visit);
+    };
+    with_terms(collisions, moments > 0, [&]<VolumeTerms N>() {
+        using Family = VolumeFamily<N>;
         std::visit([&]<class S>(Plan<S> plan) {
             require(bool(plan), "Unsupported SBP strip count or shared memory budget");
             constexpr bool large = std::is_same_v<S, typename Family::Wide>;
-            volume.template operator()<S, Up>(plan, moments, large);
+            volume.template operator()<S>(plan, moments, large);
         }, Family::Plans::select(ns, moments, shared));
-    }, trace == 4, upwind, collisions);
+    });
     cout << R"(,"correction_samples":)" << correction_samples << R"(,"active_samples":)" << active_samples
          << R"(,"closure_samples":)" << int64_t(2) * nk * trace
          << R"(,"peer_samples":)" << linked * trace << R"(,"peer_taps":)" << linked * trace * trace
          << R"(,"synthesis_samples":)" << synthesis * trace << '}';
     cout << R"(,"volume_choices":[)";
     bool comma = false;
-    auto choice = [&]<bool Four, bool Up, bool Coll, bool Large>() {
-        using Family = VolumeFamily<VolumeTerms{Four ? 4 : 3, int(Up), false, false, Coll}>;
-        using S = std::conditional_t<Large, typename Family::Wide, typename Family::Compact>;
-        for (int placement = 0; placement < (moments ? 2 : 1); ++placement) {
-            int outputs = placement == 1 ? moments : 0;
-            auto plan = S::plan(ns, outputs, shared);
-            if (comma) cout << ',';
-            comma = true;
-            cout << R"({"collisions":)" << Coll << R"(,"moments":)" << outputs
-                 << R"(,"register_floor":)" << S::register_floor
-                 << R"(,"launch_bound_threads":)" << S::threads
-                 << R"(,"launch_bound_blocks":)" << S::blocks
-                 << R"(,"capacity":)" << S::capacity(outputs, shared) << ',';
-            if (!plan)
-                cout << R"("wide":)" << Large << R"(,"rejected":"Strip capacity or grid limit")";
-            else volume.template operator()<S, Up>(plan, outputs, Large);
-            cout << '}';
-        }
+    auto choice = [&]<VolumeTerms N, class S>(int placement, bool large) {
+        int outputs = placement == 1 ? moments : 0;
+        auto plan = S::plan(ns, outputs, shared);
+        if (comma) cout << ',';
+        comma = true;
+        cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << outputs
+             << R"(,"register_floor":)" << S::register_floor
+             << R"(,"launch_bound_threads":)" << S::threads
+             << R"(,"launch_bound_blocks":)" << VolumePolicy<N, S>::launch_blocks(sm)
+             << R"(,"capacity":)" << S::capacity(outputs, shared) << ',';
+        if (!plan)
+            cout << R"("wide":)" << large << R"(,"rejected":"Strip capacity or grid limit")";
+        else volume.template operator()<S>(plan, outputs, large);
+        cout << '}';
     };
-    for (int coll = 0; coll <= int(collisions); ++coll)
-        for (bool large : {false, true})
-            specialize(choice, trace == 4, upwind, coll, large);
+    for (int coll = 0; coll <= int(collisions); ++coll) {
+        for (bool large : {false, true}) {
+            for (int placement = 0; placement < (moments ? 2 : 1); ++placement) {
+                with_terms(coll, placement != 0, [&]<VolumeTerms N>() {
+                    using Family = VolumeFamily<N>;
+                    if (large) choice.template operator()<N, typename Family::Wide>(placement, true);
+                    else choice.template operator()<N, typename Family::Compact>(placement, false);
+                });
+            }
+        }
+    }
     cout << ']';
     cout << R"(,"fields":{)";
     launch(PointBlock::count(ns * nk), PointBlock::threads, 0);

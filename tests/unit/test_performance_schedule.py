@@ -199,3 +199,26 @@ def test_volume_choices_use_runtime_moment_storage():
     for tile in plan["volume_choices"]:
         assert tile["moments"] in (0, 3)
         assert tile["rows"] <= tile["capacity"]
+
+
+def test_upwind_em_register_budget():
+    args = inputs(ns=48, nv=48, rank=1, ke=1, collisions=False)
+    plan = sbp_manifest(**args)
+    volume = plan["volume"]
+    assert not volume["wide"]
+    assert (volume["strips"], volume["rows"]) == (3, 16)
+    compact = [choice for choice in plan["volume_choices"] if not choice["wide"]]
+    rhs, shared = compact
+    assert rhs["register_floor"] == 72
+    assert shared["register_floor"] == 80
+    assert shared["launch_bound_threads"] == 256
+    assert shared["launch_bound_blocks"] == 3
+    assert sbp_manifest(**(args | {"moments": 2}))["volume_choices"][1]["register_floor"] == 72
+
+
+def test_sm103_launch_bounds_share_tile_capacity():
+    hopper = sbp_manifest(**inputs(sm=90))["volume_choices"]
+    blackwell = sbp_manifest(**inputs(sm=103))["volume_choices"]
+    for h, b in zip(hopper, blackwell, strict=True):
+        assert b["launch_bound_blocks"] == h["launch_bound_blocks"] - int(h["collisions"])
+        assert b["capacity"] == h["capacity"]
