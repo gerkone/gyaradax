@@ -196,7 +196,7 @@ def linear_rhs(
         d = xs[0]
         nsp_l, nv_l, nmu_l = d.shape[:3] if kinetic else (1,) + d.shape[:2]
         return ffi.ffi_call(
-            "linear_rhs_fused_ffi",
+            "gyaradax.stencil.linear_rhs_fused",
             [jax.ShapeDtypeStruct(d.shape, jnp.complex128)],
             vmap_method="expand_dims",
         )(

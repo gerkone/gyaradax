@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import builtins
-import importlib
 import subprocess
 import sys
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -67,32 +64,10 @@ assert isinstance(ops, JAXOps)
     )
 
 
-def test_backends_package_import_does_not_require_cuda_module(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """CPU/base import should not eagerly import the optional CUDA backend module."""
-    monkeypatch.delitem(sys.modules, "gyaradax.backends", raising=False)
-    monkeypatch.delitem(sys.modules, "gyaradax.backends._cuda", raising=False)
-
-    original_import = builtins.__import__
-
-    def blocked_import(
-        name: str,
-        globals: dict[str, Any] | None = None,
-        locals: dict[str, Any] | None = None,
-        fromlist: tuple[str, ...] = (),
-        level: int = 0,
-    ) -> Any:
-        if name == "gyaradax.backends._cuda" or name.startswith("gyaradax.backends._cuda"):
-            raise ImportError("simulated missing optional CUDA module")
-        return original_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, "__import__", blocked_import)
-
-    module = importlib.import_module("gyaradax.backends")
-
-    assert hasattr(module, "create_ops")
-    assert "gyaradax.backends._cuda" not in sys.modules
+def test_backends_package_import_does_not_require_cuda_module():
+    _run_fresh_python_with_cuda_import_blocked(
+        "from gyaradax.backends import create_ops\nassert callable(create_ops)\n"
+    )
 
 
 def test_jax_backend_selection_does_not_load_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,9 +151,14 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
 @pytest.mark.parametrize(
     "missing",
     [
-        "sbp_faces_ffi",
-        "sbp_upwind_project_ffi",
-        "sbp_upwind_zolotarev_ffi",
+        "gyaradax_plan_id",
+        "gyaradax_plan_info",
+        "gyaradax_plan_instantiate",
+        "gyaradax_plan_execute",
+        "linear_rhs_es_rk_ffi_initialize",
+        "sbp_faces_ffi_initialize",
+        "sbp_upwind_project_ffi_initialize",
+        "sbp_upwind_zolotarev_ffi_initialize",
         "gyaradax_sweep_rows",
         "gyaradax_moment_chunks",
     ],
@@ -198,3 +178,38 @@ def test_incomplete_cuda_library_rejected_before_registration(monkeypatch, missi
     with pytest.raises(RuntimeError, match=f"Rebuild.*{missing}"):
         library.register_ffi()
     assert not library._ffi_registered
+
+
+def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypatch):
+    from gyaradax.backends.cuda import library
+
+    lib = SimpleNamespace(
+        gyaradax_plan_id=lambda: 1,
+        gyaradax_plan_info=lambda: 2,
+        gyaradax_plan_instantiate=object(),
+        gyaradax_plan_execute=object(),
+        sbp_volume_ffi_initialize=object(),
+        linear_rhs_fused_ffi_initialize=object(),
+        cufft_graph_bracket_fp64_ffi=object(),
+    )
+    types, targets = [], {}
+
+    def register(name, handlers, platform):
+        assert platform == "CUDA"
+        targets[name] = handlers
+
+    monkeypatch.setattr(library, "_register_plan_type", lambda *args: types.append(args))
+    monkeypatch.setattr(library.ffi, "pycapsule", lambda symbol: symbol)
+    monkeypatch.setattr(library.ffi, "register_ffi_target", register)
+    stencils = ("gyaradax.stencil.sbp_volume", "gyaradax.stencil.linear_rhs_fused")
+    library.register_targets(lib, stencils + ("cufft_graph_bracket_fp64_ffi",), "candidate_")
+    assert types == [(1, 2)]
+    for name in stencils:
+        assert targets["candidate_" + name] == {
+            "instantiate": lib.gyaradax_plan_instantiate,
+            "initialize": getattr(lib, name.split(".")[-1] + "_ffi_initialize"),
+            "execute": lib.gyaradax_plan_execute,
+        }
+    assert targets["candidate_cufft_graph_bracket_fp64_ffi"] == {
+        "execute": lib.cufft_graph_bracket_fp64_ffi
+    }

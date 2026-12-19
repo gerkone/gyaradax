@@ -1,4 +1,6 @@
-#include "sbp.cuh"
+#include "layout.cuh"
+#include <gyaradax/execution/sbp/strip.cuh>
+#include <gyaradax/types/sbp.cuh>
 #include <gyaradax/execution/sbp/projection.cuh>
 #include <gyaradax/execution/sbp/upwind.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
@@ -1078,25 +1080,36 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
     }
 }
 
-ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real bessel,
-                   Real vfac, Real amplitude, Real maxwell, Real basis, Index links,
-                   ffi::Result<Complex> hl, ffi::Result<Complex> hr) {
-    auto shape = g.dimensions();
-    if (shape.size() != 6 || basis.dimensions().size() != 6)
+ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    auto g = layout.input<Z>();
+    auto psi = layout.input<Z>();
+    auto apar = layout.input<Z>();
+    auto bessel = layout.input<double>();
+    auto vfac = layout.input<double>();
+    auto amplitude = layout.input<double>();
+    auto maxwell = layout.input<double>();
+    auto basis = layout.input<double>();
+    auto links = layout.input<int>();
+    auto hl = layout.output();
+    auto hr = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP project arguments");
+    auto shape = layout.shape(g);
+    if (shape.size() != 6 || layout.shape(basis).size() != 6)
         return ffi::Error::InvalidArgument("invalid SBP projection dimensions");
-    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], rank = basis.dimensions()[2];
+    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], rank = layout.shape(basis)[2];
     size_t nk = size_t(shape[4]) * shape[5], stride = ns * nk, cells = size_t(na) * nv * nm * ns;
     if (!nk || ns < sbp::min_cells || na < 1 || nv < 1 ||
         size_t(na) * nv > SmResources::max_grid_yz || nm < 1 || cells > INT_MAX ||
         size_t(na) * nm * stride > INT_MAX || (rank != 1 && rank != 2) ||
-        links.element_count() != 2 * nk || psi.element_count() != na * nm * stride ||
-        (vfac.element_count() &&
-         (vfac.element_count() != size_t(na) * nv || bessel.element_count() != na * nm * stride ||
-          apar.element_count() != stride)) ||
-        amplitude.element_count() != cells || maxwell.element_count() != cells ||
-        basis.element_count() != na * nm * rank * stride ||
-        hl->element_count() != na * nv * rank * stride ||
-        hr->element_count() != hl->element_count())
+        layout.size(links) != 2 * nk || layout.size(psi) != na * nm * stride ||
+        (layout.size(vfac) &&
+         (layout.size(vfac) != size_t(na) * nv || layout.size(bessel) != na * nm * stride ||
+          layout.size(apar) != stride)) ||
+        layout.size(amplitude) != cells || layout.size(maxwell) != cells ||
+        layout.size(basis) != na * nm * rank * stride ||
+        layout.size(hl) != na * nv * rank * stride ||
+        layout.size(hr) != layout.size(hl))
         return ffi::Error::InvalidArgument("inconsistent SBP projection buffers");
     auto [strips, tile] = StripPlan::balance(ns, ProjectTile::max_rows);
     int nk_blocks = divide_up(nk, ProjectTile::modes);
@@ -1104,76 +1117,66 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
         return ffi::Error::InvalidArgument("unsupported SBP projection grid");
     size_t smem_bytes = ProjectTile::bytes(tile);
     auto run = [&]<int Rank, bool HasSkin>() {
-        Projection<HasSkin> p{{links.typed_data(), ns, int(nk)},
-                              complex_data(g),
-                              complex_data(psi),
-                              amplitude.typed_data(),
-                              maxwell.typed_data(),
-                              basis.typed_data(),
-                              {},
-                              {},
-                              {},
-                              complex_data(*hl),
-                              complex_data(*hr),
-                              nm,
-                              nv,
-                              na};
-        if constexpr (HasSkin) {
-            p.apar.value = complex_data(apar);
-            p.bessel.value = bessel.typed_data();
-            p.vfac.value = vfac.typed_data();
-        }
-        dim3 grid(nv, nk_blocks, na * strips);
-        return Launch{grid, dim3(ProjectTile::modes, tile), smem_bytes}.submit(
-            stream, sbp_upwind_project<Rank, HasSkin>, p);
+        auto bind = [=](Buffers b) {
+            Projection<HasSkin> p{{links(b), ns, int(nk)}, g(b), psi(b), amplitude(b), maxwell(b),
+                                  basis(b), {}, {}, {}, hl(b), hr(b), nm, nv, na};
+            if constexpr (HasSkin) {
+                p.apar.value = apar(b);
+                p.bessel.value = bessel(b);
+                p.vfac.value = vfac(b);
+            }
+            return p;
+        };
+        Launch launch{dim3(nv, nk_blocks, na * strips), dim3(ProjectTile::modes, tile), smem_bytes};
+        return prepare(submit, launch, sbp_upwind_project<Rank, HasSkin>, bind);
     };
     auto dispatch = [&]<int Rank>() {
-        return vfac.element_count() ? run.template operator()<Rank, true>()
+        return layout.size(vfac) ? run.template operator()<Rank, true>()
                                     : run.template operator()<Rank, false>();
     };
     return launch_status(rank == 1 ? dispatch.template operator()<1>() : dispatch.template operator()<2>());
 }
 
-ffi::Error zolotarev(cudaStream_t stream, I32<attr::paired> paired_arg, Complex hl, Complex hr,
-                     Real coef, Real lambda,
-                     Real one_plus, Real omega, Real phi, Real gram, Index links,
-                     ffi::Result<Complex> ol, ffi::Result<Complex> on) {
-    const int32_t paired = *paired_arg;
-    auto shape = hl.dimensions();
-    if (shape.size() != 6 || coef.dimensions().size() != 6 || phi.dimensions().size() != 4 ||
-        gram.dimensions().size() != 3)
+ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    const int paired = layout.integer(attr::paired);
+    auto hl = layout.input<Z>();
+    auto hr = layout.input<Z>();
+    auto coef = layout.input<double>();
+    auto lambda = layout.input<double>();
+    auto one_plus = layout.input<double>();
+    auto omega = layout.input<double>();
+    auto phi = layout.input<double>();
+    auto gram = layout.input<double>();
+    auto links = layout.input<int>();
+    auto ol = layout.output();
+    auto on = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP zolotarev arguments");
+    auto shape = layout.shape(hl);
+    if (shape.size() != 6 || layout.shape(coef).size() != 6 || layout.shape(phi).size() != 4 ||
+        layout.shape(gram).size() != 3)
         return ffi::Error::InvalidArgument("invalid SBP pole dimensions");
     int na = shape[0], nv = shape[1], rank = shape[2], ns = shape[3];
-    size_t nk = size_t(shape[4]) * shape[5], stride = ns * nk, count = omega.element_count();
-    int n = coef.dimensions()[0], ko = phi.dimensions()[0] == 4, ke = n - ko;
+    size_t nk = size_t(shape[4]) * shape[5], stride = ns * nk, count = layout.size(omega);
+    int n = layout.shape(coef)[0], ko = layout.shape(phi)[0] == 4, ke = n - ko;
     int tables = gram_count(ko, paired);
     int m = paired ? nv / 2 : nv;
     if (na < 1 || nv < 1 || !nk || ns < sbp::min_cells || !count || (rank != 1 && rank != 2) ||
         (ke != 1 && ke != 2) || rank > ke || n * na * rank * stride > INT_MAX ||
-        size_t(na) * nv > SmResources::max_grid_yz || links.element_count() != 2 * nk ||
-        coef.element_count() != n * na * rank * stride || lambda.element_count() != n * stride ||
-        one_plus.element_count() != n * stride ||
-        m < 1 || phi.dimensions()[0] != 2 * (1 + ko) || phi.dimensions()[1] != na ||
-        phi.dimensions()[2] != count || phi.dimensions()[3] != m ||
-        gram.dimensions()[0] != tables || gram.dimensions()[1] != na ||
-        phi.element_count() > INT_MAX || gram.element_count() != tables * na * count ||
-        hr.element_count() != hl.element_count() || ol->element_count() != hl.element_count() ||
-        on->element_count() != hl.element_count())
+        size_t(na) * nv > SmResources::max_grid_yz || layout.size(links) != 2 * nk ||
+        layout.size(coef) != n * na * rank * stride || layout.size(lambda) != n * stride ||
+        layout.size(one_plus) != n * stride ||
+        m < 1 || layout.shape(phi)[0] != 2 * (1 + ko) || layout.shape(phi)[1] != na ||
+        layout.shape(phi)[2] != count || layout.shape(phi)[3] != m ||
+        layout.shape(gram)[0] != tables || layout.shape(gram)[1] != na ||
+        layout.size(phi) > INT_MAX || layout.size(gram) != tables * na * count ||
+        layout.size(hr) != layout.size(hl) || layout.size(ol) != layout.size(hl) ||
+        layout.size(on) != layout.size(hl))
         return ffi::Error::InvalidArgument("inconsistent SBP pole buffers");
-    Poles p{{links.typed_data(), ns, int(nk)},
-            complex_data(hl),
-            complex_data(hr),
-            coef.typed_data(),
-            lambda.typed_data(),
-            one_plus.typed_data(),
-            omega.typed_data(),
-            phi.typed_data(),
-            gram.typed_data(),
-            complex_data(*ol),
-            complex_data(*on),
-            na,
-            nv,
-            int(count)};
+    auto bind = [=](Buffers b) {
+        return Poles{{links(b), ns, int(nk)}, hl(b), hr(b), coef(b), lambda(b), one_plus(b),
+                     omega(b), phi(b), gram(b), ol(b), on(b), na, nv, int(count)};
+    };
     SharedMemory shared{};
     auto err = device_memory(shared);
     if (err != cudaSuccess) return launch_status(err);
@@ -1191,24 +1194,24 @@ ffi::Error zolotarev(cudaStream_t stream, I32<attr::paired> paired_arg, Complex 
             if constexpr (Cfg.rank == 1) {
                 if (Dmma::register_output(na, m)) {
                     const size_t bytes = Dmma::template bytes<true>(velocities);
-                    return Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block}.submit(
-                        stream, sbp_upwind_zolotarev_dmma<Cfg, true>, p);
+                    return prepare(submit, Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block},
+                                   sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
                 }
             }
             const size_t bytes = Dmma::template bytes<false>(velocities);
             if (bytes <= shared.per_block)
-                return Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block}.submit(
-                    stream, sbp_upwind_zolotarev_dmma<Cfg, false>, p);
+                return prepare(submit, Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block},
+                               sbp_upwind_zolotarev_dmma<Cfg, false>, bind);
         }
 
         dim3 grid(divide_up(stride, ScalarTile::lanes));
         dim3 block(ScalarTile::lanes, ScalarTile::rows);
         const size_t cached_bytes = ScalarTile::template bytes<true>(velocities);
         if (cached_bytes <= shared.per_block)
-            return Launch{grid, block, cached_bytes, shared.per_block}.submit(
-                stream, sbp_upwind_zolotarev<Cfg, true>, p);
-        return Launch{grid, block, ScalarTile::template bytes<false>(velocities), shared.per_block}.submit(
-            stream, sbp_upwind_zolotarev<Cfg, false>, p);
+            return prepare(submit, Launch{grid, block, cached_bytes, shared.per_block},
+                           sbp_upwind_zolotarev<Cfg, true>, bind);
+        return prepare(submit, Launch{grid, block, ScalarTile::template bytes<false>(velocities), shared.per_block},
+                       sbp_upwind_zolotarev<Cfg, false>, bind);
     };
     auto run = [&]<int Ke, int Ko, int Rank>() {
         if (paired) return launch.template operator()<UpwindCfg{Ke, Ko, Rank, true}>();
@@ -1223,5 +1226,5 @@ ffi::Error zolotarev(cudaStream_t stream, I32<attr::paired> paired_arg, Complex 
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_project_ffi, project);
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_zolotarev_ffi, zolotarev);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_project_ffi_initialize, initialize<project>, bind_initialize());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_zolotarev_ffi_initialize, initialize<zolotarev>, bind_initialize());

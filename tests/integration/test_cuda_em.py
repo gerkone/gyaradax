@@ -494,9 +494,11 @@ def test_plane_rk_stage_matches_jax_update(
         return gkstep_single(d, geometry, params, state, backend)[0]
 
     fused = jax.jit(step).lower(df, ops)
-    target = "linear_rhs_ds_rk_ffi" if arith == "ds" else "linear_rhs_es_rk_ffi"
-    if closure != "native":
-        target = "sbp_volume_ffi"
+    if closure == "native":
+        precision = "ds" if arith == "ds" else "es"
+        target = f"gyaradax.stencil.linear_rhs_{precision}_rk"
+    else:
+        target = "gyaradax.stencil.sbp_volume"
     stages = [line for line in fused.as_text().splitlines() if f"@{target}" in line]
     assert len(stages) == 4
     shape = "x".join(map(str, df.shape))

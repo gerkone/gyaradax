@@ -1,4 +1,5 @@
-#include "sbp.cuh"
+#include "layout.cuh"
+#include <gyaradax/execution/sbp/strip.cuh>
 #include <gyaradax/ops/sbp/fields.cuh>
 
 namespace {
@@ -31,30 +32,41 @@ template <FieldsCfg Cfg> __global__ void sbp_fields(Fields<Cfg> p) {
     }
 }
 
-ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real response, Real gyro,
-                  Real magnetic, Real inverse, Real curvature, Index links,
-                  ffi::Result<Complex> dual, ffi::Result<Complex> projected) {
-    auto shape = dual->dimensions();
+ffi::Error fields(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    auto q = layout.input<Z>();
+    auto t = layout.input<Z>();
+    auto psi = layout.input<Z>();
+    auto response = layout.input<double>();
+    auto gyro = layout.input<double>();
+    auto magnetic = layout.input<double>();
+    auto inverse = layout.input<double>();
+    auto curvature = layout.input<double>();
+    auto links = layout.input<int>();
+    auto dual = layout.output();
+    auto projected = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP fields arguments");
+    auto shape = layout.shape(dual);
     if (shape.size() != 4) return ffi::Error::InvalidArgument("invalid SBP field dimensions");
-    size_t ns = shape[1], nk = size_t(shape[2]) * shape[3], n = t.element_count();
-    bool cur = curvature.element_count() != 0;
-    size_t components = magnetic.element_count() ? 2 : 1;
+    size_t ns = shape[1], nk = size_t(shape[2]) * shape[3], n = layout.size(t);
+    bool cur = layout.size(curvature) != 0;
+    size_t components = layout.size(magnetic) ? 2 : 1;
     if (ns < sbp::min_cells || nk == 0 || !n || n > INT_MAX || n % (ns * nk) || shape[0] != components ||
-        projected->element_count() != cur * dual->element_count() || q.element_count() != cur * n ||
-        psi.element_count() != n || response.element_count() != n || gyro.element_count() != n ||
-        magnetic.element_count() != (components - 1) * n ||
-        inverse.element_count() != cur * components * n ||
-        curvature.element_count() != cur * 8 * (n / nk) || links.element_count() != cur * 2 * nk)
+        layout.size(projected) != cur * layout.size(dual) || layout.size(q) != cur * n ||
+        layout.size(psi) != n || layout.size(response) != n || layout.size(gyro) != n ||
+        layout.size(magnetic) != (components - 1) * n ||
+        layout.size(inverse) != cur * components * n ||
+        layout.size(curvature) != cur * 8 * (n / nk) || layout.size(links) != cur * 2 * nk)
         return ffi::Error::InvalidArgument("inconsistent SBP field buffers");
     Launch launch{dim3(PointBlock::count(ns * nk)), PointBlock::threads};
     auto run = [&]<FieldsCfg Cfg>() {
-        Fields<Cfg> p{{complex_data(t)}, {complex_data(psi)}, {response.typed_data()}, {gyro.typed_data()},
-                      {}, {}, complex_data(*dual), int(ns), int(nk), int(n / (ns * nk))};
-        if constexpr (Cfg.magnetic) p.magnetic.value = magnetic.typed_data();
-        if constexpr (Cfg.curvature)
-            p.cur.value = {complex_data(q), inverse.typed_data(), curvature.typed_data(), links.typed_data(),
-                           complex_data(*projected)};
-        return launch.submit(stream, sbp_fields<Cfg>, p);
+        return prepare(submit, launch, sbp_fields<Cfg>, [=](Buffers b) {
+            Fields<Cfg> p{{t(b)}, {psi(b)}, {response(b)}, {gyro(b)}, {}, {}, dual(b),
+                          int(ns), int(nk), int(n / (ns * nk))};
+            if constexpr (Cfg.magnetic) p.magnetic.value = magnetic(b);
+            if constexpr (Cfg.curvature) p.cur.value = {q(b), inverse(b), curvature(b), links(b), projected(b)};
+            return p;
+        });
     };
     auto dispatch = [&]<bool Curvature>() {
         return components == 2 ? run.template operator()<FieldsCfg{Curvature, true}>()
@@ -64,4 +76,4 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_fields_ffi, fields);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_fields_ffi_initialize, initialize<fields>, bind_initialize());

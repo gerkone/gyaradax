@@ -178,7 +178,7 @@ def _upwind_project(g, psi, apar, bessel, vfac, data, links):
     """Project complete third differences onto the two incident cell bases."""
     basis = data.volume_basis
     out = _result((*g.shape[:2], basis.shape[2], *g.shape[-3:]))
-    call = ffi.ffi_call("sbp_upwind_project_ffi", (out, out), vmap_method="sequential")
+    call = ffi.ffi_call("gyaradax.stencil.sbp_upwind_project", (out, out), vmap_method="sequential")
     return call(
         _complex(g),
         _complex(psi),
@@ -209,7 +209,9 @@ def _upwind_zolotarev(hl, hr, up, links):
         return even if odd is None else jnp.concatenate((even, odd))
 
     out = _result(hl.shape)
-    call = ffi.ffi_call("sbp_upwind_zolotarev_ffi", (out, out), vmap_method="sequential")
+    call = ffi.ffi_call(
+        "gyaradax.stencil.sbp_upwind_zolotarev", (out, out), vmap_method="sequential"
+    )
     return call(
         hl,
         hr,
@@ -231,7 +233,7 @@ def _field_lifts(q, t, psi, pre, curvature, links):
     field = _result((len(data.inverse_rows), ns, nx, ny))
     cur = curvature is not None
     outputs = (field, _result(field.shape, cur))
-    contract = ffi.ffi_call("sbp_fields_ffi", outputs, vmap_method="sequential")
+    contract = ffi.ffi_call("gyaradax.stencil.sbp_fields", outputs, vmap_method="sequential")
     dual, projected = contract(
         _complex(q if cur else None),
         _complex(t),
@@ -255,7 +257,7 @@ def _face_response(g, psi, apar, bessel, vfac, data):
         return jnp.empty((nsp, nv, rank, nf), jnp.complex128)
     x = _result((nf, nsp, nv, rank))
     y = _result((nsp, nv, rank, nf))
-    faces = ffi.ffi_call("sbp_faces_ffi", (x, y), vmap_method="sequential")
+    faces = ffi.ffi_call("gyaradax.stencil.sbp_faces", (x, y), vmap_method="sequential")
     _, response = faces(
         _complex(g),
         _complex(psi),
@@ -274,7 +276,9 @@ def _face_response(g, psi, apar, bessel, vfac, data):
 
 def _landau(h, blocks):
     def contract(matrix, x):
-        call = ffi.ffi_call("sbp_landau_ffi", _result(x.shape), vmap_method="sequential")
+        call = ffi.ffi_call(
+            "gyaradax.stencil.sbp_landau", _result(x.shape), vmap_method="sequential"
+        )
         return call(matrix, _complex(x))
 
     return apply_landau(h, blocks, contract=contract)
@@ -429,7 +433,7 @@ def volume(
     if not plane_scale and extra is not None and prev is not None and extra is not g:
         aliases[len(inputs) + 1] = 1
     call = ffi.ffi_call(
-        "sbp_volume_ffi", out, vmap_method="sequential", input_output_aliases=aliases
+        "gyaradax.stencil.sbp_volume", out, vmap_method="sequential", input_output_aliases=aliases
     )
     total, stage, charge, dual, speed, current = call(
         *inputs,

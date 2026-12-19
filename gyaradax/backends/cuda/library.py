@@ -23,6 +23,56 @@ has_bracket_v6 = False
 _WARN_HOOK = ctypes.CFUNCTYPE(None, ctypes.c_char_p)(lambda msg: warn_once(log, msg.decode()))
 
 
+_PLANNED = {
+    f"gyaradax.stencil.{op}": f"{op}_ffi_initialize"
+    for op in (
+        "collision_rhs",
+        "field_moments",
+        "linear_rhs_ds",
+        "linear_rhs_ds_rk",
+        "linear_rhs_es",
+        "linear_rhs_es_rk",
+        "linear_rhs_fused",
+        "sbp_faces",
+        "sbp_fields",
+        "sbp_landau",
+        "sbp_upwind_project",
+        "sbp_upwind_zolotarev",
+        "sbp_volume",
+    )
+}
+
+
+@functools.cache
+def _register_plan_type(type_id, type_info):
+    ffi.register_ffi_type(
+        f"gyaradax.stencil.CallSite.{type_id:x}",
+        dict(type_id=ffi.pycapsule(type_id), type_info=ffi.pycapsule(type_info)),
+        platform="CUDA",
+    )
+
+
+def register_targets(lib, names, prefix=""):
+    """Register one library, resolving every stage before modifying the JAX registry."""
+    targets = {}
+    for name in names:
+        if name in _PLANNED:
+            targets[name] = dict(
+                instantiate=lib.gyaradax_plan_instantiate,
+                initialize=getattr(lib, _PLANNED[name]),
+                execute=lib.gyaradax_plan_execute,
+            )
+        else:
+            targets[name] = dict(execute=getattr(lib, name))
+    if _PLANNED.keys() & targets.keys():
+        type_id, type_info = lib.gyaradax_plan_id, lib.gyaradax_plan_info
+        type_id.restype = type_info.restype = ctypes.c_void_p
+        _register_plan_type(type_id(), type_info())
+    for name, stages in targets.items():
+        handlers = {stage: ffi.pycapsule(symbol) for stage, symbol in stages.items()}
+        ffi.register_ffi_target(prefix + name, handlers, platform="CUDA")
+
+
 def register_ffi() -> None:
     global _ffi_registered, has_bracket_v6
     if _ffi_registered:
@@ -33,33 +83,18 @@ def register_ffi() -> None:
         "cufft_graph_bracket_true_fp32_ffi",
         "cufft_graph_bracket_fp64_ffi",
         "bracket_plane_fp32_ffi",
-        "linear_rhs_fused_ffi",
-        "field_moments_ffi",
-        "sbp_volume_ffi",
-        "sbp_upwind_project_ffi",
-        "sbp_upwind_zolotarev_ffi",
-        "sbp_faces_ffi",
-        "sbp_fields_ffi",
-        "sbp_landau_ffi",
-        "linear_rhs_es_ffi",
-        "linear_rhs_es_rk_ffi",
-        "collision_rhs_ffi",
-        "linear_rhs_ds_ffi",
-        "linear_rhs_ds_rk_ffi",
     )
     try:
         lib = ctypes.cdll.LoadLibrary(str(LIB_PATH))
         has_v6 = hasattr(lib, "cufft_bracket_v6_fp32_ffi")
         if has_v6:
             names += ("cufft_bracket_v6_fp32_ffi", "cufft_bracket_v6_fp64_ffi")
-        targets = {name: getattr(lib, name) for name in names}
         for probe in ("gyaradax_sweep_rows", "gyaradax_moment_chunks"):
             getattr(lib, probe)
+        register_targets(lib, (*names, *_PLANNED))
     except (OSError, AttributeError) as exc:
         raise RuntimeError(f"Cannot load CUDA kernels. Rebuild {LIB_PATH} ({exc})") from exc
 
-    for name, symbol in targets.items():
-        ffi.register_ffi_target(name, ffi.pycapsule(symbol), platform="CUDA")
     if has_v6:
         lib.gyaradax_set_warn_hook(_WARN_HOOK)
     has_bracket_v6 = has_v6

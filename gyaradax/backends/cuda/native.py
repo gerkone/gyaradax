@@ -43,12 +43,12 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
         case LinearStrategy.DS:
             tables = pre.ds
             assert tables is not None
-            name = "linear_rhs_ds_ffi" if rk is None else "linear_rhs_ds_rk_ffi"
+            name = "gyaradax.stencil.linear_rhs_ds"
         case LinearStrategy.ES:
             tables = electrostatic_tables(
                 pre, df.shape, float(params.numerics.disp_vp), float(params.physics.drive_scale), fuse
             )
-            name = "linear_rhs_es_ffi" if rk is None else "linear_rhs_es_rk_ffi"
+            name = "gyaradax.stencil.linear_rhs_es"
         case _:
             raise ValueError(f"Expected an electrostatic stencil, got {plan.linear}")
     ns, nkx, nky = df.shape[-3:]
@@ -90,6 +90,7 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
     prev = None
     results = (True,)
     if rk is not None:
+        name += "_rk"
         prev, acc, extra, plane, plane_scale, c_acc, c_stage = rk
         want_stage = prev is not None
         coef = jnp.stack([jnp.asarray(c_acc, jnp.float64), jnp.asarray(c_stage, jnp.float64)])
@@ -188,7 +189,7 @@ def collision_rhs(mesh, df, params, pre):
         stencil = stencil if kinetic else stencil[None]
         (out,) = _velocity_call(
             mesh,
-            "collision_rhs_ffi",
+            "gyaradax.stencil.collision_rhs",
             (df.astype(jnp.complex128), jnp.broadcast_to(stencil, (nsp, 9, nv, nmu, ns))),
             (velocity_axes(df), ("sp", None, "vp", "mu")),
             dict(ns=np.int32(ns), nxy=np.int32(nkx * nky)),
@@ -237,7 +238,7 @@ def field_moments(mesh, g, weights, g2f=None, apar=None):
         n_rows, n_spatial = int(np.prod(g_l.shape[:3])), ns * nkx * nky
         n_chunks = library.moment_chunks(n_rows, n_spatial)
         partial = ffi.ffi_call(
-            "field_moments_ffi",
+            "gyaradax.stencil.field_moments",
             jax.ShapeDtypeStruct((n_chunks, n_w, n_spatial), jnp.complex128),
             vmap_method="expand_dims",
         )(

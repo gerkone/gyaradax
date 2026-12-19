@@ -156,9 +156,9 @@ def test_native_ffi_trace(arith, target):
     assert all(out.shape == df.shape for out in graph.out_avals)
     calls = [eq for eq in graph.jaxpr.eqns if eq.primitive.name == "ffi_call"]
     assert [eq.params["target_name"] for eq in calls] == [
-        "field_moments_ffi",
-        f"linear_rhs_{target}_ffi",
-        f"linear_rhs_{target}_rk_ffi",
+        "gyaradax.stencil.field_moments",
+        f"gyaradax.stencil.linear_rhs_{target}",
+        f"gyaradax.stencil.linear_rhs_{target}_rk",
     ]
     rhs, rk = calls[-2:]
     assert (len(rhs.invars), len(rk.invars)) == (18, 23)
@@ -183,7 +183,9 @@ def test_sbp_stage_aliases(damping):
         return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params)).df
 
     graph = jax.make_jaxpr(advance)(df)
-    calls = [e for e in graph.jaxpr.eqns if e.params.get("target_name") == "sbp_volume_ffi"]
+    calls = [
+        e for e in graph.jaxpr.eqns if e.params.get("target_name") == "gyaradax.stencil.sbp_volume"
+    ]
     assert [len(e.invars) for e in calls] == [36] * 4
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
         {10: 1},

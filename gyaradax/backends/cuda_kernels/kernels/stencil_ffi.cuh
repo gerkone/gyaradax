@@ -3,22 +3,15 @@
 #include "xla/ffi/api/ffi.h"
 #include <cuda_runtime.h>
 
-// let XLA infer the stream, buffer and result bindings from the handler signature
-template <>
-struct xla::ffi::CtxBinding<cudaStream_t> {
-    using Ctx = xla::ffi::PlatformStream<cudaStream_t>;
-};
-
 namespace stencil {
 namespace ffi = xla::ffi;
 using Complex = ffi::Buffer<ffi::DataType::C128>;
 using Real = ffi::Buffer<ffi::DataType::F64>;
 using Index = ffi::Buffer<ffi::DataType::S32>;
 
-template <const char* Name> using I32 = ffi::Attr<int32_t, Name>;
-template <const char* Name> using F64 = ffi::Attr<double, Name>;
-
 namespace attr {
+inline constexpr char mixed[] = "mixed";
+inline constexpr char layout[] = "layout";
 inline constexpr char paired[] = "paired";
 inline constexpr char nsp[] = "nsp";
 inline constexpr char nv[] = "nv";
@@ -56,10 +49,6 @@ inline constexpr char n_chunks[] = "n_chunks";
 inline constexpr char n_w[] = "n_w";
 inline constexpr char use_g2f[] = "use_g2f";
 } // namespace attr
-
-inline auto bind_stream() {
-    return ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>();
-}
 
 inline ffi::Error launch_status(cudaError_t status) {
     if (status != cudaSuccess) return ffi::Error::Internal(cudaGetErrorString(status));

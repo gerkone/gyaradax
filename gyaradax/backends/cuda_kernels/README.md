@@ -4,7 +4,7 @@ This directory holds the CUDA kernels of the linear RHS, the EM field moments an
 
 ## Building the Library
 
-Use CMake 3.26 or newer, the CUDA toolkit (NVCC, cuFFT and `bin2c`, tested with CUDA 13.1 or newer), and a C++20 host compiler. The CUDA backend needs a Python environment with `jaxlib` for its XLA FFI headers. Install the CUDA extra from the repository root with `pip install -e ".[cuda13]"`.
+Use CMake 3.26 or newer, the CUDA toolkit (NVCC, cuFFT and `bin2c`, tested with CUDA 13.1 or newer), and a C++20 host compiler. The CUDA backend needs a Python environment with `jax.ffi.register_ffi_type` and matching `jaxlib` XLA FFI headers. Install the CUDA extra from the repository root with `pip install -e ".[cuda13]"`.
 
 Run these commands from this directory with the intended environment active.
 
@@ -71,7 +71,13 @@ Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/
 
 ## Stencil design
 
-Native and SBP share C++20 headers under `include/gyaradax/`. The headers are independent of XLA. A stencil describes its support and arithmetic, chooses a tile from its data dependencies and declares a register budget. Keep synchronization and prefetch order visible in the device sweep. The FFI handler validates operands and binds them to the schedule.
+Native and SBP share C++20 headers under `include/gyaradax/`. The headers are independent of XLA. A stencil describes its support and arithmetic, chooses a tile from its data dependencies and declares a register budget. Keep synchronization and prefetch order visible in the device sweep. The C++ compiler fixes launch bounds and emits each kernel specialization. The `gyaradax.stencil.*` targets have distinct cache keys so older executables cannot skip state creation. JAX registers three FFI stages for every stencil.
+
+1. XLA instantiates one plan store per call site for the executable lifetime.
+2. On the first initialization for each device, the stencil validates the local buffer layout, selects a specialization and sets up shared memory. Further initializations for that device reuse the immutable plan.
+3. Execution resolves the current buffer addresses and stream, then submits the prepared launch. A plan must never capture an XLA buffer or stream. This also applies to donated and loop-carried arrays.
+
+Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` before binding vmapped operands. Check `complete()` before reading shapes. Capture typed slots and scalar values by value in the submission callable. The host-only `stencil_plans` test exercises concurrent initialization, retry after failure, per-device isolation and address changes.
 
 - `execution/schedule.cuh` derives `LaunchBounds` from the register floor, target resident blocks and SM allocation granularity. `StripPlan` balances the independent axis across blocks. `PointBlock` groups independent field, moment and face points.
 - `execution/launch.cuh` submits every native and SBP stencil, checks CUDA errors and handles dynamic shared memory. Pass a fixed ceiling per specialization, including the static scratch size in the opt-in check.
@@ -116,7 +122,8 @@ This checks all outputs bitwise and times a stage including the field solve. The
 
 ## Kernel files
 
-- `kernels/stencil_ffi.cuh` defines XLA buffer and attribute types. `kernels/sbp.cuh` holds SBP launch and buffer helpers.
+- `kernels/stencil_ffi.cuh` defines XLA buffer types and attribute names.
+- `kernels/plan.cu` and `kernels/plan.cuh` own per-device launch plans. `kernels/layout.cuh` binds typed buffer slots and batch strides.
 - `kernels/sbp_fields.cu` contracts the SBP adjoint and projected curvature responses at each spatial and Fourier point.
 - `kernels/sbp_faces.cu` projects open traces and returns the characteristic response in the reduced magnetic moment basis.
 - `kernels/sbp_landau.cu` applies the real velocity parity blocks to the complex constrained origin.

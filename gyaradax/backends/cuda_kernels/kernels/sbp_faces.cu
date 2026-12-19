@@ -1,4 +1,5 @@
-#include "sbp.cuh"
+#include "layout.cuh"
+#include <gyaradax/types/sbp.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 
@@ -156,65 +157,72 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
     }
 }
 
-ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real bessel, Real vfac,
-                 Real amplitude, Real maxwell, Real trace, Real basis, Real core, Index slots,
-                 ffi::Result<Complex> x, ffi::Result<Complex> y) {
-    auto shape = g.dimensions();
-    if (shape.size() != 6 || basis.dimensions().size() != 4)
+ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    auto g = layout.input<Z>();
+    auto psi = layout.input<Z>();
+    auto apar = layout.input<Z>();
+    auto bessel = layout.input<double>();
+    auto vfac = layout.input<double>();
+    auto amplitude = layout.input<double>();
+    auto maxwell = layout.input<double>();
+    auto trace = layout.input<double>();
+    auto basis = layout.input<double>();
+    auto core = layout.input<double>();
+    auto slots = layout.input<int>();
+    auto x = layout.output();
+    auto y = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP faces arguments");
+    auto shape = layout.shape(g);
+    if (shape.size() != 6 || layout.shape(basis).size() != 4)
         return ffi::Error::InvalidArgument("invalid SBP face dimensions");
-    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], width = trace.element_count();
+    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], width = layout.size(trace);
     size_t nk = size_t(shape[4]) * shape[5], av = size_t(na) * nv, cells = av * nm * ns;
-    int rank = basis.dimensions()[3];
-    size_t nf = basis.dimensions()[0];
-    bool paired = core.dimensions().size() == 4;
+    int rank = layout.shape(basis)[3];
+    size_t nf = layout.shape(basis)[0];
+    bool paired = layout.shape(core).size() == 4;
     size_t dim = size_t(na) * (paired ? nv / 2 : nv) * rank;
     if (av == 0 || av > SmResources::max_grid_yz || nm < 1 || ns < sbp::min_cells ||
         (width != 3 && width != 4) || nk == 0 || nk > INT_MAX / 2 ||
         cells > INT_MAX || cells / nv * nk > INT_MAX || rank < 1 || rank > nm || rank > SmResources::max_grid_yz / 2 ||
-        nf == 0 || nf > 2 * nk || basis.element_count() != nf * na * nm * rank ||
-        core.element_count() != nf * (paired ? 2 : 1) * dim * dim ||
-        psi.element_count() != cells / nv * nk ||
-        (vfac.element_count() &&
-         (vfac.element_count() != av || bessel.element_count() != cells / nv * nk ||
-          apar.element_count() != ns * nk)) ||
-        amplitude.element_count() != cells || maxwell.element_count() != cells ||
-        slots.element_count() != 2 * nk || x->element_count() != nf * av * rank ||
-        y->element_count() != x->element_count())
+        nf == 0 || nf > 2 * nk || layout.size(basis) != nf * na * nm * rank ||
+        layout.size(core) != nf * (paired ? 2 : 1) * dim * dim ||
+        layout.size(psi) != cells / nv * nk ||
+        (layout.size(vfac) &&
+         (layout.size(vfac) != av || layout.size(bessel) != cells / nv * nk ||
+          layout.size(apar) != ns * nk)) ||
+        layout.size(amplitude) != cells || layout.size(maxwell) != cells ||
+        layout.size(slots) != 2 * nk || layout.size(x) != nf * av * rank ||
+        layout.size(y) != layout.size(x))
         return ffi::Error::InvalidArgument("inconsistent SBP face buffers");
-    // clear unused slots on padded single-ky slices
-    if (shape[5] == 1) {
-        auto status = cudaMemsetAsync(complex_data(*x), 0, x->element_count() * sizeof(Z), stream);
-        if (status != cudaSuccess) return launch_status(status);
-    }
+    const size_t clear_bytes = shape[5] == 1 ? layout.size(x) * sizeof(Z) : 0;
     int nk_blocks = PointBlock::count(nk);
+    Launch response{dim3(nf), dim3(PointBlock::active(dim))};
+    auto characteristics = paired ? sbp_characteristics<true> : sbp_characteristics<false>;
     auto run = [&]<FacesCfg Cfg>() {
-        Trace<Cfg> p{complex_data(g),
-                     complex_data(psi),
-                     {},
-                     {},
-                     {},
-                     amplitude.typed_data(),
-                     maxwell.typed_data(),
-                     trace.typed_data(),
-                     basis.typed_data(),
-                     slots.typed_data(),
-                     complex_data(*x),
-                     na,
-                     nv,
-                     nm,
-                     ns,
-                     int(nk),
-                     rank};
-        if constexpr (Cfg.has_skin) {
-            p.apar.value = complex_data(apar);
-            p.bessel.value = bessel.typed_data();
-            p.vfac.value = vfac.typed_data();
-        }
         dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
-        return Launch{grid, PointBlock::threads}.submit(stream, sbp_trace<Cfg>, p);
+        Launch launch{grid, PointBlock::threads};
+        submit = [=](cudaStream_t stream, Buffers b) {
+            if (clear_bytes) {
+                auto status = cudaMemsetAsync(x(b), 0, clear_bytes, stream);
+                if (status != cudaSuccess) return status;
+            }
+            Trace<Cfg> p{g(b), psi(b), {}, {}, {}, amplitude(b), maxwell(b), trace(b), basis(b),
+                         slots(b), x(b), na, nv, nm, ns, int(nk), rank};
+            if constexpr (Cfg.has_skin) {
+                p.apar.value = apar(b);
+                p.bessel.value = bessel(b);
+                p.vfac.value = vfac(b);
+            }
+            auto status = launch.submit(stream, sbp_trace<Cfg>, p);
+            if (status != cudaSuccess) return status;
+            Characteristics result{x(b), core(b), y(b), na, nv, rank, int(dim), int(nf)};
+            return response.submit(stream, characteristics, result);
+        };
+        return ffi::Error::Success();
     };
     auto dispatch_rank = [&]<int Width, int Rank>() {
-        return vfac.element_count() ? run.template operator()<FacesCfg{Width, Rank, true}>()
+        return layout.size(vfac) ? run.template operator()<FacesCfg{Width, Rank, true}>()
                                     : run.template operator()<FacesCfg{Width, Rank, false}>();
     };
     auto dispatch = [&]<int Width>() {
@@ -224,13 +232,8 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
         }
         return dispatch_rank.template operator()<Width, 0>();
     };
-    auto status = width == 3 ? dispatch.template operator()<3>() : dispatch.template operator()<4>();
-    if (status != cudaSuccess) return launch_status(status);
-    Characteristics p{complex_data(*x), core.typed_data(), complex_data(*y), na, nv, rank, int(dim), int(nf)};
-    Launch launch{dim3(nf), dim3(PointBlock::active(p.dim))};
-    return launch_status(launch.submit(stream, paired ? sbp_characteristics<true>
-                                                       : sbp_characteristics<false>, p));
+    return width == 3 ? dispatch.template operator()<3>() : dispatch.template operator()<4>();
 }
 } // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_faces_ffi, faces);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_faces_ffi_initialize, initialize<faces>, bind_initialize());

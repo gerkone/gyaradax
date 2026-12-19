@@ -25,14 +25,19 @@ struct Launch {
     dim3 grid, block;
     size_t bytes = 0, ceiling = 0, static_bytes = 0;
 
-    template <class Kernel, class... Args>
-    cudaError_t submit(cudaStream_t stream, Kernel kernel, const Args&... args) const {
+    template <class Kernel>
+    cudaError_t configure(Kernel kernel) const {
         if (bytes + static_bytes > SmResources::default_shared) {
             if (bytes > ceiling) return cudaErrorInvalidConfiguration;
             auto status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                 int(ceiling));
             if (status != cudaSuccess) return status;
         }
+        return cudaSuccess;
+    }
+
+    template <class Kernel, class... Args>
+    cudaError_t submit(cudaStream_t stream, Kernel kernel, const Args&... args) const {
         kernel<<<grid, block, bytes, stream>>>(args...);
         return cudaGetLastError();
     }

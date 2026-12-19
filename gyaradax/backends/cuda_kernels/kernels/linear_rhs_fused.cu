@@ -1,13 +1,12 @@
 #include <gyaradax/execution/launch.cuh>
 #include <gyaradax/ops/velocity.cuh>
 
-#include "radius_batch.cuh"
+#include "layout.cuh"
 #include <gyaradax/execution/native/parallel.cuh>
 #include <gyaradax/ops/native/em.cuh>
 #include <gyaradax/execution/native/shard_halo.cuh>
 #include <gyaradax/types/windows.cuh>
 #include <gyaradax/ops/native/tables.cuh>
-#include "stencil_ffi.cuh"
 
 using namespace stencil;
 
@@ -283,120 +282,81 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     if (live) a.rhs_out[field_idx] = res;
 }
 
-template <ParallelTerms Terms, bool Halo>
-static cudaError_t launch_sized(LinearRhsArgs& args, bool wide, cudaStream_t stream) {
-    using Storage = ParallelScratch<Terms.conservative>;
-    auto submit = [&]<class Bounds>(ModeTile modes) {
-        args.modes = modes;
-        const int blocks = args.nsp * args.nv * args.nmu * args.nkx * args.modes.count;
-        const int threads = args.ns * args.modes.width;
-        Launch launch{dim3(blocks), dim3(threads), Storage::bytes(threads),
-                      Storage::bytes(Bounds::threads), Storage::reciprocals * sizeof(double)};
-        auto kernel = args.modes.count > 1 ? linear_rhs_fused_kernel<Terms, Bounds, Halo, true>
-                                           : linear_rhs_fused_kernel<Terms, Bounds, Halo, false>;
-        return launch.submit(stream, kernel, args);
-    };
-    return ParallelFamily::plan(args.ns, args.nky, wide, submit);
-}
+namespace {
+ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    const int nsp = layout.integer(attr::nsp), nv = layout.integer(attr::nv), nmu = layout.integer(attr::nmu),
+              ns = layout.integer(attr::ns), nkx = layout.integer(attr::nkx), nky = layout.integer(attr::nky),
+              n_class = layout.integer(attr::n_class);
+    const bool has_apar = layout.integer(attr::has_apar), has_bpar = layout.integer(attr::has_bpar),
+               has_dpc = layout.integer(attr::has_dpc), halo = layout.integer(attr::has_halo);
+    const register_window<double, Velocity5> d1{layout.real(attr::c_d1_0), layout.real(attr::c_d1_1), 0.0,
+                                                layout.real(attr::c_d1_3), layout.real(attr::c_d1_4)};
+    const register_window<double, Velocity5> d4{layout.real(attr::c_d4_0), layout.real(attr::c_d4_1), layout.real(attr::c_d4_2),
+                                                layout.real(attr::c_d4_3), layout.real(attr::c_d4_4)};
+    const double dvp = layout.real(attr::dvp), disp_vp = layout.real(attr::disp_vp), drive_scale = layout.real(attr::drive_scale);
+    if (ns < 1 || ns > ParallelFamily::max_rows || nky < 1 ||
+        nsp < 1 || nv < 1 || nmu < 1 || nkx < 1)
+        return ffi::Error::InvalidArgument("invalid linear RHS dimensions");
+    layout.set_batch(nsp, nv, nmu, ns, nkx, nky);
+    auto df = layout.input<double2>(), phi = layout.input<double2>();
+    auto bessel = layout.input<double>(), upar = layout.input<double>(), t7 = layout.input<double>();
+    auto par_class = layout.input<int>();
+    auto maps = layout.input<int2>();
+    auto utrap = layout.input<double>(), abs_vp = layout.input<double>();
+    auto drift_x = layout.input<double>(), drift_y = layout.input<double>();
+    auto dmaxwel = layout.input<double>(), fmaxwl = layout.input<double>(), hyper = layout.input<double>();
+    auto kx = layout.input<double>(), ky = layout.input<double>(), signz0 = layout.input<double>(), tmp0 = layout.input<double>();
+    auto apar = layout.input<double2>();
+    auto chi_vfac = layout.input<double>(), g2f_vfac = layout.input<double>();
+    auto bpar = layout.input<double2>();
+    auto bpar_chi = layout.input<double>(), disp = layout.input<double>();
+    auto m0 = layout.input<double2>(), m1 = layout.input<double2>();
+    auto e0 = layout.input<double>(), e1 = layout.input<double>();
+    auto df_halo = layout.input<double2>();
+    auto fm_halo = layout.input<double>(), g2f_halo = layout.input<double>();
+    auto out = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid linear RHS arguments");
 
-ffi::Error LinearRhsFusedImpl(
-    cudaStream_t stream,
-    Complex df,
-    Complex phi,
-    Real bessel,
-    Real s_upar_tab,
-    Real s_t7_tab,
-    Index par_class,
-    Index packed_maps,
-    Real utrap,
-    Real abs_dum2_vp,
-    Real drift_x,
-    Real drift_y,
-    Real dmaxwel_fm_ek,
-    Real fmaxwl,
-    Real hyper,
-    Real kx_vals,
-    Real ky_vals,
-    Real signz0_buf,
-    Real tmp0_buf,
-    Complex apar,
-    Real chi_vfac,
-    Real g2f_vfac,
-    Complex bpar,
-    Real bpar_chi,
-    Real s_disp_tab,
-    Complex dproj_m0,
-    Complex dproj_m1,
-    Real dproj_e0,
-    Real dproj_e1,
-    Complex df_halo,
-    Real fm_halo,
-    Real g2f_halo,
-    ffi::Result<Complex> rhs_out,
-    I32<attr::nsp> nsp, I32<attr::nv> nv, I32<attr::nmu> nmu, I32<attr::ns> ns, I32<attr::nkx> nkx,
-    I32<attr::nky> nky, I32<attr::n_class> n_class,
-    I32<attr::has_apar> has_apar, I32<attr::has_bpar> has_bpar, I32<attr::has_dpc> has_dpc,
-    I32<attr::has_halo> has_halo,
-    F64<attr::c_d1_0> c_d1_0, F64<attr::c_d1_1> c_d1_1, F64<attr::c_d1_3> c_d1_3,
-    F64<attr::c_d1_4> c_d1_4,
-    F64<attr::c_d4_0> c_d4_0, F64<attr::c_d4_1> c_d4_1, F64<attr::c_d4_2> c_d4_2,
-    F64<attr::c_d4_3> c_d4_3, F64<attr::c_d4_4> c_d4_4,
-    F64<attr::dvp> dvp, F64<attr::disp_vp> disp_vp, F64<attr::drive_scale> drive_scale
-) {
-    if (*ns <= 0 || *ns > ParallelFamily::max_rows || *nky <= 0)
-        return ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT,
-            "invalid linear RHS column dimensions");
-
-    const bool wide = df.element_count() > UINT_MAX || packed_maps.element_count() > UINT_MAX ||
-                      s_t7_tab.element_count() > UINT_MAX || df_halo.element_count() > UINT_MAX;
-    const int64_t n = batch_count(*rhs_out, *nsp, *nv, *nmu, *ns, *nkx, *nky);
-    for (int64_t i = 0; i < n; ++i) {
-        LinearRhsArgs args = {
-            batch_at<const double2>(df, n, i), batch_at<const double2>(phi, n, i),
-            batch_at<const double>(bessel, n, i), batch_at<const double>(s_upar_tab, n, i),
-            batch_at<const double>(s_t7_tab, n, i),
-            batch_at<const int>(par_class, n, i),
-            batch_at<const int2>(packed_maps, n, i),
-            batch_at<const double>(utrap, n, i), batch_at<const double>(abs_dum2_vp, n, i),
-            batch_at<const double>(drift_x, n, i), batch_at<const double>(drift_y, n, i),
-            batch_at<const double>(dmaxwel_fm_ek, n, i), batch_at<const double>(fmaxwl, n, i),
-            batch_at<const double>(hyper, n, i), batch_at<const double>(kx_vals, n, i),
-            batch_at<const double>(ky_vals, n, i),
-            batch_at<const double>(signz0_buf, n, i), batch_at<const double>(tmp0_buf, n, i),
-            batch_at<const double2>(apar, n, i), batch_at<const double>(chi_vfac, n, i),
-            batch_at<const double>(g2f_vfac, n, i),
-            batch_at<const double2>(bpar, n, i), batch_at<const double>(bpar_chi, n, i),
-            batch_at<const double>(s_disp_tab, n, i),
-            batch_at<const double2>(dproj_m0, n, i), batch_at<const double2>(dproj_m1, n, i),
-            batch_at<const double>(dproj_e0, n, i), batch_at<const double>(dproj_e1, n, i),
-            batch_at<double2>(*rhs_out, n, i),
-            *nsp, *nv, *nmu, *ns, *nkx, *nky, *n_class, {},
-            {*c_d1_0, *c_d1_1, 0.0, *c_d1_3, *c_d1_4},
-            {*c_d4_0, *c_d4_1, *c_d4_2, *c_d4_3, *c_d4_4},
-            *dvp, *disp_vp, *drive_scale,
-            *has_halo ? batch_at<const double2>(df_halo, n, i) : nullptr,
-            *has_halo ? batch_at<const double>(fm_halo, n, i) : nullptr,
-            *has_halo ? batch_at<const double>(g2f_halo, n, i) : nullptr
+    auto large = [&](auto port) { return layout.size(port) > UINT_MAX; };
+    const bool wide = large(df) || large(maps) || large(t7) || large(df_halo);
+    auto select = [&]<class Bounds>(ModeTile modes) {
+        auto bind = [=](Buffers b, int64_t i) {
+            return LinearRhsArgs{
+                df(b, i), phi(b, i), bessel(b, i), upar(b, i), t7(b, i), par_class(b, i), maps(b, i),
+                utrap(b, i), abs_vp(b, i), drift_x(b, i), drift_y(b, i), dmaxwel(b, i), fmaxwl(b, i),
+                hyper(b, i), kx(b, i), ky(b, i), signz0(b, i), tmp0(b, i), apar(b, i), chi_vfac(b, i),
+                g2f_vfac(b, i), bpar(b, i), bpar_chi(b, i), disp(b, i), m0(b, i), m1(b, i), e0(b, i),
+                e1(b, i), out(b, i), nsp, nv, nmu, ns, nkx, nky, n_class, modes, d1, d4,
+                dvp, disp_vp, drive_scale, halo ? df_halo(b, i) : nullptr,
+                halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr};
         };
-
-        auto launch = [&]<bool Apar, bool Bpar, bool Conservative>() {
+        auto configure = [&]<ParallelTerms Terms, bool Halo>() {
+            using Storage = ParallelScratch<Terms.conservative>;
+            const int blocks = nsp * nv * nmu * nkx * modes.count, threads = ns * modes.width;
+            Launch launch{dim3(blocks), dim3(threads), Storage::bytes(threads),
+                          Storage::bytes(Bounds::threads), Storage::reciprocals * sizeof(double)};
+            auto kernel = modes.count > 1 ? linear_rhs_fused_kernel<Terms, Bounds, Halo, true>
+                                          : linear_rhs_fused_kernel<Terms, Bounds, Halo, false>;
+            return prepare(submit, launch, kernel, bind, layout.batch);
+        };
+        auto boundary = [&]<bool Apar, bool Bpar, bool Conservative>() {
             constexpr ParallelTerms terms{Apar, Bpar, Conservative};
-            return args.df_halo ? launch_sized<terms, true>(args, wide, stream)
-                                : launch_sized<terms, false>(args, wide, stream);
+            return halo ? configure.template operator()<terms, true>()
+                        : configure.template operator()<terms, false>();
         };
         auto dissipation = [&]<bool Apar, bool Bpar>() {
-            return *has_dpc ? launch.template operator()<Apar, Bpar, true>()
-                            : launch.template operator()<Apar, Bpar, false>();
+            return has_dpc ? boundary.template operator()<Apar, Bpar, true>()
+                           : boundary.template operator()<Apar, Bpar, false>();
         };
         auto magnetic = [&]<bool Apar>() {
-            return *has_bpar ? dissipation.template operator()<Apar, true>()
-                             : dissipation.template operator()<Apar, false>();
+            return has_bpar ? dissipation.template operator()<Apar, true>()
+                            : dissipation.template operator()<Apar, false>();
         };
-        auto err = *has_apar ? magnetic.template operator()<true>() : magnetic.template operator()<false>();
-        if (err != cudaSuccess) return launch_status(err);
-    }
-
-    return ffi::Error::Success();
+        return has_apar ? magnetic.template operator()<true>() : magnetic.template operator()<false>();
+    };
+    return launch_status(ParallelFamily::plan(ns, nky, wide, select));
 }
+} // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_fused_ffi, LinearRhsFusedImpl);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_fused_ffi_initialize, initialize<parallel_rhs>, bind_initialize());
