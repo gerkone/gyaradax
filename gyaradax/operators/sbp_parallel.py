@@ -27,16 +27,10 @@ from gyaradax.operators.poisson import (
 from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
 
 
-def block_weights(scheme: ParallelClosure, ns: int):
-    """Dimensionless diagonal norm of one cell-centred block."""
-    if scheme == ParallelClosure.SBP_4_1:
-        end, minimum = np.array([25, 23]) / 24, 5
-    elif scheme in (ParallelClosure.SBP_4_2, ParallelClosure.SBP_4_2_LINKED):
-        end, minimum = np.array([433, 285, 451, 367]) / 384, 8
-    else:
-        raise ValueError(f"Unknown SBP scheme {scheme!r}")
-    if ns < minimum:
-        raise ValueError(f"{scheme} requires ns >= {minimum} per block, got {ns}")
+def block_weights(ns: int):
+    if ns < 8:
+        raise ValueError(f"SBP requires ns >= 8 per block, got {ns}")
+    end = np.array([433, 285, 451, 367]) / 384
     return np.r_[end, np.ones(ns - 2 * len(end)), end[::-1]]
 
 
@@ -45,14 +39,10 @@ def _centred_upper(n):
     return np.diag(np.full(n - 1, VPAR_D1[3]), 1) + np.diag(np.full(n - 2, VPAR_D1[4]), 2)
 
 
-def _boundary_rows(scheme: ParallelClosure):
+def _boundary_rows():
     """Left closure rows of Q = S + (t_R t_R^T - t_L t_L^T)/2."""
-    if scheme == ParallelClosure.SBP_4_1:
-        trace = np.array([3, -1]) / 2
-        upper = np.array([5 / 6])
-    else:
-        trace = np.array([15, -10, 3, 0]) / 8
-        upper = np.array([985, -316, 51, 705, -200, 597]) / 768
+    trace = np.array([15, -10, 3, 0]) / 8
+    upper = np.array([985, -316, 51, 705, -200, 597]) / 768
     width = len(trace)
     skew = _centred_upper(width + 2)
     skew[np.triu_indices(width, 1)] = upper
@@ -70,7 +60,7 @@ def _link_matrix(rows):
     entries to zero for minimum Frobenius distance from FD4.
     """
     x = np.arange(8) - 3.5
-    w = np.roll(block_weights(ParallelClosure.SBP_4_2_LINKED, 8), 4)
+    w = np.roll(block_weights(8), 4)
     root = np.sqrt(w)
     powers = np.vander(x, 4, increasing=True)
     slopes = np.column_stack((np.zeros(8), np.ones(8), 2 * x, 3 * x**2))
@@ -105,7 +95,7 @@ def _link_indices(minus):
 
 def _parallel_stencil(scheme: ParallelClosure, norm, minus, plus) -> SBPStencil[np.ndarray]:
     """Assemble the derivative used by streaming, the orbit adjoint and the origin."""
-    rows, trace = _boundary_rows(scheme)
+    rows, trace = _boundary_rows()
     columns, weights = _block_stencil(rows, len(norm))
     matrix = pairs = slots = None
     if scheme == ParallelClosure.SBP_4_2_LINKED:
@@ -1261,7 +1251,7 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     paired = _paired_velocity(geometry)
     ds = pre.grid.sgr_dist
     parallel = params.numerics.parallel
-    norm = ds * block_weights(parallel.closure, ns)
+    norm = ds * block_weights(ns)
     minus, plus = (np.asarray(geometry[key]) for key in ("ixminus", "ixplus"))
     ix, iy = np.indices(plus.shape)
     for link, reverse in ((plus, minus), (minus, plus)):
@@ -1488,17 +1478,10 @@ def _streaming_taps(sbp, a, f0):
     columns = np.asarray(sbp.columns)
     offsets = columns - np.arange(columns.shape[1])
     wide = (abs(offsets) > 2) & (np.asarray(sbp.weights)[..., 0, 0] != 0)
-    masks = [offsets == k for k in (-2, -1, 1, 2)]
-    wide_column = None
-    if wide.any():
-        # The 4-2 closure has at most one extra column per row.
-        if np.any(wide.sum(axis=0) > 1):
-            raise ValueError("SBP block has more than one wide tap in a row")
-        wide_column = jnp.asarray(
-            np.arange(columns.shape[1]) + np.where(wide, offsets, 0).sum(axis=0),
-            dtype=jnp.int32,
-        )
-        masks.append(wide)
+    wide_column = jnp.asarray(
+        np.arange(columns.shape[1]) + np.where(wide, offsets, 0).sum(axis=0), dtype=jnp.int32
+    )
+    masks = [offsets == k for k in (-2, -1, 1, 2)] + [wide]
 
     def gather(x):
         return jnp.moveaxis(x[..., columns, :, :], -4, 0)
@@ -1698,8 +1681,7 @@ def _spatial_rate(f, psi, sbp, damping):
     rate = (v * sbp.stream_sum) * f
     for tap, neighbour in zip(_spatial_taps(sbp, damping), _neighbours(f, sbp)):
         rate += tap * (neighbour - f)
-    if sbp.wide is not None:
-        rate += v * sbp.stream_taps[4] * (f[..., sbp.wide, :, :] - f)
+    rate += v * sbp.stream_taps[4] * (f[..., sbp.wide, :, :] - f)
     return rate + sbp.velocity_envelope * field + faces
 
 

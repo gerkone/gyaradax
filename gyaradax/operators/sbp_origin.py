@@ -103,7 +103,7 @@ def precompute_sbp_origin(geometry, params, coeff):
     if not np.isfinite(params.numerics.disp_vp) or params.numerics.disp_vp < 0:
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
     closure = params.numerics.parallel.closure
-    norm = float(geometry["sgr_dist"]) * block_weights(closure, ns)
+    norm = float(geometry["sgr_dist"]) * block_weights(ns)
     link = np.zeros((1, 1), dtype=np.int32)
     periodic = _parallel_stencil(closure, norm, link, link)
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T

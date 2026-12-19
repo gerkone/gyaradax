@@ -53,7 +53,7 @@ def geom_tensors(
     if params is not None and isinstance(params.numerics.parallel, SBP):
         from gyaradax.operators.sbp_parallel import block_weights
 
-        norm = block_weights(params.numerics.parallel.closure, len(geometry["ints"]))[:, None, None]
+        norm = block_weights(len(geometry["ints"]))[:, None, None]
         measure = norm / (bn * jnp.abs(ffun))
         zonal_weights = measure / jnp.sum(measure)
     efun = rearrange(geometry["efun"], "s -> 1 1 1 s 1 1")

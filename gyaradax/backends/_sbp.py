@@ -107,13 +107,11 @@ def _spatial_weights(data, damping):
             w = local(i + d, linked)
             folded.append(tap + w)
             centre += w
-        wide = jnp.zeros_like(centre)
-        if data.wide is not None:
-            wide = velocity * data.stream_taps[4]
-            if change is not None and linked:
-                w = jnp.where((data.wide != i)[:, None, None], local(data.wide, True), 0)
-                wide += w
-                centre += w
+        wide = velocity * data.stream_taps[4]
+        if change is not None and linked:
+            w = jnp.where((data.wide != i)[:, None, None], local(data.wide, True), 0)
+            wide += w
+            centre += w
         rows.append(jnp.stack((centre, *folded, wide), axis=-1))
     # The volume kernel reads eight entries per cell, plus two outer taps for upwinding.
     dual = _adjoint_weights(data, data.maxwell.shape[-5])
@@ -299,7 +297,7 @@ class VolumeTables:
 
 
 def prepare_volume(shape, params, pre) -> VolumeTables:
-    ns, nx, ny = shape[-3:]
+    nx, ny = shape[-2:]
     data = pre.sbp
     if data.link_matrix is not None:
         data = replace(data, trace=jnp.pad(data.trace, (0, 1)))
@@ -323,7 +321,6 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
         axis=-1,
     )
     links = _links(data)
-    wide = (data.wide if data.wide is not None else jnp.arange(ns)).astype(jnp.int32)
     spatial, curvature, peer = _spatial_weights(data, damping)
     return VolumeTables(
         data=data,
@@ -336,7 +333,7 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
         peer=peer,
         links=links,
         active=data.active.astype(jnp.int32),
-        wide=wide,
+        wide=data.wide,
         kx=jnp.broadcast_to(pre.grid.kx_b.reshape(nx, 1), (nx, ny)),
         ky=jnp.broadcast_to(pre.grid.ky_b.reshape(1, ny), (nx, ny)),
     )

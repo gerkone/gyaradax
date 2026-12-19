@@ -99,7 +99,7 @@ def test_linked_polynomials_and_open_work(ns):
     order = np.array([2, 0, 1])
     minus = np.array([[2], [0], [-1]])
     plus = np.array([[1], [-1], [0]])
-    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
+    weights = block_weights(ns)
     sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, minus, plus)
     n = len(order) * ns
     eye = np.eye(n).reshape(n, len(order), ns)
@@ -141,7 +141,7 @@ def test_linked_polynomials_and_open_work(ns):
 @pytest.mark.verification
 def test_periodic_link_spectrum():
     ns = 128
-    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
+    weights = block_weights(ns)
     link = np.zeros((1, 1), dtype=int)
     sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, link, link)
     eye = jnp.eye(ns)[:, :, None, None]
@@ -168,7 +168,7 @@ def test_third_transpose_across_links(ns):
     """Include a closed chain, open ends and a twisted link with arbitrary flux."""
     sbp = _parallel_stencil(
         ParallelClosure.SBP_4_2,
-        block_weights(ParallelClosure.SBP_4_2, ns),
+        block_weights(ns),
         jnp.array([[0, -1], [1, 0], [2, 1]]),
         jnp.array([[0, 1], [1, 2], [2, -1]]),
     )
@@ -182,7 +182,7 @@ def test_third_transpose_across_links(ns):
 @pytest.mark.verification
 def test_upwind_pair():
     ns = 18
-    weights = block_weights(ParallelClosure.SBP_4_2_LINKED, ns)
+    weights = block_weights(ns)
     norm = np.diag(weights / ns)
     link = jnp.zeros((1, 1), dtype=int)
     sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights / ns, link, link)
@@ -206,6 +206,3 @@ def test_upwind_guards():
         GKParams(sbp_damping="upwind")
     with pytest.raises(ValueError, match="sbp_damping"):
         GKParams(parallel_closure="sbp_4_2", sbp_damping="unknown")
-
-    with pytest.raises(ValueError, match="sbp_damping"):
-        GKParams(parallel_closure="sbp_4_1", sbp_damping="upwind")

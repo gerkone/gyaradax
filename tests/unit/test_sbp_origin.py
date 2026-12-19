@@ -103,14 +103,14 @@ def _reference(geom, params, o, x):
 @pytest.mark.parametrize(
     "case",
     [
-        ("sbp_4_1", 9, 16, 4, "circ", 1, 1.0, 0.0),
-        ("sbp_4_1", 10, 24, 6, "s-alpha", -1, 1.72, 0.6),
-        ("sbp_4_2", 9, 24, 6, "circ", -1, 1.0, 0.6),
-        ("sbp_4_2", 10, 16, 4, "s-alpha", 1, 1.72, 0.0),
+        (9, 16, 4, "circ", 1, 1.0, 0.0),
+        (10, 24, 6, "s-alpha", -1, 1.72, 0.6),
+        (9, 24, 6, "circ", -1, 1.0, 0.6),
+        (10, 16, 4, "s-alpha", 1, 1.72, 0.0),
     ],
 )
 def test_identities(case):
-    geom, params = _case(*case)
+    geom, params = _case("sbp_4_2", *case)
     params = replace(
         params,
         de=1.3,
@@ -118,7 +118,7 @@ def test_identities(case):
         tmp=1.5,
         tmp_e=params.tmp_e * 1.5,
         de_e=2.6,
-        idisp=1 if case[5] == -1 else 2,
+        idisp=1 if case[4] == -1 else 2,
     )
     coeff = _linear_coefficients(geom, params)
     o = jax.tree.map(np.asarray, precompute_sbp_origin(geom, params, coeff))
@@ -190,7 +190,7 @@ def test_identities(case):
 
 
 def test_defaults_and_guards(tmp_path):
-    p = GKParams(parallel_closure="sbp_4_1")
+    p = GKParams(parallel_closure="sbp_4_2")
     assert p.sbp_origin == "frozen"
     for kw in (
         dict(parallel_closure="native"),
@@ -203,7 +203,7 @@ def test_defaults_and_guards(tmp_path):
         replace(p, sbp_origin="unknown")
     config = Path(__file__).resolve().parents[2] / "configs/adiabatic/linear/itg_flat_density.yaml"
     text = config.read_text().replace(
-        "solver:\n", "solver:\n  parallel_closure: sbp_4_1\n  sbp_origin: constrained\n", 1
+        "solver:\n", "solver:\n  parallel_closure: sbp_4_2\n  sbp_origin: constrained\n", 1
     )
     path = tmp_path / "origin.yaml"
     path.write_text(text)
@@ -219,20 +219,20 @@ def test_nonuniform_collision_grid():
 
 
 @pytest.mark.parametrize(
-    "scheme,ns,nv,nmu,model,sign,ratio,te,disp,collision,em",
+    "ns,nv,nmu,model,sign,ratio,te,disp,collision,em",
     [
-        ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0.0, "off", "es"),
-        ("sbp_4_2", 11, 16, 4, "s-alpha", -1, 0.01, 1.0, 0.6, "full", "es"),
-        ("sbp_4_2", 9, 8, 2, "circ", 1, 0.01, 1.72, 0.0, "pitch", "es"),
-        ("sbp_4_1", 11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full", "es"),
-        ("sbp_4_1", 8, 8, 2, "circ", 1, 0.000272, 1.72, 0.0, "off", "b"),
-        ("sbp_4_2", 9, 16, 4, "s-alpha", -1, 0.01, 1.0, 0.6, "full", "b"),
-        ("sbp_4_2", 8, 8, 2, "circ", 1, 0.01, 1.72, 0.6, "pitch", "a"),
-        ("sbp_4_1", 9, 8, 2, "circ", 1, 0.000272, 1.72, 0.6, "full", "b"),
+        (9, 8, 2, "circ", 1, 0.000272, 1.72, 0.0, "off", "es"),
+        (11, 16, 4, "s-alpha", -1, 0.01, 1.0, 0.6, "full", "es"),
+        (9, 8, 2, "circ", 1, 0.01, 1.72, 0.0, "pitch", "es"),
+        (11, 16, 4, "circ", 1, 0.000272, 1.72, 0.6, "full", "es"),
+        (8, 8, 2, "circ", 1, 0.000272, 1.72, 0.0, "off", "b"),
+        (9, 16, 4, "s-alpha", -1, 0.01, 1.0, 0.6, "full", "b"),
+        (8, 8, 2, "circ", 1, 0.01, 1.72, 0.6, "pitch", "a"),
+        (9, 8, 2, "circ", 1, 0.000272, 1.72, 0.6, "full", "b"),
     ],
 )
-def test_kinetic_constraints(scheme, ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
-    geom, p = _case(scheme, ns, nv, nmu, model, sign, te, disp)
+def test_kinetic_constraints(ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
+    geom, p = _case("sbp_4_2", ns, nv, nmu, model, sign, te, disp)
     p = replace(
         _kinetic(p, ratio, te),
         collisions=collision != "off",

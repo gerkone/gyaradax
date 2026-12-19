@@ -103,14 +103,14 @@ def test_cuda_upwind_volume(scheme, model):
 @pytest.mark.parametrize(
     "scheme,model,ns,nv,idisp,quadrature",
     [
-        ("sbp_4_1", "adiabatic", 5, 8, 2, None),
+        ("sbp_4_2", "adiabatic", 8, 8, 2, None),
         ("sbp_4_2", "kinetic", 18, 12, 1, None),
         ("sbp_4_2", "kinetic", 19, 9, 2, None),
-        ("sbp_4_1", "adiabatic", 24, 8, 2, None),
+        ("sbp_4_2", "adiabatic", 24, 8, 2, None),
         ("sbp_4_2", "kinetic", 37, 8, 1, None),
         ("sbp_4_2", "compressive", 21, 8, 2, None),
         ("sbp_4_2", "compressive", 18, 8, 1, None),
-        ("sbp_4_1", "em", 11, 9, -1, "balanced"),
+        ("sbp_4_2", "em", 11, 9, -1, "balanced"),
         ("sbp_4_2", "compressive", 9, 9, 2, None),
         ("sbp_4_2_linked", "compressive", 18, 8, 1, None),
         ("sbp_4_2_linked", "adiabatic", 8, 8, 2, None),
@@ -182,8 +182,7 @@ def test_cuda_sbp_face_tiles(paired):
     dim = 2 * (nv // 2 if paired else nv) * nm
     core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
     correction = jnp.asarray(core + core.mT)
-    closure = ParallelClosure.SBP_4_2
-    stencil = _parallel_stencil(closure, block_weights(closure, ns), minus, plus)
+    stencil = _parallel_stencil(ParallelClosure.SBP_4_2, block_weights(ns), minus, plus)
     unit = jnp.ones_like(g[..., :1, :].real)
     data = SBPCoefficients(
         **vars(stencil),

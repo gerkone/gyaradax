@@ -69,7 +69,7 @@ void sbp_volume(Volume<N, Work> p) {
             }
         } else {
             int peer = __ldg(p.links + right * p.nk + k);
-            if (peer >= 0 && depth < p.width) {
+            if (peer >= 0) {
                 halo_s = right ? depth : p.ns - 1 - depth;
                 halo_k = peer;
                 halo = halo_s * p.nk + peer;

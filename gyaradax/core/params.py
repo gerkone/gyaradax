@@ -98,7 +98,7 @@ class GKParams(_ConfigViews):
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
-        parallel_closure: Parallel orbit and damping ("native", "sbp_4_1", "sbp_4_2" or "sbp_4_2_linked").
+        parallel_closure: Parallel orbit and damping ("native", "sbp_4_2" or "sbp_4_2_linked").
         sbp_damping: SBP volume form ("curvature" or "upwind"), scaled by disp_par.
         sbp_origin: Fourier origin evolution ("frozen" or "constrained").
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.

@@ -15,9 +15,7 @@ sbp-gpu-design
 | gradients, bitwise references | `backend: jax` (the CUDA kernels are not differentiable) |
 | grids that do not fit one GPU | `--n-gpus N`; close to the limit, `--mem-fraction 0.95` |
 
-Every switch keeps the physics: the kernels are checked against the JAX reference per evaluation, and against previous versions over long runs
-({doc}`../validation/development`). `gyaradax info` shows which kernels the installed library
-provides, and `gyaradax bench CONFIG` measures a config on your GPU.
+Every switch keeps the physics: the kernels are checked against the JAX reference per evaluation, and against previous versions over long runs ({doc}`../validation/development`). `gyaradax info` shows which kernels the installed library provides, and `gyaradax bench CONFIG` measures a config on your GPU.
 
 ## Throughput
 
@@ -107,9 +105,7 @@ The speed of `gyaradax` comes from a stack of changes, each building on the prev
 :width: 100%
 :class: paper-fig
 
-Speed-up over JAX in FP64. Each bar starts where the previous stage ended,
-and its label is the gain over that stage. Gray marks a stage that is slower
-than the one before.
+Speed-up over JAX in FP64. Each label gives the gain over the preceding stage. Gray marks a slowdown.
 ```
 
 | # | stage | setting | adiabatic | kinetic |
@@ -124,8 +120,7 @@ than the one before.
 | 8 | + double-single | `linear_arith: ds` | **137.7** steps/s | 17.8 steps/s |
 | 9 | + fused bracket packing | `fused_bracket: true` | 136.8 steps/s | **20.2** steps/s |
 
-Nonlinear RK4 steps per second on the adiabatic grid (32, 8, 16, 85, 32) and the kinetic grid (2, 32, 12, 18, 192, 32). Row 5 runs v6 at GKW's kx length. On the kinetic grid that length (294) needs three cuFFT passes, so v6 is slower than v5 until row 6 pads it to a single-pass length. Every stage keeps the results within round-off of the stage before, checked as described in
-{doc}`../validation/development`.
+Nonlinear RK4 steps per second on the adiabatic grid (32, 8, 16, 85, 32) and the kinetic grid (2, 32, 12, 18, 192, 32). Row 5 runs v6 at GKW's kx length. On the kinetic grid that length (294) needs three cuFFT passes, so v6 is slower than v5 until row 6 pads it to a single-pass length. Every stage keeps the results within round-off of the stage before, checked as described in {doc}`../validation/development`.
 
 ### Mixed precision
 
@@ -159,9 +154,9 @@ The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 
 ### SBP volume update
 
-The CUDA backend uses specialized FP64 volume kernels for all three SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
+The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
 
-Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses two peer cells for SBP 4-1, three for SBP 4-2 and four for the optimized 4-2 closure.
+Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses three peer cells for SBP 4-2 and four for the optimized 4-2 closure.
 
 Each thread sweeps parallel velocity with five velocity planes per spatial row. The standalone RHS needs no moment storage. RK stages accumulate charge and the adjoint moment, plus speed-weighted charge and current when required.
 
@@ -185,8 +180,7 @@ The 2D transforms of v5 include the zero padding in $k_y$. The v6 bracket splits
 2. one cuFFTDx kernel per row that does the inverse row FFT, the product with the potential row and the forward row FFT,
 3. a column pass back on the kept columns.
 
-The row kernels are compiled for fixed lengths (`BRACKET_V6_NKY_MAX`, see
-{doc}`../getting_started/installation`). The column passes then use the smallest alias-free length that cuFFT runs as one kernel, instead of GKW's length: kx padding.
+The row kernels are compiled for fixed lengths (`BRACKET_V6_NKY_MAX`, see {doc}`../getting_started/installation`). The column passes then use the smallest alias-free length that cuFFT runs as one kernel, instead of GKW's length: kx padding.
 
 ```{figure} ../_static/figs/diagrams/bracket_v6.png
 :width: 65%
@@ -196,32 +190,11 @@ The v5 and v6 brackets.
 
 ### Experimental plane bracket
 
-Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM
-bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes
-it independently of cuFFTDx. Each block keeps one padded plane on chip
-through both FFT axes and the pointwise product. Potential gradients are
-prepared once and reused across velocity planes. Both fields share the FFTs’
-internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB
-and 163 KiB of shared memory per block, respectively.
+Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes it independently of cuFFTDx. Each block keeps one padded plane on chip through both FFT axes and the pointwise product. Potential gradients are prepared once and reused across velocity planes. Both fields share the FFTs’ internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB and 163 KiB of shared memory per block, respectively.
 
-With $A_\parallel$ enabled, the first kernel transforms two potential
-gradients per species, magnetic moment and parallel position. The first
-includes the $B_\parallel$ correction when present. The second comes from
-$J_0 A_\parallel$. The distribution kernel combines them with the signed
-parallel velocity coefficient in real space. On the kinetic grid this
-uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB)
-for a potential evaluated at every parallel velocity.
+With $A_\parallel$ enabled, the first kernel transforms two potential gradients per species, magnetic moment and parallel position. The first includes the $B_\parallel$ correction when present. The second comes from $J_0 A_\parallel$. The distribution kernel combines them with the signed parallel velocity coefficient in real space. On the kinetic grid this uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB) for a potential evaluated at every parallel velocity.
 
-The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX
-update widens it to `complex128` and applies the FFT scale in the RHS
-expression. All SBP closures consume the raw spectrum directly in the
-CUDA volume kernel. Native electrostatic runs do the same with
-`fused_linear`. All three paths keep the RK4 accumulation in FP64.
-The SBP kernel can reuse a full-precision cuFFT result as stage storage.
-The smaller plane spectrum needs separate storage from the FP64 stage.
-On the kinetic benchmark, the intermediate occupies 676 MB per stage
-and saves 5.41 GB of logical reads and writes per four-stage step.
-Peak device memory also depends on how XLA reuses the other buffers.
+The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX update widens it to `complex128` and applies the FFT scale in the RHS expression. All SBP closures consume the raw spectrum directly in the CUDA volume kernel. Native electrostatic runs do the same with `fused_linear`. All three paths keep the RK4 accumulation in FP64. The SBP kernel can reuse a full-precision cuFFT result as stage storage. The smaller plane spectrum needs separate storage from the FP64 stage. On the kinetic benchmark, the intermediate occupies 676 MB per stage and saves 5.41 GB of logical reads and writes per four-stage step. Peak device memory also depends on how XLA reuses the other buffers.
 
 ### Fused linear stage
 
@@ -288,8 +261,6 @@ The CLI runs with `XLA_PYTHON_CLIENT_PREALLOCATE=false`. On grids near the devic
 
 ## Multi-GPU
 
-The distribution function is sharded over species, $v_\parallel$ and $\mu$
-(`jax.sharding`). The kernels and the bracket run on each device's local block
-through `shard_map`. Only the field moments are summed across devices, plus a two-plane $v_\parallel$ halo per stage when $v_\parallel$ is split (and one plane for the collision stencil). Species and $\mu$ need no halo. All three axes run at about the same speed.
+The distribution function is sharded over species, $v_\parallel$ and $\mu$ (`jax.sharding`). The kernels and the bracket run on each device's local block through `shard_map`. Only the field moments are summed across devices, plus a two-plane $v_\parallel$ halo per stage when $v_\parallel$ is split (and one plane for the collision stencil). Species and $\mu$ need no halo. All three axes run at about the same speed.
 
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
