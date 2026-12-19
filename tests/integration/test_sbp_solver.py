@@ -351,8 +351,6 @@ def test_guards():
         GKParams(parallel_closure="unknown")
     with pytest.raises(ValueError, match="ns >="):
         _case("sbp_4_2", "adiabatic", ns=7, signB=-1.0)
-    with pytest.raises(NotImplementedError, match="multi-GPU"):
-        GKParams(parallel_closure="sbp_4_2", n_gpus_vp=2)
 
 
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])

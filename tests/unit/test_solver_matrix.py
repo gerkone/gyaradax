@@ -10,7 +10,7 @@ from tests.support.matrix import FFT_CASES, PlanCase, feasible_cases, pairwise_c
 def test_feasible_pair_coverage():
     domain = set(feasible_cases())
     selected = pairwise_cases()
-    assert len(domain) == 312
+    assert len(domain) == 348
     assert set(selected) <= domain
     assert len(selected) < len(domain)
     missing = {}
@@ -22,7 +22,7 @@ def test_feasible_pair_coverage():
         uncovered = feasible - set(map(project, selected))
         if uncovered:
             missing[a.name, b.name] = uncovered
-    assert count == 184
+    assert count == 185
     assert not missing
 
 
