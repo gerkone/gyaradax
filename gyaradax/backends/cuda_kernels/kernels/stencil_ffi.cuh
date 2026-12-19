@@ -10,6 +10,7 @@ using Real = ffi::Buffer<ffi::DataType::F64>;
 using Index = ffi::Buffer<ffi::DataType::S32>;
 
 namespace attr {
+inline constexpr char reuse[] = "reuse";
 inline constexpr char mixed[] = "mixed";
 inline constexpr char layout[] = "layout";
 inline constexpr char paired[] = "paired";

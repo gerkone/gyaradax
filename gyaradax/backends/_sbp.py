@@ -1,5 +1,6 @@
 """Reduced SBP solves and inputs to the CUDA velocity sweep."""
 
+import logging
 from dataclasses import dataclass, replace
 from enum import IntEnum
 
@@ -8,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import ffi
 
+from gyaradax.backends.cuda import library
 from gyaradax.backends.cuda.dispatch import rk_aliases
 from gyaradax.backends.cuda.tables import collision_table
 from gyaradax.backends.planning import CollisionStrategy
@@ -211,9 +213,20 @@ def _upwind_zolotarev(hl, hr, up, links):
     def modes(even, odd):
         return even if odd is None else jnp.concatenate((even, odd))
 
+    reuse = library.upwind_in_place(
+        *hl.shape[:3], up.coef_e.shape[0], int(up.coef_o is not None), up.paired, up.omega.size
+    )
+    if not reuse:
+        logging.getLogger(__name__).debug(
+            f"CUDA upwind requires two separate correction buffers ({hl.nbytes:,} bytes each) "
+            "because the streaming pole solve rereads its projections",
+        )
     out = _result(hl.shape)
     call = ffi.ffi_call(
-        "gyaradax.stencil.sbp_upwind_zolotarev", (out, out), vmap_method="sequential"
+        "gyaradax.stencil.sbp_upwind_zolotarev",
+        (out, out),
+        vmap_method="sequential",
+        input_output_aliases={0: 0, 1: 1} if reuse else {},
     )
     return call(
         hl,
@@ -226,6 +239,7 @@ def _upwind_zolotarev(hl, hr, up, links):
         jnp.stack(gram),
         links,
         paired=np.int32(up.paired),
+        reuse=np.int32(reuse),
     )
 
 

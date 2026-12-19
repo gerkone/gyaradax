@@ -87,6 +87,7 @@ def register_ffi() -> None:
         lib = ctypes.cdll.LoadLibrary(str(LIB_PATH))
         for probe in (
             "gyaradax_sweep_rows",
+            "gyaradax_upwind_in_place",
             "gyaradax_moment_chunks",
             "gyaradax_cufftdx_archs",
             "gyaradax_cufftdx_sizes",
@@ -116,6 +117,16 @@ def _probe(name: str, restype, argtypes):
     fn = getattr(ctypes.cdll.LoadLibrary(str(LIB_PATH)), name)
     fn.restype, fn.argtypes = restype, argtypes
     return fn
+
+
+@functools.cache
+def upwind_in_place(na, nv, rank, ke, ko, paired, count) -> bool:
+    """Check that the loaded pole kernel finishes reading before its first store."""
+    fn = _probe("gyaradax_upwind_in_place", ctypes.c_int, (ctypes.c_int,) * 7)
+    reuse = fn(na, nv, rank, ke, ko, paired, count)
+    if reuse < 0:
+        raise RuntimeError("Cannot determine CUDA upwind shared memory capacity")
+    return bool(reuse)
 
 
 @functools.cache

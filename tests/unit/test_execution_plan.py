@@ -287,11 +287,16 @@ def test_native_stage_reuses_bracket(arith, em, mixed):
             assert len(call.outvars) == 1
 
 
-@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+@pytest.mark.parametrize(
+    "damping,reuse", [("curvature", True), ("upwind", True), ("upwind", False)]
+)
 @pytest.mark.parametrize("collisions", [False, True])
 @pytest.mark.parametrize("mixed", [False, True])
-def test_sbp_stage_aliases(damping, collisions, mixed):
+def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixed):
     from gyaradax.solver.stages import run_stages, stage_carry
+
+    caplog.set_level("DEBUG", logger="gyaradax.backends._sbp")
+    monkeypatch.setattr(library, "upwind_in_place", lambda *args: reuse)
 
     df, geometry, params, _ = noisy_case(
         "adiabatic/nonlinear/itg_high_shear.yaml",
@@ -316,6 +321,18 @@ def test_sbp_stage_aliases(damping, collisions, mixed):
     calls = [
         e for e in graph.jaxpr.eqns if e.params.get("target_name") == "gyaradax.stencil.sbp_volume"
     ]
+    solves = [
+        e
+        for e in graph.jaxpr.eqns
+        if e.params.get("target_name") == "gyaradax.stencil.sbp_upwind_zolotarev"
+    ]
+    assert len(solves) == (4 if damping == "upwind" else 0)
+    expected = {0: 0, 1: 1} if reuse else {}
+    assert all(dict(e.params["input_output_aliases"]) == expected for e in solves)
+    if reuse:
+        assert "separate correction buffers" not in caplog.text
+    else:
+        assert "separate correction buffers" in caplog.text
     assert [len(e.invars) for e in calls] == [36] * 4
     for call in calls:
         collision = call.invars[7].aval
