@@ -208,6 +208,11 @@ static_assert(sbp::DmmaScratch<2, 1>::bytes<false>(9) ==
 static_assert(sbp::DmmaScratch<2, 1>::register_output(2, 16));
 static_assert(!sbp::DmmaScratch<2, 1>::register_output(3, 16));
 static_assert(!sbp::DmmaScratch<2, 2>::register_output(1, 16));
+using IncidentTile = sbp::DmmaScratch<3, 2, true>;
+static_assert(IncidentTile::register_output(2, 16));
+static_assert(!IncidentTile::register_output(2, 15));
+static_assert(!IncidentTile::register_output(1, 16));
+static_assert(IncidentTile::bytes<true>(32) == (16 * 52 + 32 * 36) * sizeof(double));
 } // namespace contracts
 
 int main() {

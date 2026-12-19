@@ -41,7 +41,7 @@ pytestmark = pytest.mark.cuda
     "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
 )
 @pytest.mark.parametrize(
-    "nv,quadrature", [(8, None), (9, None), (9, "balanced")], ids=quadrature_id
+    "nv,quadrature", [(8, None), (9, None), (9, "balanced"), (32, None)], ids=quadrature_id
 )
 def test_cuda_upwind_factors(model, nv, quadrature):
     """Check both incident projections and both masked pole sums on full and sliced grids."""
