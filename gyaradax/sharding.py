@@ -1,7 +1,8 @@
 """Velocity-space parallelism for distributions, typed coefficients and local stencils.
 
-Only species, parallel velocity and magnetic moment are partitioned. Spatial,
-spectral and stencil axes stay local, even when their lengths equal a mesh dimension.
+The distribution is partitioned only over species, parallel velocity and magnetic
+moment. The upwind solve can redistribute the projected traces over Fourier modes
+while the distribution and its FFTs stay on the velocity mesh.
 The SBP closure's Fourier origin plane is gathered and solved whole on every
 device with ``replicated``.
 """

@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.scipy.special import i0e
-from jax.sharding import PartitionSpec
+from jax.sharding import NamedSharding, PartitionSpec
 
 from gyaradax import sharding
 from gyaradax.core.config import ParallelClosure, SBPDamping
@@ -961,7 +961,40 @@ def _zolotarev_general(hl, hr, up):
     )
 
 
-def _upwind_flux(d, sbp):
+def _upwind_planes(up, plane):
+    """Transform the Fourier-dependent factors, leaving velocity tables whole."""
+    return {
+        "coef_e": plane(up.coef_e),
+        "lam_e": plane(up.lam_e),
+        "one_plus_e": plane(up.one_plus_e),
+        "coef_o": plane(up.coef_o),
+        "lam_o": plane(up.lam_o),
+        "one_plus_o": plane(up.one_plus_o),
+    }
+
+
+def _solve_upwind_modes(solve, hl, hr, up, mesh):
+    """Exchange the projected modes before expanding the velocity solve over poles."""
+
+    def ky(x):
+        return None if x is None else PartitionSpec(*([None] * (x.ndim - 1)), ("mu", "sp"))
+
+    # reduce mu into ky tiles, then exchange species for independent ky solves
+    projected = NamedSharding(mesh, PartitionSpec("sp", None, None, None, None, "mu"))
+    whole = jax.tree.map(lambda _: PartitionSpec(), up)
+    factors = replace(whole, **_upwind_planes(up, ky))
+    local = jax.shard_map(
+        solve,
+        mesh=mesh,
+        in_specs=(ky(hl), ky(hr), factors),
+        out_specs=(ky(hl), ky(hr)),
+        check_vma=False,
+    )
+    hl, hr = jax.lax.with_sharding_constraint((hl, hr), projected)
+    return jax.lax.with_sharding_constraint(local(hl, hr, up), projected)
+
+
+def _upwind_flux(d, sbp, mesh):
     """Average the two central cells' absolute forms on each third difference."""
     adi = d.ndim == 5
     d6 = d[None] if adi else d
@@ -989,7 +1022,16 @@ def _upwind_flux(d, sbp):
 
     up = sbp.volume_upwind
     solve = _zolotarev_paired if up.paired else _zolotarev_general
-    ol, or_ = solve(hl, hr, up)
+    # a second velocity transpose would replicate the projections across devices
+    if (
+        mesh is not None
+        and mesh.shape["mu"] > 1
+        and mesh.shape["vp"] == 1
+        and hl.shape[-1] % mesh.size == 0
+    ):
+        ol, or_ = _solve_upwind_modes(solve, hl, hr, up, mesh)
+    else:
+        ol, or_ = solve(hl, hr, up)
 
     on = _forward(or_, plus)
     valid = _complete_windows(d6.shape[-3], sbp)
@@ -1019,9 +1061,9 @@ def _upwind_flux(d, sbp):
     return flux[0] if adi else flux
 
 
-def _upwind_rate(x, sbp):
+def _upwind_rate(x, sbp, mesh):
     """Unit-strength characteristic upwind contribution to dg/dt for x = A h."""
-    flux = _upwind_flux(_third(x, sbp), sbp)
+    flux = _upwind_flux(_third(x, sbp), sbp, mesh)
     return -sbp.face_scale * _third_transpose(flux, sbp, masked=True) / 64
 
 
@@ -1324,11 +1366,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     up = sbp.volume_upwind
     if sbp.damping is SBPDamping.UPWIND:
         assert up is not None
-        up = replace(
-            up,
-            coef_e=plane(up.coef_e), lam_e=plane(up.lam_e), one_plus_e=plane(up.one_plus_e),
-            coef_o=plane(up.coef_o), lam_o=plane(up.lam_o), one_plus_o=plane(up.one_plus_o),
-        )
+        up = replace(up, **_upwind_planes(up, plane))
     assert sbp.ky_face_indices is not None and sbp.faces is not None
     slots = sbp.ky_face_indices[iky]
     indices = jnp.maximum(slots, 0)
@@ -1721,7 +1759,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
         traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
         penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
         orbit = sbp.face_scale * (sbp.velocity * _derivative_numerator(x, sbp) - penalty)
-        orbit += params.numerics.disp_par * _upwind_rate(x, sbp)
+        orbit += params.numerics.disp_par * _upwind_rate(x, sbp, mesh)
     else:
         orbit = _spatial_rate(df, psi, sbp, params.numerics.disp_par / 12)
 

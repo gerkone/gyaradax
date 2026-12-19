@@ -83,14 +83,14 @@ def _params(scheme, origin, model, em, collisions, damping="curvature"):
     return p
 
 
-def _case(*model, nmu=2, nvpar=8, **solver):
+def _case(*model, nmu=2, nvpar=8, nky=2, **solver):
     geom = compute_geometry(
         q=1.5,
         shat=0.35,
         eps=0.19,
         ns=9,
         nkx=3,
-        nky=2,
+        nky=nky,
         nvpar=nvpar,
         nmu=nmu,
         geom_type="circ",
@@ -205,6 +205,33 @@ def test_velocity_sharded_stage_gradient():
     ref = gradient(df, params, pre)
     actual = gradient(*_distribute(df, geom, params, {"n_gpus_vp": 2}))
     assert rel_l2(actual, ref) < 1e-13
+
+
+@pytest.mark.parametrize("em", ["es", "b"])
+def test_sharded_upwind_modes(em):
+    """Transpose the compact projections only, keeping the pole expansion local."""
+    if jax.device_count() < 4:
+        pytest.skip("needs four devices")
+    df, geom, params, _, pre = _case(
+        "sbp_4_2_linked", "frozen", "kinetic", em, False, "upwind", nmu=4, nky=4
+    )
+
+    def evaluate(x, p, coeff):
+        def loss(f, c):
+            rhs = create_ops(c, p).linear_stage(f, geom, p)[0]
+            return jnp.vdot(rhs, rhs).real, rhs
+
+        run = jax.jit(jax.grad(loss, has_aux=True)).lower(x, coeff).compile()
+        return run(x, coeff), run
+
+    ref, _ = evaluate(df, params, pre)
+    mesh = {"n_gpus_sp": 2, "n_gpus_mu": 2}
+    result, compiled = evaluate(*_distribute(df, geom, params, mesh))
+    for value, expected in zip(result, ref, strict=True):
+        assert rel_l2(value, expected) < 1e-13
+    rank = pre.sbp.volume_basis.shape[2]
+    projected = df.nbytes * rank // df.shape[2]
+    assert max(collective_sizes(compiled.as_text(), "all-reduce"), default=0) <= projected
 
 
 def test_initial_state_and_diagnostics_trace():
