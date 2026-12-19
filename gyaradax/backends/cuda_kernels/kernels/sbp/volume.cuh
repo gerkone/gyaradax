@@ -31,7 +31,7 @@ void sbp_volume(Volume<N> p) {
     int s = start + row;
     // cell indexes (a,mu,s), u adds the fourier point, c includes velocity
     int cell = amu * p.ns + s, j = s * p.nk + k;
-    size_t u = size_t(cell) * p.nk + k;
+    int u = cell * p.nk + k;
     bool live = s < stop && k < p.nk;
     size_t stride = size_t(p.nm) * p.ns * p.nk;
     size_t base = (size_t(a) * p.nv * p.nm + mu) * p.ns * p.nk;
@@ -55,7 +55,7 @@ void sbp_volume(Volume<N> p) {
             moment(h) = {};
     }
     int side = s >= p.ns / 2, dist = side ? p.ns - 1 - s : s;
-    int link = live ? __ldg(p.links + side * p.nk + k) : -1;
+    int link = live ? p.links.read({side * p.nk + k}) : -1;
     // physical links also carry the peer trace
     Chain chain{p.links, p.ns, p.nk};
     int halo = -1, halo_s = 0, halo_k = 0;
@@ -71,7 +71,7 @@ void sbp_volume(Volume<N> p) {
                 halo_k = k;
             }
         } else {
-            int peer = __ldg(p.links + right * p.nk + k);
+            int peer = p.links.read({right * p.nk + k});
             if (peer >= 0) {
                 halo_s = right ? depth : p.ns - 1 - depth;
                 halo_k = peer;
@@ -198,40 +198,39 @@ void sbp_volume(Volume<N> p) {
             }
             auto velocity = [&] {
                 fp64 sum{};
-                velocity_stencil(sum, fv, velocity_weights<fp64>{p.taps + Velocity5::size * c});
+                velocity_stencil(sum, fv, velocity_weights<fp64>{&p.taps[{c}]});
                 return sum.value;
             };
             Z local{};
             constexpr bool early_velocity = N.upwind() && rk && N.has_apar;
             if constexpr (early_velocity) local = velocity();
             // select the open or linked stencil and outgoing moment weights
-            const double *sp = p.stream + N.stream_width() * ((link >= 0) * p.count + c);
+            stream_row_index sp{(link >= 0) * p.count + c};
             auto field = make_window<Stream>(
                 [=](int d) { return sample.spatial(row + d, sweep_index{v}); });
-            auto [orbit, correction_weight] = folded_stream(sp, field);
+            auto [orbit, correction_weight] = folded_stream(p.stream, sp, field);
             if constexpr (N.upwind()) {
-                double2 sp89 = load2(sp + 8);
+                double2 sp89 = p.stream.template read_pair<8>(sp);
                 int cbuf = v & 1;
                 auto flux = make_window<Correct4>([=](int d) { return corr(cbuf, row + d); });
-                orbit = upwind_stream(orbit, sp89, field, flux, p.scalars, p.coeff, c);
+                orbit = upwind_stream<N>(p, orbit, sp89, field, flux, {c});
             }
-            int correction_s = __ldg(p.correction_row + s);
+            int correction_s = p.correction_row.read({s});
             if (correction_s != s) [[unlikely]] {
                 orbit = axpy(orbit, correction_weight, diff(sample.spatial(correction_s - start, sweep_index{v}), f));
             }
-            double envelope = __ldg(p.envelope + av);
-            orbit = axpy(orbit, envelope, __ldg(p.field + u + (envelope < 0) * p.reduced));
-            const double *coeff = p.coeff + 6 * c;
+            double envelope = p.envelope.read({av});
+            orbit = axpy(orbit, envelope, p.field.read({size_t(u) + (envelope < 0) * p.reduced}));
             FaceCell face{link, side, k, dist, amu, av, c, nrows};
-            orbit = face_lift<N>(p, orbit, face, coeff, [=](int h) {
+            orbit = face_lift<N>(p, orbit, face, [=](int h) {
                 return sample.halo(h, sweep_index{v});
             });
 
             if constexpr (!early_velocity) local = velocity();
-            Z psi = __ldg(p.psi + u);
-            double2 sp67 = load2(sp + 6);
-            VolumeCell point{c, av, k, i, j, u};
-            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, local, sp67.x, Potential{psi}, coeff, collision);
+            Z psi = p.psi.read({u});
+            double2 sp67 = p.stream.template read_pair<6>(sp);
+            VolumeCell point{layout.at(a, av, mu, s, j), {k}, {i}};
+            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, local, sp67.x, Potential{psi}, collision);
             if constexpr (!N.rk) {
                 p.out[i] = y;
             } else {
@@ -239,17 +238,16 @@ void sbp_volume(Volume<N> p) {
                     y = axpy(y, 1, p.bracket.value[i]);
                 }
                 Z next = advance<N>(p, i, f, y);
-                double wv = __ldg(p.weight.value + v);
+                double wv = p.weight.value.read({v});
                 moment(0) = axpy(moment(0), wv, next);
                 moment(1) = axpy(moment(1), sp67.y, next);
                 if constexpr (!N.upwind()) {
                     if (p.cur.value.speed_q)
-                        moment(2) = axpy(moment(2), wv * __ldg(p.cur.value.speed + v), next);
+                        moment(2) = axpy(moment(2), wv * p.cur.value.speed.read({v}), next);
                 }
                 if constexpr (N.has_apar) {
-                    auto weight = VelocityFactor{p.ampere_v.value};
                     moment(p.current_slot()) =
-                        axpy(moment(p.current_slot()), weight.read({av}), next);
+                        axpy(moment(p.current_slot()), p.ampere_v.value.read({av}), next);
                 }
             }
         }
@@ -262,7 +260,7 @@ void sbp_volume(Volume<N> p) {
                 if (p.cur.value.speed_q) p.cur.value.speed_q[u] = moment(2);
             }
             if constexpr (N.has_apar) {
-                double scale = GyroFactor{p.ampere_gyro.value}.read({int(u)});
+                double scale = p.ampere_gyro.value.read({u});
                 Z cur = moment(p.current_slot());
                 p.current.value[u] = {scale * cur.x, scale * cur.y};
             }

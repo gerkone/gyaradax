@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gyaradax/execution/schedule.cuh>
+#include <gyaradax/types/views.cuh>
 
 namespace sbp {
 constexpr int strip_modes = stencil::SmResources::warp / 2;
@@ -16,7 +17,7 @@ __host__ __device__ constexpr Strip strip_bounds(int tile, int strip, int nstrip
 }
 
 struct Chain {
-    const int *links;
+    stencil::view<const int, stencil::end_index> links;
     int ns, nk;
 
     __host__ __device__ int cell(int s, int k, int &row) const {
@@ -24,7 +25,7 @@ struct Chain {
             row = s;
             return s * nk + k;
         }
-        int peer = links[(s >= ns) * nk + k];
+        int peer = links[{(s >= ns) * nk + k}];
         if (peer < 0) return -1;
         row = s < 0 ? s + ns : s - ns;
         return row * nk + peer;
@@ -38,12 +39,12 @@ struct Chain {
 #ifdef __CUDACC__
     // the masked correction at an open end uses a valid placeholder index
     __device__ int correction_next(int pos, int s, int k) const {
-        return s + 1 < ns ? pos + nk : max(0, __ldg(links + nk + k));
+        return s + 1 < ns ? pos + nk : max(0, links.read({nk + k}));
     }
 #endif
 
     __host__ __device__ bool complete(int s, int k) const {
-        return (s > 0 || links[k] >= 0) && (s < ns - 2 || links[nk + k] >= 0);
+        return (s > 0 || links[{k}] >= 0) && (s < ns - 2 || links[{nk + k}] >= 0);
     }
 
     __host__ __device__ bool previous_complete(int s, int k, int prev) const {

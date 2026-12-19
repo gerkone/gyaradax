@@ -16,7 +16,7 @@ template <FieldsCfg Cfg> __global__ void sbp_fields(sbp::Fields<Cfg> p) {
     if constexpr (Cfg.curvature) {
         int k = j % p.nk;
         Chain chain{p.cur.value.links, p.ns, p.nk};
-        link.value = chain.links[(s >= p.ns / 2) * p.nk + k];
+        link.value = chain.links.read({(s >= p.ns / 2) * p.nk + k});
 #pragma unroll
         for (int d = 0; d < 4; ++d) {
             int l = s + (d < 2 ? d - 2 : d - 1);

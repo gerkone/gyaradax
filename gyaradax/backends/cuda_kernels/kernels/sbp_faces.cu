@@ -9,6 +9,11 @@ namespace {
 using namespace sbp;
 using namespace stencil;
 
+struct face_basis_index { size_t offset; };
+
+struct trace_index { int offset; };
+struct core_index { size_t offset; };
+
 struct FacesCfg {
     int width;
     int rank;
@@ -17,22 +22,22 @@ struct FacesCfg {
 
 template <FacesCfg Cfg> struct Trace {
     const Z *__restrict__ g;
-    const Z *__restrict__ psi;
-    [[no_unique_address]] OptionalField<Cfg.has_skin, const Z *__restrict__> apar;
-    [[no_unique_address]] OptionalField<Cfg.has_skin, const double *__restrict__> bessel;
-    [[no_unique_address]] OptionalField<Cfg.has_skin, const double *__restrict__, 1> vfac;
-    const double *__restrict__ amplitude;
-    const double *__restrict__ maxwell;
-    const double *__restrict__ trace;
-    const double *__restrict__ basis;
-    const int *__restrict__ slots;
+    gyro_view<const Z> psi;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, stencil::field_view<const Z>> apar;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, GyroFactor> bessel;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, VelocityFactor, 1> vfac;
+    CellFactor amplitude;
+    CellFactor maxwell;
+    view<const double, trace_index> trace;
+    view<const double, face_basis_index> basis;
+    view<const int, end_index> slots;
     Z *__restrict__ x;
     int na, nv, nm, ns, nk, rank;
 };
 
 struct Characteristics {
     const Z *x;
-    const double *core;
+    view<const double, core_index> core;
     Z *y;
     int na, nv, rank, dim, nf;
 };
@@ -53,13 +58,13 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
         a = av / p.nv;
     }
     if (k >= p.nk) return;
-    int slot = __ldg(p.slots + side * p.nk + k);
+    int slot = p.slots.read({side * p.nk + k});
     if (slot < 0) return;
     int rank = Cfg.rank > 0 ? Cfg.rank : p.rank;
     size_t b = (size_t(slot) * p.na + a) * p.nm * rank;
     size_t dest = (size_t(slot) * p.na * p.nv + av) * rank;
     fixed_factor<double, species_v_index> velocity{};
-    if constexpr (Cfg.has_skin) velocity.value = VelocityFactor{p.vfac.value}.read({av});
+    if constexpr (Cfg.has_skin) velocity.value = p.vfac.value.read({av});
     constexpr int nr = Cfg.rank > 0 ? Cfg.rank : 1;
     Z projected[nr]{};
     for (int m = 0; m < p.nm; ++m) {
@@ -70,21 +75,21 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
             int c = (av * p.nm + m) * p.ns + s;
             auto point = EmLayout{p.nm, p.ns, p.nk}.at(a, av, m, s, s * p.nk + k);
             size_t i = size_t(c) * p.nk + k;
-            double maxwell = CellFactor{p.maxwell}.read(point);
+            double maxwell = p.maxwell.read(point);
             Physical f = load_physical(p.g, phase_index<size_t>{i});
             if constexpr (Cfg.has_skin)
                 f = from_mixed(p, Mixed{f.data}, fixed_factor<double, coeff_index>{maxwell},
                            point, velocity);
             value = accumulate_response(
-                value, __ldg(p.trace + t) * CellFactor{p.amplitude}.read(point), f, maxwell,
-                gyro_view<const Z>{p.psi}.read(point));
+                value, p.trace.read({t}) * p.amplitude.read(point), f, maxwell,
+                p.psi.read(point));
         }
         if constexpr (Cfg.rank > 0) {
 #pragma unroll
             for (int r = 0; r < Cfg.rank; ++r)
-                projected[r] = axpy(projected[r], __ldg(p.basis + b + m * Cfg.rank + r), value);
+                projected[r] = axpy(projected[r], p.basis.read({b + m * Cfg.rank + r}), value);
         } else {
-            projected[0] = axpy(projected[0], __ldg(p.basis + b + m * rank + r0), value);
+            projected[0] = axpy(projected[0], p.basis.read({b + m * rank + r0}), value);
         }
     }
     if constexpr (Cfg.rank > 0) {
@@ -106,7 +111,7 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
     int slot = blockIdx.x;
     int lane = threadIdx.x, full = p.nv * p.rank, half = (p.nv / 2) * p.rank;
     const Z *x = p.x + size_t(slot) * p.na * full;
-    const double *mat = p.core + size_t(slot) * (Paired ? 2 : 1) * p.dim * p.dim;
+    size_t mat = size_t(slot) * (Paired ? 2 : 1) * p.dim * p.dim;
     if constexpr (Paired) {
         if (p.nv % 2) {
             for (int j = lane; j < p.na * p.rank; j += blockDim.x) {
@@ -139,9 +144,9 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
 #pragma unroll 4
                 for (int j = 0; j < count; ++j) {
                     size_t pos = size_t(start + j) * p.dim + row;
-                    u = axpy(u, __ldg(mat + pos), even[j]);
+                    u = axpy(u, p.core.read({mat + pos}), even[j]);
                     if constexpr (Paired)
-                        v.value = axpy(v.value, __ldg(mat + size_t(p.dim) * p.dim + pos),
+                        v.value = axpy(v.value, p.core.read({mat + size_t(p.dim) * p.dim + pos}),
                                        odd.value[j]);
                 }
             }
@@ -203,7 +208,7 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     Submit respond;
     auto status = specialize([&]<bool Paired>() {
         return prepare(respond, response, sbp_characteristics<Paired>, [=](Buffers b) {
-            return Characteristics{x(b), core(b), y(b), na, nv, rank, int(dim), int(nf)};
+            return Characteristics{x(b), {core(b)}, y(b), na, nv, rank, int(dim), int(nf)};
         });
     }, paired);
     if (status != cudaSuccess) return launch_status(status);
@@ -211,12 +216,12 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
         Launch launch{plan.trace_grid, PointBlock::threads};
         Submit project;
         auto error = prepare(project, launch, sbp_trace<Cfg>, [=](Buffers b) {
-            Trace<Cfg> p{g(b), psi(b), {}, {}, {}, amplitude(b), maxwell(b), trace(b), basis(b),
-                         slots(b), x(b), na, nv, nm, ns, int(nk), rank};
+            Trace<Cfg> p{g(b), {psi(b)}, {}, {}, {}, {amplitude(b)}, {maxwell(b)}, {trace(b)}, {basis(b)},
+                         {slots(b)}, x(b), na, nv, nm, ns, int(nk), rank};
             if constexpr (Cfg.has_skin) {
-                p.apar.value = apar(b);
-                p.bessel.value = bessel(b);
-                p.vfac.value = vfac(b);
+                p.apar.value = {apar(b)};
+                p.bessel.value = {bessel(b)};
+                p.vfac.value = {vfac(b)};
             }
             return p;
         });
