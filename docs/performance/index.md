@@ -347,3 +347,23 @@ The table reports ms per step on one NVLink-connected H200 node with JAX 0.12.1.
 Grid throughput and simulated time per wall second can diverge. In the collisional run the mean timestep fell from 0.004 at 12 points to 0.00009746 at 96 points. The latter matched the coupled solver's linear stability limit with its safety factor. At eight GPUs the run advanced 2.33% as much simulated time per wall second as the single-device run. The finer velocity grid makes the explicit collision operator stiffer.
 
 Setup and initialization also grew from 73 to 322 seconds for this case. Peak JAX memory per GPU rose from 20.31 to 25.25 GiB. For kinetic electrostatics the corresponding peaks were 15.24 and 16.67 GiB. These measurements cover a single node and refinement along $\mu$ only.
+
+### CUDA SBP scaling on H200
+
+The CUDA runs use the kinetic cases and timing protocol above on a single NVLink-connected H200 node with JAX 0.12.1. Set `backend: cuda`, `linear_arith: fp64`, `mixed_precision: true` and `fused_linear: true`. The cuFFTDx bracket uses a $288 \times 96$ transform. The electromagnetic case uses JAX for the conservation-corrected collision rate.
+
+For strong scaling the grid stays fixed and the meshes are 1 × 1 × 1, 2 × 1 × 1 and 2 × 1 × 2 in species, $v_\parallel$ and $\mu$ order. The table gives steps per second and the four-GPU speedup and efficiency relative to one GPU.
+
+| Workload | 1 GPU | 2 GPUs | 4 GPUs | Speedup | Efficiency |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Electrostatic | 18.05 | 32.85 | 63.18 | 3.50× | 87.5% |
+| Electromagnetic with collisions | 10.80 | 19.69 | 32.65 | 3.02× | 75.6% |
+| Linked upwind | 15.90 | 27.62 | 45.92 | 2.89× | 72.2% |
+
+For electrostatic weak scaling, keep 12 magnetic moment points per device and split only $\mu$. The global grid has 12, 24 and 48 points on one, two and four GPUs. The table gives the median step time, $T(1)/T(P)$ and the largest JAX allocator peak across GPUs including setup. The allocator peak excludes memory retained by external CUDA libraries.
+
+| GPUs | ms/step | Efficiency | Peak GiB/GPU |
+| ---: | ---: | ---: | ---: |
+| 1 | 55.40 | 100.0% | 8.169 |
+| 2 | 59.57 | 93.0% | 8.397 |
+| 4 | 59.18 | 93.6% | 8.397 |
