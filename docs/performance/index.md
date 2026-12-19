@@ -156,7 +156,7 @@ The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 
 Native and SBP stencils share the same register allocation model, tile balancing and CUDA launch code. Their spatial dependencies determine which axis can be divided. Native parallel maps can connect arbitrary spatial rows, so a block keeps whole field lines and divides the binormal modes. SBP uses local spatial differences with explicit halos and divides the spatial rows.
 
-The general native RHS selects the offset width from the operand sizes. It uses 32-bit offsets when the distribution, velocity halos, shift maps and coefficient tables fit. A larger table or a field line taller than the two-block capacity uses a 64-bit specialization.
+The general native RHS selects the offset width from the operand sizes. It uses 32-bit offsets when the distribution, velocity halos, shift maps and coefficient tables fit. A larger table or a field line taller than the two-block capacity uses a 64-bit specialization. The native velocity sweep and field moment reduction expose their limits to the Python planner through the compiled library.
 
 ### SBP volume update
 

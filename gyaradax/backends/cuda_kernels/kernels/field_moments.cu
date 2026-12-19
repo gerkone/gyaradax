@@ -48,6 +48,10 @@ void field_moments_kernel(
     if (NW > 1) partial[((size_t)chunk * NW + 1) * n_spatial + x] = make_double2(acc1_r, acc1_i);
 }
 
+extern "C" int gyaradax_moment_chunks(int rows, int spatial) {
+    return MomentTile::chunks(rows, spatial);
+}
+
 // ── FFI Implementation ──────────────────────────────────────────────────────
 
 ffi::Error FieldMomentsImpl(

@@ -131,6 +131,8 @@ using Es = Handler<Fp64>;
 using Ds = Handler<DoubleSingle>;
 } // namespace
 
+extern "C" int gyaradax_sweep_rows() { return electrostatic::max_rows; }
+
 XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_es_ffi, Es::rhs);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_ds_ffi, Ds::rhs);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_es_rk_ffi, Es::rk);

@@ -53,6 +53,8 @@ def register_ffi() -> None:
         if has_v6:
             names += ("cufft_bracket_v6_fp32_ffi", "cufft_bracket_v6_fp64_ffi")
         targets = {name: getattr(lib, name) for name in names}
+        for probe in ("gyaradax_sweep_rows", "gyaradax_moment_chunks"):
+            getattr(lib, probe)
     except (OSError, AttributeError) as exc:
         raise RuntimeError(f"Cannot load CUDA kernels. Rebuild {LIB_PATH} ({exc})") from exc
 
@@ -78,6 +80,17 @@ def _probe(name: str, restype, argtypes):
     fn = getattr(ctypes.cdll.LoadLibrary(str(LIB_PATH)), name)
     fn.restype, fn.argtypes = restype, argtypes
     return fn
+
+
+@functools.cache
+def sweep_rows() -> int:
+    return _probe("gyaradax_sweep_rows", ctypes.c_int, ())()
+
+
+@functools.cache
+def moment_chunks(rows: int, spatial: int) -> int:
+    fn = _probe("gyaradax_moment_chunks", ctypes.c_int, (ctypes.c_int, ctypes.c_int))
+    return fn(rows, spatial)
 
 
 @functools.lru_cache(maxsize=None)
