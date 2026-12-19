@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/execution/launch.cuh>
 
 #include <gyaradax/ops/distribution.cuh>
@@ -8,17 +9,22 @@ using namespace stencil;
 
 // partial field moments sum_r w_k[r, x] * f[r, x] over a chunk of (sp, v, mu) rows, f = g + g2f*apar if G2F
 
+struct MomentArgs {
+    const double2* __restrict__ g;
+    const double* __restrict__ w0;
+    const double* __restrict__ w1;
+    const double* __restrict__ g2f;
+    const double2* __restrict__ apar;
+    double2* __restrict__ partial;
+    int n_rows;
+    int n_spatial;
+    int rows_per_chunk;
+};
+
 template <int NW, bool G2F>
 __global__ __launch_bounds__(MomentTile::threads)
-void field_moments_kernel(
-    const double2* __restrict__ g,        // (n_rows, n_spatial)
-    const double*  __restrict__ w0,       // (n_rows, n_spatial)
-    const double*  __restrict__ w1,       // (n_rows, n_spatial), NW == 2
-    const double*  __restrict__ g2f,      // (n_rows, n_spatial), G2F
-    const double2* __restrict__ apar,     // (n_spatial,), G2F
-    double2*       __restrict__ partial,  // (n_chunks, NW, n_spatial)
-    int n_rows, int n_spatial, int rows_per_chunk
-) {
+void field_moments_kernel(MomentArgs args) {
+    auto [g, w0, w1, g2f, apar, partial, n_rows, n_spatial, rows_per_chunk] = args;
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     if (x >= n_spatial) return;
     const int chunk = blockIdx.y;
@@ -68,14 +74,13 @@ ffi::Error moments(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
 
     const int rows_per_chunk = divide_up(rows, chunks);
     Launch launch{dim3(MomentTile::count(spatial), chunks), MomentTile::threads};
-    auto kernel = nw == 2
-        ? (physical ? field_moments_kernel<2, true> : field_moments_kernel<2, false>)
-        : (physical ? field_moments_kernel<1, true> : field_moments_kernel<1, false>);
-    submit = batched(layout.batch, [=](cudaStream_t stream, Buffers b, int64_t i) {
-        return launch.submit(stream, kernel, g(b, i), w0(b, i), w1(b, i), g2f(b, i), apar(b, i),
-                             out(b, i), rows, spatial, rows_per_chunk);
-    });
-    return ffi::Error::Success();
+    auto bind = [=](Buffers b, int64_t i) {
+        return MomentArgs{g(b, i), w0(b, i), w1(b, i), g2f(b, i), apar(b, i),
+                             out(b, i), rows, spatial, rows_per_chunk};
+    };
+    return launch_status(specialize([&]<bool Two, bool Physical>() {
+        return prepare(submit, launch, field_moments_kernel<Two ? 2 : 1, Physical>, bind, layout.batch);
+    }, nw == 2, physical));
 }
 } // namespace
 

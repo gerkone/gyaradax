@@ -11,7 +11,7 @@ from jax.sharding import PartitionSpec
 from gyaradax import sharding
 from gyaradax.backends.cuda import library
 from gyaradax.backends.cuda.dispatch import velocity_axes
-from gyaradax.backends.cuda.tables import electrostatic_tables
+from gyaradax.backends.cuda.tables import collision_table, electrostatic_tables
 from gyaradax.backends.planning import CollisionStrategy, ExecutionPlan, LinearStrategy
 from gyaradax.operators.collisions import conservation_correction
 
@@ -181,16 +181,13 @@ def _velocity_call(mesh, name, args, axes, attrs, results, with_mu):
 def collision_rhs(mesh, df, params, pre):
     """Collision RHS from the collision_rhs kernel, conservation correction in JAX."""
     kinetic = df.ndim == 6
-    nsp = df.shape[0] if kinetic else 1
-    nv, nmu, ns, nkx, nky = df.shape[-5:]
+    ns, nkx, nky = df.shape[-3:]
 
     def apply(stencil):
-        stencil = jnp.asarray(stencil, dtype=jnp.float64)
-        stencil = stencil if kinetic else stencil[None]
         (out,) = _velocity_call(
             mesh,
             "gyaradax.stencil.collision_rhs",
-            (df.astype(jnp.complex128), jnp.broadcast_to(stencil, (nsp, 9, nv, nmu, ns))),
+            (df.astype(jnp.complex128), collision_table(stencil, df.shape)),
             (velocity_axes(df), ("sp", None, "vp", "mu")),
             dict(ns=np.int32(ns), nxy=np.int32(nkx * nky)),
             (True,),

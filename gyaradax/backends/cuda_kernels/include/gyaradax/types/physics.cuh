@@ -1,0 +1,43 @@
+#pragma once
+
+namespace stencil {
+
+struct Fields {
+    bool apar, bpar;
+};
+
+struct ParallelTerms {
+    Fields fields;
+    bool conservative;
+};
+
+struct ElectrostaticTerms {
+    bool double_single, collisions, rk, plane;
+
+    consteval bool compact() const { return double_single && !collisions; }
+};
+
+struct VolumeTerms {
+    int closure, upwind_rank;
+    bool has_apar, rk, collisions;
+
+    consteval bool upwind() const { return upwind_rank != 0; }
+    consteval int stream_width() const { return upwind() ? 10 : 8; }
+};
+
+template <class Run>
+constexpr auto specialize(Run run) {
+    return run.template operator()<>();
+}
+
+template <class Run, class... Rest>
+constexpr auto specialize(Run run, bool flag, Rest... rest) {
+    auto step = [&]<bool Value>() {
+        return specialize([&]<bool... Tail>() {
+            return run.template operator()<Value, Tail...>();
+        }, rest...);
+    };
+    return flag ? step.template operator()<true>() : step.template operator()<false>();
+}
+
+} // namespace stencil

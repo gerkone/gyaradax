@@ -2,16 +2,18 @@
 
 from dataclasses import dataclass, replace
 from enum import IntEnum
-from gyaradax.core.config import SBPDamping
-from gyaradax.core.sbp import SBPCoefficients
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import ffi
 
+from gyaradax.backends.cuda.tables import collision_table
+from gyaradax.backends.planning import CollisionStrategy
+from gyaradax.core.config import SBPDamping
+from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
-from gyaradax.operators.collisions import collision_term, collisions_on
+from gyaradax.operators.collisions import collision_term
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
@@ -355,7 +357,16 @@ class VolumeLayout(IntEnum):
 
 
 def volume(
-    g, fields, moments, params, pre, *, mixed, rk=None, layout: VolumeLayout = VolumeLayout.AUTOMATIC
+    g,
+    fields,
+    moments,
+    params,
+    pre,
+    *,
+    mixed,
+    collision: CollisionStrategy,
+    rk=None,
+    layout: VolumeLayout = VolumeLayout.AUTOMATIC,
 ):
     """Apply the SBP volume operator or advance one RK stage with outgoing moments.
 
@@ -381,9 +392,14 @@ def volume(
     vfac = pre.fields.apar_chi_vfac if has_apar else None
     skin_bessel = bessel if mixed and has_apar else None
     skin_vfac = vfac if mixed and has_apar else None
-    coll = None
-    if collisions_on(params, pre):
+    if collision is CollisionStrategy.FUSED:
+        coll = collision_table(pre.collisions.stencil, g.shape)
+    elif collision is CollisionStrategy.JAX:
         coll = collision_term(g_to_f(g, apar, params, pre) if mixed else g, params, pre.collisions)
+    elif collision is CollisionStrategy.OFF:
+        coll = _complex(None)
+    else:
+        raise ValueError(f"Unsupported SBP collision strategy {collision}")
 
     prev = acc = extra = None
     plane_scale = c_acc = c_stage = 0.0
@@ -421,7 +437,7 @@ def volume(
         _complex(projected),
         _complex(apar),
         response,
-        _complex(coll),
+        coll,
         _complex(prev),
     )
     # only pointwise inputs may be overwritten, never the distribution read by halos
@@ -464,6 +480,7 @@ def volume(
         *up,
         plane_scale=plane_scale,
         mixed=np.int32(mixed and has_apar),
+        has_coll=np.int32(collision is CollisionStrategy.FUSED),
         layout=np.int32(VolumeLayout(layout)),
     )
     if rk is None:

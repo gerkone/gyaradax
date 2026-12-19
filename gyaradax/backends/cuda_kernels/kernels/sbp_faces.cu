@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/types/sbp.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
@@ -198,15 +199,18 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     const size_t clear_bytes = shape[5] == 1 ? layout.size(x) * sizeof(Z) : 0;
     int nk_blocks = PointBlock::count(nk);
     Launch response{dim3(nf), dim3(PointBlock::active(dim))};
-    auto characteristics = paired ? sbp_characteristics<true> : sbp_characteristics<false>;
+    Submit respond;
+    auto status = specialize([&]<bool Paired>() {
+        return prepare(respond, response, sbp_characteristics<Paired>, [=](Buffers b) {
+            return Characteristics{x(b), core(b), y(b), na, nv, rank, int(dim), int(nf)};
+        });
+    }, paired);
+    if (status != cudaSuccess) return launch_status(status);
     auto run = [&]<FacesCfg Cfg>() {
         dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
         Launch launch{grid, PointBlock::threads};
-        submit = [=](cudaStream_t stream, Buffers b) {
-            if (clear_bytes) {
-                auto status = cudaMemsetAsync(x(b), 0, clear_bytes, stream);
-                if (status != cudaSuccess) return status;
-            }
+        Submit project;
+        auto error = prepare(project, launch, sbp_trace<Cfg>, [=](Buffers b) {
             Trace<Cfg> p{g(b), psi(b), {}, {}, {}, amplitude(b), maxwell(b), trace(b), basis(b),
                          slots(b), x(b), na, nv, nm, ns, int(nk), rank};
             if constexpr (Cfg.has_skin) {
@@ -214,16 +218,24 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                 p.bessel.value = bessel(b);
                 p.vfac.value = vfac(b);
             }
-            auto status = launch.submit(stream, sbp_trace<Cfg>, p);
-            if (status != cudaSuccess) return status;
-            Characteristics result{x(b), core(b), y(b), na, nv, rank, int(dim), int(nf)};
-            return response.submit(stream, characteristics, result);
+            return p;
+        });
+        if (error != cudaSuccess) return launch_status(error);
+        submit = [=](cudaStream_t stream, Buffers b) {
+            if (clear_bytes) {
+                auto status = cudaMemsetAsync(x(b), 0, clear_bytes, stream);
+                if (status != cudaSuccess) return status;
+            }
+            auto result = project(stream, b);
+            if (result != cudaSuccess) return result;
+            return respond(stream, b);
         };
         return ffi::Error::Success();
     };
     auto dispatch_rank = [&]<int Width, int Rank>() {
-        return layout.size(vfac) ? run.template operator()<FacesCfg{Width, Rank, true}>()
-                                    : run.template operator()<FacesCfg{Width, Rank, false}>();
+        return specialize([&]<bool Skin>() {
+            return run.template operator()<FacesCfg{Width, Rank, Skin}>();
+        }, layout.size(vfac) != 0);
     };
     auto dispatch = [&]<int Width>() {
         if (nk_blocks <= SmResources::max_grid_yz && 2 * na <= SmResources::max_grid_yz) {
@@ -232,7 +244,9 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
         }
         return dispatch_rank.template operator()<Width, 0>();
     };
-    return width == 3 ? dispatch.template operator()<3>() : dispatch.template operator()<4>();
+    return specialize([&]<bool Four>() {
+        return dispatch.template operator()<Four ? 4 : 3>();
+    }, width == 4);
 }
 } // namespace
 

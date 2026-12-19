@@ -35,6 +35,9 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import CollisionCoefficients
 
+_SHIFTS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
+COLLISION_WIDTH = len(_SHIFTS)
+
 
 def _erfp(x):
     """Derivative of erf: 2/sqrt(pi) * exp(-x^2)."""
@@ -211,7 +214,7 @@ def _build_stencil(
     sqrt_b = jnp.sqrt(bn[None, None, :])
     r = jnp.sqrt(2 * mugr[None, :, None]) * sqrt_b
     dz, dr = dvp, sqrt_b * dvperp
-    stencil = jnp.zeros((9, len(vpgr), len(mugr), len(bn)), dtype=z.dtype)
+    stencil = jnp.zeros((COLLISION_WIDTH, len(vpgr), len(mugr), len(bn)), dtype=z.dtype)
     if pitch_angle:
         stencil = _pitch_stencil(z, r, dz, dr, gamma_pref, vtb_scale, mass_conserve)
     if en_scatter or friction:
@@ -507,7 +510,6 @@ def conservation_correction(coll_rhs, mom_factor, ene_factor, vpar_w, vsq_w, red
     )
 
 
-_SHIFTS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
 def collisions_on(params, pre) -> bool:
     return bool(params.physics.collisions) and pre.collisions is not None
 

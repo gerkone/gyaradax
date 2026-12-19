@@ -1,6 +1,8 @@
 #pragma once
 
-#include <gyaradax/ops/complex.cuh>
+#include <gyaradax/ops/drive.cuh>
+#include <gyaradax/ops/collision.cuh>
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
 #include <gyaradax/types/sbp.cuh>
@@ -9,16 +11,7 @@ namespace sbp {
 using stencil::diff;
 using stencil::axpy;
 
-struct VolumeNumerics {
-    int closure;
-    int upwind_rank;
-    bool has_apar;
-
-    consteval bool upwind() const { return upwind_rank != 0; }
-    consteval int stream_width() const { return upwind() ? 10 : 8; }
-};
-
-enum class VolumeWork { rhs, rk };
+using stencil::VolumeTerms;
 
 struct Upwind {
     const double *__restrict__ basis;
@@ -32,8 +25,8 @@ struct Curvature {
     Z *__restrict__ speed_q;
 };
 
-template <VolumeNumerics N, VolumeWork Work> struct Volume {
-    static constexpr bool rk = Work == VolumeWork::rk;
+template <VolumeTerms N> struct Volume {
+    static constexpr bool rk = N.rk;
     [[no_unique_address]] OptionalField<N.upwind(), Upwind> up;
     [[no_unique_address]] OptionalField<!N.upwind(), Curvature> cur;
     const Z *__restrict__ g;
@@ -41,7 +34,7 @@ template <VolumeNumerics N, VolumeWork Work> struct Volume {
     const Z *__restrict__ field;
     const Z *__restrict__ adjoint;
     const Z *__restrict__ face;
-    const Z *__restrict__ coll;
+    const std::conditional_t<N.collisions, double, Z> *__restrict__ coll;
     [[no_unique_address]] OptionalField<rk, const Z *__restrict__> prev;
     [[no_unique_address]] OptionalField<rk, const Z *, 1> acc;
     [[no_unique_address]] OptionalField<rk, const Z *, 2> extra;
@@ -87,7 +80,7 @@ template <VolumeNumerics N, VolumeWork Work> struct Volume {
     // Derive storage from the bound outputs. Making the RK count static
     // increases register spills in the upwind sweep.
     __host__ __device__ int moment_count() const {
-        if constexpr (Work == VolumeWork::rhs)
+        if constexpr (!N.rk)
             return 0;
         else
             return q.value ? current_slot() + N.has_apar : 0;
@@ -100,8 +93,8 @@ __device__ __forceinline__ double2 load2(const double *ptr) {
 
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
 
-template <VolumeNumerics N, VolumeWork Work>
-__device__ __forceinline__ Z physical(const Volume<N, Work> &p, size_t i,
+template <VolumeTerms N>
+__device__ __forceinline__ Z physical(const Volume<N> &p, size_t i,
                                       EmPoint point) {
     auto g = stencil::load_physical(p.g, stencil::phase_index<size_t>{i});
     if constexpr (N.has_apar) {
@@ -113,8 +106,8 @@ __device__ __forceinline__ Z physical(const Volume<N, Work> &p, size_t i,
     return g.data;
 }
 
-template <VolumeNumerics N, VolumeWork Work>
-__device__ Z correction(const Volume<N, Work> &p, int amu, int av, int pos, int next) {
+template <VolumeTerms N>
+__device__ Z correction(const Volume<N> &p, int amu, int av, int pos, int next) {
     constexpr int upwind_rank = N.upwind_rank;
     int stride = p.ns * p.nk;
     auto &up = p.up.value;
@@ -164,8 +157,8 @@ struct FaceCell {
     int link, side, mode, distance, species_mu, species_v, coeff_row, rows;
 };
 
-template <VolumeNumerics N, VolumeWork Work, class Peer>
-__device__ __forceinline__ Z face_lift(const Volume<N, Work> &p, Z orbit, FaceCell cell,
+template <VolumeTerms N, class Peer>
+__device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell,
                                         const double *coeff, Peer peer) {
     auto [link, side, k, dist, amu, av, c, nrows] = cell;
     if (dist < N.closure) [[unlikely]] {
@@ -198,12 +191,12 @@ struct VolumeCell {
     size_t gyro;
 };
 
-template <VolumeNumerics N, VolumeWork Work>
-__device__ __forceinline__ Z volume_rhs(const Volume<N, Work> &p, VolumeCell cell,
-                                        Z f, Z orbit, Z local, double psi_weight,
-                                        Z psi, const double *coeff) {
+template <VolumeTerms N>
+__device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell,
+                                        stencil::Physical f, Z orbit, Z local, double psi_weight,
+                                        stencil::Potential psi, const double *coeff, Z collision) {
     auto [c, av, k, i, j, u] = cell;
-    Z parallel = axpy(axpy(orbit, 1, local), psi_weight, psi);
+    Z parallel = axpy(axpy(orbit, 1, local), psi_weight, psi.data);
     double2 cf01 = load2(coeff + 0);
     double2 cf23 = load2(coeff + 2);
     parallel = axpy(parallel, -0.5 * cf23.x, __ldg(p.adjoint + u));
@@ -212,17 +205,18 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N, Work> &p, VolumeCell cel
 
     double2 cf45 = load2(coeff + 4);
     double ky_k = __ldg(p.ky + k);
-    double drift = cf45.x * __ldg(p.kx + k) + cf45.y * ky_k;
+    auto drift = stencil::Drift::at(cf45.x, cf45.y, __ldg(p.kx + k), ky_k);
     double drive = cf23.y * ky_k;
-    Z y = iaxpy({}, -drift, f);
-    y = iaxpy(y, __fma_rn(-drift, cf01.x, drive), psi);
+    Z y = iaxpy({}, -drift.frequency, f.data);
+    y = iaxpy(y, __fma_rn(-drift.frequency, cf01.x, drive), psi.data);
     if constexpr (N.has_apar) {
         EmPoint point{{av}, {c}, {int(u)}, {j}};
         auto chi = stencil::factored_view{VelocityFactor{p.vfac.value}, GyroFactor{p.bessel.value}};
         y = iaxpy(y, drive * chi[point], stencil::field_view<const Z>{p.apar.value}.read(point));
     }
-    y = axpy(y, __ldg(p.hyper + k), f);
-    if (p.coll) y = axpy(y, 1, p.coll[i]);
+    y = axpy(y, __ldg(p.hyper + k), f.data);
+    if constexpr (N.collisions) y = axpy(y, 1, collision);
+    else if (p.coll) y = axpy(y, 1, p.coll[i]);
     if (__ldg(p.active + k)) [[likely]]
         y = axpy(y, 1, parallel);
     else
@@ -230,8 +224,8 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N, Work> &p, VolumeCell cel
     return y;
 }
 
-template <VolumeNumerics N>
-__device__ __forceinline__ Z advance(const Volume<N, VolumeWork::rk> &p, size_t i, Z f, Z y) {
+template <VolumeTerms N> requires (N.rk)
+__device__ __forceinline__ Z advance(const Volume<N> &p, size_t i, Z f, Z y) {
     Z g0 = p.prev.value ? p.prev.value[i] : Z{};
     Z sum{};
     if (p.out) {

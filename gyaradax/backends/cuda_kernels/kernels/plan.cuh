@@ -91,8 +91,8 @@ Submit batched(int64_t count, Run run) {
     };
 }
 
-template <class Arg, class Bind>
-cudaError_t prepare(Submit& submit, Launch launch, void (*kernel)(Arg), Bind bind, int64_t batch = 1) {
+template <class Kernel, class Bind>
+cudaError_t prepare(Submit& submit, Launch launch, Kernel kernel, Bind bind, int64_t batch = 1) {
     auto status = launch.configure(kernel);
     if (status != cudaSuccess) return status;
     if constexpr (std::is_invocable_v<Bind, Buffers>) {

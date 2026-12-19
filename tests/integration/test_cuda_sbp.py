@@ -9,8 +9,9 @@ import pytest
 
 from gyaradax.backends import _sbp, create_ops
 from gyaradax.backends._cuda import CUDAOps
+from gyaradax.backends.cuda import dispatch
 from gyaradax.backends.cuda.library import register_ffi
-from gyaradax.backends.planning import RKStrategy
+from gyaradax.backends.planning import CollisionStrategy, RKStrategy
 from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
@@ -170,28 +171,41 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
 
 
 @pytest.mark.parametrize(
-    "scheme,model,ns,nv,damping",
+    "scheme,model,ns,nv,damping,collisions",
     [
-        ("sbp_4_2", "em", 11, 9, "curvature"),
-        ("sbp_4_2", "compressive", 19, 9, "curvature"),
-        ("sbp_4_2", "kinetic", 37, 8, "curvature"),
-        ("sbp_4_2_linked", "compressive", 19, 9, "upwind"),
-        ("sbp_4_2_linked", "adiabatic", 53, 8, "upwind"),
+        ("sbp_4_2", "em", 11, 9, "curvature", False),
+        ("sbp_4_2", "compressive", 19, 9, "curvature", False),
+        ("sbp_4_2", "kinetic", 37, 8, "curvature", True),
+        ("sbp_4_2_linked", "compressive", 19, 9, "upwind", True),
+        ("sbp_4_2_linked", "adiabatic", 53, 8, "upwind", False),
     ],
 )
-def test_cuda_sbp_volume_layouts(scheme, model, ns, nv, damping):
+def test_cuda_sbp_volume_layouts(scheme, model, ns, nv, damping, collisions):
     """Require identical RHS and RK outputs from the compact, wide and dispatched layouts."""
     geom, params, _, _ = _case(
         scheme, model, ns=ns, nvpar=nv, damping=damping, compute=stage_coefficients
     )
-    params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
+    params = replace(
+        params, backend="cuda", drive_scale=1.0, disp_vp=0.1,
+        fused_linear=True, collisions=collisions, coll_freq=1e-3
+    )
     pre = stage_coefficients(geom, params)
     register_ffi()
     g = _state(pre)
     moments, fields = sbp_stage_fields(g, params, pre)
     for rk in (None, (g, 2 * g, None, 0.0, 0.01, 0.03)):
         outputs = [
-            _sbp.volume(g, fields, moments, params, pre, mixed=True, rk=rk, layout=layout)
+            _sbp.volume(
+                g,
+                fields,
+                moments,
+                params,
+                pre,
+                mixed=True,
+                collision=dispatch.sbp_collisions(params, pre),
+                rk=rk,
+                layout=layout,
+            )
             for layout in _sbp.VolumeLayout
         ]
         reference = jax.tree.leaves(outputs[0])
@@ -293,7 +307,9 @@ def test_cuda_sbp_scan(nonlinear, scheme, damping):
 
 
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
-def test_cuda_sbp_collisions_and_mask(damping):
+@pytest.mark.parametrize("em,conserve", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("fused", [False, True])
+def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
     """The collision contribution shares the linear mask, including at a partial tile."""
 
     g, geom, params, _ = noisy_case(
@@ -302,7 +318,13 @@ def test_cuda_sbp_collisions_and_mask(damping):
         {
             "parallel_closure": "sbp_4_2",
             "sbp_damping": damping,
+            "fused_linear": fused,
             "collisions": True,
+            "nlapar": em,
+            "nlbpar": em,
+            "beta": 0.01 if em else 0.0,
+            "coll_mom_conservation": conserve,
+            "coll_ene_conservation": conserve,
             "coll_freq": 1e-3,
         },
         backend="cuda",
@@ -312,6 +334,8 @@ def test_cuda_sbp_collisions_and_mask(damping):
     ops = create_ops(pre, replace(params, backend="auto"))
     plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
+    expected = CollisionStrategy.FUSED if fused and not conserve else CollisionStrategy.JAX
+    assert plan.collisions is expected
     ref = create_ops(pre, replace(params, backend="jax"))
     rhs = ops.linear_stage(g, geom, params)[0]
     _assert_close(rhs, ref.linear_stage(g, geom, params)[0], 5e-14)

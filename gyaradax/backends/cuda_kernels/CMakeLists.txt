@@ -44,6 +44,7 @@ target_link_libraries(gyaradax_cuda PRIVATE
 
 add_cufft_callbacks(gyaradax_cuda)
 add_cufftdx_bracket(gyaradax_cuda)
+include(cmake/Selective.cmake)
 
 # The Python backend loads the library alongside this file by default.
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -60,7 +61,14 @@ if(BUILD_TESTING)
     add_test(NAME stencil_codegen_parser
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_codegen.py")
     get_filename_component(compiler_bin "${CMAKE_CUDA_COMPILER}" DIRECTORY)
-    foreach(sweep IN ITEMS linear_rhs_es_kernel sbp_volume sbp_upwind_project)
+    set(sweeps sbp_upwind_project)
+    if(NOT "es" IN_LIST SELECTIVE_STENCILS)
+        list(APPEND sweeps linear_rhs_es_kernel)
+    endif()
+    if(NOT "sbp" IN_LIST SELECTIVE_STENCILS)
+        list(APPEND sweeps sbp_volume)
+    endif()
+    foreach(sweep IN LISTS sweeps)
         add_test(NAME ${sweep}_spills
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_codegen.py"
                     --check-spills --kernel "${sweep}" "$<TARGET_FILE:gyaradax_cuda>")

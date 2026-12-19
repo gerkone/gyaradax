@@ -10,7 +10,7 @@ namespace sbp {
 
 // A strip owns the physical velocity ring, private outgoing moments, then
 // (upwind only) two correction planes with asymmetric spatial halos.
-template <VolumeNumerics N, int HaloPlanes> struct VolumeTile {
+template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
     static constexpr int modes = strip_modes, halo_rows = N.closure;
@@ -39,15 +39,24 @@ template <VolumeNumerics N, int HaloPlanes> struct VolumeTile {
     }
 };
 
-template <VolumeNumerics N>
+template <VolumeTerms N>
 struct VolumeFamily {
-    static constexpr int registers = N.upwind() ? 72 : 64;
+    static constexpr int registers = (N.upwind() ? 72 : 64) +
+        (N.collisions ? 2 * stencil::CollisionVelocity::size * int(sizeof(Z) / sizeof(int)) : 0);
     using Compact = stencil::Schedule<VolumeTile<N, stencil::Velocity5::size>,
-                                      registers, N.upwind() ? 3 : 4>;
+                                      registers, N.upwind() || N.collisions ? 3 : 4>;
     static constexpr int address_registers =
         2 * stencil::SmResources::allocation / stencil::SmResources::warp;
     using Wide = stencil::Schedule<VolumeTile<N, 2>, registers + address_registers, 2>;
     using Plans = stencil::TileFamily<Compact, Wide>;
 };
+
+// sm103 lowers the launch bound of fused collisions without changing the tile capacity
+template <VolumeTerms N, class Schedule>
+inline constexpr int volume_launch_blocks =
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1030
+    N.collisions ? Schedule::blocks - 1 :
+#endif
+    Schedule::blocks;
 
 } // namespace sbp

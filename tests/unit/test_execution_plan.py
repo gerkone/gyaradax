@@ -109,9 +109,13 @@ def test_collision_and_field_selection():
     assert conservative.collisions is CollisionStrategy.CUDA
     plain = _plan(replace(params, fused_linear=False), **features)
     assert plain.collisions is CollisionStrategy.JAX and plain.fields is FieldStrategy.JAX
+    default_sbp = _plan(replace(params, fused_linear=False), sbp=object(), **features)
+    assert default_sbp.collisions is CollisionStrategy.JAX
     sbp = _plan(params, sbp=object(), **features)
     assert sbp.fields is FieldStrategy.SBP and sbp.linear is LinearStrategy.SBP
-    assert sbp.rk is RKStrategy.SBP and sbp.collisions is CollisionStrategy.JAX
+    assert sbp.rk is RKStrategy.SBP and sbp.collisions is CollisionStrategy.FUSED
+    conservative = _plan(replace(params, coll_ene_conservation=True), sbp=object(), **features)
+    assert conservative.collisions is CollisionStrategy.JAX
 
 
 def test_bracket_summary_and_plan_share_overrides(monkeypatch):
@@ -167,13 +171,21 @@ def test_native_ffi_trace(arith, target):
 
 
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
-def test_sbp_stage_aliases(damping):
+@pytest.mark.parametrize("collisions", [False, True])
+def test_sbp_stage_aliases(damping, collisions):
     from gyaradax.solver.stages import run_stages, stage_carry
 
     df, geometry, params, _ = noisy_case(
         "adiabatic/nonlinear/itg_high_shear.yaml",
-        dict(nvpar=8, nmu=4, ns=16, nkx=7, nky=4),
-        dict(backend="cuda", parallel_closure="sbp_4_2_linked", sbp_damping=damping),
+        {"nvpar": 8, "nmu": 4, "ns": 16, "nkx": 7, "nky": 4},
+        {
+            "backend": "cuda",
+            "parallel_closure": "sbp_4_2_linked",
+            "sbp_damping": damping,
+            "fused_linear": True,
+            "collisions": collisions,
+            "coll_freq": 1e-3,
+        },
     )
     pre = stage_coefficients(geometry, params)
     ops = CUDAOps(pre)
@@ -187,6 +199,10 @@ def test_sbp_stage_aliases(damping):
         e for e in graph.jaxpr.eqns if e.params.get("target_name") == "gyaradax.stencil.sbp_volume"
     ]
     assert [len(e.invars) for e in calls] == [36] * 4
+    for call in calls:
+        collision = call.invars[7].aval
+        assert collision.shape == ((1, 9, 8, 4, 16) if collisions else (0,))
+        assert collision.dtype == (jnp.float64 if collisions else jnp.complex128)
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
         {10: 1},
         {10: 1},

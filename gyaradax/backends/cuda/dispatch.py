@@ -51,6 +51,18 @@ def _ineligible(df, pre, has_em, devices) -> str | None:
     return None
 
 
+def sbp_collisions(params, pre) -> CollisionStrategy:
+    if not collisions_on(params, pre):
+        return CollisionStrategy.OFF
+    if (
+        not params.execution.fused_linear
+        or params.physics.coll_mom_conservation
+        or params.physics.coll_ene_conservation
+    ):
+        return CollisionStrategy.JAX
+    return CollisionStrategy.FUSED
+
+
 def resolve(
     df,
     params,
@@ -64,12 +76,13 @@ def resolve(
     fields = field_strategy(df, params, pre)
     execution = params.execution
     parallel = params.numerics.parallel
-    coll = CollisionStrategy.JAX if collisions_on(params, pre) else CollisionStrategy.OFF
     if fields is FieldStrategy.SBP:
+        coll = sbp_collisions(params, pre)
         return ExecutionPlan(
             RKStrategy.SBP, LinearStrategy.SBP, fields, coll, bracket, parallel, execution
         )
 
+    coll = CollisionStrategy.JAX if collisions_on(params, pre) else CollisionStrategy.OFF
     rk, linear = RKStrategy.EXPLICIT, LinearStrategy.GENERAL
     diagnostics = []
     fused = execution.fused_linear

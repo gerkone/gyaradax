@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/execution/sbp/strip.cuh>
 #include <gyaradax/types/sbp.cuh>
 #include <gyaradax/execution/sbp/projection.cuh>
@@ -1130,11 +1131,9 @@ ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
         Launch launch{dim3(nv, nk_blocks, na * strips), dim3(ProjectTile::modes, tile), smem_bytes};
         return prepare(submit, launch, sbp_upwind_project<Rank, HasSkin>, bind);
     };
-    auto dispatch = [&]<int Rank>() {
-        return layout.size(vfac) ? run.template operator()<Rank, true>()
-                                    : run.template operator()<Rank, false>();
-    };
-    return launch_status(rank == 1 ? dispatch.template operator()<1>() : dispatch.template operator()<2>());
+    return launch_status(specialize([&]<bool Two, bool Skin>() {
+        return run.template operator()<Two ? 2 : 1, Skin>();
+    }, rank == 2, layout.size(vfac) != 0));
 }
 
 ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {

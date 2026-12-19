@@ -2,6 +2,7 @@
 
 #include <gyaradax/ops/native/double_single.cuh>
 #include <gyaradax/ops/velocity.cuh>
+#include <gyaradax/ops/drive.cuh>
 
 namespace electrostatic {
 
@@ -21,7 +22,8 @@ struct Fp64 : stencil::fp64 {
     template <class Args>
     __device__ __forceinline__ double2 finish(const Args& a, int row, int row_ky, double kx_val,
                                               double ky_val, double hyper, double2 f, double2 gyro) {
-        const double drift = load(a.drift_x + row) * kx_val + load(a.drift_y + row) * ky_val;
+        const double drift = stencil::Drift::at(load(a.drift_x + row), load(a.drift_y + row),
+                                                kx_val, ky_val).frequency;
         const double drive = load(a.drive_a + row_ky) - load(a.drive_b + row) * drift;
         double x = value.x, y = value.y;
         x += drift * f.y;

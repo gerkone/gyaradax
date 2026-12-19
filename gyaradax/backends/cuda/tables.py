@@ -1,4 +1,4 @@
-"""Real coefficient tables shared by native CUDA kernels."""
+"""Real coefficient tables shared by CUDA kernels."""
 
 from dataclasses import dataclass
 
@@ -6,6 +6,13 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.operators import stencils
+from gyaradax.operators.collisions import COLLISION_WIDTH
+
+
+def collision_table(stencil, shape):
+    nsp = shape[0] if len(shape) == 6 else 1
+    nv, nmu, ns = shape[-5:-2]
+    return jnp.broadcast_to(jnp.asarray(stencil, jnp.float64), (nsp, COLLISION_WIDTH, nv, nmu, ns))
 
 
 @jax.tree_util.register_dataclass
@@ -75,9 +82,6 @@ def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> E
 
     s_upar = layout.expand(pre.native.streaming.s_upar_tab)
     n_class = s_upar.shape[-2]
-    coll = None
-    if with_collisions:
-        coll = jnp.broadcast_to(layout.expand(pre.collisions.stencil), (nsp, 9, nv, nmu, ns))
     return ElectrostaticTables(
         bessel=table(pre.species.bessel, (nsp, 1, nmu, ns, nkx, nky), (nsp, nmu, ns, nkx, nky)),
         s_upar_tab=layout.parallel(s_upar, nv, ns, n_class),
@@ -92,5 +96,5 @@ def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> E
         hyper=jnp.broadcast_to(pre.grid.hyper, (1, 1, 1, nkx, nky)).reshape(nkx, nky),
         kx_vals=jnp.asarray(pre.grid.kx_b).reshape(-1)[:nkx],
         ky_vals=jnp.asarray(pre.grid.ky_b).reshape(-1)[:nky],
-        coll_stencil=coll,
+        coll_stencil=collision_table(pre.collisions.stencil, shape) if with_collisions else None,
     )

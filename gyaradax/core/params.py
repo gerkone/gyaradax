@@ -103,8 +103,8 @@ class GKParams(_ConfigViews):
         sbp_origin: Fourier origin evolution ("frozen" or "constrained").
         backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (ignored by CUDA).
-        fused_linear: CUDA: one fused electrostatic linear kernel (with
-            collisions, RK4 stage updates and field moments).
+        fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
+            with the SBP volume sweep.
         fused_bracket: CUDA: pack and unpack the mixed-precision v6 bracket
             inside the cuFFT callbacks.
         linear_arith: ``"fp64"`` or ``"ds"`` (double-single electrostatic linear RHS, CUDA).
