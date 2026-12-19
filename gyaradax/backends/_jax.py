@@ -276,7 +276,7 @@ class JAXOps(LinearStencils, SolverOps):
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
         vpar_d = None
-        if self.mesh is not None and self.mesh.shape["vp"] > 1:
+        if pre.native is not None and self.mesh is not None and self.mesh.shape["vp"] > 1:
             vpar_d = self._vpar_dual_sharded(df)
         coll_term = None
         if collisions_on(params, pre):
