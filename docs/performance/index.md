@@ -292,22 +292,35 @@ $$
 T(P) \simeq T(1)/P + 4(t_f + t_b + t_h).
 $$
 
-Set $t_h=0$ when all parallel velocities are local. This estimate omits overlap, repeated work on replicated fields, and changes in local FFT batching. In particular, the bracket can switch from looping over species to batching them when a local real-space intermediate fits its 1 GiB budget. Measure the actual mesh before extrapolating. The constrained origin, upwind damping and collisions have additional communication.
+Set $t_h=0$ when all parallel velocities are local. This estimate omits overlap, repeated work on replicated fields and changes in local FFT batching. The constrained origin, upwind damping and collisions have additional communication.
 
 On a single node with eight NVLink-connected H200s and JAX 0.12.1, the field and face reductions together took 0.097, 0.125 and 0.149 ms per stage on 2, 4 and 8 GPUs. The bidirectional halo on two GPUs took 0.355 ms. These timings use the median of seven runs of 40 consecutive operations on device.
 
-The table uses `configs/kinetic/nonlinear/benchmark.yaml` with `backend: jax`, `parallel_closure: sbp_4_2`, curvature damping, frozen origin and mixed precision (FP32 FFTs, FP64 linear terms). The grid is $2 \times 32 \times 12 \times 18 \times 191 \times 32$. After a 100-step warmup, time five 100-step blocks, synchronizing the distribution after each block. Use the median of the last four. The model uses the measured single-GPU time. Peak memory is the largest JAX allocator peak across devices, including setup.
+The kinetic benchmark uses `configs/kinetic/nonlinear/benchmark.yaml` with `backend: jax`, `parallel_closure: sbp_4_2`, curvature damping, frozen origin and mixed precision (FP32 FFTs, FP64 linear terms). The grid is $2 \times 32 \times 12 \times 18 \times 191 \times 32$. After a 100-step warmup, time five 100-step blocks, synchronizing the distribution after each block. Use the median of the last four. The model uses the measured single-GPU time. Peak memory is the largest JAX allocator peak across devices, including setup.
 
-| GPUs | Species × $v_\parallel$ × $\mu$ | Model (ms/step) | Measured (ms/step) | Steps/s | Peak GiB/GPU |
-| ---: | :--- | ---: | ---: | ---: | ---: |
-| 1 | 1 × 1 × 1 | 142.04 | 142.04 | 7.04 | 13.50 |
-| 2 | 2 × 1 × 1 | 71.41 | 66.43 | 15.05 | 8.55 |
-| 2 | 1 × 2 × 1 | 72.83 | 74.70 | 13.39 | 8.48 |
-| 4 | 2 × 1 × 2 | 36.01 | 33.90 | 29.50 | 4.45 |
-| 8 | 2 × 1 × 4 | 18.35 | 17.89 | 55.91 | 2.49 |
+| GPUs | Species × $v_\parallel$ × $\mu$ | Model (ms/step) | Measured (ms/step) | Steps/s | Efficiency | Peak GiB/GPU |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 × 1 × 1 | 130.24 | 130.24 | 7.68 | 100.0% | 15.235 |
+| 2 | 2 × 1 × 1 | 65.51 | 66.14 | 15.12 | 98.5% | 8.545 |
+| 2 | 1 × 2 × 1 | 66.93 | 73.98 | 13.52 | 88.0% | 8.481 |
+| 4 | 2 × 1 × 2 | 33.06 | 33.96 | 29.45 | 95.9% | 4.448 |
+| 8 | 2 × 1 × 4 | 16.87 | 17.87 | 55.97 | 91.1% | 2.493 |
+| 8 | 2 × 2 × 2 | n/a | 20.90 | 47.85 | 77.9% | 2.514 |
 
-On this grid, split species first and then $\mu$ to avoid sending parallel-velocity planes. The local real-space FFT array falls from 1.45 GiB to 0.73 GiB on two devices. The change in batching helps explain why the species split beats the simple estimate. On the smaller adiabatic `itg_high_shear` grid, two GPUs splitting $\mu$ gave 1.77 times the throughput of one GPU.
+Efficiency is the measured single-GPU step time divided by the product of device count and mesh step time. Keep the physics, grid and precision fixed. The bracket budgets 2 GiB for one real-space FFT intermediate. Both species together need 1.45 GiB on one GPU in mixed precision. They run in a single batch, as they do on the smaller local grids. FP64 needs 2.91 GiB and runs one species at a time. Larger grids can also split the parallel velocities into chunks.
 
-The pure $v_\parallel$ split still reduces the even and odd velocity moments before contracting species and $\mu$. The compiled step contains four 20.14 MiB reductions per stage on this grid. The three-field proxy underestimates that cost. Include these partial moments and the two-plane halo when sizing a run that needs to split this axis.
+On this grid, split species first and then $\mu$ to keep parallel velocities local. A pure $v_\parallel$ split reduces the even and odd velocity moments before contracting species and $\mu$. The compiled step contains four 20.14 MiB reductions per stage on two GPUs. The three-field proxy underestimates that cost. The two-device halo measurement does not cover simultaneous exchanges on the 2 × 2 × 2 mesh.
 
-For linked SBP with upwind damping, the volume solve couples all species and parallel velocities independently at each $k_y$. When $\mu$ is split, all parallel velocities are local and $P$ divides the number of $k_y$ modes, each device solves a subset of modes after projecting onto the $\mu$ basis. This moves the smaller projections before expanding them over the rational approximation's poles. On eight H200s the largest collective array fell from 134.30 to 26.86 MiB and the rate rose from 35.42 to 38.81 steps/s. The latter is 6.38 times the single-device rate of 6.08 steps/s. Include the projection and return exchanges when estimating upwind scaling.
+### Other JAX SBP workloads
+
+The following rates use the same timing protocol. Kinetic cases use meshes of 1 × 1 × 1, 2 × 1 × 1, 2 × 1 × 2 and 2 × 1 × 4. The adiabatic case uses `configs/adiabatic/nonlinear/itg_high_shear.yaml` and splits only $\mu$.
+
+| Workload | 1 GPU (steps/s) | 2 GPUs | 4 GPUs | 8 GPUs | 8-GPU speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Kinetic electromagnetic with collisions | 3.56 | 7.04 | 13.27 | 23.25 | 6.53× |
+| Kinetic linked upwind | 6.52 | 12.14 | 22.53 | 38.75 | 5.94× |
+| Adiabatic electrostatic | 68.36 | 120.97 | 226.55 | 373.14 | 5.46× |
+
+The electromagnetic run uses $A_\parallel$, $\beta=0.005$, a constrained origin and collision frequency 0.1 with energy scattering, friction and both conservation corrections. The total and self-collision stencils share a velocity block with one exterior plane per side. Physical boundaries use zero padding and adjacent shards exchange neighbouring planes. The block is temporary. On one GPU the logical padded block is 1.56 GiB and the measured allocator peak for the full run is 20.31 GiB.
+
+For linked SBP with upwind damping, the volume solve couples all species and parallel velocities independently at each $k_y$. When $\mu$ is split, all parallel velocities are local and $P$ divides the number of $k_y$ modes, each device solves a subset of modes after projecting onto the $\mu$ basis. This moves the smaller projections before expanding them over the rational approximation's poles. The largest collective array is 134.30 MiB on the two-device species split and 26.86 MiB on the four- and eight-device meshes. Include the projection and return exchanges when estimating upwind scaling.
