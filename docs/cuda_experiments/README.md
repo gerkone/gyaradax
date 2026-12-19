@@ -16,8 +16,8 @@ prototypes are in git history before `7b49a2e`). Times are per evaluation on an 
 | kernel | before (master) | now | what changed |
 |---|---|---|---|
 | `linear_rhs_fused.cu` | electrostatic only, one launch per species, streams a 9 x 6D stencil array; 1.78 ms (JAX 5.34 ms) | 1.27 ms ES, 1.36 ms A_par | per-class stencil tables, all species in one launch, EM (f = g + g2f A_par in-kernel, B_par through psi), conservative dissipation, ky tiles for ns * nky > 1024, HALO variants for vpar shards; ES bitwise identical to master |
-| `cufft_graph_bracket_*.cu` (v5) | z2z 2-for-1 inverse + R2C forward with cuFFT LTO callbacks; 5.0 ms (JAX 10.2 ms) | 4.46 ms | EM via the separable potential (two planes per (sp, mu, s)); plan-time NaN probe for cuFFT skipping the FP32 load callback (master returned a zero bracket on power-of-two batches); explicit pack kept when faster |
-| `cufft_bracket_v6.cu` (new) | - | 2.8 ms ES, 3.0 ms A_par, 3.32 ms FP64 | 1D column passes on the retained ky columns only, cuFFTDx row kernels fusing inverse FFT, bracket and forward FFT; needs `nvidia-mathdx`, falls back to v5 |
+| Retired 2D cuFFT bracket | z2z 2-for-1 inverse + R2C forward with cuFFT LTO callbacks; 5.0 ms (JAX 10.2 ms) | 4.46 ms | EM via the separable potential (two planes per (sp, mu, s)); plan-time NaN probe for cuFFT skipping the FP32 load callback (master returned a zero bracket on power-of-two batches); explicit pack kept when faster |
+| `bracket.cu` | - | 2.8 ms ES, 3.0 ms A_par, 3.32 ms FP64 | 1D column passes on the retained ky columns only, cuFFTDx row kernels fusing inverse FFT, bracket and forward FFT; requires `nvidia-mathdx` |
 | `field_moments.cu` (new) | JAX field solve, 1.03 ms | 0.50 ms | up to two velocity moments per pass, g -> f in-kernel, deterministic chunked sums |
 | `linear_rhs_vtiled.cu` | unreachable, incorrect | removed | - |
 

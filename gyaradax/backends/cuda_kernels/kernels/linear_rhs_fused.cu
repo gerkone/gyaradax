@@ -42,10 +42,10 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
     const bool rk = rets.size() == 2;
     Port<const double> coll{}, coef{};
     Port<const double2> prev{}, acc{}, extra{};
-    Port<const float2> plane{};
+    Port<const float2> spectrum{};
     Port<double2> stage{};
     bool collisions = false, write_stage = false, has_extra = false;
-    double scale = 0;
+    double spectrum_scale = 0;
     if (rk) {
         if (halo) return ffi::Error::InvalidArgument("native RK requires local velocities");
         coll = layout.input<double>();
@@ -53,12 +53,12 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
         prev = layout.input<double2>();
         acc = layout.input<double2>();
         extra = layout.input<double2>();
-        plane = layout.input<float2>();
+        spectrum = layout.input<float2>();
         stage = layout.output();
         collisions = layout.integer(attr::has_coll);
         write_stage = layout.integer(attr::has_stage);
         has_extra = layout.integer(attr::has_extra);
-        scale = layout.real(attr::plane_scale);
+        spectrum_scale = layout.real(attr::spectrum_scale);
     } else {
         df_halo = layout.input<double2>();
         fm_halo = layout.input<double>();
@@ -73,7 +73,7 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
         };
         if (!fits(acc, points) || !fits(coef, 2) ||
             (write_stage && (!fits(prev, points) || !fits(stage, points))) ||
-            (has_extra && !fits(extra, points)) || (scale && !fits(plane, points)) ||
+            (has_extra && !fits(extra, points)) || (spectrum_scale && !fits(spectrum, points)) ||
             (collisions && !fits(coll, size_t(nsp) * collision_width * nv * nmu * ns)))
             return ffi::Error::InvalidArgument("inconsistent native RK buffers");
     }
@@ -96,7 +96,7 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
                     halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr, {}};
                 if constexpr (RK) {
                     a.rk = {collisions ? coll(b, i) : nullptr, coef(b, i), prev(b, i), acc(b, i),
-                            {has_extra ? extra(b, i) : nullptr, scale ? plane(b, i) : nullptr, scale},
+                            {has_extra ? extra(b, i) : nullptr, spectrum_scale ? spectrum(b, i) : nullptr, spectrum_scale},
                             write_stage ? stage(b, i) : nullptr};
                 }
                 return a;

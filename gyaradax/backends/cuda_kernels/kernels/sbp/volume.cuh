@@ -241,7 +241,7 @@ void sbp_volume(Volume<N> p) {
             } else {
                 if (p.spectrum.value) {
                     if constexpr (N.upwind()) nl.value = __ldg(p.spectrum.value + i);
-                    y = axpy(y, p.plane_scale.value, {double(nl.value.x), double(nl.value.y)});
+                    y = axpy(y, p.spectrum_scale.value, {double(nl.value.x), double(nl.value.y)});
                 } else if (p.extra.value) {
                     y = axpy(y, 1, p.extra.value[i]);
                 }

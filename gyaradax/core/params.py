@@ -105,7 +105,7 @@ class GKParams(_ConfigViews):
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (ignored by CUDA).
         fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
             with the SBP volume sweep.
-        fused_bracket: CUDA: pack and unpack the mixed-precision v6 bracket
+        fused_bracket: CUDA: pack and unpack the mixed-precision bracket
             inside the cuFFT callbacks.
         linear_arith: ``"fp64"`` or ``"ds"`` (double-single electrostatic linear RHS, CUDA).
         vcor: Rigid toroidal rotation ``Rref * Omega / vthref`` (Coriolis drift).

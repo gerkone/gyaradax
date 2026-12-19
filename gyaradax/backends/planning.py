@@ -36,9 +36,7 @@ class CollisionStrategy(Enum):
 class BracketStrategy(Enum):
     OFF = auto()
     JAX = auto()
-    V5 = auto()
-    V6 = auto()
-    PLANE = auto()
+    CUFFTDX = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,13 +44,12 @@ class BracketPlan:
     strategy: BracketStrategy
     mrad: int = 0
     mphi: int = 0
-    reason: str | None = None
 
     def __str__(self) -> str:
         name = self.strategy.name.lower()
         if self.mrad and self.mphi:
             name += f" ({self.mrad} x {self.mphi})"
-        return f"{name} ({self.reason})" if self.reason else name
+        return name
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +82,7 @@ class ExecutionPlan:
             scheme += f" ({self.parallel.damping.value}, origin={self.parallel.origin.value})"
         bracket = str(self.bracket)
         if self.bracket.strategy is not BracketStrategy.OFF:
-            bracket += " fp32" if self.execution.mixed_precision else " fp64"
+            bracket += " mixed" if self.execution.mixed_precision else " fp64"
         return (
             f"backend={self.backend.value}  parallel={scheme}  mesh={'x'.join(map(str, self.mesh))}\n"
             f"  linear={self.linear.name.lower()} ({self.precision.value})  "

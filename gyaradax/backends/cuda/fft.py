@@ -32,6 +32,7 @@ def apply(
     mesh,
     fp64,
     fused,
+    raw_spectrum=False,
     plan: BracketPlan | None = None,
     efun_sign=1.0,
     fft_prefactor=1.0 + 0.0j,
@@ -41,8 +42,9 @@ def apply(
     apar=None,
     bpar=None,
 ) -> tuple[jax.Array, float]:
-    """Return the raw complex64 plane and its FFT size, or a scaled complex128 term and zero."""
-    mrad, mphi = pre.spectral.mrad, pre.spectral.mphi
+    """Return the raw complex64 spectrum and its FFT size, or a scaled complex128 term and zero."""
+    if raw_spectrum and fp64:
+        raise ValueError("Only mixed RK stages consume a complex64 spectrum")
 
     if df.ndim == 5:
         nsp = 1
@@ -94,57 +96,37 @@ def apply(
         pot_apar = jnp.zeros((1,), dtype=jnp.complex128)
         vfac = jnp.zeros((1,), dtype=jnp.float64)
 
-    jind, nl_scale = pre.spectral.jind, pre.spectral.fft_scale
     vel = dispatch.velocity_axes(df)
     if plan is None:
+        devices = dispatch.device_count(df, mesh)
+        vp_devices = mesh.shape["vp"] if mesh is not None else 1
         plan = bracket.resolve(
             df.shape,
             pre,
             fp64=fp64,
-            devices=dispatch.device_count(df, mesh),
+            devices=devices,
+            vp_devices=vp_devices,
             n_pot_v=n_pot_v,
             apar_batch=has_apar_batch,
         )
-    if plan.reason:
-        warn_once(log, f"the bracket runs v5 instead of v6: {plan.reason}")
-    plane = plan.strategy is BracketStrategy.PLANE
-    match plan.strategy:
-        case BracketStrategy.PLANE:
-            kernel_name = "bracket_plane_fp32_ffi"
-        case BracketStrategy.V6:
-            kernel_name = "cufft_bracket_v6_fp64_ffi" if fp64 else "cufft_bracket_v6_fp32_ffi"
-            if (plan.mrad, plan.mphi) != (mrad, mphi):
-                jind = build_jind(nkx, plan.mrad, int(ixzero_static))
-                nl_scale = jnp.asarray(float(plan.mrad * plan.mphi), dtype=jnp.float64)
-        case BracketStrategy.V5:
-            kernel_name = (
-                "cufft_graph_bracket_fp64_ffi" if fp64 else "cufft_graph_bracket_true_fp32_ffi"
-            )
-        case _:
-            raise ValueError(f"Expected a CUDA bracket, got {plan.strategy}")
+    if plan.strategy is not BracketStrategy.CUFFTDX:
+        raise ValueError(f"Expected a CUDA bracket, got {plan.strategy}")
     mrad, mphi = plan.mrad, plan.mphi
-    if plane:
-        static = (kx_vec, ky_vec, dum_s.reshape(-1))
-    else:
-        inverse_jind = jnp.full((mrad,), -1, dtype=jnp.int32)
-        inverse_jind = inverse_jind.at[jind].set(jnp.arange(jind.shape[0], dtype=jnp.int32))
-        static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
+    jind = pre.spectral.jind
+    if mrad != pre.spectral.mrad:
+        jind = build_jind(nkx, mrad, int(ixzero_static))
+    inverse_jind = jnp.full((mrad,), -1, dtype=jnp.int32)
+    inverse_jind = inverse_jind.at[jind].set(jnp.arange(nkx, dtype=jnp.int32))
+    static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
 
-    fold = False
-    attrs = {}
-    if plan.strategy is BracketStrategy.V6:
-        # only static scales can be passed as ffi attributes
-        scale = 1.0 + 0.0j
-        if not fp64 and np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
-            scale = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
-            # the product of an fp32 value and a 29-bit integer is exact in fp64
-            fold = scale.imag == 0.0 and scale.real.is_integer() and abs(scale.real) < 2**29
-        attrs = dict(
-            fold=np.int32(fold),
-            out_scale_re=scale.real,
-            out_scale_im=scale.imag,
-            fused=np.int32(fused),
-        )
+    kernel_name = "bracket_fp64_ffi" if fp64 else "bracket_mixed_ffi"
+    scale = None
+    if raw_spectrum:
+        kernel_name = "bracket_spectrum_ffi"
+    elif np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
+        factor = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
+        if factor.imag == 0:
+            scale = factor.real
 
     def kernel(d, a_pot, b_pot, vf):
         nsp_l, nv_l, nmu_l = d.shape[:3] if d.ndim == 6 else (1,) + d.shape[:2]
@@ -154,36 +136,28 @@ def apply(
             # stack the local batches after velocity sharding
             a_pot = jnp.concatenate([a_pot, b_pot.reshape(-1, nkx, nky)], axis=0)
         spec = jax.ShapeDtypeStruct(
-            (nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex64 if plane else jnp.complex128
+            (nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex64 if raw_spectrum else jnp.complex128
         )
         packed = d.reshape(-1, nkx, nky).astype(jnp.complex128)
         operands = (packed, a_pot.astype(jnp.complex128), *static, vf.reshape(-1))
-        common = dict(
+        call = ffi.ffi_call(kernel_name, spec, vmap_method="sequential")
+        out = call(
+            *operands,
+            batch=np.int32(nsp_l * nv_l * nmu_l),
+            mrad=np.int32(mrad),
+            mphi=np.int32(mphi),
+            nkx=np.int32(nkx),
+            nky=np.int32(nky),
+            nspec=np.int32(ns),
+            nsp=np.int32(nsp_l),
+            nv=np.int32(nv_l),
             b_inner=np.int32(n_pot_v_l * nmu_l * ns),
             ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
             iyzero=iyzero_static,
             em=np.int32(has_apar_batch),
-            **attrs,
+            out_scale=1.0 if scale is None else scale,
+            fused=np.int32(fused),
         )
-        if plane:
-            # per-call gradient buffer owned by XLA during graph capture
-            scratch = jax.ShapeDtypeStruct((a_pot.shape[0], mrad, mphi), jnp.complex64)
-            call = ffi.ffi_call(kernel_name, (spec, scratch), vmap_method="sequential")
-            out, _ = call(*operands, **common)
-        else:
-            call = ffi.ffi_call(kernel_name, spec, vmap_method="sequential")
-            out = call(
-                *operands,
-                batch=np.int32(nsp_l * nv_l * nmu_l),
-                mrad=np.int32(mrad),
-                mphi=np.int32(mphi),
-                nkx=np.int32(nkx),
-                nky=np.int32(nky),
-                nspec=np.int32(ns),
-                nsp=np.int32(nsp_l),
-                nv=np.int32(nv_l),
-                **common,
-            )
         return out.reshape(d.shape)
 
     args = (df, pot, pot_apar, vfac)
@@ -194,8 +168,8 @@ def apply(
         out = sharding.velocity_map(
             kernel, mesh, args, (vel, pot_ax, pot_ax, ("sp", "vp")), PartitionSpec(*vel)
         )
-    if plane:
+    if raw_spectrum:
         return out, float(mrad * mphi)
-    if not fold:
-        out = fft_prefactor * nl_scale * efun_sign * out
+    if scale is None:
+        out = fft_prefactor * jnp.float64(mrad * mphi) * efun_sign * out
     return out, 0.0

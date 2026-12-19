@@ -16,7 +16,7 @@ cmake --install _build
 ```
 
 - Single-configuration builds default to Release. CMake reports the selected Python interpreter, JAX include directory, CUDA toolkit and GPU architectures.
-- `GPU_ARCHITECTURES=native` targets the build machine's visible GPUs. For a CPU build node or a checkout shared across GPU generations, add e.g. `-DGPU_ARCHITECTURES="86;90;103"` to the configure command. The kernels require compute capability 8.0 or newer. The cuFFT LTO callbacks use their own `LTO_ARCHITECTURES` list (default `80;90;100`).
+- `GPU_ARCHITECTURES=native` targets the build machine's visible GPUs. For a CPU build node or a checkout shared across GPU generations, add e.g. `-DGPU_ARCHITECTURES="80;86;90;103"` to the configure command. The kernels require compute capability 8.0 or newer. The cuFFT LTO callbacks use their own `LTO_ARCHITECTURES` list (default `80;90;100`).
 - The default install places `libgyaradax_cuda.so` beside this file, where `cuda/library.py` loads it. Use `cmake --install _build --prefix /path/to/staging` to install elsewhere. For an existing build tree with a cached prefix, set `-DCMAKE_INSTALL_PREFIX="$PWD"` during configuration to install here.
 - Rebuild after switching to a checkout with different FFI signatures. The backend checks for required symbols before registering them with JAX.
 
@@ -36,38 +36,17 @@ The default build compiles all supported sweep variants ahead of time. On Linux 
 
 At plan initialization the backend resolves one C++ specialization for the active GPU. The configured Python, NVCC and host compiler must be available then, including for compiler version checks on cache hits. Set `GYARADAX_STENCIL_CACHE` to a persistent directory owned by the user with mode 0700. The default is `gyaradax-stencils-<uid>` under the system temporary directory. The cache key covers the source archive, compiler versions and flags, GPU architecture and recipe. Grid sizes that choose the same recipe share a cubin. Concurrent processes lock each entry and regenerate incomplete or damaged files. Loaded kernels stay resident for the process lifetime. Repeated RK steps use the prepared launch directly.
 
-## Optional cuFFTDx bracket
+## Poisson bracket
 
-When CMake finds the headers from `nvidia-mathdx`, it builds the v6 Poisson bracket in addition to the v5 and plane brackets. The v6 kernel combines cuFFT column passes on the retained ky columns with cuFFTDx row kernels that fuse the inverse row FFT, bracket and forward row FFT. To supply the headers directly, set `-DCUFFTDX_INCLUDE_DIR=/path/to/nvidia/mathdx/include`. An explicit directory must contain `cufftdx.hpp`.
+The CUDA backend requires cuFFTDx. CMake locates the headers in `nvidia-mathdx` or at `CUFFTDX_INCLUDE_DIR`. The default `CUFFTDX_NKY_MAX=192` controls the generated row lengths. For a smaller build through 257 × 65, use `-DCUFFTDX_NKY_MAX=65`. Run `gyaradax info` to see which lengths run without a cuFFTDx workspace on the current GPU in each precision. The planner keeps the native Y size when available, otherwise it selects the smallest compiled length at least `3 * nky - 2`.
 
-`BRACKET_V6_NKY_MAX` defaults to 192. CMake generates candidate row lengths from the same dealiased grid calculation as the solver and adds a power of two that fits every requested grid. A length requiring global workspace uses the next suitable built length. Run `gyaradax info` to see the compiled sizes. If v6 is unavailable or cannot cover a grid, the backend warns once and runs v5. Set `GYARADAX_BRACKET=v5` to select v5 explicitly.
+1. The inverse cuFFT column pass transforms only the signed retained Y bands. Packing combines both derivatives into one complex transform and projects the zero Y mode onto Hermitian symmetry.
+2. cuFFTDx transforms the potential rows once. For separable electromagnetic runs, two batches hold the gradients of `J0 * phi` plus the optional B_parallel correction and of `J0 * A_parallel`. The distribution kernel combines them with the signed velocity factor. It fuses the inverse row transforms, bracket and a paired real forward transform. An odd local batch uses a zero partner for its final plane.
+3. The forward cuFFT column pass transforms only the retained nonnegative Y band. Its store masks the zero mode when requested and applies any static real outer factor in FP64.
 
-## Experimental plane bracket
+FP64 uses cuFFT load and store callbacks. Mixed precision can select them with `fused_bracket`. Explicit packing uses the same device routines and also handles cuFFT plans that skip a callback during the initial probe. `GYARADAX_BRACKET_MRAD=auto` tests both local strides for single-pass column transforms. Use `native` to keep the GKW length.
 
-The plane kernel implements both FFT axes directly in CUDA. It builds with or without cuFFTDx.
-
-Set `GYARADAX_BRACKET=plane` before JAX traces the mixed-precision bracket. With `GYARADAX_BRACKET_MRAD=auto`, the retained spectrum selects the padded grid. An explicit override must match its X length. Both grids require centered kx modes. Incompatible requests raise an error. The v6 `fused_bracket` callback setting has no effect on this path.
-
-| Retained modes | Padded grid | Shared memory per block | Y rows per warp |
-|---|---|---:|---:|
-| 85 × 32 | 128 × 96 | 81.75 KiB | 4 |
-| 191 × 32 | 288 × 96 | 163 KiB | 4 |
-
-The kinetic benchmark config requests 192 kx modes and produces 191 retained modes. The 288-point kernel requires at least 163 KiB of opt-in shared memory per block. Run `GYARADAX_BRACKET=plane gyaradax info` to see which sizes the local build and device support.
-
-One kernel prepares potential gradients once per potential plane. The second assigns one 512-thread block per distribution plane and keeps both X passes, both Y passes and the determinant in that block. Both kernels group the independent input loads before forming the packed derivatives. Each thread handles up to 6 retained coefficients on the smaller grid and 12 on the larger grid. During packing, the block borrows the Y transpose buffer for the ky = 0 column. After a block barrier, consecutive threads read opposite kx pairs from that buffer and enforce Hermitian symmetry before the inverse X transform. This avoids rereading the mirrored coefficients from global memory. Check the compiler's spill report when changing the load grouping or the FFT stages.
-
-Each half warp owns one X column. Each lane transforms 8 or 18 values in registers, then the half warp transposes in the signed ky buffer. For 128 points the two interleaved 8 × 8 transposes leave one butterfly across adjacent lanes. For 288 points a 16 × 16 transpose gives each lane a complete 16-point FFT. The remaining two 16-point FFTs use XOR shuffles. C++ `constexpr` generates both axes' twiddle tables in FFT register order. Threads copy them from read-only device data into shared memory once per block. The X table uses 1 KiB or 2.25 KiB per block.
-
-Along Y, eight lanes compute one 96-point FFT as a 12-point transform per lane followed by an 8-point transform across lanes. The potential gradients and distribution use the same permuted physical order, so the determinant needs no sorting. The forward 8-point stage exchanges real samples between adjacent lanes and reconstructs bins 5–7 by conjugation. Only the first 32 Y modes survive, so each final radix-3 butterfly needs just its sum. Each warp runs two rounds on the smaller grid. On the larger grid every warp runs four rounds and the first eight warps handle the last 32 rows.
-
-The Y stage uses 16 KiB for warp-local transposes and 768 bytes for shared twiddle factors. Compare outputs with a mixed-precision tolerance because the FFT factorization differs from v6.
-
-For EM runs, the potential launch transforms two contiguous batches in local (species, mu, s) order. The first holds `J0 * phi` plus the optional B_parallel correction. The second holds `J0 * A_parallel`. The distribution launch groups adjacent parallel velocities for L2 reuse and combines the packed gradients with `apar_chi_vfac[species, v]` before the determinant. The distribution kernel loads gradients ahead of the inverse Y transform. On the 288 × 96 grid each lane transfers two consecutive samples of one field in a single 128-bit access. On the 128 × 96 grid it uses 64-bit loads to avoid register spills at two blocks per SM on Hopper. Both layouts keep the fields separate and store one complex FP32 value per field and padded grid point.
-
-The single-batch specialization handles ES, B_parallel alone and explicit velocity-dependent corrections. Such corrections require one potential plane per distribution plane.
-
-`bracket_plane_fp32_ffi` returns the masked spectrum and gradient scratch as `complex64`. The spectrum still needs the FFT scale of 128 × 96 or 288 × 96. The public nonlinear operator widens it to `complex128` before applying the scale, so JAX can fuse both operations into the RK4 update. The fused native and SBP RK kernels read the raw spectrum and apply the scale in FP64 when adding the nonlinear term. SBP uses one bracket operand for either the raw `complex64` spectrum or a scaled `complex128` cuFFT result. Only the latter can share storage with the outgoing stage. The SBP collision operand carries either nine real FP64 weights per velocity cell and spatial row (`has_coll=1`), a complex FP64 contribution for conservation corrections, or an empty buffer.
+The public mixed and FP64 operators return `complex128`. Fused native and SBP RK stages can instead consume the unscaled mixed `complex64` spectrum and apply the FFT scale in FP64. Only a full-size result can alias the outgoing SBP stage. Plans and buffers belong to a device and CUDA stream.
 
 ## Constrained origin collisions
 
@@ -90,7 +69,7 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 `types/physics.cuh` describes the terms used by each sweep. The FFI initializer selects the terms and a schedule once. `kernels/recipe.cuh` binds the resulting argument type and kernel in both build modes. Each recipe spells out the dependencies, evaluation order and fusion boundary. There is no automatic fusion search or timing-based tuning.
 
 - `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus index width and mode tiling. The standalone RHS can load velocity halos. For A_parallel alone without projection or velocity halos, it targets two blocks per SM with up to 384 threads each and an 80-register floor. It reads the stencil class at every row and the shift map only for taps crossing an end. For `ns >= 5` this schedules six map reads per column instead of `5 * ns`. The single-device RK recipe reads physical samples, reuses three velocity taps for collisions and writes the mixed accumulator and optional next stage. The per-species projection emits physical samples when it reconstructs them from the mixed variable.
-- `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output, plane spectrum and velocity schedule.
+- `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output, raw bracket spectrum and velocity schedule.
 - `sbp::VolumeSweep` selects halo depth, upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
 
 ### Shared operators and schedules
@@ -106,7 +85,7 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 - For SBP, `Schedule` extends the same bounds with a spatial tile. The register model follows `cuda_occupancy.h` for SM80 and newer: each of the four scheduler partitions must hold its share of the warps, including a partially filled last warp. The tile supplies `modes`, `min_rows`, `min_extent`, `internal_halos` and a shared byte count affine in row count. `min_rows` is the number of thread rows that load halo slots. The schedule requires `min_extent >= min_rows` at compile time, so no accepted spatial extent launches a strip without all its halo loaders. Only a schedule can create the `Plan` that launches its kernels. A plan has at least `min_rows` rows in every strip and at most `Arch::max_grid_yz` strips, and the balanced padding stays below one strip capacity. `TileFamily::select` returns a variant of the two plan types, so the launch takes the schedule from the plan and cannot pair a kernel with the other layout's plan. With `TileLayout::automatic` it estimates resident warps per row of work, including partial warps and the halos reread at internal cuts, when the strip counts differ. `TileLayout::compact` and `TileLayout::wide` force one layout. The runtime plan uses the device's per-SM, per-block and reserved shared memory limits. `execution/sbp/volume.cuh` defines the two SBP policies. The compact policy targets four resident blocks for collisionless curvature, which has fewer live values, and three for upwind, which holds an extra correction window across the publication barrier, or for fused collisions, which keep two three-point mu neighbours live during the contraction. Compact rank-one electromagnetic upwind stages without fused collisions reserve an extra register allocation unit per warp for the current accumulation. The eight-warp limit keeps three resident blocks and avoids spills in the rank-one sweep. The wide policy targets two. Upwind with fused collisions keeps the uniform five-plane stride in both policies to reduce address arithmetic. Other wide variants use two halo planes and budget two more register allocation units per warp, since separate halo addressing extends the live ranges of row offsets. The register floors are measured with the spill check, and the residency targets come from code generation and timings. Recheck both on odd and even sizes when changing a sweep. On SM103 the fused collision kernels relax the minimum resident block count of the launch bound by one to avoid spills at the same tile size.
 - `ops/velocity.cuh` visits a five-point window in increasing offset order. Native FP64 and double-single continue the parallel sum with staged register values. SBP starts a separate sum from a shared-memory window. The general native RHS evaluates D1 and D4 independently before scaling, since combining their coefficients would change rounding.
 - `ops/drive.cuh` defines drift on a physical distribution and drive on the potential and velocity-dependent field.
-- `ops/collision.cuh` defines the nine taps in coefficient table order. The standalone operator reads a staged neighbourhood. Native ES uses its velocity ring and distribution or shard halos. SBP reuses the physical velocity ring and rolls a three-sample register window for each adjacent magnetic moment.
+- `ops/collision.cuh` defines the nine taps in coefficient table order. The standalone operator reads a staged neighbourhood. Native ES uses its velocity ring and distribution or shard halos. SBP reuses the physical velocity ring and rolls a three-sample register window for each adjacent magnetic moment. With `has_coll=1`, the SBP volume kernel takes nine real FP64 weights per species, velocity cell and spatial row. With `has_coll=0`, the same operand holds the full `complex128` collision contribution when fusion is disabled or momentum or energy corrections are enabled, or an empty buffer when collisions are off.
 - `ops/distribution.cuh` distinguishes physical and mixed distributions. Reconstruct only when the input includes a skin correction. An A_parallel drive can also be present on an already physical input.
 - `ops/sbp/` contains the numerical contractions and lifts. The caller decides where to store the results. `execution/native/` and `execution/sbp/` define geometry and scratch sizes shared by host and device. Keep tuning decisions there and keep barriers out of numerical helpers.
 
@@ -155,11 +134,8 @@ The script checks each floating-point output against its own reference peak magn
 - `kernels/linear_rhs_fused.cu` runs the general native RHS or a fused RK stage with optional A_parallel, B_parallel and conservative parallel dissipation.
 - `kernels/collision_rhs.cu` evaluates the separate native collision stencil. It shares the tap ordering in `ops/collision.cuh` and halo layout in `execution/native/shard_halo.cuh` with the native sweep.
 - `kernels/field_moments.cu` computes velocity moments for the kinetic EM field solve.
-- `kernels/cufft_graph_bracket_true_fp32.cu`, `kernels/cufft_graph_bracket_fp64.cu`: v5 cuFFT Poisson bracket (mixed precision / FP64).
-- `kernels/cufft_bracket_v6.cu`: v6 Poisson bracket (needs cuFFTDx, see above).
-- `kernels/bracket_v5_pack_select.cuh`: explicit pack kernel and the plan-time C2C path selection of the v5 bracket.
-- `lto_callbacks/`: cuFFT LTO load/store callbacks and the shared pack routines.
-- `kernels/bracket_plane.cu` implements both optional plane sizes.
+- `kernels/bracket.cu` implements both precisions of the cuFFTDx row kernels, cuFFT column plans and JAX bindings.
+- `lto_callbacks/` contains the cuFFT load and store callbacks and shared pack routines.
 
 ### Comparing Python solver changes
 
