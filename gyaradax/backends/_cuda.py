@@ -47,7 +47,7 @@ class CUDAOps(SolverOps):
 
     def __post_init__(self):
         if self.mesh is not None and self.pre.sbp is not None:
-            raise NotImplementedError("Multi-device SBP requires backend='jax'")
+            _sbp.check_mesh(self.pre.sbp, self.mesh)
         library.register_ffi()
         self.fused_bracket = self.mixed_precision and self.fused_bracket
 
@@ -115,6 +115,7 @@ class CUDAOps(SolverOps):
                     pre,
                     mixed=True,
                     collision=plan.collisions,
+                    mesh=self.mesh,
                     rk=(prev, acc, bracket_rhs, c_acc, c_stage),
                 )
             case RKStrategy.NATIVE:
@@ -204,7 +205,9 @@ class CUDAOps(SolverOps):
             return slope, phi, apar, bpar
         moments, fields = sbp_stage_fields(dg, params, pre, carry)
         collision = plan.collisions if plan is not None else dispatch.sbp_collisions(params, pre)
-        slope = _sbp.volume(dg, fields, moments, params, pre, mixed=True, collision=collision)
+        slope = _sbp.volume(
+            dg, fields, moments, params, pre, mixed=True, collision=collision, mesh=self.mesh
+        )
         return slope, fields[0], fields[1], fields[2]
 
     def _linear_rhs(self, df, phi, params, apar, bpar, df_is_g, plan=None):
@@ -233,6 +236,7 @@ class CUDAOps(SolverOps):
                 pre,
                 mixed=df_is_g,
                 collision=plan.collisions,
+                mesh=self.mesh,
             )
 
         f_phys = None

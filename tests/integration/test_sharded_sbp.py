@@ -13,12 +13,12 @@ import pytest
 
 from gyaradax import sharding
 from gyaradax.backends import create_ops
-from gyaradax.backends.planning import FieldStrategy
+from gyaradax.backends.planning import CollisionStrategy, FieldStrategy, RKStrategy
 from gyaradax.core.params import GKParams
 from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.prepare import _initial_state, gk_init
+from gyaradax.solver.prepare import _initial_state, gk_init, prepare_solver
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import rel_l2
 from tests.support.sharding import collective_sizes
@@ -83,8 +83,8 @@ def _params(scheme, origin, model, em, collisions, damping="curvature"):
     return p
 
 
-def _case(*model, nmu=2, nvpar=8, nky=2, **solver):
-    geom = compute_geometry(
+def _geometry(nmu, nvpar=8, nky=2):
+    return compute_geometry(
         q=1.5,
         shat=0.35,
         eps=0.19,
@@ -96,6 +96,10 @@ def _case(*model, nmu=2, nvpar=8, nky=2, **solver):
         geom_type="circ",
         ikxspace=1,
     )
+
+
+def _case(*model, nmu=2, nvpar=8, nky=2, **solver):
+    geom = _geometry(nmu, nvpar, nky)
     params = replace(_params(*model), **solver)
     df, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
@@ -250,8 +254,128 @@ def test_initial_state_and_diagnostics_trace():
         assert rel_l2(a, b) < 1e-13
 
 
+CUDA_CASES = [
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_sp": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "b", True), 2, {"n_gpus_sp": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "b", True), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "a", False), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "frozen", "adiabatic", "es", False), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_sp": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "frozen", "adiabatic", "es", True, "upwind"), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "a", True), 4, {"n_gpus_sp": 2, "n_gpus_mu": 2}),
+]
+
+
 @pytest.mark.cuda
-def test_cuda_rejects_sbp_mesh():
-    _, _, params, _, pre = _case("sbp_4_2", "frozen", "adiabatic", "es", False)
-    with pytest.raises(NotImplementedError, match="backend='jax'"):
-        create_ops(pre, replace(params, backend="cuda", n_gpus_vp=2))
+@pytest.mark.parametrize(
+    "model,nmu,mesh",
+    CUDA_CASES,
+    ids=lambda x: _ids(x) if isinstance(x, (tuple, dict)) else f"nmu{x}",
+)
+def test_cuda_sharded_matches_single_device(model, nmu, mesh):
+    """Compare local CUDA sweeps with one GPU over a full stage and three steps."""
+    if jax.device_count() < np.prod(list(mesh.values())):
+        pytest.skip(f"insufficient devices for {mesh}")
+    df, geom, params, state, pre = _case(*model, nmu=nmu, backend="cuda", linear_arith="fp64")
+    stage = create_ops(pre, params).linear_stage(df, geom, params)
+    ref = gksolve(df, geom, params, state, 3, pre=pre)
+
+    df_s, sharded, pre_s = _distribute(df, geom, params, mesh)
+    ops = create_ops(pre_s, sharded)
+    assert ops.plan(df_s, sharded).rk is RKStrategy.SBP
+    stage_s = jax.jit(lambda d: ops.linear_stage(d, geom, sharded))(df_s)
+    out = jax.jit(lambda d, s, p: gksolve(d, geom, sharded, s, n_steps=3, pre=p))(
+        df_s, state, pre_s
+    )
+
+    for a, b in zip(stage_s, stage, strict=True):
+        if b is not None:
+            assert rel_l2(a, b) < 1e-14
+    assert rel_l2(out[0], ref[0]) < 1e-14
+    assert rel_l2(out[1][0], ref[1][0]) < 1e-14
+    assert out[0].addressable_shards[0].data.shape == df_s.addressable_shards[0].data.shape
+    assert abs(float(pre_s.linear_dt_limit) / float(pre.linear_dt_limit) - 1) < 1e-12
+
+
+@pytest.mark.cuda
+def test_cuda_rejects_vpar_split():
+    """The CUDA sweep keeps vpar whole and says which splits it supports."""
+    _, geom, params, _, _ = _case(
+        "sbp_4_2", "constrained", "kinetic", "es", True, backend="cuda", linear_arith="fp64"
+    )
+    with pytest.raises(NotImplementedError, match="species and mu splits"):
+        linear_precompute(geom, replace(params, n_gpus_vp=2))
+
+
+@pytest.mark.cuda
+def test_cuda_rejects_face_rank_beyond_mu_block():
+    """A mu split must leave the open-face rank inside each local mu block."""
+    _, geom, params, _, pre = _case(
+        "sbp_4_2", "constrained", "kinetic", "b", True, backend="cuda", linear_arith="fp64"
+    )
+    assert pre.sbp.mu_basis.shape[-1] == 2
+    with pytest.raises(NotImplementedError, match="open-face rank"):
+        linear_precompute(geom, replace(params, n_gpus_mu=2))
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("axis", ["sp", "mu"])
+def test_cuda_sbp_local_collisions(axis):
+    """The fused sweep needs whole mu. A mu split exchanges collision halos."""
+    df, geom, params, state, pre = _case(
+        "sbp_4_2_linked",
+        "frozen",
+        "kinetic",
+        "a",
+        True,
+        "upwind",
+        nmu=4,
+        backend="cuda",
+        fused_linear=True,
+        coll_mom_conservation=False,
+        coll_ene_conservation=False,
+    )
+    ref = gksolve(df, geom, params, state, 3, pre=pre)
+    local, distributed, tables = _distribute(df, geom, params, {f"n_gpus_{axis}": 2})
+    plan = create_ops(tables, distributed).plan(local, distributed)
+    expected = CollisionStrategy.FUSED if axis == "sp" else CollisionStrategy.CUDA
+    assert plan.collisions is expected
+    out = gksolve(local, geom, distributed, state, 3, pre=tables)
+    assert rel_l2(out[0], ref[0]) < 1e-13
+    assert rel_l2(out[1][0], ref[1][0]) < 1e-13
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("nky", [2, 8])
+def test_cuda_prepared_sbp_mesh(nky):
+    """Check both whole and tiled upwind solves in the mixed-precision RK scan."""
+    if jax.device_count() < 4:
+        pytest.skip("requires four devices")
+    geom = _geometry(4, nky=nky)
+    params = replace(
+        _params("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"),
+        backend="cuda",
+        mixed_precision=True,
+        fused_linear=True,
+        coll_mom_conservation=False,
+        coll_ene_conservation=False,
+    )
+    single = prepare_solver(geom, params)
+    ref = single.run(single.initialize(), steps=3)
+    solver = prepare_solver(geom, replace(params, n_gpus_sp=2, n_gpus_mu=2))
+    state = solver.initialize()
+
+    def run(state, ops):
+        return replace(solver, ops=ops).run(state, steps=3)
+
+    scan = jax.jit(run).lower(state, solver.ops).compile()
+    out = scan(state, solver.ops)
+    assert rel_l2(out.state.df, ref.state.df) < 1e-6
+    assert rel_l2(out.phi, ref.phi) < 1e-6
+    assert out.state.df.addressable_shards[0].data.nbytes == state.df.nbytes // 4
+    # tiled solves return only the local species of each rank-two projection
+    projection = state.df.nbytes // 2
+    limit = projection // 2 if nky % 4 == 0 else projection
+    assert max(collective_sizes(scan.as_text(), "all-gather"), default=0) <= limit

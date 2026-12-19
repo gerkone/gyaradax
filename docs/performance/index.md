@@ -165,7 +165,7 @@ The general native RHS selects the offset width from the operand sizes. It uses 
 
 The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution.
 
-JAX supplies the SBP collision contribution by default. With `fused_linear: true`, the volume sweep evaluates the local nine-point collision stencil on the physical distribution before the linear mask. It reuses the central velocity column and advances two private windows for the neighbouring magnetic moments, reading at most two new samples per velocity step. This avoids writing and rereading a full distribution of collision rates. Momentum or energy conservation requires reductions across velocity space, so JAX supplies the corrected contribution separately. The constrained origin still uses its own Landau solve.
+JAX supplies the SBP collision contribution by default. With `fused_linear: true` and a local magnetic moment axis, the volume sweep evaluates the local nine-point collision stencil on the physical distribution before the linear mask. It reuses the central velocity column and advances two private windows for the neighbouring magnetic moments, reading at most two new samples per velocity step. This avoids writing and rereading a full distribution of collision rates. When $\mu$ is split, the standalone CUDA collision kernel exchanges one plane with each neighbour and writes a local collision rate for the sweep. Momentum or energy conservation requires reductions across velocity space, so JAX supplies the corrected contribution separately. The constrained origin still uses its own Landau solve.
 
 Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses three peer cells for SBP 4-2 and four for the optimized 4-2 closure.
 
@@ -282,6 +282,12 @@ On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes f
 
 Both SBP closures support species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
 
+On CUDA, split SBP over species and $\mu$. The sweep keeps $v_\parallel$ local. Each $\mu$ block must accommodate the open-face rank. Use fewer $\mu$ partitions or select `backend: jax` if the block is too small. The CUDA field contractions sum the local contributions before lifting the fields.
+
+With upwinding, the volume solve couples all species and parallel velocities at each $k_y$. If species are split and the number of $k_y$ modes is divisible by the device count $P$, each GPU solves a distinct interval of $k_y$. The devices reduce the two projections over $\mu$, exchange species for Fourier modes, then return the corrections to the local species. The distribution and its FFTs stay on the velocity mesh. For a pure $\mu$ split or uneven mode counts, the devices sum over $\mu$ and gather any split species before solving all modes locally.
+
+Each projected direction in the tiled pole solve occupies $16 N_{\rm sp} N_v r N_s N_{kx} N_{ky}/P$ bytes per device in FP64 for basis rank $r$. The solve reuses its inputs for the corrections when the kernel reads each input once. On the kinetic electrostatic grid with linked upwinding, the four-device solve operates on 26.86 MiB per direction. The largest exchanged array is 53.72 MiB. Gathering both species before the solve would require 107.44 MiB per direction.
+
 ### Estimating JAX SBP scaling
 
 On a fixed grid, start with the one-device step time divided by the device count $P$. The bracket transforms only the last two axes, so the FFTs and most volume work run on local blocks. Add four sets of field reductions and open-face communication per RK4 step. For a split in $v_\parallel$, add one exchange of two planes with each neighbour per stage. The skew derivative and fourth difference share that halo. The velocity moments use signed weights on each device, so reflected velocities need only meet in the reduced solves. Fluxes reduce over local velocities before combining species results at the end of a block.
@@ -341,3 +347,23 @@ The table reports ms per step on one NVLink-connected H200 node with JAX 0.12.1.
 Grid throughput and simulated time per wall second can diverge. In the collisional run the mean timestep fell from 0.004 at 12 points to 0.00009746 at 96 points. The latter matched the coupled solver's linear stability limit with its safety factor. At eight GPUs the run advanced 2.33% as much simulated time per wall second as the single-device run. The finer velocity grid makes the explicit collision operator stiffer.
 
 Setup and initialization also grew from 73 to 322 seconds for this case. Peak JAX memory per GPU rose from 20.31 to 25.25 GiB. For kinetic electrostatics the corresponding peaks were 15.24 and 16.67 GiB. These measurements cover a single node and refinement along $\mu$ only.
+
+### CUDA SBP scaling on H200
+
+The CUDA runs use the kinetic cases and timing protocol above on a single NVLink-connected H200 node with JAX 0.12.1. Set `backend: cuda`, `linear_arith: fp64`, `mixed_precision: true` and `fused_linear: true`. The cuFFTDx bracket uses a $288 \times 96$ transform. The electromagnetic case uses JAX for the conservation-corrected collision rate.
+
+For strong scaling the grid stays fixed and the meshes are 1 × 1 × 1, 2 × 1 × 1 and 2 × 1 × 2 in species, $v_\parallel$ and $\mu$ order. The table gives steps per second and the four-GPU speedup and efficiency relative to one GPU.
+
+| Workload | 1 GPU | 2 GPUs | 4 GPUs | Speedup | Efficiency |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Electrostatic | 18.05 | 32.85 | 63.18 | 3.50× | 87.5% |
+| Electromagnetic with collisions | 10.80 | 19.69 | 32.65 | 3.02× | 75.6% |
+| Linked upwind | 15.90 | 27.62 | 45.92 | 2.89× | 72.2% |
+
+For electrostatic weak scaling, keep 12 magnetic moment points per device and split only $\mu$. The global grid has 12, 24 and 48 points on one, two and four GPUs. The table gives the median step time, $T(1)/T(P)$ and the largest JAX allocator peak across GPUs including setup. The allocator peak excludes memory retained by external CUDA libraries.
+
+| GPUs | ms/step | Efficiency | Peak GiB/GPU |
+| ---: | ---: | ---: | ---: |
+| 1 | 55.40 | 100.0% | 8.169 |
+| 2 | 59.57 | 93.0% | 8.397 |
+| 4 | 59.18 | 93.6% | 8.397 |

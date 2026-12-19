@@ -72,6 +72,9 @@ def sbp_collisions(params, pre) -> CollisionStrategy:
         or params.physics.coll_ene_conservation
     ):
         return CollisionStrategy.JAX
+    # the fused SBP sweep can only read local mu neighbours
+    if params.execution.n_gpus_mu > 1:
+        return CollisionStrategy.CUDA
     return CollisionStrategy.FUSED
 
 
