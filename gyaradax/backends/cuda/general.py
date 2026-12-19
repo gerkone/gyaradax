@@ -200,7 +200,7 @@ def linear_rhs(
     if rk is not None:
         if df_is_g:
             raise ValueError("Native RK requires physical inputs")
-        prev, acc, extra, plane, scale, c_acc, c_stage = rk
+        prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage = rk
         outputs = (
             jax.ShapeDtypeStruct(df.shape, jnp.complex128),
             jax.ShapeDtypeStruct(df.shape if prev is not None else (1,), jnp.complex128),
@@ -214,7 +214,7 @@ def linear_rhs(
             prev.astype(jnp.complex128) if prev is not None else dummy_c,
             acc.astype(jnp.complex128),
             extra.astype(jnp.complex128) if extra is not None else dummy_c,
-            plane if plane is not None else jnp.zeros((1,), jnp.complex64),
+            spectrum if spectrum is not None else jnp.zeros((1,), jnp.complex64),
             nsp=np.int32(nsp),
             nv=np.int32(nv),
             nmu=np.int32(nmu),
@@ -222,7 +222,7 @@ def linear_rhs(
             has_stage=np.int32(prev is not None),
             has_extra=np.int32(extra is not None),
             has_coll=np.int32(collisions),
-            plane_scale=scale,
+            spectrum_scale=spectrum_scale,
             **attrs,
         )
         return total, stage if prev is not None else None, None

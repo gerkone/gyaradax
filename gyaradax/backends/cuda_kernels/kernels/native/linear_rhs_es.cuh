@@ -123,8 +123,8 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     #pragma unroll 1
     for (int v = v0; v < v1; ++v) {
         const int field = base0 + v * plane;
-        // overlap the plane load with the stencil, including padded lanes
-        const float2 nl = Op::terms.plane ? __ldg(a.extra.plane + field) : make_float2(0, 0);
+        // overlap the spectrum load with the stencil, including padded lanes
+        const float2 nl = Op::terms.spectrum ? __ldg(a.extra.spectrum + field) : make_float2(0, 0);
         const int vn = v + Velocity5::upper;
         ring(vn % ring_size, tid) = load_plane(vn, vn < nv);
         __syncthreads();
@@ -189,7 +189,7 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
         if constexpr (!Op::terms.rk) {
             a.rhs_out[field] = k;
         } else {
-            a.extra.template add<Op::terms.plane>(field, nl, k.x, k.y);
+            a.extra.template add<Op::terms.spectrum>(field, nl, k.x, k.y);
             const double2 q = __ldg(&a.acc_in[field]);
             a.acc_out[field] = stencil::axpy(q, c_acc, k);
             if (a.stage_out) {
@@ -200,11 +200,11 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     }
 }
 
-template <bool DS, bool Collisions, bool RK, bool Plane, bool Sharded, int Chunk, bool Tall>
+template <bool DS, bool Collisions, bool RK, bool Spectrum, bool Sharded, int Chunk, bool Tall>
 struct Electrostatic {
     static constexpr auto name = "electrostatic::Electrostatic";
-    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK, Plane};
-    static_assert(!Plane || RK);
+    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK, Spectrum};
+    static_assert(!Spectrum || RK);
     using Math = std::conditional_t<terms.double_single, DoubleSingle, Fp64>;
     static constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
     using Family = SweepFamily<terms.compact(), edges>;

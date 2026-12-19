@@ -264,8 +264,8 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         res = axpy(res, 1, sum.value);
     }
     if constexpr (Terms.rk) {
-        if (a.rk.extra.plane)
-            a.rk.extra.add<true>(field_idx, __ldg(a.rk.extra.plane + field_idx), res.x, res.y);
+        if (a.rk.extra.spectrum)
+            a.rk.extra.add<true>(field_idx, __ldg(a.rk.extra.spectrum + field_idx), res.x, res.y);
         else
             a.rk.extra.add<false>(field_idx, {}, res.x, res.y);
         a.rhs_out[field_idx] = axpy(__ldg(a.rk.acc + field_idx), __ldg(a.rk.coef), res);

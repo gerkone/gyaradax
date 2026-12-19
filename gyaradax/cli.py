@@ -931,28 +931,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"lib path    : {library.LIB_PATH} ({'present' if library.LIB_PATH.exists() else 'missing'})")
     if cuda_ok:
         library.register_ffi()
-        forced = os.environ.get("GYARADAX_BRACKET")
-        sizes = ()
-        bracket = "v5 (library built without cuFFTDx)"
-        if library.has_bracket_v6:
-            archs, sizes = library.v6_build(False)
-            sms = ", ".join(str(a // 10) for a in archs)
-            bracket = f"v6 (cuFFTDx, SM {sms}; v5 with a warning elsewhere)"
-        if forced == "plane":
-            sizes_xy = []
-            for nkx in (85, 191):
-                try:
-                    from gyaradax.backends.cuda.bracket import plane_grid_mrad
-                    nx = plane_grid_mrad(nkx, 32, nkx // 2, 96, fp64=False)
-                except (ValueError, RuntimeError):
-                    continue
-                sizes_xy.append(f"{nx} x 96")
-            bracket = f"plane ({', '.join(sizes_xy)})" if sizes_xy else "plane unavailable"
-            bracket += " (requires mixed precision, supports ES and EM)"
-        print(f"bracket     : {bracket}{f'; GYARADAX_BRACKET={forced}' if forced else ''}")
-        if library.has_bracket_v6:
+        archs, mixed = library.cufftdx_build(False)
+        _, fp64 = library.cufftdx_build(True)
+        sms = ", ".join(str(a // 10) for a in archs)
+        print(f"bracket     : cuFFTDx rows, cuFFT columns (SM {sms})")
+        for label, sizes in (("mixed", mixed), ("fp64", fp64)):
             cover = f"nky <= {(max(sizes) + 2) // 3}" if sizes else "none on this GPU"
-            print(f"v6 sizes    : {', '.join(map(str, sizes))} ({cover})")
+            print(f"{label:<5} rows  : {', '.join(map(str, sizes))} ({cover})")
     nccl = importlib.util.find_spec("nvidia.nccl") is not None
     missing = "missing — multi-GPU needs nvidia-nccl-cu13 (cuda13 extra)"
     print(f"nccl        : {'found' if nccl else missing}")
@@ -1015,7 +1000,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--fused-bracket", action="store_true",
-        help="CUDA: mixed-precision bracket packs/unpacks inside the cuFFT passes (faster on B300)",
+        help="CUDA: pack and unpack the mixed-precision bracket inside the cuFFT column passes",
     )
     p.add_argument(
         "--linear-arith", choices=["fp64", "ds"], default=None,

@@ -37,15 +37,13 @@ Build options:
 `LTO_ARCHITECTURES`
 : Architectures of the cuFFT LTO callbacks, default `80;90;100`.
 
-`BRACKET_V6_NKY_MAX`
-: Largest `nky` with row kernels for the faster v6 bracket (default 192). The v6 bracket uses [cuFFTDx](https://docs.nvidia.com/cuda/cufftdx/), whose FFT lengths are fixed at compile time, so the build generates one kernel per dealiased row length. It needs `nvidia-mathdx`, which the `cuda13` extra installs. Each length adds about 3 s of build time, and the default build takes about 2 minutes.
+`CUFFTDX_NKY_MAX`
+: Largest retained `nky` used to generate cuFFTDx row lengths (default 192). For grids through 257 × 65, `-DCUFFTDX_NKY_MAX=65` shortens the build. The X transform uses cuFFT and has no corresponding compile-time grid limit.
 
-Grids the build does not cover (a larger `nky`, an architecture not built, a library without cuFFTDx) run the v5 bracket and log a warning naming the reason and the rebuild that fixes it. `gyaradax info` prints what the installed library provides, e.g.
+`CUFFTDX_INCLUDE_DIR`
+: Directory containing `cufftdx.hpp`. The CUDA backend requires these headers. By default CMake locates them in the Python package `nvidia-mathdx` from the `cuda13` extra.
 
-```text
-bracket     : v6 (cuFFTDx, SM 80, 103; v5 with a warning elsewhere)
-v6 sizes    : 4, 8, 16, 32, 36, 40, 64, 80, ..., 512, 576, 1024 (nky <= 342)
-```
+Run `gyaradax info` to see the compiled GPU architectures and the mixed and FP64 row lengths available on this device. The solver picks an alias-free compiled length for each grid. If the device or grid is outside the build, the error identifies the CMake setting to change.
 
 ## Multi-GPU
 

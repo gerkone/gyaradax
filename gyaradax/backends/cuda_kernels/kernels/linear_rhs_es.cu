@@ -33,21 +33,21 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     auto kx = layout.input<Scalar>(), ky = layout.input<Scalar>(), coll = layout.input<Scalar>();
     auto out = layout.output();
     Port<const double2> prev{}, acc{}, extra{};
-    Port<const float2> plane{};
+    Port<const float2> spectrum{};
     Port<const double> coef{};
     Port<double2> stage{};
     bool has_extra = false, has_stage = false;
-    double scale = 0;
+    double spectrum_scale = 0;
     if constexpr (RK) {
         prev = layout.input<double2>();
         acc = layout.input<double2>();
         extra = layout.input<double2>();
-        plane = layout.input<float2>();
+        spectrum = layout.input<float2>();
         coef = layout.input<double>();
         stage = layout.output();
         has_extra = layout.integer(attr::has_extra);
         has_stage = layout.integer(attr::has_stage);
-        scale = layout.real(attr::plane_scale);
+        spectrum_scale = layout.real(attr::spectrum_scale);
     }
     auto vp_halo = layout.input<double2>(), mu_halo = layout.input<double2>();
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid electrostatic RHS arguments");
@@ -86,7 +86,7 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                 if constexpr (RK) {
                     a.prev = prev(b, i);
                     a.acc_in = acc(b, i);
-                    a.extra = {has_extra ? extra(b, i) : nullptr, scale ? plane(b, i) : nullptr, scale};
+                    a.extra = {has_extra ? extra(b, i) : nullptr, spectrum_scale ? spectrum(b, i) : nullptr, spectrum_scale};
                     a.coef = coef(b, i);
                     a.acc_out = out(b, i);
                     if (has_stage) a.stage_out = stage(b, i);
@@ -95,13 +95,13 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                 }
                 return a;
             };
-            auto generate = [&]<bool Plane>() {
-                using Recipe = Electrostatic<ds, Coll, RK, Plane, Sharded, Schedule::chunk,
+            auto generate = [&]<bool Spectrum>() {
+                using Recipe = Electrostatic<ds, Coll, RK, Spectrum, Sharded, Schedule::chunk,
                                              std::is_same_v<typename Schedule::bounds, TallBounds>>;
                 static_assert(std::is_same_v<Schedule, typename Recipe::Schedule>);
                 return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
             };
-            if constexpr (RK) return specialize(generate, scale != 0);
+            if constexpr (RK) return specialize(generate, spectrum_scale != 0);
             else return generate.template operator()<false>();
         });
     };

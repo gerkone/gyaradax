@@ -1,5 +1,5 @@
 set(CUFFTDX_INCLUDE_DIR "" CACHE PATH "cuFFTDx headers (empty to detect with Python)")
-set(BRACKET_V6_NKY_MAX 192 CACHE STRING "Largest nky used to generate v6 row FFT lengths")
+set(CUFFTDX_NKY_MAX 192 CACHE STRING "Largest nky used to generate cuFFTDx row FFT lengths")
 
 function(add_cufftdx_bracket target)
     set(headers "${CUFFTDX_INCLUDE_DIR}")
@@ -11,8 +11,7 @@ function(add_cufftdx_bracket target)
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET)
         if(NOT EXISTS "${headers}/cufftdx.hpp")
-            message(STATUS "cuFFTDx unavailable, building the v5 and plane brackets only")
-            return()
+            message(FATAL_ERROR "CUDA backend requires nvidia-mathdx or CUFFTDX_INCLUDE_DIR")
         endif()
     elseif(NOT EXISTS "${headers}/cufftdx.hpp")
         message(FATAL_ERROR "CUFFTDX_INCLUDE_DIR must contain cufftdx.hpp (got '${headers}')")
@@ -37,14 +36,14 @@ function(add_cufftdx_bracket target)
     list(REMOVE_DUPLICATES sms)
     list(JOIN sms ", " sm_list)
 
-    if(NOT BRACKET_V6_NKY_MAX MATCHES "^[1-9][0-9]*$")
-        message(FATAL_ERROR "BRACKET_V6_NKY_MAX must be a positive integer")
+    if(NOT CUFFTDX_NKY_MAX MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "CUFFTDX_NKY_MAX must be a positive integer")
     endif()
     set(generator "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/fft_sizes.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${generator}" "${CMAKE_CURRENT_SOURCE_DIR}/../../operators/precompute.py")
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" "${generator}" "${BRACKET_V6_NKY_MAX}"
+        COMMAND "${Python3_EXECUTABLE}" "${generator}" "${CUFFTDX_NKY_MAX}"
         OUTPUT_VARIABLE sizes
         OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
@@ -52,10 +51,10 @@ function(add_cufftdx_bracket target)
     # A generated header keeps commas in template argument lists out of NVCC -D flags.
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gyx_dx_config.h"
         CONTENT "#define GYX_DX_ARCHS ${sm_list}\n#define GYX_DX_SIZES ${sizes}\n")
-    target_sources(${target} PRIVATE kernels/cufft_bracket_v6.cu)
-    set_source_files_properties(kernels/cufft_bracket_v6.cu PROPERTIES
+    target_sources(${target} PRIVATE kernels/bracket.cu)
+    set_source_files_properties(kernels/bracket.cu PROPERTIES
         COMPILE_OPTIONS "--threads=0"
         INCLUDE_DIRECTORIES "${headers};${headers}/../external/cutlass/include")
-    message(STATUS "cuFFTDx: ${headers} (SM ${sm_list}, nky <= ${BRACKET_V6_NKY_MAX})")
-    message(STATUS "v6 row FFT candidates: ${sizes}")
+    message(STATUS "cuFFTDx: ${headers} (SM ${sm_list}, nky <= ${CUFFTDX_NKY_MAX})")
+    message(STATUS "cuFFTDx row FFT candidates: ${sizes}")
 endfunction()

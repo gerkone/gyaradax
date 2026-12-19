@@ -37,7 +37,7 @@ class CUDAOps(SolverOps):
     """CUDA implementation of the solver operations, with fused FFI kernels.
 
     Custom kernels handle the linear RHS, field moments and nonlinear bracket.
-    The bracket uses cuFFT, cuFFTDx or the on-chip plane transforms. The JAX
+    The bracket uses cuFFT columns and fused cuFFTDx rows. The JAX
     ``use_z2z`` option has no effect here. Not differentiable.
     """
 
@@ -69,7 +69,12 @@ class CUDAOps(SolverOps):
         pre = self.pre
         devices = dispatch.device_count(dg, self.mesh)
         selection = bracket.stage_bracket(
-            params, dg.shape, pre, fp64=not self.mixed_precision, devices=devices
+            params,
+            dg.shape,
+            pre,
+            fp64=not self.mixed_precision,
+            devices=devices,
+            vp_devices=self.mesh.shape["vp"] if self.mesh is not None else 1,
         )
         return dispatch.resolve(
             dg,
@@ -84,15 +89,16 @@ class CUDAOps(SolverOps):
         """Pass the selected bracket directly to the fused RK update."""
         pre = self.pre
         phi, apar, bpar = fields
-        nl, plane_scale = None, 0.0
+        nl, spectrum_scale = None, 0.0
         if plan.bracket.strategy is not BracketStrategy.OFF:
-            nl, plane_scale = fft.apply(
+            nl, spectrum_scale = fft.apply(
                 self.pre,
                 dg,
                 phi,
                 mesh=self.mesh,
                 fp64=not self.mixed_precision,
                 fused=self.fused_bracket,
+                raw_spectrum=self.mixed_precision,
                 plan=plan.bracket,
                 apar=apar,
                 bpar=bpar,
@@ -107,17 +113,17 @@ class CUDAOps(SolverOps):
                     pre,
                     mixed=True,
                     collision=plan.collisions,
-                    rk=(prev, acc, nl, plane_scale, c_acc, c_stage),
+                    rk=(prev, acc, nl, spectrum_scale, c_acc, c_stage),
                 )
             case RKStrategy.NATIVE:
-                extra, plane = (None, nl) if plane_scale else (nl, None)
+                extra, spectrum = (None, nl) if spectrum_scale else (nl, None)
                 f, dproj = dg, None
                 if plan.linear is LinearStrategy.GENERAL:
                     f, dproj = general.stage_inputs(dg, apar, params, pre)
                 if plan.collisions is CollisionStrategy.CUDA:
                     coll = native.collision_rhs(self.mesh, f, params, pre)
                     extra = coll if extra is None else extra + coll
-                rk = (prev, acc, extra, plane, plane_scale, c_acc, c_stage)
+                rk = (prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage)
                 if plan.linear is LinearStrategy.GENERAL:
                     return general.linear_rhs(
                         self.mesh,
@@ -305,8 +311,6 @@ class CUDAOps(SolverOps):
         """Nonlinear bracket via the selected CUDA FFT pipeline.
 
         The gyro-averaged potential has its natural (nsp*nmu*ns) batch size.
-        The experimental plane kernel keeps both FFT axes on chip for
-        centered 85 x 32 and 191 x 32 mixed-precision spectra.
 
         Electromagnetic chi = J0*phi + bpar_chi*bpar + vfac[sp, v]*J0*apar is
         separable in vpar: the potentials A = J0*phi + bpar_chi*bpar and
@@ -329,7 +333,7 @@ class CUDAOps(SolverOps):
         Returns:
             Nonlinear RHS term III
         """
-        out, plane_scale = fft.apply(
+        out, _ = fft.apply(
             self.pre,
             df,
             phi,
@@ -345,8 +349,4 @@ class CUDAOps(SolverOps):
             apar=apar,
             bpar=bpar,
         )
-        if plane_scale:
-            # XLA can fuse this conversion and scale with the JAX RHS addition.
-            scale = fft_prefactor * jnp.float64(plane_scale) * efun_sign
-            return scale * out.astype(jnp.complex128)
         return out

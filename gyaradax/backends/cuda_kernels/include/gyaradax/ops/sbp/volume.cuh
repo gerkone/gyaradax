@@ -40,7 +40,7 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<rk, const Z *, 2> extra;
     const Z *__restrict__ origin;
     [[no_unique_address]] OptionalField<rk, const float2 *__restrict__> spectrum;
-    [[no_unique_address]] OptionalField<rk, double> plane_scale;
+    [[no_unique_address]] OptionalField<rk, double> spectrum_scale;
     [[no_unique_address]] OptionalField<N.has_apar, const Z *__restrict__> apar;
     [[no_unique_address]] OptionalField<N.has_apar, const double *__restrict__> bessel;
     [[no_unique_address]] OptionalField<N.has_apar, const double *__restrict__, 1> vfac;

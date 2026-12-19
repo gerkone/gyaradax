@@ -28,7 +28,7 @@ All timings on this page use two configs of the repository, with these grids $(n
 The columns are the backends and kernel options of the `solver` section:
 
 - **JAX**: `backend: jax`, the pure JAX solver.
-- **CUDA v6**: `backend: cuda` with the default kernels and the v6 bracket.
+- **CUDA** uses cuFFTDx for rows and cuFFT for columns. These measurements cover the versions and grids listed in the benchmark data.
 - **fused_lin**: `fused_linear: true`. One CUDA kernel per RK4 stage for the electrostatic linear RHS, with the collision stencil and the RK update.
 - **ds**: `linear_arith: ds`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
 - **fused_nl**: `fused_bracket: true`. The mixed-precision bracket packs and unpacks its data inside the cuFFT callbacks. Bitwise identical results on B300, also with collisions.
@@ -37,14 +37,14 @@ Steps per second in mixed precision, from `gyaradax bench` (median of four timed
 
 B300:
 
-| grid | JAX | CUDA v6 | + fused_lin + ds | + fused_lin + ds + fused_nl |
+| grid | JAX | CUDA | + fused_lin + ds | + fused_lin + ds + fused_nl |
 |---|---|---|---|---|
 | adiabatic | 31.2 (5.9) | 85.5 (2.6) | **137.8** (3.2) | 136.8 (3.2) |
 | kinetic | 4.25 (25.4) | 8.99 (20.2) | 16.6 (20.2) | **20.2** (20.2) |
 
 H100:
 
-| grid | JAX | CUDA v6 | + fused_lin | + fused_lin + ds | + fused_lin + ds + fused_nl |
+| grid | JAX | CUDA | + fused_lin | + fused_lin + ds | + fused_lin + ds + fused_nl |
 |---|---|---|---|---|---|
 | adiabatic | 31.7 (5.8) | 90.1 (2.5) | **124.3** (3.6) | 120.5 (3.1) | 99.2 (3.1) |
 | kinetic | 4.29 (25.3) | 9.61 (20.1) | **15.8** (20.1) | 15.5 (20.1) | 13.5 (20.1) |
@@ -114,14 +114,14 @@ Speed-up over JAX in FP64. Each label gives the gain over the preceding stage. G
 | 1 | JAX, FP64 | `mixed_precision: false` | 10.3 steps/s | 1.18 steps/s |
 | 2 | + mixed precision | `mixed_precision: true` | 31.2 steps/s | 4.22 steps/s |
 | 3 | + Z2Z packing | `use_z2z: true` | 47.1 steps/s | 5.24 steps/s |
-| 4 | + CUDA, v5 bracket | `backend: cuda`, `GYARADAX_BRACKET=v5` | 71.3 steps/s | 7.98 steps/s |
-| 5 | + v6 bracket | `GYARADAX_BRACKET_MRAD=native` | 81.4 steps/s | 5.50 steps/s |
-| 6 | + kx padding | default v6 | 85.6 steps/s | 9.35 steps/s |
+| 4 | + CUDA | 2D cuFFT reference | 71.3 steps/s | 7.98 steps/s |
+| 5 | + cuFFTDx rows | `GYARADAX_BRACKET_MRAD=native` | 81.4 steps/s | 5.50 steps/s |
+| 6 | + kx padding | automatic X padding | 85.6 steps/s | 9.35 steps/s |
 | 7 | + fused linear stage | `fused_linear: true` | 100.5 steps/s | 13.0 steps/s |
 | 8 | + double-single | `linear_arith: ds` | **137.7** steps/s | 17.8 steps/s |
 | 9 | + fused bracket packing | `fused_bracket: true` | 136.8 steps/s | **20.2** steps/s |
 
-Nonlinear RK4 steps per second on the adiabatic grid (32, 8, 16, 85, 32) and the kinetic grid (2, 32, 12, 18, 192, 32). Row 5 runs v6 at GKW's kx length. On the kinetic grid that length (294) needs three cuFFT passes, so v6 is slower than v5 until row 6 pads it to a single-pass length. Every stage keeps the results within round-off of the stage before, checked as described in {doc}`../validation/development`.
+Nonlinear RK4 steps per second on the adiabatic grid (32, 8, 16, 85, 32) and the kinetic grid (2, 32, 12, 18, 192, 32). At the kinetic grid’s native column length of 294, cuFFT needs three passes. Automatic padding selects a length that fits one pass. See {doc}`../validation/development` for the validation method.
 
 ### Mixed precision
 
@@ -131,13 +131,13 @@ The nonlinear bracket runs its FFTs in FP32. The linear terms, the field solve a
 
 The bracket needs the x and y derivatives of the potential and of the distribution. The two derivatives of one field are real in real space, so they fit in the real and imaginary parts of one complex inverse FFT. A stage then needs two inverse transforms instead of four. The gyro-averaged potential is not exactly Hermitian at $k_y = 0$, so that column is symmetrised first, otherwise the two channels leak into each other.
 
-### CUDA kernels and the v5 bracket
+### CUDA kernels
 
 With the native parallel closure the CUDA backend uses three kinds of kernels.
 
 - **Linear RHS.** One kernel applies the parallel and $v_\parallel$ stencils, the drifts, the drives and the dissipation in one pass, for all species in one launch. The stencil coefficients come from small per-class tables.
 - **Field moments.** The velocity moments behind the field solve, up to two per pass, with deterministic chunked sums.
-- **Bracket (v5).** cuFFT with LTO callbacks. The scatter onto the dealiased grid, the spectral derivatives and the gyro-average run inside the load callback of the inverse FFT, and the product inside the forward FFT. The electromagnetic potential is separable in $v_\parallel$, so only two potential planes per $(\mu, s)$ are transformed.
+- **Bracket.** cuFFT transforms the retained columns. cuFFTDx computes the row transforms and the real-space product.
 
 ```{figure} ../_static/figs/paper/stencil_fusion_v2.png
 :width: 60%
@@ -187,29 +187,27 @@ The volume kernel applies the FFT scale in FP64 after the linear mask. Curvature
 
 The kinetic origin projection changes only $k_x=k_y=0$. After the fused fourth stage, the solver recomputes the projected moments at that point and keeps the CUDA sums elsewhere. Those sums accumulate in velocity order, so the result can differ at roundoff from recomputing the full grid with paired velocities.
 
-### v6 bracket and kx padding
+### cuFFTDx rows and kx padding
 
-The 2D transforms of v5 include the zero padding in $k_y$. The v6 bracket splits them into 1D passes:
+The CUDA bracket avoids transforming zero-padded columns by splitting the work into three passes.
 
 1. a cuFFT column pass along $k_x$ on the retained $k_y$ columns only,
-2. one cuFFTDx kernel per row that does the inverse row FFT, the product with the potential row and the forward row FFT,
+2. cuFFTDx kernels that prepare the potential rows and fuse the inverse distribution FFT, product and forward row FFT,
 3. a column pass back on the kept columns.
 
-The row kernels are compiled for fixed lengths (`BRACKET_V6_NKY_MAX`, see {doc}`../getting_started/installation`). The column passes then use the smallest alias-free length that cuFFT runs as one kernel, instead of GKW's length: kx padding.
+The row kernels are compiled for fixed lengths (`CUFFTDX_NKY_MAX`, see {doc}`../getting_started/installation`). The column passes then use the smallest alias-free length that cuFFT runs as one kernel, instead of GKW's length: kx padding.
 
 ```{figure} ../_static/figs/diagrams/bracket_v6.png
 :width: 65%
 
-The v5 and v6 brackets.
+Two-dimensional transforms and the decomposition into column and row passes.
 ```
 
-### Experimental plane bracket
+### Potential reuse and RK accumulation
 
-Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM bracket for centered 85 × 32 and 191 × 32 spectra. The CUDA build includes it independently of cuFFTDx. Each block keeps one padded plane on chip through both FFT axes and the pointwise product. Potential gradients are prepared once and reused across velocity planes. Both fields share the FFTs’ internal point order. The 128 × 96 and 288 × 96 grids require 81.75 KiB and 163 KiB of shared memory per block, respectively.
+With $A_\parallel$ enabled, the potential transforms prepare two gradients per species, magnetic moment and parallel position. The first includes the $B_\parallel$ correction when present. The second comes from $J_0 A_\parallel$. The distribution kernel combines them with the signed parallel velocity coefficient in real space. On the kinetic grid this uses 864 gradient planes compared with 13,824 for a potential evaluated at every parallel velocity.
 
-With $A_\parallel$ enabled, the first kernel transforms two potential gradients per species, magnetic moment and parallel position. The first includes the $B_\parallel$ correction when present. The second comes from $J_0 A_\parallel$. The distribution kernel combines them with the signed parallel velocity coefficient in real space. On the kinetic grid this uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB) for a potential evaluated at every parallel velocity.
-
-The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX update widens it to `complex128` and applies the FFT scale in the RHS expression. All SBP closures consume the raw spectrum directly in the CUDA volume kernel. Fused native stages also consume the raw spectrum, including the single-device electromagnetic and conservative variants. All three paths keep the RK4 accumulation in FP64. The SBP kernel can reuse a full-precision cuFFT result as stage storage. The smaller plane spectrum needs separate storage from the FP64 stage. On the kinetic benchmark, the intermediate occupies 676 MB per stage and saves 5.41 GB of logical reads and writes per four-stage step. Peak device memory also depends on how XLA reuses the other buffers.
+Fused native and SBP stages read the unscaled mixed spectrum as `complex64` and apply the FFT scale in FP64. This halves the size of the bracket result read and written at each stage. The public nonlinear term and the full FP64 bracket return `complex128`. SBP can reuse a full-precision result as stage storage. The smaller mixed spectrum needs separate storage.
 
 ### Fused linear stage
 
@@ -229,23 +227,15 @@ The linear RHS is limited by FP64 throughput: about 60 ps per grid point on H100
 
 ### Fused bracket packing
 
-In mixed precision v6 packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, in two kernels over the whole distribution. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. This option leaves FP64 and v5 unchanged. On the benchmark grids above, fusion helped the kinetic case on B300 and slowed both cases on H100. The A100 tests also showed a slowdown.
+In mixed precision the CUDA bracket packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, in two kernels over the whole distribution. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. This option leaves FP64 unchanged. On the benchmark grids above, fusion helped the kinetic case on B300 and slowed both cases on H100. The A100 tests also showed a slowdown.
 
 Bitwise agreement depends on the FFT plan. On H200 with CUDA 13.4, both benchmark grids gave bitwise identical mixed-precision brackets with and without fusion at the automatic column lengths (128 and 288). Forcing `GYARADAX_BRACKET_MRAD=native` on the kinetic grid (294) changed the cuFFT factorization from three passes to two with fusion. The relative L2 difference between the two brackets was $1.2\times 10^{-6}$ on a seeded perturbation. Keep the FFT length and fusion setting fixed when comparing trajectories bitwise.
 
 ### Electrostatic row FFTs
 
-With 32 retained ky modes and a 96-point row FFT, the mixed-precision v6 distribution kernel specializes the mode count and omits the electromagnetic terms. After the forward FFT, a block barrier lets the Hermitian split reuse the FFT scratch space. This applies with either setting of `fused_bracket`.
+With 32 retained ky modes and a 96-point row FFT, the mixed-precision distribution kernel specializes the mode count and omits the electromagnetic terms. After the forward FFT, a block barrier lets the Hermitian split reuse the FFT scratch space. This applies with either setting of `fused_bracket`.
 
 On an RTX 3090, Nsight Compute measured about 24.5% achieved occupancy on both benchmark grids, up from 16.5%. Shared memory fell from 48 to 24 KiB per block and register use from 175 to 163 per thread, with no spills. With callback packing enabled, median bracket time over 12 alternating measurements fell from 1.900 to 1.831 ms adiabatic and from 14.140 to 13.777 ms kinetic. These timings exclude profiler replay.
-
-### Tried and dropped
-
-- A $v_\parallel$-fastest block order: more register spills, slower.
-- Earlier hand-written FFTs in the staged v6 pipeline ran slower than the library transforms.
-- FP64 emulation with Ozaki schemes: slower than double-single.
-
-Lessons that carried over between kernels are collected in `docs/cuda_experiments/README.md`: check register counts and spills with `cuobjdump --dump-resource-usage`, probe cuFFT callbacks once on a NaN buffer, and time with CUPTI, taking minima of interleaved runs.
 
 ## Grid sizes and FFT lengths
 
@@ -265,9 +255,9 @@ The bracket runs on the dealiased real-space grid. Its lengths are GKW's:
 Hints:
 
 - Powers of two and lengths of few prime factors run fastest in cuFFT. `nky = 40` gives `mphi = 128` for little more than `nky = 32` costs.
-- The CUDA v6 bracket has a cuFFTDx row kernel for every `nky` up to `BRACKET_V6_NKY_MAX` (build option, default 192). Lengths cuFFTDx can only run with a workspace (70, 90, 98, 140, ...) are replaced by the next built length that is still alias free, so only round-off changes (`nky = 24` runs at 80).
-- Along x the v6 column passes pick the smallest alias-free length that cuFFT runs as a single kernel (the GKW length 294 at `nkx = 191` needs three passes). `GYARADAX_BRACKET_MRAD=native|auto|N` overrides the choice.
-- v6 needs an even number of distribution planes per device. Otherwise, and for any grid the build does not cover, the bracket runs v5 and warns once with the reason. `GYARADAX_BRACKET=v5` selects v5 quietly.
+- The CUDA bracket has a cuFFTDx row kernel for every `nky` up to `CUFFTDX_NKY_MAX` (build option, default 192). Lengths cuFFTDx can only run with a workspace (70, 90, 98, 140, ...) are replaced by the next built length that is still alias free, so only round-off changes (`nky = 24` runs at 80).
+- Along x the column passes pick the smallest alias-free length that cuFFT runs as a single kernel (the GKW length 294 at `nkx = 191` needs three passes). `GYARADAX_BRACKET_MRAD=native|auto|N` overrides the choice.
+- Odd distribution batches use a zero partner in the last paired transform. If no compiled length covers the grid, rebuild with a larger `CUFFTDX_NKY_MAX`.
 - The electrostatic velocity sweep needs `ns <= 576` and fewer than 2^31 points per device. Double-single arithmetic requires this sweep. With electromagnetic fields or conservative parallel dissipation, `fused_linear` selects the general FP64 RK stage on one device. Sharded runs with those terms use an explicit update. Momentum or energy conservation corrections keep collisions separate.
 
 ## Memory

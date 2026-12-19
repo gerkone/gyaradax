@@ -142,6 +142,7 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
     monkeypatch.setattr(library, "is_available", lambda: True)
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     from gyaradax.backends._cuda import CUDAOps
+
     pre = SimpleNamespace(sbp=SimpleNamespace(**{key: object()}), native=None)
     ops = backends.create_ops(pre, GKParams(backend=backend))
     assert isinstance(ops, CUDAOps)
@@ -161,6 +162,12 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
         "sbp_upwind_zolotarev_ffi_initialize",
         "gyaradax_sweep_rows",
         "gyaradax_moment_chunks",
+        "gyaradax_cufftdx_archs",
+        "gyaradax_cufftdx_sizes",
+        "gyaradax_fft_workspace",
+        "bracket_spectrum_ffi",
+        "bracket_mixed_ffi",
+        "bracket_fp64_ffi",
     ],
 )
 def test_incomplete_cuda_library_rejected_before_registration(monkeypatch, missing):
@@ -190,7 +197,7 @@ def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypa
         gyaradax_plan_execute=object(),
         sbp_volume_ffi_initialize=object(),
         linear_rhs_fused_ffi_initialize=object(),
-        cufft_graph_bracket_fp64_ffi=object(),
+        bracket_fp64_ffi=object(),
     )
     types, targets = [], {}
 
@@ -202,7 +209,7 @@ def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypa
     monkeypatch.setattr(library.ffi, "pycapsule", lambda symbol: symbol)
     monkeypatch.setattr(library.ffi, "register_ffi_target", register)
     stencils = ("gyaradax.stencil.sbp_volume", "gyaradax.stencil.linear_rhs_fused")
-    library.register_targets(lib, stencils + ("cufft_graph_bracket_fp64_ffi",), "candidate_")
+    library.register_targets(lib, stencils + ("bracket_fp64_ffi",), "candidate_")
     assert types == [(1, 2)]
     for name in stencils:
         assert targets["candidate_" + name] == {
@@ -210,6 +217,4 @@ def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypa
             "initialize": getattr(lib, name.split(".")[-1] + "_ffi_initialize"),
             "execute": lib.gyaradax_plan_execute,
         }
-    assert targets["candidate_cufft_graph_bracket_fp64_ffi"] == {
-        "execute": lib.cufft_graph_bracket_fp64_ffi
-    }
+    assert targets["candidate_bracket_fp64_ffi"] == {"execute": lib.bracket_fp64_ffi}

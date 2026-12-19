@@ -25,12 +25,12 @@ from tests.support.matrix import pairwise_cases
 
 
 @pytest.fixture(autouse=True)
-def cpu_only(monkeypatch):
+def cpu_only(monkeypatch, fft_strides):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     monkeypatch.setattr(library, "sweep_rows", lambda: 600)
     monkeypatch.setattr(library, "moment_chunks", lambda rows, spatial: 1)
-    monkeypatch.delenv("GYARADAX_BRACKET_MRAD", raising=False)
-    monkeypatch.setenv("GYARADAX_BRACKET", "v5")
+    monkeypatch.setattr(library, "device_sm", lambda: 900)
+    monkeypatch.setattr(library, "cufftdx_build", lambda fp64, sm: ((900,), (16, 80, 96, 196)))
 
 
 def _plan(
@@ -128,25 +128,67 @@ def test_collision_and_field_selection():
     assert conservative.collisions is CollisionStrategy.JAX
 
 
-def test_bracket_summary_and_plan_share_overrides(monkeypatch):
+@pytest.mark.parametrize("fp64", [False, True])
+@pytest.mark.parametrize(
+    "nkx,nky,mrad,mphi,expected",
+    [(191, 24, 294, 70, (288, 80)), (257, 65, 392, 196, (392, 196))],
+)
+def test_bracket_dealiasing(fp64, nkx, nky, mrad, mphi, expected):
+    pre = SimpleNamespace(
+        grid=SimpleNamespace(ixzero=nkx // 2), spectral=SimpleNamespace(mrad=mrad, mphi=mphi)
+    )
+    plan = bracket.resolve(
+        (3, 1, 5, nkx, nky),
+        pre,
+        fp64=fp64,
+        devices=1,
+        vp_devices=1,
+        n_pot_v=1,
+        apar_batch=False,
+    )
+    assert (plan.mrad, plan.mphi) == expected
+    assert plan.strategy is BracketStrategy.CUFFTDX
+
+
+def test_bracket_build_limits(monkeypatch):
+    with pytest.raises(ValueError, match="CUFFTDX_NKY_MAX=67"):
+        bracket.row_size(False, 200, 67)
+    monkeypatch.setattr(library, "device_sm", lambda: 1030)
+    with pytest.raises(ValueError, match="SM 103 in GPU_ARCHITECTURES"):
+        bracket.row_size(True, 96, 32)
+
+
+def test_bracket_summary_and_local_strides(monkeypatch, fft_strides):
     params = GKParams(non_linear=True)
     shape = (8, 2, 8, 85, 32)
     pre = dict(grid=SimpleNamespace(ixzero=42), spectral=SimpleNamespace(mphi=96, mrad=144))
-    monkeypatch.setenv("GYARADAX_BRACKET", "plane")
-    monkeypatch.setattr(library, "plane_mrad", lambda nkx: 128)
-    assert str(_plan(params, shape, **pre).bracket) == "plane (128 x 96)"
-    assert _plan(params, shape, **pre).bracket.strategy is BracketStrategy.PLANE
-    monkeypatch.setenv("GYARADAX_BRACKET", "auto")
-    monkeypatch.setattr(bracket, "v6_row_size", lambda *args: (None, "unsupported"))
-    assert str(_plan(params, shape, **pre).bracket) == "v5 (144 x 96) (unsupported)"
-    assert _plan(params, shape, **pre).bracket.reason == "unsupported"
-    monkeypatch.setattr(bracket, "v6_row_size", lambda *args: (100, None))
-    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "128")
-    plan = _plan(params, shape, **pre).bracket
-    assert (plan.strategy, plan.mrad, plan.mphi) == (BracketStrategy.V6, 128, 100)
+    mesh = SimpleNamespace(shape={"vp": 2, "mu": 1})
+    plan = _plan(params, shape, mesh, **pre).bracket
+    assert str(plan) == "cufftdx (128 x 96)"
+    assert fft_strides == [(64 + 16) * 63, 64 * 32]
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "native")
+    assert _plan(params, shape, **pre).bracket.mrad == 144
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "126")
     with pytest.raises(ValueError, match="aliases"):
         _plan(params, shape, **pre)
+
+
+@pytest.mark.parametrize("n_pot_v, apar_batch, local_pot", [(1, True, 32), (6, False, 48)])
+def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch, local_pot):
+    pre = SimpleNamespace(
+        grid=SimpleNamespace(ixzero=42), spectral=SimpleNamespace(mphi=96, mrad=144)
+    )
+    # two species, three local velocities, one local magnetic moment and eight rows
+    bracket.resolve(
+        (2, 6, 2, 8, 85, 32),
+        pre,
+        fp64=False,
+        devices=4,
+        vp_devices=2,
+        n_pot_v=n_pot_v,
+        apar_batch=apar_batch,
+    )
+    assert fft_strides == [(48 + local_pot) * 63, 48 * 32]
 
 
 @pytest.mark.parametrize("arith,target", [("fp64", "es"), ("ds", "ds")])
@@ -182,7 +224,8 @@ def test_native_ffi_trace(arith, target):
 
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
 @pytest.mark.parametrize("collisions", [False, True])
-def test_sbp_stage_aliases(damping, collisions):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_sbp_stage_aliases(damping, collisions, mixed):
     from gyaradax.solver.stages import run_stages, stage_carry
 
     df, geometry, params, _ = noisy_case(
@@ -198,7 +241,7 @@ def test_sbp_stage_aliases(damping, collisions):
         },
     )
     pre = stage_coefficients(geometry, params)
-    ops = CUDAOps(pre)
+    ops = CUDAOps(pre, mixed_precision=mixed)
 
     def advance(g):
         carry = stage_carry(g, params, pre)
@@ -213,10 +256,11 @@ def test_sbp_stage_aliases(damping, collisions):
         collision = call.invars[7].aval
         assert collision.shape == ((1, 9, 8, 4, 16) if collisions else (0,))
         assert collision.dtype == (jnp.float64 if collisions else jnp.complex128)
+    stage = {} if mixed else {10: 1}
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
-        {10: 1},
-        {10: 1},
-        {9: 0, 10: 1},
+        stage,
+        stage,
+        {9: 0, **stage},
         {},
     ]
 
@@ -259,7 +303,7 @@ def test_supported_plan(case, record_property):
     assert plan.precision.value == case.arithmetic
     assert plan.parallel.closure.value == case.closure
     assert plan.mesh == (1, 2 if mesh else 1, 1)
-    assert not plan.diagnostics and not plan.bracket.reason
+    assert not plan.diagnostics
     if not cuda:
         expected = LinearStrategy.JAX, RKStrategy.EXPLICIT
     elif sbp:
@@ -286,5 +330,5 @@ def test_supported_plan(case, record_property):
     assert plan.collisions is collision
     bracket_strategy = BracketStrategy.OFF
     if case.evolution == "nonlinear":
-        bracket_strategy = BracketStrategy.V5 if cuda else BracketStrategy.JAX
+        bracket_strategy = BracketStrategy.CUFFTDX if cuda else BracketStrategy.JAX
     assert plan.bracket.strategy is bracket_strategy

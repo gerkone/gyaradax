@@ -91,7 +91,7 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
     results = (True,)
     if rk is not None:
         name += "_rk"
-        prev, acc, extra, plane, plane_scale, c_acc, c_stage = rk
+        prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage = rk
         want_stage = prev is not None
         coef = jnp.stack([jnp.asarray(c_acc, jnp.float64), jnp.asarray(c_stage, jnp.float64)])
         operands += (
@@ -102,12 +102,12 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
                 if extra is None
                 else (extra.astype(jnp.complex128), vel)
             ),
-            (jnp.zeros((1,), jnp.complex64), ()) if plane is None else (plane, vel),
+            (jnp.zeros((1,), jnp.complex64), ()) if spectrum is None else (spectrum, vel),
             (coef, ()),
         )
         attrs.update(
             has_extra=np.int32(extra is not None),
-            plane_scale=plane_scale,
+            spectrum_scale=spectrum_scale,
             has_stage=np.int32(want_stage),
         )
         results = (True, want_stage)

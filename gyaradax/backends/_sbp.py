@@ -402,9 +402,9 @@ def volume(
         raise ValueError(f"Unsupported SBP collision strategy {collision}")
 
     prev = acc = extra = None
-    plane_scale = c_acc = c_stage = 0.0
+    spectrum_scale = c_acc = c_stage = 0.0
     if rk is not None:
-        prev, acc, extra, plane_scale, c_acc, c_stage = rk
+        prev, acc, extra, spectrum_scale, c_acc, c_stage = rk
 
     defer = c_acc is None
     if defer:
@@ -446,7 +446,7 @@ def volume(
     if prev is not None and acc is not None and acc is not g:
         aliases[len(inputs)] = 0
     # the unscaled complex64 spectrum cannot alias a complex128 stage
-    if not plane_scale and extra is not None and prev is not None and extra is not g:
+    if not spectrum_scale and extra is not None and prev is not None and extra is not g:
         aliases[len(inputs) + 1] = 1
     call = ffi.ffi_call(
         "gyaradax.stencil.sbp_volume", out, vmap_method="sequential", input_output_aliases=aliases
@@ -454,7 +454,7 @@ def volume(
     total, stage, charge, dual, speed, current = call(
         *inputs,
         _complex(acc),
-        extra if plane_scale else _complex(extra),
+        extra if spectrum_scale else _complex(extra),
         _real(bessel),
         _real(vfac),
         _real(pre.fields.apar_v_weight if has_apar and rk is not None else None),
@@ -478,7 +478,7 @@ def volume(
         _complex(rate),
         data.face_slot,
         *up,
-        plane_scale=plane_scale,
+        spectrum_scale=spectrum_scale,
         mixed=np.int32(mixed and has_apar),
         has_coll=np.int32(collision is CollisionStrategy.FUSED),
         layout=np.int32(VolumeLayout(layout)),

@@ -12,7 +12,7 @@ struct ParallelTerms {
 };
 
 struct ElectrostaticTerms {
-    bool double_single, collisions, rk, plane;
+    bool double_single, collisions, rk, spectrum;
 
     consteval bool compact() const { return double_single && !collisions; }
 };

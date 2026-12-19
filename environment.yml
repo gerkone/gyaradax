@@ -25,4 +25,5 @@ dependencies:
 
   - pip:
     - "jax[cuda13-local]"
+    - nvidia-mathdx
   
