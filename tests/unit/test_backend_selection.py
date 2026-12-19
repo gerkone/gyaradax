@@ -174,7 +174,14 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
 
 
 @pytest.mark.parametrize(
-    "missing", ["sbp_faces_ffi", "sbp_upwind_project_ffi", "sbp_upwind_zolotarev_ffi"]
+    "missing",
+    [
+        "sbp_faces_ffi",
+        "sbp_upwind_project_ffi",
+        "sbp_upwind_zolotarev_ffi",
+        "gyaradax_sweep_rows",
+        "gyaradax_moment_chunks",
+    ],
 )
 def test_incomplete_cuda_library_rejected_before_registration(monkeypatch, missing):
     from gyaradax.backends.cuda import library

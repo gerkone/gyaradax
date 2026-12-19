@@ -27,6 +27,8 @@ from tests.support.matrix import pairwise_cases
 @pytest.fixture(autouse=True)
 def cpu_only(monkeypatch):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
+    monkeypatch.setattr(library, "sweep_rows", lambda: 600)
+    monkeypatch.setattr(library, "moment_chunks", lambda rows, spatial: 1)
     monkeypatch.delenv("GYARADAX_BRACKET_MRAD", raising=False)
     monkeypatch.setenv("GYARADAX_BRACKET", "v5")
 
@@ -70,9 +72,9 @@ def test_stencil_limits_are_local_and_shared(arith):
     mesh = SimpleNamespace(shape={"vp": 2, "mu": 1})
     local = _plan(params, shape, mesh, **features)
     assert local.linear is strategy and local.rk is RKStrategy.NATIVE
-    assert _plan(params, (8, 2, 576, 7, 4), **features).linear is strategy
+    assert _plan(params, (8, 2, 600, 7, 4), **features).linear is strategy
     for blocked in (
-        _plan(params, (8, 2, 577, 7, 4), **features),
+        _plan(params, (8, 2, 601, 7, 4), **features),
         _plan(params, projection=SimpleNamespace(s_disp_par_tab=jnp.zeros(9)), **features),
         _plan(replace(params, nlapar=True), **features),
         _plan(replace(params, nlbpar=True), **features),

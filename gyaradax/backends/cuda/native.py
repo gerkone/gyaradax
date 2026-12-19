@@ -9,6 +9,7 @@ from jax import ffi
 from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
+from gyaradax.backends.cuda import library
 from gyaradax.backends.cuda.dispatch import velocity_axes
 from gyaradax.backends.cuda.tables import electrostatic_tables
 from gyaradax.backends.planning import CollisionStrategy, ExecutionPlan, LinearStrategy
@@ -234,7 +235,7 @@ def field_moments(mesh, g, weights, g2f=None, apar=None):
 
     def moments(g_l, w0, w1, g2f_l, apar_l):
         n_rows, n_spatial = int(np.prod(g_l.shape[:3])), ns * nkx * nky
-        n_chunks = max(1, min(n_rows, 2048 // -(-n_spatial // 128)))
+        n_chunks = library.moment_chunks(n_rows, n_spatial)
         partial = ffi.ffi_call(
             "field_moments_ffi",
             jax.ShapeDtypeStruct((n_chunks, n_w, n_spatial), jnp.complex128),

@@ -2,6 +2,7 @@
 
 import math
 
+from gyaradax.backends.cuda import library
 from gyaradax.backends.planning import (
     BracketPlan,
     BracketStrategy,
@@ -42,8 +43,9 @@ def _ineligible(df, pre, has_em, devices) -> str | None:
         return "electromagnetic runs are not supported"
     if pre.native.streaming.projection is not None:
         return "conservative parallel dissipation is not supported"
-    if df.shape[-3] > 576:
-        return f"needs ns <= 576 (ns={df.shape[-3]})"
+    limit = library.sweep_rows()
+    if df.shape[-3] > limit:
+        return f"needs ns <= {limit} (ns={df.shape[-3]})"
     if math.prod(df.shape) // devices >= 2**31:
         return "grid exceeds 32-bit indexing"
     return None
