@@ -356,7 +356,8 @@ struct PoleWindow {
 };
 
 template <UpwindCfg Cfg, int Rows>
-__device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int row) {
+__device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int row,
+                                                      bool clear = true) {
     constexpr int rank = Cfg.rank;
     const auto &chain = p.chain;
     const int stride = chain.ns * chain.nk;
@@ -366,7 +367,7 @@ __device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int 
     const bool left = chain.complete(s, k);
     const bool right = s ? chain.complete(s - 1, k) : prev >= 0;
     const bool open_right = s == chain.ns - 1 && chain.links[chain.nk + k] < 0;
-    if (!left || (prev >= 0 && !right) || open_right) {
+    if (clear && (!left || (prev >= 0 && !right) || open_right)) {
         for (int av = row; av < p.na * p.nv; av += Rows) {
 #pragma unroll
             for (int r = 0; r < rank; ++r) {
@@ -379,7 +380,7 @@ __device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int 
     }
     // An unpaired centre node on a symmetric grid has zero streaming speed.
     if constexpr (Cfg.paired) {
-        if (p.nv % 2) {
+        if (clear && p.nv % 2) {
             for (int a = row; a < p.na; a += Rows) {
 #pragma unroll
                 for (int r = 0; r < rank; ++r) {
@@ -457,12 +458,17 @@ __device__ __forceinline__ void dm16n8k16(double &d0, double &d1, double &d2, do
 
 #endif
 
-// four contiguous cells and both incident bases per warp
-template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
+template <UpwindCfg Cfg, bool RegOut>
+__global__ void sbp_upwind_zolotarev_dmma(Poles p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    static_assert(!RegOut || Cfg.rank == 1);
+    constexpr bool Split = RegOut && Cfg.rank == 2;
+    static_assert(!Split || Cfg.paired);
     constexpr int n = Cfg.order(), rank = Cfg.rank;
-    using Layout = DmmaScratch<n, rank>;
+    using Layout = DmmaScratch<n, rank, Split>;
+    if constexpr (Split) {
+        p.nv = 2 * Layout::rows;
+        p.na = 2;
+    }
     constexpr int in_stride = Layout::velocity_stride;
     constexpr int s_stride = Layout::pole_stride;
     extern __shared__ double dmma_smem[];
@@ -471,7 +477,15 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
     int g = lane >> 2, t = lane & 3;
     int j = int(blockIdx.x) * Layout::cells + t;
     int stride = p.chain.ns * p.chain.nk;
-    const PoleWindow window = prepare_window<Cfg, 8>(p, j, g);
+    PoleWindow window = prepare_window<Cfg, 8>(p, j, g, !Split || blockIdx.y == 0);
+    if constexpr (Split) {
+        if (blockIdx.y) {
+            p.hl = p.hr;
+            p.ol = p.on;
+            window.left = window.right;
+        }
+        window.right = -1;
+    }
     const bool active = window.active();
     int m = Cfg.paired ? p.nv / 2 : p.nv;
     int total_u = p.na * m;
@@ -504,6 +518,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
     }
     __syncwarp();
 
+    double incident[2][rank][2][4]{};
     double ro0_le[4]{}, ro0_lo[4]{}, ro0_re[4]{}, ro0_ro[4]{};
     double ro1_le[4]{}, ro1_lo[4]{}, ro1_re[4]{}, ro1_ro[4]{};
 
@@ -513,7 +528,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
         const double *pb = p.phi + (tab * p.na + a) * phi_species;
         const double *r0 = pb + (base + g) * m + v0 + t;
         const double *r1 = r0 + 8 * m;
-        if (base + 15 < p.count && v0 + 15 < m) [[likely]] {
+        if (base + 15 < p.count && (Split || v0 + 15 < m)) [[likely]] {
             a0 = __ldg(r0 + 0);
             a1 = __ldg(r1 + 0);
             a2 = __ldg(r0 + 4);
@@ -542,7 +557,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
         const double *r1 = r0 + 4 * m;
         const double *r2 = r0 + 8 * m;
         const double *r3 = r0 + 12 * m;
-        if (base + 15 < p.count && v0 + 15 < m) [[likely]] {
+        if (base + 15 < p.count && (Split || v0 + 15 < m)) [[likely]] {
             a0 = __ldg(r0 + 0);
             a1 = __ldg(r0 + 8);
             a2 = __ldg(r1 + 0);
@@ -591,9 +606,11 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                         dm16n8k16(al[r][0], al[r][1], al[r][2], al[r][3], a0, a1, a2, a3, a4, a5,
                                   a6, a7, ok0 ? r0[off + ch_l] : 0.0, ok1 ? r1[off + ch_l] : 0.0,
                                   ok2 ? r2[off + ch_l] : 0.0, ok3 ? r3[off + ch_l] : 0.0);
-                        dm16n8k16(ar[r][0], ar[r][1], ar[r][2], ar[r][3], a0, a1, a2, a3, a4, a5,
-                                  a6, a7, ok0 ? r0[off + ch_r] : 0.0, ok1 ? r1[off + ch_r] : 0.0,
-                                  ok2 ? r2[off + ch_r] : 0.0, ok3 ? r3[off + ch_r] : 0.0);
+                        if constexpr (!Split) {
+                            dm16n8k16(ar[r][0], ar[r][1], ar[r][2], ar[r][3], a0, a1, a2, a3, a4, a5,
+                                      a6, a7, ok0 ? r0[off + ch_r] : 0.0, ok1 ? r1[off + ch_r] : 0.0,
+                                      ok2 ? r2[off + ch_r] : 0.0, ok3 ? r3[off + ch_r] : 0.0);
+                        }
                     }
                 }
                 if (!active) return;
@@ -654,7 +671,7 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
         const double *sr2 = s_buf + (t + 8) * s_stride + g;
         const double *sr3 = s_buf + (t + 12) * s_stride + g;
 
-        if constexpr (RegOut) {
+        if constexpr (RegOut && !Split) {
             auto synth_sp = [&](int a, double (&d_le)[4], double (&d_lo)[4], double (&d_re)[4],
                                 double (&d_ro)[4]) {
                 auto synth_one = [&](int tab, int ch_l, int ch_r, int i_begin, int i_end,
@@ -703,9 +720,11 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                             dm16n8k16(yl[0], yl[1], yl[2], yl[3], a0, a1, a2, a3, a4, a5, a6, a7,
                                       sr0[off + ch_l], sr1[off + ch_l], sr2[off + ch_l],
                                       sr3[off + ch_l]);
-                            dm16n8k16(yr[0], yr[1], yr[2], yr[3], a0, a1, a2, a3, a4, a5, a6, a7,
-                                      sr0[off + ch_r], sr1[off + ch_r], sr2[off + ch_r],
-                                      sr3[off + ch_r]);
+                            if constexpr (!Split) {
+                                dm16n8k16(yr[0], yr[1], yr[2], yr[3], a0, a1, a2, a3, a4, a5, a6, a7,
+                                          sr0[off + ch_r], sr1[off + ch_r], sr2[off + ch_r],
+                                          sr3[off + ch_r]);
+                            }
                             if (!active) return;
 #pragma unroll
                             for (int r = 0; r < rank; ++r) {
@@ -730,20 +749,29 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
                             run_mode(Cfg.ke, a0, a1, a2, a3, a4, a5, a6, a7);
                         }
                         if (!active) return;
-                        auto flush = [&](int v_idx, int h) {
-                            if (v_idx >= m) return;
-                            double *base_row = out_buf + (a * m + v_idx) * in_stride + 2 * t;
+                        if constexpr (Split) {
+                            const int parity = ch_l / Layout::channel_words;
 #pragma unroll
-                            for (int r = 0; r < rank; ++r) {
-                                double *row = base_row + r * Layout::column_words;
-                                row[ch_l + 0] += acc_l[r][h];
-                                row[ch_l + 1] += acc_l[r][h + 1];
-                                row[ch_r + 0] += acc_r[r][h];
-                                row[ch_r + 1] += acc_r[r][h + 1];
-                            }
-                        };
-                        flush(v0 + g, 0);
-                        flush(v0 + g + 8, 2);
+                            for (int r = 0; r < rank; ++r)
+#pragma unroll
+                                for (int q = 0; q < 4; ++q)
+                                    incident[a][r][parity][q] += acc_l[r][q];
+                        } else {
+                            auto flush = [&](int v_idx, int h) {
+                                if (v_idx >= m) return;
+                                double *base_row = out_buf + (a * m + v_idx) * in_stride + 2 * t;
+#pragma unroll
+                                for (int r = 0; r < rank; ++r) {
+                                    double *row = base_row + r * Layout::column_words;
+                                    row[ch_l + 0] += acc_l[r][h];
+                                    row[ch_l + 1] += acc_l[r][h + 1];
+                                    row[ch_r + 0] += acc_r[r][h];
+                                    row[ch_r + 1] += acc_r[r][h + 1];
+                                }
+                            };
+                            flush(v0 + g, 0);
+                            flush(v0 + g + 8, 2);
+                        }
                     };
                     synth_parity(0, Cfg.phi_table(true, false), Layout::left_even, Layout::right_even);
                     synth_parity(1, Cfg.phi_table(true, true), Layout::left_odd, Layout::right_odd);
@@ -754,7 +782,17 @@ template <UpwindCfg Cfg, bool RegOut> __global__ void sbp_upwind_zolotarev_dmma(
     }
 
     if (!active) return;
-    if constexpr (RegOut) {
+    if constexpr (Split) {
+#pragma unroll
+        for (int a = 0; a < 2; ++a) {
+#pragma unroll
+            for (int r = 0; r < rank; ++r) {
+                const auto &even = incident[a][r][0], &odd = incident[a][r][1];
+                store_channels<Cfg>(p, window, a, g, r, {{even[0], even[1]}, {odd[0], odd[1]}, {}, {}});
+                store_channels<Cfg>(p, window, a, g + 8, r, {{even[2], even[3]}, {odd[2], odd[3]}, {}, {}});
+            }
+        }
+    } else if constexpr (RegOut) {
         auto store_sp = [&](int a, const double (&le)[4], const double (&lo)[4],
                             const double (&re)[4], const double (&ro)[4]) {
             auto store_v = [&](int v, int h) {
@@ -1194,6 +1232,14 @@ ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
                 if (Dmma::register_output(na, m)) {
                     const size_t bytes = Dmma::template bytes<true>(velocities);
                     return prepare(submit, Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block},
+                                   sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
+                }
+            }
+            if constexpr (Cfg.rank == 2 && Cfg.paired) {
+                using Split = DmmaScratch<Cfg.order(), Cfg.rank, true>;
+                if (nv % 2 == 0 && Split::register_output(na, m)) {
+                    const size_t bytes = Split::template bytes<true>(velocities);
+                    return prepare(submit, Launch{dim3(blocks, 2), Split::threads, bytes, shared.per_block},
                                    sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
                 }
             }

@@ -47,7 +47,9 @@ struct VolumeFamily {
                                       registers, N.upwind() || N.collisions ? 3 : 4>;
     static constexpr int address_registers =
         2 * stencil::SmResources::allocation / stencil::SmResources::warp;
-    using Wide = stencil::Schedule<VolumeTile<N, 2>, registers + address_registers, 2>;
+    using Wide = std::conditional_t<N.collisions && N.upwind(),
+        stencil::Schedule<VolumeTile<N, stencil::Velocity5::size>, registers, 2>,
+        stencil::Schedule<VolumeTile<N, 2>, registers + address_registers, 2>>;
     using Plans = stencil::TileFamily<Compact, Wide>;
 };
 

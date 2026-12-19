@@ -30,11 +30,12 @@ template <int Order, int Rank> struct PoleScratch {
     }
 };
 
-struct DmmaLayout {
+template <int Order, int Rank, bool Split = false> struct DmmaScratch {
+    static_assert(!Split || Rank == 2);
     static constexpr int min_ptx = 90, rows = 16, channel_words = 8;
     static constexpr int threads = stencil::SmResources::warp;
     static constexpr int cells = channel_words / 2;
-    static constexpr int column_words = Channels::count * channel_words;
+    static constexpr int column_words = (Split ? 2 : Channels::count) * channel_words;
     static constexpr int left_even = 0, left_odd = channel_words;
     static constexpr int right_even = 2 * channel_words, right_odd = 3 * channel_words;
 
@@ -43,6 +44,7 @@ struct DmmaLayout {
         p[left_even + 1] = x.left_even.y;
         p[left_odd] = x.left_odd.x;
         p[left_odd + 1] = x.left_odd.y;
+        if constexpr (Split) return;
         p[right_even] = x.right_even.x;
         p[right_even + 1] = x.right_even.y;
         p[right_odd] = x.right_odd.x;
@@ -53,10 +55,9 @@ struct DmmaLayout {
         return {{p[left_even], p[left_even + 1]}, {p[left_odd], p[left_odd + 1]},
                 {p[right_even], p[right_even + 1]}, {p[right_odd], p[right_odd + 1]}};
     }
-};
 
-template <int Order, int Rank> struct DmmaScratch : DmmaLayout {
     static constexpr bool register_output(int species, int velocities) {
+        if constexpr (Split) return species == 2 && velocities == rows;
         return Rank == 1 && species <= 2 && velocities <= rows;
     }
     static constexpr int velocity_stride = Rank * column_words + 4;
@@ -68,7 +69,7 @@ template <int Order, int Rank> struct DmmaScratch : DmmaLayout {
     }
 
     template <bool RegOut> static constexpr size_t bytes(int velocities) {
-        static_assert(!RegOut || Rank == 1);
+        static_assert(Split ? RegOut : (!RegOut || Rank == 1));
         return (pole_words + (RegOut ? 1 : 2) * velocity_words(velocities)) * sizeof(double);
     }
 };
