@@ -15,7 +15,7 @@ struct Strip {
     int start, stop;
 };
 
-__device__ inline Strip strip_bounds(int tile, int strip, int nstrips, int ns) {
+__host__ __device__ constexpr Strip strip_bounds(int tile, int strip, int nstrips, int ns) {
     int padding = tile * nstrips - ns;
     auto edge = [&](int i) { return tile * i - padding * i / nstrips; };
     return {edge(strip), edge(strip + 1)};

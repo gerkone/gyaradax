@@ -1102,7 +1102,7 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
         return ffi::Error::InvalidArgument("invalid SBP projection dimensions");
     int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], rank = basis.dimensions()[2];
     size_t nk = size_t(shape[4]) * shape[5], stride = ns * nk, cells = size_t(na) * nv * nm * ns;
-    if (!nk || ns < 8 || na < 1 || nv < 1 ||
+    if (!nk || ns < sbp::min_cells || na < 1 || nv < 1 ||
         size_t(na) * nv > 65535 || nm < 1 || cells > INT_MAX ||
         size_t(na) * nm * stride > INT_MAX || (rank != 1 && rank != 2) ||
         links.element_count() != 2 * nk || psi.element_count() != na * nm * stride ||
@@ -1170,7 +1170,7 @@ ffi::Error zolotarev(cudaStream_t stream, I32<attr::paired> paired_arg, Complex 
     int n = coef.dimensions()[0], ko = phi.dimensions()[0] == 4, ke = n - ko;
     int tables = gram_count(ko, paired);
     int m = paired ? nv / 2 : nv;
-    if (na < 1 || nv < 1 || !nk || ns < 8 || !count || (rank != 1 && rank != 2) ||
+    if (na < 1 || nv < 1 || !nk || ns < sbp::min_cells || !count || (rank != 1 && rank != 2) ||
         (ke != 1 && ke != 2) || rank > ke || n * na * rank * stride > INT_MAX ||
         size_t(na) * nv > 65535 || links.element_count() != 2 * nk ||
         coef.element_count() != n * na * rank * stride || lambda.element_count() != n * stride ||

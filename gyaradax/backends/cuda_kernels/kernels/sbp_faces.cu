@@ -171,7 +171,7 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
     size_t nf = basis.dimensions()[0];
     bool paired = core.dimensions().size() == 4;
     size_t dim = size_t(na) * (paired ? nv / 2 : nv) * rank;
-    if (av == 0 || av > 65535 || nm < 1 || ns < 8 ||
+    if (av == 0 || av > 65535 || nm < 1 || ns < sbp::min_cells ||
         (width != 3 && width != 4) || nk == 0 || nk > INT_MAX / 2 ||
         cells > INT_MAX || cells / nv * nk > INT_MAX || rank < 1 || rank > nm || rank > 65535 / 2 ||
         nf == 0 || nf > 2 * nk || basis.element_count() != nf * na * nm * rank ||

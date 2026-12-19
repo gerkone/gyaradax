@@ -1,6 +1,7 @@
 """Reduced SBP solves and inputs to the CUDA velocity sweep."""
 
 from dataclasses import dataclass, replace
+from enum import IntEnum
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 
@@ -107,12 +108,12 @@ def _spatial_weights(data, damping):
             w = local(i + d, linked)
             folded.append(tap + w)
             centre += w
-        wide = velocity * data.stream_taps[4]
+        correction_weight = velocity * data.stream_taps[4]
         if change is not None and linked:
-            w = jnp.where((data.wide != i)[:, None, None], local(data.wide, True), 0)
-            wide += w
+            w = jnp.where((data.correction_row != i)[:, None, None], local(data.correction_row, True), 0)
+            correction_weight += w
             centre += w
-        rows.append(jnp.stack((centre, *folded, wide), axis=-1))
+        rows.append(jnp.stack((centre, *folded, correction_weight), axis=-1))
     # The volume kernel reads eight entries per cell, plus two outer taps for upwinding.
     dual = _adjoint_weights(data, data.maxwell.shape[-5])
     window = sbp._velocity_window(data.maxwell)
@@ -293,7 +294,7 @@ class VolumeTables:
     peer: jax.Array
     links: jax.Array
     active: jax.Array
-    wide: jax.Array
+    correction_row: jax.Array
     kx: jax.Array
     ky: jax.Array
 
@@ -335,17 +336,28 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
         peer=peer,
         links=links,
         active=data.active.astype(jnp.int32),
-        wide=data.wide,
+        correction_row=data.correction_row,
         kx=jnp.broadcast_to(pre.grid.kx_b.reshape(nx, 1), (nx, ny)),
         ky=jnp.broadcast_to(pre.grid.ky_b.reshape(1, ny), (nx, ny)),
     )
 
 
-def volume(g, fields, moments, params, pre, *, mixed, rk=None):
+class VolumeLayout(IntEnum):
+    """Strip layout of the volume sweep, matching ``stencil::TileLayout`` in the kernels."""
+
+    AUTOMATIC = 0
+    COMPACT = 1
+    WIDE = 2
+
+
+def volume(
+    g, fields, moments, params, pre, *, mixed, rk=None, layout: VolumeLayout = VolumeLayout.AUTOMATIC
+):
     """Apply the SBP volume operator or advance one RK stage with outgoing moments.
 
     The stencil reads physical f. For mixed inputs the sweep converts g on
     load and the open-face solve converts only the rows in the trace.
+    ``layout`` selects the strip layout; the default lets the dispatcher choose.
     """
     phi, apar, bpar = fields
     tables = prepare_volume(g.shape, params, pre)
@@ -440,7 +452,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         jnp.asarray([tables.volume_damping, c_acc, c_stage], jnp.float64),
         links,
         tables.active,
-        tables.wide,
+        tables.correction_row,
         tables.peer,
         data.mu_basis,
         _complex(rate),
@@ -448,6 +460,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         *up,
         plane_scale=plane_scale,
         mixed=np.int32(mixed and has_apar),
+        layout=np.int32(VolumeLayout(layout)),
     )
     if rk is None:
         return total

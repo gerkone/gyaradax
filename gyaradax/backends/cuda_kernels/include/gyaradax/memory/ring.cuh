@@ -16,17 +16,29 @@ struct plane_ring {
     __device__ __forceinline__ T& operator()(int p, int i) const { return plane(p)[i]; }
 };
 
-template <class T, class S, int Lanes, int Halo>
+struct sweep_index { int v; };
+
+template <class T, class S, int Lanes, int Halo, int Planes>
 struct row_ring {
-    static_assert(Lanes > 0 && Halo >= 0);
+    static_assert(Lanes > 0 && Halo > 0 && Planes > 0);
+    static constexpr int origin = Planes == S::size ? Halo : 0;
     T* data;
-    int lane;
+    int lane, rows;
 
     __host__ __device__ static constexpr int elements(int rows) {
-        return (rows + 2 * Halo) * S::size * Lanes;
+        return (rows * S::size + 2 * Halo * Planes) * Lanes;
     }
-    __device__ __forceinline__ T& operator()(int row, int p) const {
-        return data[((row + Halo) * S::size + p) * Lanes + lane];
+    __host__ __device__ constexpr T& interior(int row, int plane) const {
+        return data[((row + origin) * S::size + plane) * Lanes + lane];
+    }
+    __host__ __device__ constexpr T& halo(int row, sweep_index i) const {
+        if constexpr (Planes == S::size) return interior(row, i.v % S::size);
+        int h = row < 0 ? rows + 2 * Halo + row : row;
+        return data[(rows * (S::size - Planes) + h * Planes + i.v % Planes) * Lanes + lane];
+    }
+    __host__ __device__ constexpr T& spatial(int row, sweep_index i) const {
+        if constexpr (Planes == S::size) return interior(row, i.v % S::size);
+        return unsigned(row) < unsigned(rows) ? interior(row, i.v % S::size) : halo(row, i);
     }
 };
 
