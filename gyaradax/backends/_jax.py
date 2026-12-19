@@ -1,5 +1,6 @@
 """Differentiable JAX implementation of the solver operations."""
 
+from dataclasses import dataclass, field
 from functools import reduce
 from operator import add
 
@@ -30,7 +31,8 @@ from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 
 
-@jax.tree_util.register_pytree_node_class
+@jax.tree_util.register_dataclass
+@dataclass(eq=False)
 class JAXOps(LinearStencils, SolverOps):
     """Pure JAX implementation of the solver operations; differentiable.
 
@@ -38,6 +40,8 @@ class JAXOps(LinearStencils, SolverOps):
     ``mixed_precision``. Kinetic runs vmap the linear RHS and the bracket over
     species; large grids loop over species and vpar chunks in the bracket.
     """
+
+    use_z2z: bool = field(kw_only=True, default=False, metadata={"static": True})
 
     def plan(self, dg, params: GKParams) -> ExecutionPlan:
         pre = self.pre
@@ -78,12 +82,23 @@ class JAXOps(LinearStencils, SolverOps):
         bpar: jnp.ndarray | None = None,
         plan=None,
     ) -> jnp.ndarray:
+        if df.ndim not in (5, 6):
+            raise ValueError(f"nonlinear_term_iii: expected df with ndim 5 or 6, got {df.ndim}")
+        if bessel is None:
+            bessel = self.pre.species.bessel
+        # validate the global vpar axis before sharding can reduce it to a singleton
+        nv = df.shape[-5]
+        for name, x in (("bessel", bessel), ("chi_correction", chi_correction)):
+            if x is None:
+                continue
+            if x.ndim != df.ndim:
+                raise ValueError(f"{name} must have {df.ndim} dimensions, got {x.ndim}")
+            if x.shape[-5] not in (1, nv):
+                raise ValueError(f"{name} vpar length must be 1 or {nv}, got {x.shape[-5]}")
         if apar is not None or bpar is not None:
             if chi_correction is not None:
                 raise ValueError("pass either chi_correction or apar/bpar, not both")
-            chi_correction = em_chi_correction(df.ndim, self.pre, apar, bpar)
-        if bessel is None:
-            bessel = self.pre.species.bessel
+            chi_correction = em_chi_correction(self.pre, bessel, apar, bpar)
 
         def local(d, p, b, correction=None):
             return bracket(
@@ -117,7 +132,7 @@ class JAXOps(LinearStencils, SolverOps):
         sp: SpeciesCoefficients,
         streaming: StreamingTables | None,
         *,
-        apar_factor=None,
+        apar_vfac=None,
         bpar_factor=None,
         vpar_d=None,
         coll_term=None,
@@ -138,9 +153,9 @@ class JAXOps(LinearStencils, SolverOps):
         gyro_phi = sp.bessel * phi[None, None, :, :, :]
 
         gyro_chi = gyro_phi
-        if apar is not None and apar_factor is not None:
+        if apar is not None and apar_vfac is not None:
             apar_b = apar[None, None, :, :, :]
-            gyro_chi = gyro_chi + apar_factor * apar_b
+            gyro_chi = gyro_chi + apar_vfac * sp.bessel * apar_b
         gyro_bpar_scaled = None
         if bpar is not None and bpar_factor is not None:
             gyro_bpar_scaled = bpar_factor * bpar[None, None, :, :, :]
@@ -276,7 +291,7 @@ class JAXOps(LinearStencils, SolverOps):
                 pre.grid,
                 sp,
                 streaming,
-                apar_factor=af,
+                apar_vfac=af,
                 bpar_factor=bf,
                 vpar_d=derivatives,
                 coll_term=collisions,
@@ -291,7 +306,7 @@ class JAXOps(LinearStencils, SolverOps):
             df,
             pre.species,
             pre.native.streaming if pre.native is not None else None,
-            pre.fields.apar_chi_factor if apar is not None else None,
+            pre.fields.apar_chi_vfac if apar is not None else None,
             pre.fields.bpar_chi_factor if bpar is not None else None,
             vpar_d,
             coll_term,

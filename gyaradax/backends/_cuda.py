@@ -2,6 +2,7 @@
 
 import logging
 import math
+from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
 import jax
@@ -18,7 +19,6 @@ from gyaradax.backends.planning import (
     LinearStrategy,
     RKStrategy,
 )
-from gyaradax.core.state import GKPre
 from gyaradax.operators import stencils
 from gyaradax.operators.collisions import collision_term
 from gyaradax.operators.fields import g_to_f, sbp_stage_fields
@@ -33,7 +33,8 @@ if stencils.VPAR_D1[2] != 0.0:
     raise ValueError("CUDA native stencil requires a zero VPAR_D1 centre tap")
 
 
-@jax.tree_util.register_pytree_node_class
+@jax.tree_util.register_dataclass
+@dataclass(eq=False)
 class CUDAOps(SolverOps):
     """CUDA implementation of the solver operations, with fused FFI kernels.
 
@@ -42,29 +43,11 @@ class CUDAOps(SolverOps):
     ``use_z2z`` option has no effect here. Not differentiable.
     """
 
-    def __init__(
-        self,
-        pre: GKPre,
-        use_z2z: bool = False,
-        mixed_precision: bool = True,
-        mesh=None,
-        fused_bracket: bool = False,
-    ):
+    fused_bracket: bool = field(kw_only=True, default=False, metadata={"static": True})
+
+    def __post_init__(self):
         library.register_ffi()
-        if use_z2z:
-            log.warning("CUDA backend: use_z2z=True ignored (JAX option)")
-
-        super().__init__(pre, use_z2z, mixed_precision, mesh)
-        self.fused_bracket = mixed_precision and fused_bracket
-
-    def tree_flatten(self):
-        children, aux = super().tree_flatten()
-        return children, aux + (self.fused_bracket,)
-
-    @classmethod
-    def tree_unflatten(cls, aux_data, children):
-        use_z2z, mixed_precision, mesh, fused_bracket = aux_data
-        return cls(children[0], use_z2z, mixed_precision, mesh, fused_bracket)
+        self.fused_bracket = self.mixed_precision and self.fused_bracket
 
     def plan(self, dg, params) -> ExecutionPlan:
         pre = self.pre
@@ -214,7 +197,7 @@ class CUDAOps(SolverOps):
             strategy = plan.fields if plan is not None else None
             fields = self.compute_fields(dg, geometry, params, strategy=strategy)
             phi, apar, bpar = fields
-            mixed = apar is not None and pre.fields.apar_chi_factor is not None
+            mixed = apar is not None and pre.fields.apar_chi_vfac is not None
             slope = self._linear_rhs(dg, phi, params, apar, bpar, mixed, plan)
             return slope, phi, apar, bpar
         moments, fields = sbp_stage_fields(dg, params, pre, carry)
@@ -228,7 +211,7 @@ class CUDAOps(SolverOps):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
 
         if plan is None:
-            has_em = (apar is not None and pre.fields.apar_chi_factor is not None) or (
+            has_em = (apar is not None and pre.fields.apar_chi_vfac is not None) or (
                 bpar is not None and pre.fields.bpar_chi_factor is not None
             )
             plan = dispatch.resolve(
@@ -312,7 +295,7 @@ class CUDAOps(SolverOps):
         df_is_g = (
             apar is not None
             and bool(params.physics.nlapar)
-            and pre.fields.apar_chi_factor is not None
+            and pre.fields.apar_chi_vfac is not None
         )
         return self._linear_rhs(dg, phi, params, apar, bpar, df_is_g=df_is_g)
 

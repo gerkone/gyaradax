@@ -24,14 +24,15 @@ def _bracket_mrad(
     kn, kp = ixzero, nkx - 1 - ixzero
     m_min = max(2 * kp + kn, 2 * kn + kp) + 1
     choice = os.environ.get("GYARADAX_BRACKET_MRAD", "auto")
-    if choice == "native":
-        return native
-    if choice != "auto":
-        m = int(choice)
-        if m < m_min:
-            raise ValueError(f"GYARADAX_BRACKET_MRAD={m} aliases: the kx product needs {m_min}")
-        return m
-    return _single_kernel_mrad(native, m_min, strides, fp64)
+    if choice == "auto":
+        m = _single_kernel_mrad(native, m_min, strides, fp64)
+    else:
+        m = native if choice == "native" else int(choice)
+    if m < m_min:
+        raise ValueError(
+            f"mrad={m} (GYARADAX_BRACKET_MRAD={choice}) aliases: the kx product needs {m_min}"
+        )
+    return m
 
 
 def row_size(fp64: bool, mphi: int, nky: int) -> int:
@@ -92,14 +93,12 @@ def stage_bracket(params, shape, pre, *, fp64, vp_devices) -> BracketPlan:
     if not params.physics.non_linear:
         return BracketPlan(BracketStrategy.OFF)
     # gyroaverages and compression weights are constant along v_parallel
-    apar = params.physics.nlapar and pre.fields.apar_chi_factor is not None
-    batch = apar and pre.fields.apar_chi_vfac is not None
-    n_pot_v = shape[-5] if apar and not batch else 1
+    batch = params.physics.nlapar and pre.fields.apar_chi_vfac is not None
     return resolve(
         shape,
         pre,
         fp64=fp64,
         vp_devices=vp_devices,
-        n_pot_v=n_pot_v,
+        n_pot_v=1,
         apar_batch=batch,
     )

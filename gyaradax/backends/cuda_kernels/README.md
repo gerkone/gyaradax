@@ -40,6 +40,8 @@ At plan initialization the backend resolves one C++ specialization for the activ
 
 The CUDA backend requires cuFFTDx. CMake locates the headers in `nvidia-mathdx` or at `CUFFTDX_INCLUDE_DIR`. The default `CUFFTDX_NKY_MAX=192` controls the generated row lengths. For a smaller build through 257 × 65, use `-DCUFFTDX_NKY_MAX=65`. Run `gyaradax info` to see which lengths run without a cuFFTDx workspace on the current GPU in each precision. The planner keeps the native Y size when available, otherwise it selects the smallest compiled length at least `3 * nky - 2`.
 
+The solver retains the parallel velocity factor and the gyroaverage separately. The same gyroaverage applies to both the electrostatic and parallel magnetic potentials, including when a caller overrides it. The bracket reads the one-dimensional wavenumbers from the grid.
+
 Each tile covers one species, one magnetic moment and up to eight parallel velocities at all spatial positions. The final velocity tile is zero-padded and only its live planes are stored.
 
 1. The inverse cuFFT column pass transforms only the signed retained Y bands. Packing combines both derivatives into one complex transform and projects the zero Y mode onto Hermitian symmetry.

@@ -76,7 +76,8 @@ def backend_cases(pre, params, *, backend=None, z2z=False):
                     raise
                 print(f"  [SKIP] CUDA unavailable: {exc}")
                 continue
-            yield name, "Z2Z" if alternate else "R2C", settings, ops
+            mode = "cuFFTDx" if name == "cuda" else ("Z2Z" if alternate else "R2C")
+            yield name, mode, settings, ops
 
 
 def measure_component(label, fn, *args):

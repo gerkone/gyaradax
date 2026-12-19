@@ -213,7 +213,7 @@ def test_nonlinear_term_explicit_chi_correction_matches_jax(mixed_precision, tol
     df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
     phi, apar, bpar = _fields(df, geometry, params, pre)
     chi = (
-        pre.fields.apar_chi_factor * apar[None, None, None]
+        pre.fields.apar_chi_vfac * pre.species.bessel * apar[None, None, None]
         + pre.fields.bpar_chi_factor * bpar[None, None, None]
     )
     out = _per_backend(
@@ -305,7 +305,6 @@ def test_bracket_odd_em_planes(mixed, vp, mu):
     fields = replace(
         pre.fields,
         apar_chi_vfac=pre.fields.apar_chi_vfac[:nv],
-        apar_chi_factor=pre.fields.apar_chi_factor[:nv, :mu],
     )
     pre = replace(pre, fields=fields)
     cuda = create_ops(
@@ -332,10 +331,9 @@ def test_bracket_partial_velocity_tile(mixed, fused):
     fields = replace(
         pre.fields,
         apar_chi_vfac=pre.fields.apar_chi_vfac[:, :9],
-        apar_chi_factor=pre.fields.apar_chi_factor[:, :9],
     )
     pre = replace(pre, fields=fields)
-    chi = em_chi_correction(df.ndim, pre, apar, bpar)
+    chi = em_chi_correction(pre, pre.species.bessel, apar, bpar)
     cuda = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed, fused_bracket=fused))
     reference = create_ops(pre, GKParams(backend="jax", mixed_precision=False))
 
@@ -441,7 +439,7 @@ def test_cufftdx_matches_jax(monkeypatch, dynamic, mixed, config, nkx, nky, apar
             single = ops.nonlinear_term_iii(df, phi, geometry, bpar=bpar)
             np.testing.assert_array_equal(zero, single)
             if bpar_on:
-                chi = em_chi_correction(df.ndim, pre, apar, bpar)
+                chi = em_chi_correction(pre, pre.species.bessel, apar, bpar)
                 explicit = ops.nonlinear_term_iii(df, phi, geometry, chi_correction=chi)
                 assert rel_l2(explicit, expected) < (1e-5 if mixed else 1e-12)
 

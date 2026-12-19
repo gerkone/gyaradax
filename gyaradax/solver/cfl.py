@@ -29,13 +29,13 @@ def _gradient_maximum(pre: GKPre):
     mphi = cast(int, pre.spectral.mphi)
     mphiw3 = cast(int, pre.spectral.mphiw3)
     jind = pre.spectral.jind
-    kx2d, ky2d = pre.spectral.kx2d, pre.spectral.ky2d
+    kx, ky = pre.grid.kx_b.reshape(-1, 1), pre.grid.ky_b.reshape(-1)
     ycorr = mrad * mrad * mphi * pre.spectral.lxinv
     xcorr = mrad * mphi * mphi * pre.spectral.lyinv
 
     def _max_grad_per_s(field_s):
-        grad_y_k = 1j * ky2d * field_s
-        grad_x_k = 1j * kx2d * field_s
+        grad_y_k = 1j * ky * field_s
+        grad_x_k = 1j * kx * field_s
 
         def _to_real(spec):
             return jnp.fft.irfft2(

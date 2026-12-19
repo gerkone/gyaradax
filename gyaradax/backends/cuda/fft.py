@@ -10,7 +10,6 @@ from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
 from gyaradax.backends.cuda import bracket, dispatch
-from gyaradax.backends.ops import warn_once
 from gyaradax.backends.planning import BracketPlan, BracketStrategy
 from gyaradax.operators.precompute import build_jind
 
@@ -52,9 +51,11 @@ def apply(
     if chi_correction is not None and (apar is not None or bpar is not None):
         raise ValueError("pass either chi_correction or apar/bpar, not both")
 
-    kx_vec = pre.spectral.kx2d[:, 0]
-    ky_vec = pre.spectral.ky2d[0, :]
+    kx_vec = pre.grid.kx_b.reshape(-1)
+    ky_vec = pre.grid.ky_b.reshape(-1)
     dum_s = pre.spectral.dum_s
+    if (dum_s.size, kx_vec.size, ky_vec.size) != (ns, nkx, nky):
+        raise ValueError("CUDA bracket spatial grid does not match the distribution")
 
     ixzero_static = _cuda_zero_mode_index(pre.grid.ixzero, "ixzero", nkx)
     iyzero_static = _cuda_zero_mode_index(pre.grid.iyzero, "iyzero", nky)
@@ -74,13 +75,11 @@ def apply(
     pot_apar = None
     if chi_correction is not None:
         pot = pot + to6(chi_correction)
-    elif apar is not None and pre.fields.apar_chi_factor is not None:
-        if pot.shape[1] == 1 and pre.fields.apar_chi_vfac is not None:
+    elif apar is not None and pre.fields.apar_chi_vfac is not None:
+        if pot.shape[1] == 1:
             pot_apar = bes * apar
         else:
-            why = "bessel has a vpar axis" if pot.shape[1] != 1 else "pre has no apar_chi_vfac"
-            warn_once(log, f"EM bracket transforms chi per vpar plane (slow): {why}")
-            pot = pot + to6(pre.fields.apar_chi_factor) * apar
+            pot = pot + to6(pre.fields.apar_chi_vfac) * bes * apar
     n_pot_v = pot.shape[1]
     if n_pot_v > 1:
         size = df.size * 16 // dispatch.device_count(df, mesh)

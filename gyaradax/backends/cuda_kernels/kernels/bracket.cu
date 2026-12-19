@@ -14,6 +14,7 @@
 #include <cufftdx.hpp>
 
 #include "columns.cuh"
+#include <gyaradax/types/views.cuh>
 #include "gyx_dx_config.h"
 
 extern unsigned long long column_load_fatbin[], column_store_fatbin[];
@@ -281,8 +282,9 @@ __global__ void col_pack_kernel(typename Precision<T>::cplx* a, const ColumnInpu
 
 template <class T>
 __global__ void unpack_kernel(const typename Precision<T>::cplx* __restrict__ b, const ColumnOutput si,
-                                 const int* __restrict__ jind)
+                              const int* __restrict__ indices)
 {
+    const stencil::view<const int, stencil::kx_index> jind{indices};
     // one thread per packed output element (gb, i_pack, k), k fastest
     const size_t n = (size_t)si.tile.live * si.nkx * si.nky;
     for (size_t t = blockIdx.x * (size_t)blockDim.x + threadIdx.x; t < n; t += (size_t)gridDim.x * blockDim.x) {
@@ -291,7 +293,7 @@ __global__ void unpack_kernel(const typename Precision<T>::cplx* __restrict__ b,
         const int i_pack = (int)(r % si.nkx);
         const int gb = (int)(r / si.nkx);
         const size_t pitch = (size_t)si.tile.planes * (2 * si.nky - 1);
-        const auto v = b[__ldg(&jind[i_pack]) * pitch + gb * si.nky + k];
+        const auto v = b[jind.read({i_pack}) * pitch + gb * si.nky + k];
         unpack_column(gb, i_pack, k, v, si);
     }
 }
@@ -584,7 +586,8 @@ xla_ffi::Error BracketImpl(
                     if (status.failure()) return status;
                     CHECK_CUFFT(cufftXtExec(forward->handle, a, a, CUFFT_FORWARD));
                     if (!forward->info) {
-                        unpack_kernel<T><<<(live * plane + 255) / 256, 256, 0, stream>>>(a, output, jind.typed_data());
+                        unpack_kernel<T><<<(live * plane + 255) / 256, 256, 0, stream>>>(
+                            a, output, jind.typed_data());
                         CHECK_CUDA(cudaGetLastError());
                     }
                 }

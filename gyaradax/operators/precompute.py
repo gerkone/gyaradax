@@ -176,12 +176,9 @@ def _precompute_shared(geometry, params, kx, ky):
         mphi=mphi,
         mphiw3=mphiw3,
         mrad=mrad,
-        fft_scale=jnp.asarray(float(mrad * mphi), dtype=jnp.float64),
         lxinv=jnp.asarray(lxinv, dtype=jnp.float64),
         lyinv=jnp.asarray(lyinv, dtype=jnp.float64),
         jind=build_jind(nkx, mrad, ixzero),
-        kx2d=jnp.broadcast_to(kx[:, None], (nkx, nky)),
-        ky2d=jnp.broadcast_to(ky[None, :], (nkx, nky)),
         dum_s=-jnp.asarray(efun, dtype=jnp.float64),
     )
     return grid, spectral

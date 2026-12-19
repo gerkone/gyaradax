@@ -68,6 +68,8 @@ static_assert(factors());
 
 static_assert(Indexable<view<const int, end_index>, end_index>);
 static_assert(!Indexable<view<const int, end_index>, mode_index>);
+static_assert(!Indexable<view<const int, kx_index>, mode_index>);
+static_assert(!Indexable<view<const double, mode_index>, kx_index>);
 static_assert(!Indexable<view<const double, mode_index>, velocity_index>);
 static_assert(!Indexable<view<const double, coeff_index, 6>, sbp::stream_row_index>);
 
