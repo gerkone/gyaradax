@@ -39,7 +39,7 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
     size_t ns = shape[1], nk = size_t(shape[2]) * shape[3], n = t.element_count();
     bool cur = curvature.element_count() != 0;
     size_t components = magnetic.element_count() ? 2 : 1;
-    if (ns < 8 || nk == 0 || !n || n > INT_MAX || n % (ns * nk) || shape[0] != components ||
+    if (ns < sbp::min_cells || nk == 0 || !n || n > INT_MAX || n % (ns * nk) || shape[0] != components ||
         projected->element_count() != cur * dual->element_count() || q.element_count() != cur * n ||
         psi.element_count() != n || response.element_count() != n || gyro.element_count() != n ||
         magnetic.element_count() != (components - 1) * n ||

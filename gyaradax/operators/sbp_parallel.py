@@ -1476,11 +1476,11 @@ def _streaming_taps(sbp, a, f0):
     """Align the sparse block rows with the four off-centre curvature taps."""
     columns = np.asarray(sbp.columns)
     offsets = columns - np.arange(columns.shape[1])
-    wide = (abs(offsets) > 2) & (np.asarray(sbp.weights)[..., 0, 0] != 0)
-    wide_column = jnp.asarray(
-        np.arange(columns.shape[1]) + np.where(wide, offsets, 0).sum(axis=0), dtype=jnp.int32
+    outside_stencil = (abs(offsets) > 2) & (np.asarray(sbp.weights)[..., 0, 0] != 0)
+    correction_row = jnp.asarray(
+        np.arange(columns.shape[1]) + np.where(outside_stencil, offsets, 0).sum(axis=0), dtype=jnp.int32
     )
-    masks = [offsets == k for k in (-2, -1, 1, 2)] + [wide]
+    masks = [offsets == k for k in (-2, -1, 1, 2)] + [outside_stencil]
 
     def gather(x):
         return jnp.moveaxis(x[..., columns, :, :], -4, 0)
@@ -1489,7 +1489,7 @@ def _streaming_taps(sbp, a, f0):
     stream = a * sbp.inv_mu * weights * gather(a)
     return replace(
         sbp,
-        wide=wide_column,
+        correction_row=correction_row,
         sat_source=a * f0,
         sat_lift=a * sbp.inv_mu,
         field_taps=stream * gather(f0),
@@ -1680,7 +1680,7 @@ def _spatial_rate(f, psi, sbp, damping):
     rate = (v * sbp.stream_sum) * f
     for tap, neighbour in zip(_spatial_taps(sbp, damping), _neighbours(f, sbp)):
         rate += tap * (neighbour - f)
-    rate += v * sbp.stream_taps[4] * (f[..., sbp.wide, :, :] - f)
+    rate += v * sbp.stream_taps[4] * (f[..., sbp.correction_row, :, :] - f)
     return rate + sbp.velocity_envelope * field + faces
 
 

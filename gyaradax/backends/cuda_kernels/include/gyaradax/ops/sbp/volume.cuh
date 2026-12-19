@@ -68,7 +68,7 @@ template <VolumeNumerics N, VolumeWork Work> struct Volume {
     const double *__restrict__ basis;
     const int *__restrict__ links;
     const int *__restrict__ active;
-    const int *__restrict__ wide;
+    const int *__restrict__ correction_row;
     const int *__restrict__ slots;
     Z *out;
     [[no_unique_address]] OptionalField<rk, Z *> stage;
@@ -129,11 +129,10 @@ __device__ Z correction(const Volume<N, Work> &p, int amu, int av, int pos, int 
     return value;
 }
 
-// The packed spatial table holds pairs of coefficients. Keep the wide closure
 // weight for the exceptional row, which can be outside the interior stencil.
 struct FoldedStream {
     Z value;
-    double wide;
+    double correction_weight;
 };
 
 template <stencil::WindowFor<stencil::Stream5> Window>

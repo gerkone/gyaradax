@@ -130,7 +130,7 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     face_scale: T | None = None
     inv_mu: T | None = None
     velocity_envelope: T | None = None
-    wide: T | None = None  # (s,)
+    correction_row: T | None = None  # (s,)
     sat_source: T | None = None
     sat_lift: T | None = None
     field_taps: T | None = None  # leading spatial tap axis

@@ -86,7 +86,7 @@ def test_cuda_upwind_factors(model, nv, quadrature):
     "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
 )
 def test_cuda_upwind_volume(scheme, model):
-    """Check mixed and physical inputs across uneven strips and partial Fourier tiles."""
+    """Check mixed and physical inputs with partial Fourier tiles."""
     geom, params, _, _ = _case(
         scheme, model, ns=19, nvpar=9, damping="upwind", compute=stage_coefficients
     )
@@ -114,6 +114,7 @@ def test_cuda_upwind_volume(scheme, model):
         ("sbp_4_2", "em", 11, 9, -1, "balanced"),
         ("sbp_4_2", "compressive", 9, 9, 2, None),
         ("sbp_4_2_linked", "compressive", 18, 8, 1, None),
+        ("sbp_4_2_linked", "compressive", 53, 9, 2, None),
         ("sbp_4_2_linked", "adiabatic", 8, 8, 2, None),
     ],
     ids=quadrature_id,
@@ -166,6 +167,37 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
         assert jax.tree.structure(sums) == jax.tree.structure(expected)
         for actual, reference in zip(jax.tree.leaves(sums), jax.tree.leaves(expected)):
             _assert_close(actual, reference, 5e-14)
+
+
+@pytest.mark.parametrize(
+    "scheme,model,ns,nv,damping",
+    [
+        ("sbp_4_2", "em", 11, 9, "curvature"),
+        ("sbp_4_2", "compressive", 19, 9, "curvature"),
+        ("sbp_4_2", "kinetic", 37, 8, "curvature"),
+        ("sbp_4_2_linked", "compressive", 19, 9, "upwind"),
+        ("sbp_4_2_linked", "adiabatic", 53, 8, "upwind"),
+    ],
+)
+def test_cuda_sbp_volume_layouts(scheme, model, ns, nv, damping):
+    """Require identical RHS and RK outputs from the compact, wide and dispatched layouts."""
+    geom, params, _, _ = _case(
+        scheme, model, ns=ns, nvpar=nv, damping=damping, compute=stage_coefficients
+    )
+    params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
+    pre = stage_coefficients(geom, params)
+    register_ffi()
+    g = _state(pre)
+    moments, fields = sbp_stage_fields(g, params, pre)
+    for rk in (None, (g, 2 * g, None, 0.0, 0.01, 0.03)):
+        outputs = [
+            _sbp.volume(g, fields, moments, params, pre, mixed=True, rk=rk, layout=layout)
+            for layout in _sbp.VolumeLayout
+        ]
+        reference = jax.tree.leaves(outputs[0])
+        for output in outputs[1:]:
+            for actual, expected in zip(jax.tree.leaves(output), reference, strict=True):
+                np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize("paired", [True, False], ids=("paired", "unpaired"))

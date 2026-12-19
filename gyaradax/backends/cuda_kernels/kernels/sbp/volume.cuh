@@ -4,12 +4,12 @@
 
 namespace sbp {
 
-template <VolumeNumerics N, VolumeWork Work>
-__global__ __launch_bounds__(VolumeTile<N>::max_threads, VolumeTile<N>::blocks)
+template <VolumeNumerics N, VolumeWork Work, class Schedule>
+__global__ __launch_bounds__(Schedule::threads, Schedule::blocks)
 void sbp_volume(Volume<N, Work> p) {
     using namespace stencil;
     constexpr bool rk = Work == VolumeWork::rk;
-    using Tile = VolumeTile<N>;
+    using Tile = typename Schedule::tile_type;
     using Stream = typename Tile::Stream;
     using Ring = typename Tile::Ring;
     constexpr int modes = Tile::modes, halo_rows = Tile::halo_rows, planes = Velocity5::size;
@@ -23,7 +23,7 @@ void sbp_volume(Volume<N, Work> p) {
         amu = a * p.nm + mu;
     }
     int k = kb * modes + lane;
-    // balance the strips so the wide closure fits at both ends
+    // balance the strips so the boundary closure fits at both ends
     int tile = blockDim.x / modes;
     auto [start, stop] = strip_bounds(tile, blockIdx.y, gridDim.y, p.ns);
     int s = start + row;
@@ -34,16 +34,17 @@ void sbp_volume(Volume<N, Work> p) {
     size_t stride = size_t(p.nm) * p.ns * p.nk;
     size_t base = (size_t(a) * p.nv * p.nm + mu) * p.ns * p.nk;
     // keep the velocity window of each spatial row contiguous
-    Ring sample{smem, lane};
+    int nrows = stop - start;
+    Ring sample{smem, lane, nrows};
     EmLayout layout{p.nm, p.ns, p.nk};
     auto moment = [&](int h) -> Z & {
-        return smem[Ring::elements(0) + tile * planes * modes + h * blockDim.x + threadIdx.x];
+        return smem[Ring::elements(tile) + h * blockDim.x + threadIdx.x];
     };
     // Capture tile by value. Reloading it through the closure increases
     // register spills in the SM103 upwind kernels.
     auto corr = [&, tile](int buf, int r) -> Z & {
         // Keep the row products together so the compiler folds their common stride.
-        int base_corr = Ring::elements(0) + (planes * tile + p.moment_count() * tile) * modes;
+        int base_corr = Tile{tile, p.moment_count()}.corrections_begin();
         int offset = buf * Tile::correction_rows(tile) + r - Correct4::lower;
         return smem[base_corr + offset * modes + lane];
     };
@@ -54,7 +55,6 @@ void sbp_volume(Volume<N, Work> p) {
     int side = s >= p.ns / 2, dist = side ? p.ns - 1 - s : s;
     int link = live ? __ldg(p.links + side * p.nk + k) : -1;
     // physical links also carry the peer trace
-    int nrows = stop - start;
     Chain chain{p.links, p.ns, p.nk};
     int halo = -1, halo_s = 0, halo_k = 0;
     bool right = row >= halo_rows;
@@ -88,10 +88,11 @@ void sbp_volume(Volume<N, Work> p) {
     if (live) [[likely]] {
         int av0 = a * p.nv;
         auto first = layout.at(a, av0, mu, s, j);
-        sample(row, 3) = {};
-        sample(row, 4) = {};
-        sample(row, 0) = physical(p, base + j, first);
-        sample(row, 1) = p.nv > 1 ? physical(p, base + stride + j, layout.advance(first, 1)) : Z{};
+        sample.interior(row, 3) = {};
+        sample.interior(row, 4) = {};
+        sample.interior(row, 0) = physical(p, base + j, first);
+        sample.interior(row, 1) =
+            p.nv > 1 ? physical(p, base + stride + j, layout.advance(first, 1)) : Z{};
     }
     auto halo_point = [&](int av) {
         return layout.at(a, av, mu, halo_s, halo);
@@ -100,7 +101,8 @@ void sbp_volume(Volume<N, Work> p) {
     if constexpr (N.upwind()) {
         int av0 = a * p.nv;
         if (row < 2 * halo_rows) {
-            sample(target, 0) = halo >= 0 ? physical(p, base + halo, halo_point(av0)) : Z{};
+            sample.halo(target, sweep_index{0}) =
+                halo >= 0 ? physical(p, base + halo, halo_point(av0)) : Z{};
         }
         if (live) [[likely]]
             corr(0, row) = correction(p, amu, av0, j, next_j);
@@ -117,13 +119,16 @@ void sbp_volume(Volume<N, Work> p) {
         }
         if (live) [[likely]] {
             auto current = layout.at(a, av, mu, s, j);
-            sample(row, (v + 2) % planes) =
-                v + 2 < p.nv ? physical(p, i + 2 * stride, layout.advance(current, 2)) : Z{};
+            sample.interior(row, (v + 2) % planes) =
+                v + 2 < p.nv
+                    ? physical(p, i + 2 * stride, layout.advance(current, 2))
+                    : Z{};
         }
         int plane = v % planes;
         if constexpr (!N.upwind()) {
             if (row < 2 * halo_rows) {
-                sample(target, plane) = halo >= 0 ? physical(p, off + halo, halo_point(av)) : Z{};
+                sample.halo(target, sweep_index{v}) =
+                    halo >= 0 ? physical(p, off + halo, halo_point(av)) : Z{};
             }
         }
         // Publish this plane before filling the alternate correction buffer.
@@ -131,8 +136,9 @@ void sbp_volume(Volume<N, Work> p) {
         if constexpr (N.upwind()) {
             if (v + 1 < p.nv) [[likely]] {
                 if (row < 2 * halo_rows) {
-                    sample(target, (v + 1) % planes) =
-                        halo >= 0 ? physical(p, off + stride + halo, halo_point(av + 1)) : Z{};
+                    sample.halo(target, sweep_index{v + 1}) = halo >= 0
+                        ? physical(p, off + stride + halo, halo_point(av + 1))
+                        : Z{};
                 }
                 int nbuf = (v + 1) & 1;
                 if (live) [[likely]]
@@ -143,40 +149,47 @@ void sbp_volume(Volume<N, Work> p) {
             }
         }
         if (live) [[likely]] {
-            Z f = sample(row, plane);
+            Z f = sample.interior(row, plane);
+            auto velocity = [&] {
+                auto fv = make_window<Velocity5>([=](int d) {
+                    if (d == 0) return f;
+                    return sample.interior(row, (v + (d < 0 ? planes + d : d)) % planes);
+                });
+                fp64 sum{};
+                velocity_stencil(sum, fv, velocity_weights<fp64>{p.taps + Velocity5::size * c});
+                return sum.value;
+            };
+            Z local{};
+            constexpr bool early_velocity = N.upwind() && rk && N.has_apar;
+            if constexpr (early_velocity) local = velocity();
             // select the open or linked stencil and outgoing moment weights
             const double *sp = p.stream + N.stream_width() * ((link >= 0) * p.count + c);
-            auto field = make_window<Stream>([=](int d) { return sample(row + d, plane); });
-            auto [orbit, wide] = folded_stream(sp, field);
+            auto field = make_window<Stream>(
+                [=](int d) { return sample.spatial(row + d, sweep_index{v}); });
+            auto [orbit, correction_weight] = folded_stream(sp, field);
             if constexpr (N.upwind()) {
                 double2 sp89 = load2(sp + 8);
                 int cbuf = v & 1;
                 auto flux = make_window<Correct4>([=](int d) { return corr(cbuf, row + d); });
                 orbit = upwind_stream(orbit, sp89, field, flux, p.scalars, p.coeff, c);
             }
-            int wide_s = __ldg(p.wide + s);
-            if (wide_s != s) [[unlikely]] {
-                orbit = axpy(orbit, wide, diff(sample(wide_s - start, plane), f));
+            int correction_s = __ldg(p.correction_row + s);
+            if (correction_s != s) [[unlikely]] {
+                orbit = axpy(orbit, correction_weight, diff(sample.spatial(correction_s - start, sweep_index{v}), f));
             }
             double envelope = __ldg(p.envelope + av);
             orbit = axpy(orbit, envelope, __ldg(p.field + u + (envelope < 0) * p.reduced));
             const double *coeff = p.coeff + 6 * c;
             FaceCell face{link, side, k, dist, amu, av, c, nrows};
             orbit = face_lift(p, orbit, face, coeff, [=](int h) {
-                return sample(h, plane);
+                return sample.halo(h, sweep_index{v});
             });
 
-            const double *w = p.taps + Velocity5::size * c;
-            auto fv = make_window<Velocity5>([=](int d) {
-                if (d == 0) return f;
-                return sample(row, (v + (d < 0 ? planes + d : d)) % planes);
-            });
-            fp64 local{};
-            velocity_stencil(local, fv, velocity_weights<fp64>{w});
+            if constexpr (!early_velocity) local = velocity();
             Z psi = __ldg(p.psi + u);
             double2 sp67 = load2(sp + 6);
             VolumeCell point{c, av, k, i, j, u};
-            Z y = volume_rhs(p, point, f, orbit, local.value, sp67.x, psi, coeff);
+            Z y = volume_rhs(p, point, f, orbit, local, sp67.x, psi, coeff);
             if constexpr (Work == VolumeWork::rhs) {
                 p.out[i] = y;
             } else {

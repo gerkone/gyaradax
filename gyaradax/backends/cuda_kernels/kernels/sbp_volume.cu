@@ -5,16 +5,17 @@ namespace {
 using namespace sbp;
 using namespace stencil;
 
+
 // positional inputs to the sbp_volume_ffi call in _sbp.py
 enum Operand {
     G, PSI, FIELD, ADJOINT, PROJECTED, APAR, FACE, COLL, PREV, ACC, EXTRA,
     BESSEL, VFAC, AMPERE_V, AMPERE_GYRO, COEFF, TAPS, STREAM, ENVELOPE, SPEED, TRACE, WEIGHT,
-    KX, KY, HYPER, SCALARS, LINKS, ACTIVE, WIDE, PEER, BASIS, ORIGIN, SLOTS,
+    KX, KY, HYPER, SCALARS, LINKS, ACTIVE, CORRECTION_ROW, PEER, BASIS, ORIGIN, SLOTS,
     UP_BASIS, UP_LEFT, UP_NEXT, OPERAND_COUNT
 };
 
 ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
-                  ffi::RemainingArgs args,
+                  int32_t layout_arg, ffi::RemainingArgs args,
                   ffi::Result<Complex> out, ffi::Result<Complex> stage, ffi::Result<Complex> q,
                   ffi::Result<Complex> t, ffi::Result<Complex> speed_q,
                   ffi::Result<Complex> current) {
@@ -29,7 +30,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
     int width = trace->element_count();
     size_t nk = size_t(nx) * ny, cells = size_t(na) * nm * ns;
     size_t count = cells * nv, n = count * nk, reduced = cells * nk;
-    if ((width != 3 && width != 4) || ns < 8 || nv < 1 ||
+    if ((width != 3 && width != 4) || ns < min_cells || nv < 1 ||
         nk == 0 || na * nm < 1 || na * nm > 65535 || reduced > INT_MAX || count > INT_MAX / 16)
         return ffi::Error::InvalidArgument("unsupported SBP volume extent");
 
@@ -55,12 +56,11 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
     bool is_rk = acc_arg->element_count() || prev_arg->element_count();
     if (!is_rk && plane_scale)
         return ffi::Error::InvalidArgument("plane spectrum requires an SBP RK stage");
+    if (layout_arg < 0 || layout_arg > int32_t(TileLayout::wide))
+        return ffi::Error::InvalidArgument("invalid SBP volume layout");
+    auto tile_layout = TileLayout(layout_arg);
     auto run = [&]<VolumeNumerics N, VolumeWork Work>() -> ffi::Error {
         constexpr bool rk = Work == VolumeWork::rk;
-        using Tile = VolumeTile<N>;
-        constexpr int rows = Tile::rows;
-        static_assert(Tile{rows, Tile::max_moments}.bytes() <= default_shared_bytes);
-        if (ns > rows * 65535) return ffi::Error::InvalidArgument("too many SBP strips");
         Volume<N, Work> p{};
         p.reduced = reduced;
         p.na = na;
@@ -145,7 +145,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
         real(SCALARS, p.scalars, 3);
         read(p.links, args.get<Index>(LINKS), 2 * nk);
         read(p.active, args.get<Index>(ACTIVE), nk);
-        read(p.wide, args.get<Index>(WIDE), ns);
+        read(p.correction_row, args.get<Index>(CORRECTION_ROW), ns);
         real(PEER, p.peer, count * width);
         read(p.basis, basis, size_t(p.nf) * na * nm * p.face_rank);
         z(ORIGIN, p.origin, count, true);
@@ -188,23 +188,29 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
         }
         if (!valid) return ffi::Error::InvalidArgument("inconsistent SBP volume buffers");
 
-        int max_rows = rows;
-        if constexpr (N.upwind()) {
-            cudaFuncAttributes attr{};
-            auto status = cudaFuncGetAttributes(&attr, sbp_volume<N, Work>);
-            if (status != cudaSuccess) return launch_status(status);
-            // use the tile size allowed by the compiled launch bound
-            if (attr.maxThreadsPerBlock >= Tile::large_rows * Tile::modes)
-                max_rows = Tile::large_rows;
-        }
-        dim3 grid = Tile::grid(na, nm, ns, nk, max_rows);
-        int tile = (ns + grid.y - 1) / grid.y;
-        size_t bytes = Tile{tile, p.moment_count()}.bytes();
-        constexpr int limit = Tile{Tile::large_rows, Tile::max_moments}.bytes();
-        auto status = configure_shared(sbp_volume<N, Work>, bytes, limit);
+        using Family = VolumeFamily<N>;
+        static_assert(Family::Compact::tile_type::min_extent <= min_cells);
+        int device, sm_bytes, block_limit, reserved;
+        auto status = cudaGetDevice(&device);
         if (status != cudaSuccess) return launch_status(status);
-        sbp_volume<N, Work><<<grid, tile * Tile::modes, bytes, stream>>>(p);
-        return launch_status(cudaGetLastError());
+        status = cudaDeviceGetAttribute(&sm_bytes, cudaDevAttrMaxSharedMemoryPerMultiprocessor, device);
+        if (status != cudaSuccess) return launch_status(status);
+        status = cudaDeviceGetAttribute(&block_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device);
+        if (status != cudaSuccess) return launch_status(status);
+        status = cudaDeviceGetAttribute(&reserved, cudaDevAttrReservedSharedMemoryPerBlock, device);
+        if (status != cudaSuccess) return launch_status(status);
+        SharedMemory shared{size_t(sm_bytes), size_t(block_limit), size_t(reserved)};
+        auto submit = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
+            if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
+            dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
+            size_t bytes = Schedule::bytes(plan, p.moment_count());
+            auto kernel = sbp_volume<N, Work, Schedule>;
+            auto error = configure_shared(kernel, bytes, block_limit);
+            if (error != cudaSuccess) return launch_status(error);
+            kernel<<<grid, plan.threads(), bytes, stream>>>(p);
+            return launch_status(cudaGetLastError());
+        };
+        return std::visit(submit, Family::Plans::select(ns, p.moment_count(), shared, tile_layout));
     };
     auto launch_rk = [&]<int Closure, int Rank, bool HasApar>() {
         constexpr VolumeNumerics N{Closure, Rank, HasApar};
@@ -228,6 +234,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi, launch,
                               bind_stream()
                                   .Attr<double>("plane_scale")
                                   .Attr<int32_t>("mixed")
+                                  .Attr<int32_t>("layout")
                                   .RemainingArgs()
                                   .Ret<Complex>()
                                   .Ret<Complex>()

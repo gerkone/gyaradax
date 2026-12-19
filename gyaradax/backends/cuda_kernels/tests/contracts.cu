@@ -60,16 +60,103 @@ constexpr bool factors() {
 }
 static_assert(factors());
 
+// short last strip with two halo planes, over several wraps of the velocity window
+constexpr bool ring_layout() {
+    using Ring = row_ring<int, Velocity5, 2, 2, 2>;
+    int values[Ring::elements(3)]{};
+    for (int lane = 0; lane < 2; ++lane) {
+        Ring ring{values, lane, 3};
+        for (int r = -2; r < 5; ++r) {
+            int depth = r >= 0 && r < 3 ? 5 : 2;
+            for (int v = 0; v < depth; ++v) {
+                int& slot = ring.spatial(r, sweep_index{v});
+                if (slot) return false;
+                slot = v + 1;
+            }
+            for (int v = 0; v < 15; ++v)
+                if (ring.spatial(r, sweep_index{v}) != v % depth + 1) return false;
+        }
+    }
+    for (int value : values) if (!value) return false;
+    return true;
+}
+static_assert(ring_layout());
+
 static_assert(ParallelBlock{512, 16, 32}.valid());
 static_assert(!ParallelBlock{256, 16, 32}.valid());
 static_assert(!ParallelBlock{512, 16, 32, true}.valid());
 static_assert(ParallelScratch<true>::bytes(512) == 3 * 512 * sizeof(double2));
 static_assert(ParallelScratch<false>::bytes(512) == 2 * 512 * sizeof(double2));
 
-using Curved = sbp::VolumeTile<sbp::VolumeNumerics{3, 0, false}>;
-using Upwind = sbp::VolumeTile<sbp::VolumeNumerics{4, 2, true}>;
-static_assert(Curved{13, 0}.bytes() == 19 * 5 * 16 * sizeof(double2));
-static_assert(Upwind{14, 3}.bytes() == (22 * 5 + 14 * 3 + 17 * 2) * 16 * sizeof(double2));
+using Curved = sbp::VolumeTile<sbp::VolumeNumerics{3, 0, false}, 2>;
+using Upwind = sbp::VolumeTile<sbp::VolumeNumerics{4, 2, true}, 2>;
+static_assert(Curved{13, 0}.bytes() == (13 * 5 + 6 * 2) * 16 * sizeof(double2));
+static_assert(Upwind{14, 3}.bytes() == (14 * 5 + 8 * 2 + 14 * 3 + 17 * 2) * 16 * sizeof(double2));
+using Schedules = sbp::VolumeFamily<sbp::VolumeNumerics{4, 2, true}>;
+using Curvature = sbp::VolumeFamily<sbp::VolumeNumerics{4, 0, true}>;
+using Short = sbp::VolumeFamily<sbp::VolumeNumerics{3, 0, true}>;
+using Family = Schedules::Plans;
+constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
+constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
+
+template <class Choice> constexpr bool is_wide(Choice choice) { return choice.index() == 1; }
+template <class Choice> constexpr int strips(Choice choice) {
+    return std::visit([](auto plan) { return plan.strips(); }, choice);
+}
+template <class Choice> constexpr int rows(Choice choice) {
+    return std::visit([](auto plan) { return plan.rows(); }, choice);
+}
+
+static_assert(!std::is_constructible_v<Plan<Schedules::Compact>, StripPlan>);
+static_assert(!std::is_convertible_v<Plan<Schedules::Compact>, Plan<Schedules::Wide>>);
+template <class Ring> concept SweepIndexed = requires(Ring ring) { ring.halo(0, 0); };
+static_assert(!SweepIndexed<row_ring<int, Velocity5, 2, 2, 2>>);
+
+static_assert(SmResources::reg_cap(288, 3) == 72);
+static_assert(SmResources::reg_cap(289, 3) == 64);
+static_assert(!is_wide(Family::select(18, 3, hopper)));
+static_assert(strips(Family::select(19, 3, hopper)) == 2);
+static_assert(strips(Family::select(24, 3, hopper)) == 2);
+static_assert(strips(Family::select(19, 3, ga10x)) == 2);
+static_assert(rows(Family::select(37, 3, hopper)) == 13);
+static_assert(rows(Family::select(32, 3, hopper)) == 16);
+static_assert(strips(Family::select(19, 3, {})) == 0);
+static_assert(strips(Family::select(65535 * 20, 3, hopper)) == 65535);
+static_assert(strips(Family::select(65535 * 20 + 1, 3, hopper)) == 0);
+constexpr int last_extent = 20 * 65535 - 19;
+static_assert(strips(Family::select(last_extent, 3, hopper)) == 65535);
+static_assert(sbp::strip_bounds(20, 65534, 65535, last_extent).stop == last_extent);
+static_assert(is_wide(Family::select(17, 3, ga10x)));
+static_assert(is_wide(Family::select(18, 3, hopper, TileLayout::wide)));
+static_assert(strips(Family::select(18, 3, hopper, TileLayout::wide)) == 1);
+static_assert(!is_wide(Family::select(17, 3, ga10x, TileLayout::compact)));
+static_assert(strips(Family::select(7, 3, hopper)) == 0);
+static_assert(strips(Short::Plans::select(5, 4, hopper)) == 0);
+static_assert(strips(Short::Plans::select(6, 4, hopper)) == 1);
+
+template <class Policies>
+constexpr bool valid_plans(SharedMemory shared, int moments) {
+    using Tile = typename Policies::Wide::tile_type;
+    for (int ns = Tile::min_extent; ns <= 256; ++ns) {
+        for (auto layout : {TileLayout::automatic, TileLayout::compact, TileLayout::wide}) {
+            bool valid = std::visit([&]<class S>(Plan<S> plan) {
+                if (!plan) return layout != TileLayout::automatic;
+                return plan.rows() * plan.strips() >= ns &&
+                       (plan.rows() - 1) * plan.strips() < ns && plan.threads() <= S::threads &&
+                       plan.rows() >= S::min_rows &&
+                       S::bytes(plan, moments) <= shared.budget(S::blocks);
+            }, Policies::Plans::select(ns, moments, shared, layout));
+            if (!valid) return false;
+        }
+    }
+    return true;
+}
+static_assert(valid_plans<Schedules>(hopper, 3) && valid_plans<Schedules>(ga10x, 3));
+static_assert(valid_plans<Schedules>(hopper, 0) && valid_plans<Schedules>(ga10x, 0));
+static_assert(valid_plans<Curvature>(hopper, 4) && valid_plans<Curvature>(ga10x, 4));
+static_assert(valid_plans<Curvature>(hopper, 0) && valid_plans<Curvature>(ga10x, 0));
+static_assert(valid_plans<Short>(hopper, 4) && valid_plans<Short>(ga10x, 4));
+
 static_assert(sbp::ProjectTile::bytes(18) == 2 * 21 * 16 * sizeof(double2));
 static_assert(sbp::PoleScratch<2, 1>::bytes<true>(9) ==
               sbp::PoleScratch<2, 1>::bytes<false>(9) + 2 * 9 * 4 * 8 * sizeof(double2));
