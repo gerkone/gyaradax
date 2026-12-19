@@ -92,7 +92,7 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Set `solver.parallel_closure` to `native` (default), `sbp_4_2` or `sbp_4_2_linked`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use the JAX backend for differentiation.
+Set `solver.parallel_closure` to `native` (default), `sbp_4_2` or `sbp_4_2_linked`. Both SBP closures support a single GPU with `backend: cuda` and `linear_arith: fp64`. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use `backend: jax` for differentiation or to split SBP over species, parallel velocity and magnetic moment with `n_gpus_sp`, `n_gpus_vp` and `n_gpus_mu`.
 
 For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Select `sbp_4_2` to keep the central trace links. Both SBP closures require at least eight parallel cells.
 
