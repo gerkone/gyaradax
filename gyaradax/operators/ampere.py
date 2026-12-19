@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
 
+from gyaradax.core.config import SBP
 from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.operators.bessel import j1_hat
@@ -67,8 +68,10 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
         bessel: Optional precomputed species gyroaverages on these geometry samples.
 
     Returns:
-        ``(apar_weight, apar_diag, kperp_sq)``: the numerator weight,
-        (nsp, nvpar, nmu, ns, nkx, nky), the denominator, (ns, nkx, nky), and
+        ``(v_weight, gyro_weight, apar_diag, kperp_sq)``: the numerator weight
+        ``v_weight * gyro_weight`` as its velocity factor, (nsp, nvpar, 1, 1, 1, 1),
+        and its gyro factor, (nsp, 1, nmu, ns, nkx, nky), which carries the
+        constrained-origin mask, then the denominator, (ns, nkx, nky), and
         ``k_perp^2``, (1, 1, 1, ns, nkx, nky).
     """
 
@@ -90,15 +93,6 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
     if bessel is None:
         bessel, _ = _species_bessel_and_b(geom_sp)
 
-    signz_6d = signz.reshape(nsp, 1, 1, 1, 1, 1)
-    de_6d = de.reshape(nsp, 1, 1, 1, 1, 1)
-    vthrat_6d = vthrat.reshape(nsp, 1, 1, 1, 1, 1)
-
-    intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
-    intmu = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
-    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
-    bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
-
     beta = jnp.asarray(params.physics.beta, dtype=jnp.float64)
 
     krho = jnp.asarray(geometry["krho"], dtype=jnp.float64).reshape(1, 1, 1, 1, 1, -1)
@@ -109,13 +103,18 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
     g2 = little_g[:, 2].reshape(1, 1, 1, -1, 1, 1)
     kperp_sq = krho**2 * g0 + 2 * krho * kxrh * g1 + kxrh**2 * g2
 
+    intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
+    intmu = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
+    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
+    bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
+
     # Ampere numerator (GKW ampere_int, linear_terms.f90:3246).
     # vthrat converts vpgr (v_ths units) to physical velocity in v_thi units.
-    apar_weight = beta * signz_6d * de_6d * vthrat_6d * vpgr * bessel * bn * intvp * intmu
-    apar_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, apar_weight)
-
+    v_weight = beta * (signz * de * vthrat).reshape(nsp, 1, 1, 1, 1, 1) * vpgr * intvp
+    v_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, v_weight)
+    gyro_weight = bn * intmu * bessel
     if params.constrained_origin:
-        apar_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, apar_weight)
+        gyro_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, gyro_weight)
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
@@ -128,7 +127,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
 
     apar_diag = kperp_sq_3d + diag_em
     apar_diag = jnp.where(jnp.abs(apar_diag) < EPS, 1.0, apar_diag)
-    return apar_weight, apar_diag, kperp_sq
+    return v_weight, gyro_weight, apar_diag, kperp_sq
 
 
 def apar_response(geometry, params, bessel, fmax):
@@ -142,13 +141,18 @@ def apar_response(geometry, params, bessel, fmax):
     vfac = -2.0 * species(params.physics.vthrat) * vp
     gfac = species(params.physics.signz) * vfac
     g2f = gfac * bessel * fmax / species(params.physics.tmp)
-    weight, diag, kperp_sq = precompute_apar(
+    v_weight, gyro_weight, diag, kperp_sq = precompute_apar(
         geometry, params, bessel=bessel[None] if adiabatic else bessel
     )
-    # The field solve carries a species axis even for a single adiabatic ion.
+    weight = v_weight * gyro_weight
     correction = jnp.einsum("avmjkl,avmjkl->jkl", weight, g2f[None] if adiabatic else g2f)
+    current = (
+        {"apar_v_weight": v_weight, "apar_gyro_weight": gyro_weight}
+        if isinstance(params.numerics.parallel, SBP)
+        else {"apar_weight": weight}
+    )
     return {
-        "apar_weight": weight,
+        **current,
         "apar_diag": diag,
         "kperp_sq": kperp_sq,
         "g2f_factor": g2f,

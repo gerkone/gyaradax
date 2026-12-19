@@ -49,7 +49,8 @@ def test_cuda_upwind_factors(model, nv, quadrature):
     g = _state(pre)
     _, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
     psi = sbp._gyro_field(phi, bpar, pre)
-    skin = pre.fields.g2f_factor if apar is not None else None
+    bessel = pre.species.bessel if apar is not None else None
+    vfac = pre.fields.apar_chi_vfac if apar is not None else None
     data = pre.sbp
     f = g_to_f(g, apar, params, pre)
     d = _third(data.amplitude * (f + data.maxwell * psi), data)
@@ -73,8 +74,8 @@ def test_cuda_upwind_factors(model, nv, quadrature):
     )
     for block, ky in ((data, slice(None)), (slice_sbp_ky(data, 1), slice(1, 2))):
         links = _sbp._links(block)
-        inputs = [x[..., ky] if x is not None else None for x in (g, psi, apar, skin)]
-        projected = _sbp._upwind_project(*inputs, block, links)
+        inputs = [x[..., ky] if x is not None else None for x in (g, psi, apar, bessel)]
+        projected = _sbp._upwind_project(*inputs, vfac, block, links)
         lifted = _sbp._upwind_zolotarev(*projected, block.volume_upwind, links)
         for actual, ref in zip((*projected, *lifted), expected):
             _assert_close(actual, ref[..., ky], 5e-14)
@@ -208,7 +209,7 @@ def test_cuda_sbp_face_tiles(paired):
         face_even_odd=padded if paired else None,
         face_correction=None if paired else padded,
     )
-    actual = jnp.moveaxis(_sbp._face_response(g, psi, None, None, data), -1, 0)
+    actual = jnp.moveaxis(_sbp._face_response(g, psi, None, None, None, data), -1, 0)
     _assert_close(actual[:-1], expected, 5e-14)
     np.testing.assert_array_equal(actual[-1], 0)
 

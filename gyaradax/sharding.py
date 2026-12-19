@@ -217,6 +217,8 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
         bpar_mu_weight=layout(fields.bpar_mu_weight, _KINETIC),
         bpar_chi_factor=layout(fields.bpar_chi_factor, _KINETIC),
         apar_weight=layout(fields.apar_weight, _KINETIC),
+        apar_v_weight=layout(fields.apar_v_weight, _KINETIC),
+        apar_gyro_weight=layout(fields.apar_gyro_weight, _KINETIC),
         apar_chi_factor=layout(fields.apar_chi_factor, phase),
         apar_chi_vfac=layout(fields.apar_chi_vfac, phase),
         g2f_factor=layout(fields.g2f_factor, phase),
