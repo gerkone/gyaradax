@@ -9,10 +9,16 @@ constexpr int warp = SmResources::warp;
 
 using sbp::LandauTile;
 
-// A warp reuses each coefficient for both complex components and any reflected cell.
+struct LandauArgs {
+    const double* matrix;
+    const double2* x;
+    double2* y;
+    int width;
+};
+
 template <int Columns, int Rows, int Unroll>
-__global__ void landau_rows(const double *__restrict__ matrix, const double2 *__restrict__ x,
-                            double2 *__restrict__ y, int width) {
+__global__ void landau_rows(LandauArgs args) {
+    auto [matrix, x, y, width] = args;
     const int row = (blockIdx.x * (blockDim.x / warp) + threadIdx.x / warp) * Rows;
     if (row >= width) return;
     const int lane = threadIdx.x % warp;
@@ -67,11 +73,9 @@ ffi::Error landau(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         constexpr int unroll = LandauTile::unroll(Rows);
         dim3 grid(divide_up(width, Rows * LandauTile::warps), 2 * a[0]);
         Launch launch{grid, LandauTile::threads};
-        submit = [=](cudaStream_t stream, Buffers buffers) {
-            return launch.submit(stream, landau_rows<Columns, Rows, unroll>, blocks(buffers),
-                                 x(buffers), y(buffers), width);
-        };
-        return ffi::Error::Success();
+        return launch_status(prepare(submit, launch, landau_rows<Columns, Rows, unroll>, [=](Buffers b) {
+            return LandauArgs{blocks(b), x(b), y(b), width};
+        }));
     };
     if (b[3] == 1) return run.template operator()<1, 1>();
     if (width % LandauTile::paired_rows == 0)

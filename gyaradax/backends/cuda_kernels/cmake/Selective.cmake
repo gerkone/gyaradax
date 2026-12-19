@@ -1,0 +1,56 @@
+set(SELECTIVE_STENCILS "" CACHE STRING
+    "Compile these sweep families on first use (semicolon-separated subset of native, es, sbp)")
+if(NOT SELECTIVE_STENCILS)
+    return()
+endif()
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+    message(FATAL_ERROR "Selective stencils require Linux and NVCC")
+endif()
+set(native_source linear_rhs_fused)
+set(es_source linear_rhs_es)
+set(sbp_source sbp_volume)
+foreach(family IN LISTS SELECTIVE_STENCILS)
+    if(NOT family MATCHES "^(native|es|sbp)$")
+        message(FATAL_ERROR "Unknown sweep family '${family}'")
+    endif()
+    set_property(SOURCE kernels/${${family}_source}.cu APPEND PROPERTY COMPILE_DEFINITIONS GYX_SELECTIVE)
+endforeach()
+
+file(GLOB_RECURSE headers CONFIGURE_DEPENDS include/*.cuh kernels/native/*.cuh kernels/sbp/*.cuh)
+set(pack "${CMAKE_CURRENT_LIST_DIR}/stencil_cache.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${headers} "${pack}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/kernels/selected.cu")
+set(host "${CMAKE_CUDA_HOST_COMPILER}")
+if(NOT host)
+    set(host "${CMAKE_CXX_COMPILER}")
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" config)
+separate_arguments(flags UNIX_COMMAND "${CMAKE_CUDA_FLAGS} ${CMAKE_CUDA_FLAGS_${config}}")
+set(archive "${CMAKE_CURRENT_BINARY_DIR}/stencils.pyz")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${pack}" bundle
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${archive}" "${CMAKE_CUDA_COMPILER}" "${host}" ${flags}
+    COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${archive}" digest)
+set(bundle "stencils-${digest}.pyz")
+file(RENAME "${archive}" "${CMAKE_CURRENT_BINARY_DIR}/${bundle}")
+target_sources(gyaradax_cuda PRIVATE kernels/selective.cpp)
+set_source_files_properties(kernels/selective.cpp PROPERTIES COMPILE_DEFINITIONS
+    "GYX_PYTHON=\"${Python3_EXECUTABLE}\";GYX_BUNDLE=\"${bundle}\"")
+target_link_libraries(gyaradax_cuda PRIVATE ${CMAKE_DL_LIBS})
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${bundle}" DESTINATION . COMPONENT runtime)
+
+if(BUILD_TESTING)
+    set(archs "${GPU_ARCHITECTURES}")
+    if(archs STREQUAL "native")
+        set(archs "${CMAKE_CUDA_ARCHITECTURES_NATIVE}")
+    endif()
+    list(GET archs 0 arch)
+    string(REGEX MATCH "^[0-9]+" sm "${arch}")
+    foreach(family IN LISTS SELECTIVE_STENCILS)
+        add_test(NAME selective_${family} COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_selective.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/${bundle}" "${family}" "${sm}")
+        set_tests_properties(selective_${family} PROPERTIES ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${CUDAToolkit_BIN_DIR}")
+    endforeach()
+endif()

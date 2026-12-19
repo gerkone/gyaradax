@@ -1,17 +1,15 @@
 #pragma once
 
 #include <gyaradax/execution/native/grid.cuh>
+#include <gyaradax/types/physics.cuh>
 
 namespace stencil {
 
-struct ParallelTerms {
-    bool apar, bpar, conservative;
-};
-
 template <class Offset, int Blocks>
 struct ParallelColumns : LaunchBounds<64, Blocks> { using offset_type = Offset; };
+using CompactColumns = ParallelColumns<unsigned, 2>;
 using WideColumns = ParallelColumns<size_t, 1>;
-struct ParallelFamily : ColumnFamily<ParallelColumns<unsigned, 2>, WideColumns> {
+struct ParallelFamily : ColumnFamily<CompactColumns, WideColumns> {
     template <class Submit>
     static constexpr auto plan(int ns, int nky, bool wide, Submit submit) {
         if (wide)

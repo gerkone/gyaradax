@@ -1011,7 +1011,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     prec.add_argument("--dp", action="store_true", help="full FP64")
     p.add_argument(
         "--fused-linear", action="store_true",
-        help="CUDA: fused electrostatic linear kernel (collisions, rk4 stages, field moments)",
+        help="CUDA: fuse native RK4 stages or local SBP collisions",
     )
     p.add_argument(
         "--fused-bracket", action="store_true",

@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/execution/sbp/strip.cuh>
 #include <gyaradax/ops/sbp/fields.cuh>
 
@@ -6,7 +7,7 @@ namespace {
 using namespace sbp;
 using namespace stencil;
 
-template <FieldsCfg Cfg> __global__ void sbp_fields(Fields<Cfg> p) {
+template <FieldsCfg Cfg> __global__ void sbp_fields(sbp::Fields<Cfg> p) {
     int j = blockIdx.x * blockDim.x + threadIdx.x, stride = p.ns * p.nk;
     if (j >= stride) return;
     int s = j / p.nk;
@@ -61,18 +62,16 @@ ffi::Error fields(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     Launch launch{dim3(PointBlock::count(ns * nk)), PointBlock::threads};
     auto run = [&]<FieldsCfg Cfg>() {
         return prepare(submit, launch, sbp_fields<Cfg>, [=](Buffers b) {
-            Fields<Cfg> p{{t(b)}, {psi(b)}, {response(b)}, {gyro(b)}, {}, {}, dual(b),
+            sbp::Fields<Cfg> p{{t(b)}, {psi(b)}, {response(b)}, {gyro(b)}, {}, {}, dual(b),
                           int(ns), int(nk), int(n / (ns * nk))};
             if constexpr (Cfg.magnetic) p.magnetic.value = magnetic(b);
             if constexpr (Cfg.curvature) p.cur.value = {q(b), inverse(b), curvature(b), links(b), projected(b)};
             return p;
         });
     };
-    auto dispatch = [&]<bool Curvature>() {
-        return components == 2 ? run.template operator()<FieldsCfg{Curvature, true}>()
-                               : run.template operator()<FieldsCfg{Curvature, false}>();
-    };
-    return launch_status(cur ? dispatch.template operator()<true>() : dispatch.template operator()<false>());
+    return launch_status(specialize([&]<bool Curvature, bool Magnetic>() {
+        return run.template operator()<FieldsCfg{Curvature, Magnetic}>();
+    }, cur, components == 2));
 }
 } // namespace
 

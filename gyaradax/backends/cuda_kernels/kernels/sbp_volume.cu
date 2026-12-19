@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include "recipe.cuh"
 #include "sbp/volume.cuh"
 
 namespace {
@@ -11,8 +12,13 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     const double plane_scale = layout.real(attr::plane_scale);
     const bool mixed = layout.integer(attr::mixed);
     const int32_t layout_arg = layout.integer(attr::layout);
+    const bool fused = layout.integer(attr::has_coll);
     auto g = layout.input<Z>(), psi = layout.input<Z>(), field = layout.input<Z>(), adjoint = layout.input<Z>();
-    auto projected = layout.input<Z>(), apar = layout.input<Z>(), face = layout.input<Z>(), coll = layout.input<Z>();
+    auto projected = layout.input<Z>(), apar = layout.input<Z>(), face = layout.input<Z>();
+    Port<const Z> coll{};
+    Port<const double> weights{};
+    if (fused) weights = layout.input<double>();
+    else coll = layout.input<Z>();
     auto prev = layout.input<Z>(), acc = layout.input<Z>();
     Port<const float2> spectrum{};
     Port<const Z> extra{};
@@ -61,9 +67,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     if (layout_arg < 0 || layout_arg > int32_t(TileLayout::wide))
         return ffi::Error::InvalidArgument("invalid SBP volume layout");
     auto tile_layout = TileLayout(layout_arg);
-    auto run = [&]<VolumeNumerics N, VolumeWork Work>() -> ffi::Error {
-        constexpr bool rk = Work == VolumeWork::rk;
-        Volume<N, Work> p{};
+    auto run = [&]<VolumeTerms N>() -> ffi::Error {
+        constexpr bool rk = N.rk;
+        Volume<N> p{};
         p.reduced = reduced;
         p.na = na;
         p.nf = basis_shape[0];
@@ -86,7 +92,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(projected, N.upwind() ? 0 : reduced);
         check(apar, N.has_apar ? ns * nk : 0);
         check(face, size_t(na) * nv * face_rank * nf);
-        const bool has_coll = check(coll, n, true);
+        bool has_coll = false;
+        if constexpr (N.collisions) check(weights, collision_width * count);
+        else has_coll = check(coll, n, true);
         check(prev, n, true);
         check(acc, n, true);
         if (plane_scale) check(spectrum, n);
@@ -133,7 +141,8 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             v.field = field(b);
             v.adjoint = adjoint(b);
             v.face = face(b);
-            if (has_coll) v.coll = coll(b);
+            if constexpr (N.collisions) v.coll = weights(b);
+            else if (has_coll) v.coll = coll(b);
             if (has_origin) v.origin = origin(b);
             if (!defer) v.out = out(b);
             if constexpr (N.upwind()) {
@@ -189,28 +198,22 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         if (status != cudaSuccess) return launch_status(status);
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
+            constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
+            using Recipe = VolumeSweep<N.closure, N.upwind_rank, N.has_apar, rk, N.collisions, wide>;
+            static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
             dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
             size_t bytes = Schedule::bytes(plan, moments);
             Launch launch{grid, unsigned(plan.threads()), bytes, shared.per_block};
-            return launch_status(prepare(submit, launch, sbp_volume<N, Work, Schedule>, bind));
+            return launch_status(prepare_recipe(submit, launch, Recipe{}, bind));
         };
         return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
     };
-    auto launch_rk = [&]<int Closure, int Rank, bool HasApar>() {
-        constexpr VolumeNumerics N{Closure, Rank, HasApar};
-        if (is_rk) return run.template operator()<N, VolumeWork::rk>();
-        return run.template operator()<N, VolumeWork::rhs>();
-    };
-    auto launch_rank = [&]<int Closure, int Rank>() {
-        if (layout.size(apar)) return launch_rk.template operator()<Closure, Rank, true>();
-        return launch_rk.template operator()<Closure, Rank, false>();
-    };
-    auto dispatch = [&]<int Closure>() {
-        if (upwind_rank == 2) return launch_rank.template operator()<Closure, 2>();
-        if (upwind_rank == 1) return launch_rank.template operator()<Closure, 1>();
-        return launch_rank.template operator()<Closure, 0>();
-    };
-    return width == 4 ? dispatch.template operator()<4>() : dispatch.template operator()<3>();
+    return specialize([&]<bool FourRowClosure, bool Apar, bool RK, bool Coll>() {
+        constexpr int closure = FourRowClosure ? 4 : 3;
+        if (upwind_rank == 2) return run.template operator()<VolumeTerms{closure, 2, Apar, RK, Coll}>();
+        if (upwind_rank == 1) return run.template operator()<VolumeTerms{closure, 1, Apar, RK, Coll}>();
+        return run.template operator()<VolumeTerms{closure, 0, Apar, RK, Coll}>();
+    }, width == 4, bool(layout.size(apar)), is_rk, fused);
 }
 } // namespace
 

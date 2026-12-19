@@ -106,6 +106,7 @@ class CUDAOps(SolverOps):
                     params,
                     pre,
                     mixed=True,
+                    collision=plan.collisions,
                     rk=(prev, acc, nl, plane_scale, c_acc, c_stage),
                 )
             case RKStrategy.NATIVE:
@@ -179,7 +180,8 @@ class CUDAOps(SolverOps):
             slope = self._linear_rhs(dg, phi, params, apar, bpar, mixed, plan)
             return slope, phi, apar, bpar
         moments, fields = sbp_stage_fields(dg, params, pre, carry)
-        slope = _sbp.volume(dg, fields, moments, params, pre, mixed=True)
+        collision = plan.collisions if plan is not None else dispatch.sbp_collisions(params, pre)
+        slope = _sbp.volume(dg, fields, moments, params, pre, mixed=True, collision=collision)
         return slope, fields[0], fields[1], fields[2]
 
     def _linear_rhs(self, df, phi, params, apar, bpar, df_is_g, plan=None):
@@ -200,7 +202,9 @@ class CUDAOps(SolverOps):
             moments = sbp_moments(df, pre)
             if df_is_g:
                 moments = skin_moments(moments, apar, pre.sbp)
-            return _sbp.volume(df, (phi, apar, bpar), moments, params, pre, mixed=df_is_g)
+            return _sbp.volume(
+                df, (phi, apar, bpar), moments, params, pre, mixed=df_is_g, collision=plan.collisions
+            )
 
         f_phys = None
 

@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/execution/launch.cuh>
 #include <gyaradax/execution/native/velocity.cuh>
 #include <gyaradax/ops/velocity.cuh>
@@ -7,15 +8,21 @@
 
 using namespace stencil;
 
+struct CollisionArgs {
+    const double2* __restrict__ df;
+    const double* __restrict__ stencil;
+    const double2* __restrict__ vp_halo;
+    const double2* __restrict__ mu_halo;
+    double2* __restrict__ out;
+    int nv;
+    int nmu;
+    int ns;
+    int nxy;
+};
+
 template <bool HALO>
-__global__ __launch_bounds__(CollisionTile::threads, CollisionTile::blocks) void collision_rhs_kernel(
-    const double2* __restrict__ df,       // (nsp, nv, nmu, ns, nkx, nky)
-    const double* __restrict__ stencil,   // (nsp, 9, nv, nmu, ns)
-    const double2* __restrict__ vp_halo,  // sharded blocks: shard_halo.cuh layouts, else null
-    const double2* __restrict__ mu_halo,
-    double2* __restrict__ out,
-    int nv, int nmu, int ns, int nxy)
-{
+__global__ __launch_bounds__(CollisionTile::threads, CollisionTile::blocks) void collision_rhs_kernel(CollisionArgs args) {
+    auto [df, stencil, vp_halo, mu_halo, out, nv, nmu, ns, nxy] = args;
     // one thread per (sp, mu, vpar chunk, spatial); the chunk's (vpar, mu) neighbourhood is loaded once
     const int nspat = ns * nxy;
     const int spatial = blockIdx.x * blockDim.x + threadIdx.x;
@@ -56,13 +63,9 @@ __global__ __launch_bounds__(CollisionTile::threads, CollisionTile::blocks) void
             w[i][centre], w[i + 1][centre], w[i + 2][centre]
         }};
         const CollisionStencil<fp64, size_t> op{c, cstride};
-        op.centre(acc, column);
-        #pragma unroll
-        for (int k = op.first_neighbour; k < collision_width; ++k) {
-            const int2 delta = op.neighbour(k);
-            const double2 f = w[i + delta.x - CollisionVelocity::lower][centre + delta.y];
-            acc.add(f, op.weight(k));
-        }
+        op.apply(acc, column, [&](int2 delta) {
+            return w[i + delta.x - CollisionVelocity::lower][centre + delta.y];
+        });
         out[(size_t)sp * nv * plane + (size_t)v * plane + (size_t)mu * nspat + spatial] = acc.value;
     }
 }
@@ -85,12 +88,13 @@ ffi::Error collision(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
     constexpr int threads = CollisionTile::threads;
     Launch launch{dim3(divide_up(ns * nxy, threads), divide_up(nv, CollisionTile::chunk), nsp * nmu),
                   threads};
-    auto kernel = vp || mu ? collision_rhs_kernel<true> : collision_rhs_kernel<false>;
-    submit = batched(layout.batch, [=](cudaStream_t stream, Buffers b, int64_t i) {
-        return launch.submit(stream, kernel, df(b, i), weights(b, i), vp ? vp_halo(b, i) : nullptr,
-                             mu ? mu_halo(b, i) : nullptr, out(b, i), nv, nmu, ns, nxy);
-    });
-    return ffi::Error::Success();
+    auto bind = [=](Buffers b, int64_t i) {
+        return CollisionArgs{df(b, i), weights(b, i), vp ? vp_halo(b, i) : nullptr,
+                             mu ? mu_halo(b, i) : nullptr, out(b, i), nv, nmu, ns, nxy};
+    };
+    return launch_status(specialize([&]<bool Halo>() {
+        return prepare(submit, launch, collision_rhs_kernel<Halo>, bind, layout.batch);
+    }, vp || mu));
 }
 } // namespace
 

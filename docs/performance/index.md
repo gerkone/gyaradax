@@ -156,13 +156,15 @@ The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 
 Native and SBP stencils share the same register allocation model, tile balancing and CUDA launch code. Their spatial dependencies determine which axis can be divided. Native parallel maps can connect arbitrary spatial rows, so a block keeps whole field lines and divides the binormal modes. SBP uses local spatial differences with explicit halos and divides the spatial rows.
 
-C++ templates fix the launch bounds at build time. XLA prepares the launch once per stencil call site and device, using the local buffer shapes and attributes. The executable owns the plans. Repeated steps bind the current buffer addresses and stream without querying CUDA limits, opting into shared memory again or selecting another tile.
+C++ templates fix the launch bounds when each kernel is compiled. By default this happens at build time. With `SELECTIVE_STENCILS`, selected sweep families compile and cache the requested specialization on first use. XLA prepares the launch once per stencil call site and device, using the local buffer shapes and attributes. The executable owns the plans. Repeated steps bind the current buffer addresses and stream without querying CUDA limits, opting into shared memory again or selecting another tile.
 
 The general native RHS selects the offset width from the operand sizes. It uses 32-bit offsets when the distribution, velocity halos, shift maps and coefficient tables fit. A larger table or a field line taller than the two-block capacity uses a 64-bit specialization. The native velocity sweep and field moment reduction expose their limits to the Python planner through the compiled library.
 
 ### SBP volume update
 
-The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
+The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution.
+
+JAX supplies the SBP collision contribution by default. With `fused_linear: true`, the volume sweep evaluates the local nine-point collision stencil on the physical distribution before the linear mask. It reuses the central velocity column and advances two private windows for the neighbouring magnetic moments, reading at most two new samples per velocity step. This avoids writing and rereading a full distribution of collision rates. Momentum or energy conservation requires reductions across velocity space, so JAX supplies the corrected contribution separately. The constrained origin still uses its own Landau solve.
 
 Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses three peer cells for SBP 4-2 and four for the optimized 4-2 closure.
 

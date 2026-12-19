@@ -1,6 +1,6 @@
 #pragma once
 
-#include <gyaradax/ops/native/tables.cuh>
+#include <gyaradax/ops/collision.cuh>
 
 namespace stencil {
 

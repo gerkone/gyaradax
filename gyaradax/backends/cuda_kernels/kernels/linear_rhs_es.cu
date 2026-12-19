@@ -1,4 +1,5 @@
 #include "layout.cuh"
+#include "recipe.cuh"
 #include "native/linear_rhs_es.cuh"
 
 template <> struct stencil::Wire<electrostatic::ds> { using type = ffi::Buffer<ffi::F32>; };
@@ -52,15 +53,16 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid electrostatic RHS arguments");
 
     SweepGrid grid{g.nv, g.nmu, g.ns, g.nkx, g.nky, g.n_class, {}};
-    auto select = [&]<Collisions Coll, Boundary Edges>() {
-        using Family = SweepFamily<std::is_same_v<Math, DoubleSingle> && Coll == Collisions::separate, Edges>;
+    constexpr bool ds = std::is_same_v<Math, DoubleSingle>;
+    auto select = [&]<bool Coll, bool Sharded>() {
+        constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
+        constexpr ElectrostaticTerms terms{ds, Coll, RK, false};
+        using Family = SweepFamily<terms.compact(), edges>;
         return Family::select(grid, [&]<class Schedule>() {
             int nt = grid.threads();
             Launch launch{dim3(Schedule::grid_size(grid, g.nsp)), dim3(nt), Storage::bytes(nt),
                           Storage::bytes(Schedule::threads)};
-            auto kernel = scale ? linear_rhs_es_kernel<Work<Math, Coll, Plane::prefetched>, Schedule>
-                                : linear_rhs_es_kernel<Work<Math, Coll, Plane::absent>, Schedule>;
-            return prepare(submit, launch, kernel, [=](Buffers b, int64_t i) {
+            auto bind = [=](Buffers b, int64_t i) {
                 Args<Scalar> a{};
                 a.grid = grid;
                 a.df = df(b, i);
@@ -92,15 +94,18 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                     a.rhs_out = out(b, i);
                 }
                 return a;
-            }, layout.batch);
+            };
+            auto generate = [&]<bool Plane>() {
+                using Recipe = Electrostatic<ds, Coll, RK, Plane, Sharded, Schedule::chunk,
+                                             std::is_same_v<typename Schedule::bounds, TallBounds>>;
+                static_assert(std::is_same_v<Schedule, typename Recipe::Schedule>);
+                return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
+            };
+            if constexpr (RK) return specialize(generate, scale != 0);
+            else return generate.template operator()<false>();
         });
     };
-    auto edges = [&]<Collisions Coll>() {
-        return vp || mu ? select.template operator()<Coll, Boundary::sharded>()
-                        : select.template operator()<Coll, Boundary::zero>();
-    };
-    return launch_status(colliding ? edges.template operator()<Collisions::fused>()
-                                   : edges.template operator()<Collisions::separate>());
+    return launch_status(specialize(select, colliding, vp || mu));
 }
 } // namespace
 

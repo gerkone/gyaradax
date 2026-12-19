@@ -1,7 +1,7 @@
 #pragma once
 
 #include <gyaradax/execution/schedule.cuh>
-#include <gyaradax/ops/native/tables.cuh>
+#include <gyaradax/ops/collision.cuh>
 
 namespace stencil {
 

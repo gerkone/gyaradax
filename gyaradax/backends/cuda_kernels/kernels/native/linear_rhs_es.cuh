@@ -3,9 +3,11 @@
 #include <gyaradax/execution/native/shard_halo.cuh>
 #include <gyaradax/execution/native/sweep.cuh>
 #include <gyaradax/ops/native/arithmetic.cuh>
+#include <gyaradax/ops/collision.cuh>
 #include <gyaradax/ops/native/rk_extra.cuh>
 #include <gyaradax/ops/native/tables.cuh>
 #include <gyaradax/ops/complex.cuh>
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/velocity.cuh>
 
 namespace electrostatic {
@@ -45,16 +47,6 @@ struct Args {
     const double2* vp_halo;
     const double2* mu_halo;
     SweepGrid grid;
-};
-
-enum class Collisions { separate, fused };
-enum class Plane { absent, prefetched };
-
-template <class Arithmetic, Collisions CollisionMode, Plane PlaneMode>
-struct Work {
-    using Math = Arithmetic;
-    static constexpr bool collisions = CollisionMode == Collisions::fused;
-    static constexpr bool plane = PlaneMode == Plane::prefetched;
 };
 
 constexpr int off_kx = 1 << 30;
@@ -111,8 +103,8 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     const Scalar ky_val = Math::load(a.ky_vals + ky);
     const Scalar hyper_val = Math::load(&a.hyper[kx * nky + ky]);
     const Scalar* w = a.wvp + ((sp * nmu + mu) * ns + s) * ring_size;
-    const double c_acc = a.acc_out ? __ldg(&a.coef[0]) : 0.0;
-    const double c_stage = a.acc_out ? __ldg(&a.coef[1]) : 0.0;
+    const double c_acc = Op::terms.rk ? __ldg(&a.coef[0]) : 0.0;
+    const double c_stage = Op::terms.rk ? __ldg(&a.coef[1]) : 0.0;
 
     auto load_plane = [&](int v, bool inside) {
         if (inside) return Math::read(a.df, base0 + v * plane);
@@ -132,7 +124,7 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     for (int v = v0; v < v1; ++v) {
         const int field = base0 + v * plane;
         // overlap the plane load with the stencil, including padded lanes
-        const float2 nl = Op::plane ? __ldg(a.extra.plane + field) : make_float2(0, 0);
+        const float2 nl = Op::terms.plane ? __ldg(a.extra.plane + field) : make_float2(0, 0);
         const int vn = v + Velocity5::upper;
         ring(vn % ring_size, tid) = load_plane(vn, vn < nv);
         __syncthreads();
@@ -171,7 +163,7 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
             ring((v + 2) % ring_size, tid)
         }};
         stencil::velocity_stencil(rhs, fv, stencil::velocity_weights<Math>{w});
-        if constexpr (Op::collisions) {
+        if constexpr (Op::terms.collisions) {
             // same-mu shifts reuse the ring, the remaining six need global loads
             const int cstride = nv * nmu * ns;
             const Scalar* cs = a.coll + ((sp * collision_width * nv + v) * nmu + mu) * ns + s;
@@ -194,18 +186,32 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
 
         double2 k = rhs.finish(a, row_vms, row_vms * nky + ky, kx_val, ky_val, hyper_val, my_df, my_gyro);
         if (!live) continue;
-        if (!Op::plane && a.acc_out == nullptr) {
+        if constexpr (!Op::terms.rk) {
             a.rhs_out[field] = k;
-            continue;
-        }
-        a.extra.template add<Op::plane>(field, nl, k.x, k.y);
-        const double2 q = __ldg(&a.acc_in[field]);
-        a.acc_out[field] = stencil::axpy(q, c_acc, k);
-        if (a.stage_out) {
-            const double2 pv = __ldg(&a.prev[field]);
-            a.stage_out[field] = stencil::axpy(pv, c_stage, k);
+        } else {
+            a.extra.template add<Op::terms.plane>(field, nl, k.x, k.y);
+            const double2 q = __ldg(&a.acc_in[field]);
+            a.acc_out[field] = stencil::axpy(q, c_acc, k);
+            if (a.stage_out) {
+                const double2 pv = __ldg(&a.prev[field]);
+                a.stage_out[field] = stencil::axpy(pv, c_stage, k);
+            }
         }
     }
 }
+
+template <bool DS, bool Collisions, bool RK, bool Plane, bool Sharded, int Chunk, bool Tall>
+struct Electrostatic {
+    static constexpr auto name = "electrostatic::Electrostatic";
+    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK, Plane};
+    static_assert(!Plane || RK);
+    using Math = std::conditional_t<terms.double_single, DoubleSingle, Fp64>;
+    static constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
+    using Family = SweepFamily<terms.compact(), edges>;
+    using Bounds = std::conditional_t<Tall, TallBounds, typename Family::Bounds>;
+    using Schedule = Sweep<Chunk, edges, Bounds>;
+    using Argument = Args<typename Math::Scalar>;
+    static auto kernel() { return linear_rhs_es_kernel<Electrostatic, Schedule>; }
+};
 
 } // namespace electrostatic

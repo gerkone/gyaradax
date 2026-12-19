@@ -4,11 +4,11 @@
 
 namespace sbp {
 
-template <VolumeNumerics N, VolumeWork Work, class Schedule>
-__global__ __launch_bounds__(Schedule::threads, Schedule::blocks)
-void sbp_volume(Volume<N, Work> p) {
+template <VolumeTerms N, class Schedule>
+__global__ __launch_bounds__(Schedule::threads, (volume_launch_blocks<N, Schedule>))
+void sbp_volume(Volume<N> p) {
     using namespace stencil;
-    constexpr bool rk = Work == VolumeWork::rk;
+    constexpr bool rk = N.rk;
     using Tile = typename Schedule::tile_type;
     using Stream = typename Tile::Stream;
     using Ring = typename Tile::Ring;
@@ -90,24 +90,38 @@ void sbp_volume(Volume<N, Work> p) {
         auto first = layout.at(a, av0, mu, s, j);
         sample.interior(row, 3) = {};
         sample.interior(row, 4) = {};
-        sample.interior(row, 0) = physical(p, base + j, first);
+        sample.interior(row, 0) = physical<N>(p, base + j, first);
         sample.interior(row, 1) =
-            p.nv > 1 ? physical(p, base + stride + j, layout.advance(first, 1)) : Z{};
+            p.nv > 1 ? physical<N>(p, base + stride + j, layout.advance(first, 1)) : Z{};
     }
     auto halo_point = [&](int av) {
         return layout.at(a, av, mu, halo_s, halo);
     };
+    auto neighbour = [&](int v, int m) -> Z {
+        if (m < 0 || m >= p.nm || v >= p.nv) return {};
+        int av = a * p.nv + v;
+        return physical<N>(p, size_t(av * p.nm + m) * p.ns * p.nk + j,
+                           layout.at(a, av, m, s, j));
+    };
+    using Column = register_window<Z, CollisionVelocity>;
+    Column lower{}, upper{};
+    if constexpr (N.collisions) {
+        if (live) {
+            lower.values[1] = neighbour(0, mu - 1);
+            upper.values[1] = neighbour(0, mu + 1);
+        }
+    }
     // Prime the halo and correction buffers before the first velocity barrier.
     if constexpr (N.upwind()) {
         int av0 = a * p.nv;
         if (row < 2 * halo_rows) {
             sample.halo(target, sweep_index{0}) =
-                halo >= 0 ? physical(p, base + halo, halo_point(av0)) : Z{};
+                halo >= 0 ? physical<N>(p, base + halo, halo_point(av0)) : Z{};
         }
         if (live) [[likely]]
-            corr(0, row) = correction(p, amu, av0, j, next_j);
+            corr(0, row) = correction<N>(p, amu, av0, j, next_j);
         if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)))
-            corr(0, target) = halo >= 0 ? correction(p, amu, av0, halo, next_h) : Z{};
+            corr(0, target) = halo >= 0 ? correction<N>(p, amu, av0, halo, next_h) : Z{};
     }
 #pragma unroll 1
     for (int v = 0; v < p.nv; ++v) {
@@ -121,14 +135,14 @@ void sbp_volume(Volume<N, Work> p) {
             auto current = layout.at(a, av, mu, s, j);
             sample.interior(row, (v + 2) % planes) =
                 v + 2 < p.nv
-                    ? physical(p, i + 2 * stride, layout.advance(current, 2))
+                    ? physical<N>(p, i + 2 * stride, layout.advance(current, 2))
                     : Z{};
         }
         int plane = v % planes;
         if constexpr (!N.upwind()) {
             if (row < 2 * halo_rows) {
                 sample.halo(target, sweep_index{v}) =
-                    halo >= 0 ? physical(p, off + halo, halo_point(av)) : Z{};
+                    halo >= 0 ? physical<N>(p, off + halo, halo_point(av)) : Z{};
             }
         }
         // Publish this plane before filling the alternate correction buffer.
@@ -137,24 +151,40 @@ void sbp_volume(Volume<N, Work> p) {
             if (v + 1 < p.nv) [[likely]] {
                 if (row < 2 * halo_rows) {
                     sample.halo(target, sweep_index{v + 1}) = halo >= 0
-                        ? physical(p, off + stride + halo, halo_point(av + 1))
+                        ? physical<N>(p, off + stride + halo, halo_point(av + 1))
                         : Z{};
                 }
                 int nbuf = (v + 1) & 1;
                 if (live) [[likely]]
-                    corr(nbuf, row) = correction(p, amu, av + 1, j, next_j);
+                    corr(nbuf, row) = correction<N>(p, amu, av + 1, j, next_j);
                 if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)))
                     corr(nbuf, target) =
-                        halo >= 0 ? correction(p, amu, av + 1, halo, next_h) : Z{};
+                        halo >= 0 ? correction<N>(p, amu, av + 1, halo, next_h) : Z{};
             }
         }
         if (live) [[likely]] {
             Z f = sample.interior(row, plane);
-            auto velocity = [&] {
-                auto fv = make_window<Velocity5>([=](int d) {
-                    if (d == 0) return f;
-                    return sample.interior(row, (v + (d < 0 ? planes + d : d)) % planes);
+            auto fv = make_window<Velocity5>([=](int d) {
+                if (d == 0) return f;
+                return sample.interior(row, (v + (d < 0 ? planes + d : d)) % planes);
+            });
+            Z collision{};
+            if constexpr (N.collisions) {
+                lower.values[2] = neighbour(v + 1, mu - 1);
+                upper.values[2] = neighbour(v + 1, mu + 1);
+                int pitch = p.nv * p.nm * p.ns;
+                auto weights = p.coll + (collision_width - 1) * a * pitch + c;
+                CollisionStencil<fp64, int> op{weights, pitch};
+                fp64 sum{};
+                op.apply(sum, fv, [&](int2 delta) {
+                    const auto& column = delta.y < 0 ? lower : upper;
+                    return column.values[delta.x - CollisionVelocity::lower];
                 });
+                collision = sum.value;
+                lower = {{lower.values[1], lower.values[2], {}}};
+                upper = {{upper.values[1], upper.values[2], {}}};
+            }
+            auto velocity = [&] {
                 fp64 sum{};
                 velocity_stencil(sum, fv, velocity_weights<fp64>{p.taps + Velocity5::size * c});
                 return sum.value;
@@ -181,7 +211,7 @@ void sbp_volume(Volume<N, Work> p) {
             orbit = axpy(orbit, envelope, __ldg(p.field + u + (envelope < 0) * p.reduced));
             const double *coeff = p.coeff + 6 * c;
             FaceCell face{link, side, k, dist, amu, av, c, nrows};
-            orbit = face_lift(p, orbit, face, coeff, [=](int h) {
+            orbit = face_lift<N>(p, orbit, face, coeff, [=](int h) {
                 return sample.halo(h, sweep_index{v});
             });
 
@@ -189,8 +219,8 @@ void sbp_volume(Volume<N, Work> p) {
             Z psi = __ldg(p.psi + u);
             double2 sp67 = load2(sp + 6);
             VolumeCell point{c, av, k, i, j, u};
-            Z y = volume_rhs(p, point, f, orbit, local, sp67.x, psi, coeff);
-            if constexpr (Work == VolumeWork::rhs) {
+            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, local, sp67.x, Potential{psi}, coeff, collision);
+            if constexpr (!N.rk) {
                 p.out[i] = y;
             } else {
                 if (p.spectrum.value) {
@@ -199,7 +229,7 @@ void sbp_volume(Volume<N, Work> p) {
                 } else if (p.extra.value) {
                     y = axpy(y, 1, p.extra.value[i]);
                 }
-                Z next = advance(p, i, f, y);
+                Z next = advance<N>(p, i, f, y);
                 double wv = __ldg(p.weight.value + v);
                 moment(0) = axpy(moment(0), wv, next);
                 moment(1) = axpy(moment(1), sp67.y, next);
@@ -230,5 +260,17 @@ void sbp_volume(Volume<N, Work> p) {
         }
     }
 }
+
+template <int Closure, int Rank, bool Apar, bool RK, bool Collisions, bool Wide>
+struct VolumeSweep {
+    static constexpr auto name = "sbp::VolumeSweep";
+    static_assert(Closure == 3 || Closure == 4);
+    static_assert(Rank >= 0 && Rank <= 2);
+    static constexpr VolumeTerms terms{Closure, Rank, Apar, RK, Collisions};
+    using Family = VolumeFamily<terms>;
+    using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
+    using Argument = Volume<terms>;
+    static auto kernel() { return sbp_volume<terms, Schedule>; }
+};
 
 } // namespace sbp

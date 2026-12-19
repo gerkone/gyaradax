@@ -36,6 +36,12 @@ struct Launch {
         return cudaSuccess;
     }
 
+    template <class Arg>
+    cudaError_t submit(cudaStream_t stream, cudaKernel_t kernel, Arg arg) const {
+        void* args[] = {&arg};
+        return cudaLaunchKernel(kernel, grid, block, args, bytes, stream);
+    }
+
     template <class Kernel, class... Args>
     cudaError_t submit(cudaStream_t stream, Kernel kernel, const Args&... args) const {
         kernel<<<grid, block, bytes, stream>>>(args...);

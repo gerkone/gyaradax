@@ -29,6 +29,7 @@ enum class Boundary { zero, sharded };
 
 template <int Chunk, Boundary Edges, class Bounds>
 struct Sweep : Bounds {
+    using bounds = Bounds;
     static_assert(Chunk > 0);
     template <class Submit>
     static cudaError_t dispatch(int nv, Submit submit) {

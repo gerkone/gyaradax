@@ -17,6 +17,7 @@ _build/
 *.o
 *.fatbin
 *.cubin
+stencils-*.pyz
 *.ptx
 test_lto
 
