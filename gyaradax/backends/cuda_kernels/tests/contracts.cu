@@ -8,6 +8,7 @@
 #include <gyaradax/execution/sbp/volume.cuh>
 #include <gyaradax/ops/native/arithmetic.cuh>
 #include <gyaradax/types/windows.cuh>
+#include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/sbp/fields.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
 

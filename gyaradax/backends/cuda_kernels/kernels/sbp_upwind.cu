@@ -53,9 +53,7 @@ void sbp_upwind_project(Projection<HasSkin> p) {
 
     int halo_pos = -1, halo_s = 0, halo_dst = 0;
     if (k < chain.nk && row < ProjectTile::halos) {
-        static_assert(ProjectTile::left == 1);
-        int hs = start + (row == 0 ? ProjectTile::Support::lower
-                                   : nrows + row - ProjectTile::left);
+        int hs = ProjectTile::halo_row({start, stop}, row);
         halo_dst = row == 0 ? 0 : nrows + row;
         halo_pos = chain.cell(hs, k, halo_s);
     }
@@ -121,16 +119,6 @@ constexpr int gram_count(bool odd, bool paired) {
     if (odd) return paired ? XEO + 1 : XOO + 1;
     return GBE + 1 + !paired;
 }
-
-struct UpwindCfg {
-    int ke, ko, rank;
-    bool paired;
-    __device__ constexpr int phi_table(bool odd_mode, bool odd_channel) const {
-        return 2 * odd_mode + (odd_channel != (paired && odd_mode));
-    }
-
-    consteval int order() const { return ke + ko; }
-};
 
 struct Poles {
     Chain chain;
@@ -365,7 +353,7 @@ __device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int 
     const int s = j / chain.nk, k = j - s * chain.nk;
     const int prev = chain.cell(s - 1, k);
     const bool left = chain.complete(s, k);
-    const bool right = s ? chain.complete(s - 1, k) : prev >= 0;
+    const bool right = chain.previous_complete(s, k, prev);
     const bool open_right = s == chain.ns - 1 && chain.links[chain.nk + k] < 0;
     if (clear && (!left || (prev >= 0 && !right) || open_right)) {
         for (int av = row; av < p.na * p.nv; av += Rows) {
@@ -1151,8 +1139,8 @@ ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
         layout.size(hr) != layout.size(hl))
         return ffi::Error::InvalidArgument("inconsistent SBP projection buffers");
     auto [strips, tile] = StripPlan::balance(ns, ProjectTile::max_rows);
-    int nk_blocks = divide_up(nk, ProjectTile::modes);
-    if (nk_blocks > SmResources::max_grid_yz || size_t(na) * strips > SmResources::max_grid_yz)
+    dim3 grid = ProjectTile::grid(na, nv, nk, strips);
+    if (grid.y > SmResources::max_grid_yz || grid.z > SmResources::max_grid_yz)
         return ffi::Error::InvalidArgument("unsupported SBP projection grid");
     size_t smem_bytes = ProjectTile::bytes(tile);
     auto run = [&]<int Rank, bool HasSkin>() {
@@ -1166,7 +1154,7 @@ ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
             }
             return p;
         };
-        Launch launch{dim3(nv, nk_blocks, na * strips), dim3(ProjectTile::modes, tile), smem_bytes};
+        Launch launch{grid, ProjectTile::block(tile), smem_bytes};
         return prepare(submit, launch, sbp_upwind_project<Rank, HasSkin>, bind);
     };
     return launch_status(specialize([&]<bool Two, bool Skin>() {
@@ -1219,55 +1207,27 @@ ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
     if (err != cudaSuccess) return launch_status(err);
 
     auto launch = [&]<UpwindCfg Cfg>() -> cudaError_t {
-        using Dmma = DmmaScratch<Cfg.order(), Cfg.rank>;
-        using ScalarTile = PoleScratch<Cfg.order(), Cfg.rank>;
-        const int velocities = na * m;
-        // check the compiled PTX target for the DMMA body
         cudaFuncAttributes attr{};
         auto status = cudaFuncGetAttributes(&attr, sbp_upwind_zolotarev_dmma<Cfg, false>);
         if (status != cudaSuccess) return status;
-        if (attr.ptxVersion >= Dmma::min_ptx) {
-            const int blocks = divide_up(stride, Dmma::cells);
-            if constexpr (Cfg.rank == 1) {
-                if (Dmma::register_output(na, m)) {
-                    const size_t bytes = Dmma::template bytes<true>(velocities);
-                    return prepare(submit, Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block},
-                                   sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
-                }
-            }
-            if constexpr (Cfg.rank == 2 && Cfg.paired) {
-                using Split = DmmaScratch<Cfg.order(), Cfg.rank, true>;
-                if (nv % 2 == 0 && Split::register_output(na, m)) {
-                    const size_t bytes = Split::template bytes<true>(velocities);
-                    return prepare(submit, Launch{dim3(blocks, 2), Split::threads, bytes, shared.per_block},
-                                   sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
-                }
-            }
-            const size_t bytes = Dmma::template bytes<false>(velocities);
-            if (bytes <= shared.per_block)
-                return prepare(submit, Launch{dim3(blocks), Dmma::threads, bytes, shared.per_block},
-                               sbp_upwind_zolotarev_dmma<Cfg, false>, bind);
+        auto plan = solve_plan<Cfg>(stride, na, nv, attr.ptxVersion, shared.per_block);
+        Launch spec{plan.grid, plan.block, plan.bytes, shared.per_block};
+        switch (plan.variant) {
+        case SolveVariant::dmma_split:
+        case SolveVariant::dmma_register:
+            if constexpr (Cfg.rank == 1 || Cfg.paired)
+                return prepare(submit, spec, sbp_upwind_zolotarev_dmma<Cfg, true>, bind);
+            return cudaErrorInvalidConfiguration;
+        case SolveVariant::dmma:
+            return prepare(submit, spec, sbp_upwind_zolotarev_dmma<Cfg, false>, bind);
+        case SolveVariant::scalar_cached:
+            return prepare(submit, spec, sbp_upwind_zolotarev<Cfg, true>, bind);
+        case SolveVariant::scalar:
+            return prepare(submit, spec, sbp_upwind_zolotarev<Cfg, false>, bind);
         }
-
-        dim3 grid(divide_up(stride, ScalarTile::lanes));
-        dim3 block(ScalarTile::lanes, ScalarTile::rows);
-        const size_t cached_bytes = ScalarTile::template bytes<true>(velocities);
-        if (cached_bytes <= shared.per_block)
-            return prepare(submit, Launch{grid, block, cached_bytes, shared.per_block},
-                           sbp_upwind_zolotarev<Cfg, true>, bind);
-        return prepare(submit, Launch{grid, block, ScalarTile::template bytes<false>(velocities), shared.per_block},
-                       sbp_upwind_zolotarev<Cfg, false>, bind);
+        return cudaErrorInvalidConfiguration;
     };
-    auto run = [&]<int Ke, int Ko, int Rank>() {
-        if (paired) return launch.template operator()<UpwindCfg{Ke, Ko, Rank, true}>();
-        return launch.template operator()<UpwindCfg{Ke, Ko, Rank, false}>();
-    };
-    auto dispatch = [&]<int Ko>() {
-        if (ke == 1) return run.template operator()<1, Ko, 1>();
-        if (rank == 1) return run.template operator()<2, Ko, 1>();
-        return run.template operator()<2, Ko, 2>();
-    };
-    return launch_status(ko ? dispatch.template operator()<1>() : dispatch.template operator()<0>());
+    return launch_status(dispatch_solve(ke, ko, rank, paired, launch));
 }
 } // namespace
 

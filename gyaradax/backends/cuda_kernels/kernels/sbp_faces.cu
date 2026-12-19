@@ -1,6 +1,7 @@
 #include "layout.cuh"
 #include <gyaradax/types/physics.cuh>
 #include <gyaradax/types/sbp.cuh>
+#include <gyaradax/execution/sbp/faces.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 
@@ -197,8 +198,8 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
         layout.size(y) != layout.size(x))
         return ffi::Error::InvalidArgument("inconsistent SBP face buffers");
     const size_t clear_bytes = shape[5] == 1 ? layout.size(x) * sizeof(Z) : 0;
-    int nk_blocks = PointBlock::count(nk);
-    Launch response{dim3(nf), dim3(PointBlock::active(dim))};
+    auto plan = FacePlan::select(na, nv, nk, rank, dim);
+    Launch response{dim3(nf), dim3(plan.response_threads)};
     Submit respond;
     auto status = specialize([&]<bool Paired>() {
         return prepare(respond, response, sbp_characteristics<Paired>, [=](Buffers b) {
@@ -207,8 +208,7 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     }, paired);
     if (status != cudaSuccess) return launch_status(status);
     auto run = [&]<FacesCfg Cfg>() {
-        dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
-        Launch launch{grid, PointBlock::threads};
+        Launch launch{plan.trace_grid, PointBlock::threads};
         Submit project;
         auto error = prepare(project, launch, sbp_trace<Cfg>, [=](Buffers b) {
             Trace<Cfg> p{g(b), psi(b), {}, {}, {}, amplitude(b), maxwell(b), trace(b), basis(b),
@@ -238,10 +238,8 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
         }, layout.size(vfac) != 0);
     };
     auto dispatch = [&]<int Width>() {
-        if (nk_blocks <= SmResources::max_grid_yz && 2 * na <= SmResources::max_grid_yz) {
-            if (rank == 1) return dispatch_rank.template operator()<Width, 1>();
-            if (rank == 2) return dispatch_rank.template operator()<Width, 2>();
-        }
+        if (plan.rank == 1) return dispatch_rank.template operator()<Width, 1>();
+        if (plan.rank == 2) return dispatch_rank.template operator()<Width, 2>();
         return dispatch_rank.template operator()<Width, 0>();
     };
     return specialize([&]<bool Four>() {

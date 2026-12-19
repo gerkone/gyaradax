@@ -19,7 +19,7 @@ struct Chain {
     const int *links;
     int ns, nk;
 
-    __device__ int cell(int s, int k, int &row) const {
+    __host__ __device__ int cell(int s, int k, int &row) const {
         if (s >= 0 && s < ns) [[likely]] {
             row = s;
             return s * nk + k;
@@ -30,18 +30,24 @@ struct Chain {
         return row * nk + peer;
     }
 
-    __device__ int cell(int s, int k) const {
+    __host__ __device__ int cell(int s, int k) const {
         int row;
         return cell(s, k, row);
     }
 
+#ifdef __CUDACC__
     // the masked correction at an open end uses a valid placeholder index
     __device__ int correction_next(int pos, int s, int k) const {
         return s + 1 < ns ? pos + nk : max(0, __ldg(links + nk + k));
     }
+#endif
 
-    __device__ bool complete(int s, int k) const {
+    __host__ __device__ bool complete(int s, int k) const {
         return (s > 0 || links[k] >= 0) && (s < ns - 2 || links[nk + k] >= 0);
+    }
+
+    __host__ __device__ bool previous_complete(int s, int k, int prev) const {
+        return s ? complete(s - 1, k) : prev >= 0;
     }
 };
 

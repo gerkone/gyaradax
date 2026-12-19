@@ -74,4 +74,64 @@ template <int Order, int Rank, bool Split = false> struct DmmaScratch {
     }
 };
 
+struct UpwindCfg {
+    int ke, ko, rank;
+    bool paired;
+    __device__ constexpr int phi_table(bool odd_mode, bool odd_channel) const {
+        return 2 * odd_mode + (odd_channel != (paired && odd_mode));
+    }
+
+    consteval int order() const { return ke + ko; }
+};
+
+template <class Run>
+auto dispatch_solve(int ke, int ko, int rank, bool paired, Run launch) {
+    auto run = [&]<int Ke, int Ko, int Rank>() {
+        if (paired) return launch.template operator()<UpwindCfg{Ke, Ko, Rank, true}>();
+        return launch.template operator()<UpwindCfg{Ke, Ko, Rank, false}>();
+    };
+    auto dispatch = [&]<int Ko>() {
+        if (ke == 1) return run.template operator()<1, Ko, 1>();
+        if (rank == 1) return run.template operator()<2, Ko, 1>();
+        return run.template operator()<2, Ko, 2>();
+    };
+    return ko ? dispatch.template operator()<1>() : dispatch.template operator()<0>();
+}
+
+enum class SolveVariant { dmma_register, dmma_split, dmma, scalar_cached, scalar };
+struct SolvePlan {
+    SolveVariant variant;
+    dim3 grid, block;
+    size_t bytes;
+};
+
+template <UpwindCfg Cfg>
+SolvePlan solve_plan(int stride, int na, int nv, int ptx, size_t per_block) {
+    using Dmma = DmmaScratch<Cfg.order(), Cfg.rank>;
+    using Scalar = PoleScratch<Cfg.order(), Cfg.rank>;
+    int m = Cfg.paired ? nv / 2 : nv;
+    int velocities = na * m;
+    if (ptx >= Dmma::min_ptx) {
+        int blocks = stencil::divide_up(stride, Dmma::cells);
+        if constexpr (Cfg.rank == 1) {
+            if (Dmma::register_output(na, m))
+                return {SolveVariant::dmma_register, dim3(blocks), Dmma::threads,
+                        Dmma::template bytes<true>(velocities)};
+        }
+        if constexpr (Cfg.rank == 2 && Cfg.paired) {
+            using Split = DmmaScratch<Cfg.order(), Cfg.rank, true>;
+            if (nv % 2 == 0 && Split::register_output(na, m))
+                return {SolveVariant::dmma_split, dim3(blocks, 2), Split::threads,
+                        Split::template bytes<true>(velocities)};
+        }
+        size_t bytes = Dmma::template bytes<false>(velocities);
+        if (bytes <= per_block)
+            return {SolveVariant::dmma, dim3(blocks), Dmma::threads, bytes};
+    }
+    dim3 grid(stencil::divide_up(stride, Scalar::lanes)), block(Scalar::lanes, Scalar::rows);
+    size_t cached = Scalar::template bytes<true>(velocities);
+    if (cached <= per_block) return {SolveVariant::scalar_cached, grid, block, cached};
+    return {SolveVariant::scalar, grid, block, Scalar::template bytes<false>(velocities)};
+}
+
 } // namespace sbp

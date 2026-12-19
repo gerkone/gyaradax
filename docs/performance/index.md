@@ -4,6 +4,7 @@
 :maxdepth: 1
 
 sbp-gpu-design
+stencil-analysis
 ```
 
 ## Recommended settings

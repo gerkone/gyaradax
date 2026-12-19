@@ -8,63 +8,15 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
-from _runtime_config_loader import COMPONENT_CONFIG
-
 # ── must be imported after CUDA_VISIBLE_DEVICES is set by the caller ────────
 import jax
 import jax.numpy as jnp
+import numpy as np
 from _benchmark import time_calls
+from _runtime_config_loader import COMPONENT_CONFIG
+
 from gyaradax.backends import create_ops
 
-# ── GPU Hardware Specs ────────────────────────────────────────────────────────
-
-
-def get_gpu_specs() -> tuple[float, float, str, str]:
-    """Detect current GPU and return (BW_GBS, FP64_TFLOPS, kind, name)."""
-    try:
-        kind = jax.devices()[0].device_kind
-    except Exception:
-        kind = "Unknown"
-
-    specs = None
-    # GPU specs database: (Memory Bandwidth in TB/s, FP64 TFLOPS, Display Name)
-    # Note: Insertion order matters here. We check for more specific strings
-    # (like "H100 PCIe") before general ones (like "H100").
-    # Reference Links:
-    # - NVIDIA Blackwell Datasheet: https://resources.nvidia.com/en-us-blackwell-architecture
-    # - NVIDIA Hopper Datasheet: https://resources.nvidia.com/en-us-tensor-core
-    # - NVIDIA Ampere Datasheet: https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf
-    gpu_database = {
-        "B300": {"bw_tbs": 8.0, "fp64_tflops": 37.0, "name": "Blackwell B300"},
-        "B200": {"bw_tbs": 8.0, "fp64_tflops": 37.0, "name": "Blackwell B200"},
-        "B100": {"bw_tbs": 8.0, "fp64_tflops": 30.0, "name": "Blackwell B100"},
-        "H200 NVL": {"bw_tbs": 4.8, "fp64_tflops": 30.0, "name": "Hopper H200 NVL"},
-        "H200": {"bw_tbs": 4.8, "fp64_tflops": 34.0, "name": "Hopper H200 SXM"},
-        "H100 PCIe": {"bw_tbs": 2.0, "fp64_tflops": 25.6, "name": "Hopper H100 PCIe"},
-        "H100": {"bw_tbs": 3.35, "fp64_tflops": 34.0, "name": "Hopper H100 SXM"},
-        "A100-PCIE-40GB": {"bw_tbs": 1.55, "fp64_tflops": 9.7, "name": "Ampere A100 PCIe 40GB"},
-        "A100-SXM4-40GB": {"bw_tbs": 1.55, "fp64_tflops": 9.7, "name": "Ampere A100 SXM4 40GB"},
-        "A100": {"bw_tbs": 2.0, "fp64_tflops": 9.7, "name": "Ampere A100 80GB"},
-        "V100-PCIe": {"bw_tbs": 0.9, "fp64_tflops": 7.0, "name": "Volta V100 PCIe"},
-        "V100": {"bw_tbs": 0.9, "fp64_tflops": 7.8, "name": "Volta V100 SXM"},
-    }
-
-    # Match the device kind to our database
-    for key, data in gpu_database.items():
-        if key in kind:
-            specs = data
-            break
-    if specs is None:
-        print(f"  [WARN] Unknown GPU kind '{kind}' — roofline figures will be meaningless.")
-        return 0.0, 0.0, kind, kind
-
-    bw_gbs = float(specs["bw_tbs"]) * 1024
-    return bw_gbs, float(specs["fp64_tflops"]), kind, str(specs["name"])
-
-
-# Global defaults (can be overridden if needed)
-DEFAULT_BW_GBS, DEFAULT_FP64_TFLOPS, DEVICE_KIND, DEVICE_MODEL = get_gpu_specs()
 BASELINES_DIR = Path(__file__).parent / "baselines"
 
 
@@ -87,8 +39,8 @@ def load_setup(
     from gyaradax import load_config, load_geometry
     from gyaradax.core.params import gkparams_from_config
     from gyaradax.geometry import compute_geometry_from_config
-    from gyaradax.solver.prepare import prepare_solver
     from gyaradax.io.gkw import K_files
+    from gyaradax.solver.prepare import prepare_solver
 
     cfg = load_config(config_path)
     params = gkparams_from_config(cfg, mixed_precision=mixed_precision)
@@ -104,9 +56,7 @@ def load_setup(
     state = solver.load_gkw(os.path.join(data_dir, dumps[0])) if dumps else solver.initialize()
     df, geom, pre = state.df, solver.geometry, solver.pre
 
-    print(f"  device   : {DEVICE_KIND} (detected as {DEVICE_MODEL})")
-    print(f"  peak BW  : {DEFAULT_BW_GBS:.0f} GB/s")
-    print(f"  peak FP64: {DEFAULT_FP64_TFLOPS:.1f} TFLOP/s")
+    print(f"  device   : {jax.devices()[0].device_kind}")
 
     # for adiabatic: df is 5D (nv, nmu, ns, nkx, nky)
     # for kinetic:   df is 6D (nsp, nv, nmu, ns, nkx, nky); squeeze species=0 when needed
@@ -130,75 +80,9 @@ def backend_cases(pre, params, *, backend=None, z2z=False):
 
 
 def measure_component(label, fn, *args):
-    """Time one jitted component and report its compiled cost."""
     mean, std = time_calls(fn, *args)
-    print(f"  timing: {mean:.3f} ± {std:.3f} ms")
-    roofline_report(label, mean, *analyze_cost(fn, *args))
+    print(f"  {label}  {mean:.3f} ± {std:.3f} ms")
     return mean
-
-
-def analyze_cost(fn, *args) -> tuple[float, float]:
-    """Dynamically evaluate FLOPs and memory footprint (bytes accessed) using XLA AOT.
-
-    Returns
-    -------
-    flops    : float
-    bytes_rw : float
-    """
-    lowered = fn.lower(*args)
-    compiled = lowered.compile()
-    cost = compiled.cost_analysis()
-
-    # XLA cost_analysis returns a list of dicts (one for each shard/device)
-    # in JAX JIT case, we take the first element
-    if isinstance(cost, list):
-        cost = cost[0]
-    if cost is None:
-        return 0.0, 0.0
-
-    flops = float(cost.get("flops", 0.0))
-    bytes_rw = float(cost.get("bytes accessed", 0.0))
-    return flops, bytes_rw
-
-
-# ── Reporting ─────────────────────────────────────────────────────────────────
-
-
-def roofline_report(
-    label: str,
-    mean_ms: float,
-    flops: float,
-    bytes_rw: float,
-) -> None:
-    """Print roofline stats.
-
-    Parameters
-    ----------
-    flops    : total FLOPs for one call (0 for pure-memory kernels)
-    bytes_rw : total bytes read + written for one call
-    """
-    bw_gbs, fp64_tflops = DEFAULT_BW_GBS, DEFAULT_FP64_TFLOPS
-    achieved_gbs = bytes_rw / 1e9 / (mean_ms / 1e3)
-    pct_bw = 100.0 * achieved_gbs / bw_gbs if bw_gbs > 0 else float("nan")
-    if flops > 0:
-        ai_achieved = flops / bytes_rw
-        if bw_gbs > 0 and fp64_tflops > 0:
-            roofline_tflops = min(flops / bytes_rw * bw_gbs / 1024, fp64_tflops)
-            pct_roof = 100.0 * (flops / (mean_ms / 1e3)) / (roofline_tflops * 1e12)
-            roof_str = f"{pct_roof:.0f}% roofline"
-        else:
-            roof_str = "roofline N/A"
-        print(
-            f"  {label:30s}  {mean_ms:7.3f} ms  "
-            f"{achieved_gbs:6.1f} GB/s ({pct_bw:.0f}% BW)  "
-            f"AI={ai_achieved:.3f}  {roof_str}"
-        )
-    else:
-        print(
-            f"  {label:30s}  {mean_ms:7.3f} ms  "
-            f"{achieved_gbs:6.1f} GB/s ({pct_bw:.0f}% BW)  "
-            f"AI=0 (pure memory)"
-        )
 
 
 def measure_stencil(label, fn, *inputs):

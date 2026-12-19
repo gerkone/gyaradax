@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """Benchmark RK4 steps and optionally compare compiled scans."""
 
 import argparse
-from dataclasses import replace
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,20 +16,19 @@ parser.add_argument("--sweep", action="store_true", help="Also measure a range o
 
 import jax
 import jax.numpy as jnp
-
 from _benchmark import time_calls
 from common import (
     BASELINES_DIR,
-    analyze_cost,
     backend_cases,
     check_accuracy,
     load_setup,
     measure_component,
 )
+
 from gyaradax.solver.rk4 import default_state, gkstep_single
 
 
-def benchmark_scan(label, step, df, state, single_ms, phase, lengths):
+def benchmark_scan(step, df, state, single_ms, phase, lengths):
     def body(carry, _):
         new_df, (phi, _), new_state = step(*carry)
         return (new_df, new_state), jnp.linalg.norm(phi.ravel())
@@ -53,10 +51,6 @@ def benchmark_scan(label, step, df, state, single_ms, phase, lengths):
             f"  {finite}/{n} finite phi norms, {naive:.3f} ms for {n} single steps, "
             f"speedup {naive / mean:.2f}x"
         )
-        flops, size = analyze_cost(scan, df, state, n)
-        # XLA may count a loop body only once. Report its estimate without
-        # interpreting it as total traffic over all iterations.
-        print(f"  {label} scan/{n} XLA estimate: {flops:.3g} FLOPs, {size:.3g} bytes")
 
 
 def run(args, lengths):
@@ -78,7 +72,7 @@ def run(args, lengths):
             label = f"{phase} RK4 ({backend}{', ' + mode if nonlinear else ''})"
             print(f"\n{label}")
 
-            def step(d, s):
+            def step(d, s, settings=settings, ops=ops):
                 return gkstep_single(d, geom, settings, s, ops)
 
             single = jax.jit(step)
@@ -87,7 +81,7 @@ def run(args, lengths):
             check_accuracy(out_phi, baseline, f"out_phi_{phase}")
             mean = measure_component(label, single, df, state)
             if lengths:
-                benchmark_scan(label, step, df, state, mean, phase, lengths)
+                benchmark_scan(step, df, state, mean, phase, lengths)
 
 
 if __name__ == "__main__":
