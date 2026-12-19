@@ -213,7 +213,7 @@ Fused native and SBP stages read the unscaled mixed spectrum as `complex64` and 
 
 With `fused_linear`, the native CUDA stencil writes the RK4 accumulator and the next mixed stage directly from registers. The electrostatic sweep reads $v_\parallel$ planes from a ring in shared memory. The FP64 electromagnetic and conservative parallel dissipation variants keep a field line together and use the shift maps for taps that cross its ends.
 
-The electromagnetic field solve still precedes the stencil. The per-species projection reduces both dissipation moments together. With $A_\parallel$ this reduction also writes the physical distribution $f=g+KA_\parallel$, which the stencil reuses for streaming, velocity derivatives and local collisions. The nonlinear bracket and RK update still use $g$. The chunked sums can differ from the explicit projection at FP64 roundoff.
+The electromagnetic field solve still precedes the stencil. The per-species projection reduces both dissipation moments together. With $A_\parallel$ the projection and stencil each reconstruct $f=g+KA_\parallel$ on load. Collision taps at neighbouring magnetic moments use their own Bessel and Maxwellian factors. The nonlinear bracket and RK update still use $g$. The chunked sums can differ from the explicit projection at FP64 roundoff.
 
 ```{figure} ../_static/figs/diagrams/fused_linear.png
 :width: 65%

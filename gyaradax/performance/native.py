@@ -69,7 +69,7 @@ def _topology(native, spatial, schedule, general):
     )
 
 
-def _fields(shape, pre, schedule, moments, apar, bpar, projection):
+def _fields(shape, pre, schedule, moments, apar, bpar, projection, separate):
     sp, nv, mu, ns, nx, ny = shape
     x = ns * nx * ny
     n = sp * nv * mu * x
@@ -88,8 +88,6 @@ def _fields(shape, pre, schedule, moments, apar, bpar, projection):
             reads.update(g2f_factor=8 * n, apar=16 * x)
             extra["apar"] = 16 * x * (chunks * batch - 1)
             ops["g to f"] = 4 * n
-            if project:
-                writes["f"] = 16 * n
         work.append(
             Work(
                 f"field_moments_kernel ({label})",
@@ -156,7 +154,7 @@ def _fields(shape, pre, schedule, moments, apar, bpar, projection):
         )
     if projection:
         reduce(["dproj_m0", "dproj_m1"], ["dproj_w0", "dproj_w1"], skin=apar, project=True)
-    elif apar and moments:
+    if apar and moments and separate:
         reconstruct()
     return work
 
@@ -289,7 +287,7 @@ def native_plan(shape, params, pre, device):
             "Adiabatic solve assumes static masks and diagonal factors, real "
             "scalings and a fused surface correction. XLA materialization is unknown."
         )
-    work = _fields(shape, pre, schedule, moments, apar, bpar, projection)
+    work = _fields(shape, pre, schedule, moments, apar, bpar, projection, separate)
     distribution = "f" if apar else "g"
     if separate:
         collision, extra_name = _collision_work(
@@ -322,9 +320,9 @@ def native_plan(shape, params, pre, device):
         if count > distinct:
             extra[name] = size * (count - distinct)
 
-    load(distribution, n, velocity_loads + side_loads + cross_loads, 16)
+    load("g", n, velocity_loads + side_loads + cross_loads, 16)
     load("phi", x, lanes + cross_loads, 16)
-    load("bessel", sp * mu * x, lanes + cross_loads)
+    load("bessel", sp * mu * x, lanes + cross_loads + (side_loads if apar else 0))
     load("par_class", x, lanes, 4)
     load("packed_maps", topo["map_reads"], topo["map_reads"] // ny * padded_y * sp * mu * chunks)
     load("s_upar_tab", keys, taps)
@@ -367,7 +365,8 @@ def native_plan(shape, params, pre, device):
         load("utrap", sp * mu * ns, scheduled)
         load("abs_vp", sp * mu * ns, scheduled)
         load("dmaxwel", rows * ny, scheduled)
-        load("fmaxwl", rows, scheduled)
+        samples = velocity_loads + side_loads + cross_loads
+        load("fmaxwl", rows, scheduled + (samples if apar else 0))
         load("signz0", sp, scheduled)
         load("tmp0", sp, scheduled)
         zeros = 8 * holes - (2 * n if nv == 1 else 0)
@@ -383,7 +382,11 @@ def native_plan(shape, params, pre, device):
             velocity_zeros=zeros, padded_local=(59 + (11 if apar or bpar else 7) + 5 * apar) * pad
         )
         if apar:
-            load("apar", x, scheduled, 16)
+            load("apar", x, scheduled + cross_loads, 16)
+            load("g2f_vfac", sp * nv, samples)
+            ops["g to f"] = 7 * n
+            overhead["g to f reloads and padding"] = 7 * (samples - n)
+            ops["reciprocals"] += blocks
             load("chi_vfac", sp * nv, scheduled)
             ops["chi"] = 5 * n
         if bpar:

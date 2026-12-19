@@ -73,8 +73,7 @@ def test_open_and_linked_parallel_addresses(general):
     opened, other, _ = _case(shape, general=general, linked=False)
     assert opened["topology"]["open"] == 18
     assert opened["cross_kx_loads"] == 0
-    key = "f" if general else "g"
-    assert rhs.extra_reads[key] - other[-1].extra_reads[key] == 16 * 12 * sp * nv * mu
+    assert rhs.extra_reads["g"] - other[-1].extra_reads["g"] == 16 * 12 * sp * nv * mu
     assert rhs.shared_bytes == other[-1].shared_bytes
     result = stage(work, PEAKS["h100"])
     json.dumps([manifest, result])
@@ -82,7 +81,8 @@ def test_open_and_linked_parallel_addresses(general):
     if general:
         assert work[0].name == "field_moments_kernel (apar)"
         assert work[2].reads["apar"] == 16 * x
-        assert work[4].writes["f"] == rhs.reads["f"]
+        assert "f" not in work[4].writes
+        assert rhs.reads["g"] == 16 * prod(shape)
         assert work[5].writes["dproj_m0"] == rhs.reads["dproj_m0"] == 16 * sp * x
         assert rhs.extra_reads["dproj_e0"] == 8 * manifest["cross_kx_loads"]
 
@@ -108,8 +108,7 @@ def test_velocity_collision_windows(nv, mu, general):
     )
     assert manifest["velocity_samples_per_column"] == planes
     assert manifest["collision_side_loads"] == 4 * sides
-    key = "f" if general else "g"
-    assert rhs.reads[key] + rhs.extra_reads.get(key, 0) == 16 * 4 * (mu * planes + sides)
+    assert rhs.reads["g"] + rhs.extra_reads.get("g", 0) == 16 * 4 * (mu * planes + sides)
     assert rhs.reads["collision_stencil"] == 8 * 4 * (
         9 * nv * mu if general else 3 * nv * mu + sides
     )
@@ -167,7 +166,8 @@ def test_electromagnetic_solver_stage_and_scope():
     manifest, work, _ = native_plan(g.shape, params, pre, PEAKS["h100"])
     assert manifest["schedule"]["projection_launches"] == g.shape[0]
     assert manifest["projection"] and manifest["apar"] and manifest["bpar"]
-    assert work[-1].reads["f"] == g.nbytes
+    assert work[-1].reads["g"] == g.nbytes
+    assert all("f" not in item.writes for item in work)
     assert work[-1].name == "linear_rhs_fused_kernel"
     study = analyze(g.shape, params, pre, PEAKS["h100"])
     json.dumps(study)
@@ -178,7 +178,7 @@ def test_electromagnetic_solver_stage_and_scope():
         if row["groups"][-1] == ["RK"]:
             first = row["stages"][0]["launches"]
             assert first[-1]["reads"]["g"] == g.nbytes
-            assert "g" not in first[-2]["reads"]
+            assert first[-2]["reads"]["g"] == g.nbytes
             assert first[-1]["reads"]["slope"] == first[-2]["writes"]["slope"] == g.nbytes
             assert "prev" not in row["stages"][-1]["launches"][-1]["reads"]
     stages = [row["kernels"][-1] for row in study["stages"]]

@@ -212,7 +212,7 @@ def collision_rhs(mesh, df, params, pre):
 
 
 def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
-    """Sum w*f over velocity, optionally retaining species and the reconstructed f."""
+    """Sum w*f over velocity, optionally retaining the species dimension."""
     ns, nkx, nky = g.shape[3:]
     n_w = len(weights)
     use_g2f = g2f is not None
@@ -220,7 +220,6 @@ def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
         raise ValueError("Mixed-variable field moments require A_parallel")
     if per_species and (mesh is not None or n_w != 2):
         raise ValueError("Parallel projection requires two local moments per species")
-    emit_physical = per_species and use_g2f
     w = [jnp.broadcast_to(x, g.shape).astype(jnp.float64) for x in weights]
     args = (
         g.astype(jnp.complex128),
@@ -240,9 +239,7 @@ def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
         n_spatial = ns * nkx * nky
         n_chunks = library.moment_chunks(n_rows, n_spatial)
         outputs = (jax.ShapeDtypeStruct((*batch, n_chunks, n_w, n_spatial), jnp.complex128),)
-        if emit_physical:
-            outputs += (jax.ShapeDtypeStruct(g_l.shape, jnp.complex128),)
-        partial, *physical = ffi.ffi_call(
+        (partial,) = ffi.ffi_call(
             "gyaradax.stencil.field_moments",
             outputs,
             vmap_method="sequential" if per_species else "expand_dims",
@@ -263,7 +260,7 @@ def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
             m = jax.lax.psum(m, axis_name=tuple(mesh.axis_names))
         if per_species:
             m = m.reshape(*batch, n_w, ns, nkx, nky)
-            return (physical[0] if emit_physical else g_l), (m[:, 0], m[:, 1])
+            return m[:, 0], m[:, 1]
         return m
 
     if mesh is None:

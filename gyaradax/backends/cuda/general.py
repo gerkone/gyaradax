@@ -13,22 +13,20 @@ from gyaradax.backends.cuda.native import field_moments, pack_shift_maps
 from gyaradax.backends.cuda.tables import SpeciesLayout, collision_table
 from gyaradax.core.state import GKPre
 from gyaradax.operators import stencils
-from gyaradax.operators.fields import g_to_f
 
 
-def stage_inputs(g, apar, params, pre):
-    """Reduce both projection weights per species and reuse physical f for the stage."""
+def stage_projection(g, apar, pre):
+    """Reduce both projection weights per species without materializing physical f."""
     proj = pre.native.streaming.projection
     if proj is None:
-        return g_to_f(g, apar, params, pre), None
+        return None
 
     def species(x):
         return x if g.ndim == 6 else x[None]
 
     skin = species(pre.fields.g2f_factor) if apar is not None else None
     weights = (species(proj.dproj_w0), species(proj.dproj_w1))
-    f, values = field_moments(None, species(g), weights, skin, apar, per_species=True)
-    return f.reshape(g.shape), values
+    return field_moments(None, species(g), weights, skin, apar, per_species=True)
 
 
 def linear_rhs(
@@ -103,9 +101,7 @@ def linear_rhs(
         vel = (nsp, nv, 1, 1, 1, 1)
         chi_vfac = table(pre.fields.apar_chi_vfac, vel, (nsp, nv))
         # g2f = 0 makes the in-kernel g -> f conversion the identity
-        if rk is not None:
-            g2f_vfac = dummy_r
-        elif df_is_g:
+        if df_is_g:
             g2f_vfac = table(pre.fields.g2f_vfac, vel, (nsp, nv))
         else:
             g2f_vfac = jnp.zeros((nsp, nv), dtype=jnp.float64)
@@ -198,8 +194,6 @@ def linear_rhs(
     }
     args = tuple(x for x, _ in inputs.values())
     if rk is not None:
-        if df_is_g:
-            raise ValueError("Native RK requires physical inputs")
         prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage = rk
         outputs = (
             jax.ShapeDtypeStruct(df.shape, jnp.complex128),
