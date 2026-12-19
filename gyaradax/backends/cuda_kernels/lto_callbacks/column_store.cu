@@ -5,13 +5,13 @@ template<class C>
 __device__ __forceinline__ void store(unsigned long long offset, C value, void* info)
 {
     const auto& o = *static_cast<const ColumnOutput*>(info);
-    const unsigned long long stride = (unsigned long long)o.n_df * o.nky;
+    const unsigned long long stride = (unsigned long long)o.tile.planes * (2 * o.nky - 1);
     const int i = int(offset / stride);
     const int ix = o.inverse_jind[i];
     if (ix < 0) return;
     const int col = int(offset - i * stride);
     const int plane = col / o.nky, j = col - plane * o.nky;
-    unpack_column((size_t(plane) * o.nkx + ix) * o.nky + j, ix, j, value, o);
+    unpack_column(plane, ix, j, value, o);
 }
 
 __device__ void store_mixed(void*, unsigned long long offset, cufftComplex v, void* info, void*)

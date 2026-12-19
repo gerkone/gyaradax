@@ -1,6 +1,7 @@
 """CUDA solver operations. Selection uses static metadata, bindings own device arrays."""
 
 import logging
+import math
 from typing import Dict, Optional, Tuple
 
 import jax
@@ -73,10 +74,9 @@ class CUDAOps(SolverOps):
             dg.shape,
             pre,
             fp64=not self.mixed_precision,
-            devices=devices,
             vp_devices=self.mesh.shape["vp"] if self.mesh is not None else 1,
         )
-        return dispatch.resolve(
+        plan = dispatch.resolve(
             dg,
             params,
             pre,
@@ -84,21 +84,38 @@ class CUDAOps(SolverOps):
             devices=devices,
             bracket=selection,
         )
+        terms = []
+        if plan.rk is RKStrategy.EXPLICIT:
+            terms.append("linear RHS")
+            if selection.strategy is not BracketStrategy.OFF:
+                terms.append("nonlinear bracket")
+        if plan.collisions in (CollisionStrategy.CUDA, CollisionStrategy.JAX):
+            terms.append("collision RHS")
+            if params.physics.nlapar:
+                terms.append("physical distribution for collisions")
+            if pre.collisions.self_stencil is not None:
+                terms.append("self-collision RHS")
+        if terms:
+            size = math.prod(dg.shape) * 16 // devices
+            log.debug(
+                f"CUDA RK uses separate full-size terms ({size:,} bytes each per device "
+                f"before XLA reuse or fusion) including {', '.join(terms)}",
+            )
+        return plan
 
     def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
         """Pass the selected bracket directly to the fused RK update."""
         pre = self.pre
         phi, apar, bpar = fields
-        nl, spectrum_scale = None, 0.0
+        bracket_rhs = None
         if plan.bracket.strategy is not BracketStrategy.OFF:
-            nl, spectrum_scale = fft.apply(
+            bracket_rhs = fft.apply(
                 self.pre,
                 dg,
                 phi,
                 mesh=self.mesh,
                 fp64=not self.mixed_precision,
                 fused=self.fused_bracket,
-                raw_spectrum=self.mixed_precision,
                 plan=plan.bracket,
                 apar=apar,
                 bpar=bpar,
@@ -113,15 +130,14 @@ class CUDAOps(SolverOps):
                     pre,
                     mixed=True,
                     collision=plan.collisions,
-                    rk=(prev, acc, nl, spectrum_scale, c_acc, c_stage),
+                    rk=(prev, acc, bracket_rhs, c_acc, c_stage),
                 )
             case RKStrategy.NATIVE:
-                extra, spectrum = (None, nl) if spectrum_scale else (nl, None)
+                coll = None
                 if plan.collisions is CollisionStrategy.CUDA:
                     f = g_to_f(dg, apar, params, pre)
                     coll = native.collision_rhs(self.mesh, f, params, pre)
-                    extra = coll if extra is None else extra + coll
-                rk = (prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage)
+                rk = (prev, acc, bracket_rhs, coll, c_acc, c_stage)
                 if plan.linear is LinearStrategy.GENERAL:
                     return general.linear_rhs(
                         self.mesh,
@@ -225,7 +241,13 @@ class CUDAOps(SolverOps):
             if df_is_g:
                 moments = skin_moments(moments, apar, pre.sbp)
             return _sbp.volume(
-                df, (phi, apar, bpar), moments, params, pre, mixed=df_is_g, collision=plan.collisions
+                df,
+                (phi, apar, bpar),
+                moments,
+                params,
+                pre,
+                mixed=df_is_g,
+                collision=plan.collisions,
             )
 
         f_phys = None
@@ -288,7 +310,9 @@ class CUDAOps(SolverOps):
     ) -> jnp.ndarray:
         pre = self.pre
         df_is_g = (
-            apar is not None and bool(params.physics.nlapar) and pre.fields.apar_chi_factor is not None
+            apar is not None
+            and bool(params.physics.nlapar)
+            and pre.fields.apar_chi_factor is not None
         )
         return self._linear_rhs(dg, phi, params, apar, bpar, df_is_g=df_is_g)
 
@@ -332,7 +356,7 @@ class CUDAOps(SolverOps):
         Returns:
             Nonlinear RHS term III
         """
-        out, _ = fft.apply(
+        return fft.apply(
             self.pre,
             df,
             phi,
@@ -348,4 +372,3 @@ class CUDAOps(SolverOps):
             apar=apar,
             bpar=bpar,
         )
-        return out

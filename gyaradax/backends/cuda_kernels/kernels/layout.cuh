@@ -20,7 +20,6 @@ struct Port {
 
 template <class T> struct Wire;
 template <> struct Wire<double2> { using type = Complex; };
-template <> struct Wire<float2> { using type = ffi::Buffer<ffi::C64>; };
 template <> struct Wire<double> { using type = Real; };
 template <> struct Wire<int> { using type = Index; };
 template <> struct Wire<int2> { using type = Index; };

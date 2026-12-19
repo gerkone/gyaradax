@@ -134,14 +134,10 @@ void sbp_volume(Volume<N> p) {
                 auto prefetch = [i](const Z *ptr) {
                     if (ptr) asm volatile("prefetch.global.L2 [%0];" :: "l"(ptr + i));
                 };
-                prefetch(p.extra.value);
+                prefetch(p.bracket.value);
                 prefetch(p.prev.value);
                 prefetch(p.acc.value);
             }
-        }
-        OptionalField<rk, float2> nl{};
-        if constexpr (!N.upwind() && rk) {
-            if (live && p.spectrum.value) nl.value = __ldg(p.spectrum.value + i);
         }
         auto fill_future = [&] {
             if (live) [[likely]] {
@@ -239,11 +235,8 @@ void sbp_volume(Volume<N> p) {
             if constexpr (!N.rk) {
                 p.out[i] = y;
             } else {
-                if (p.spectrum.value) {
-                    if constexpr (N.upwind()) nl.value = __ldg(p.spectrum.value + i);
-                    y = axpy(y, p.spectrum_scale.value, {double(nl.value.x), double(nl.value.y)});
-                } else if (p.extra.value) {
-                    y = axpy(y, 1, p.extra.value[i]);
+                if (p.bracket.value) {
+                    y = axpy(y, 1, p.bracket.value[i]);
                 }
                 Z next = advance<N>(p, i, f, y);
                 double wv = __ldg(p.weight.value + v);

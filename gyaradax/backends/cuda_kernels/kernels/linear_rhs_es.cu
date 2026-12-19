@@ -32,22 +32,21 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     auto drive_a = layout.input<Scalar>(), drive_b = layout.input<Scalar>(), hyper = layout.input<Scalar>();
     auto kx = layout.input<Scalar>(), ky = layout.input<Scalar>(), coll = layout.input<Scalar>();
     auto out = layout.output();
-    Port<const double2> prev{}, acc{}, extra{};
-    Port<const float2> spectrum{};
+    Port<const double2> prev{}, acc{}, bracket{}, collision_rhs{};
     Port<const double> coef{};
     Port<double2> stage{};
-    bool has_extra = false, has_stage = false;
-    double spectrum_scale = 0;
+    bool has_bracket = false, has_stage = false;
+    bool has_collision_rhs = false;
     if constexpr (RK) {
         prev = layout.input<double2>();
         acc = layout.input<double2>();
-        extra = layout.input<double2>();
-        spectrum = layout.input<float2>();
+        bracket = layout.input<double2>();
+        collision_rhs = layout.input<double2>();
         coef = layout.input<double>();
         stage = layout.output();
-        has_extra = layout.integer(attr::has_extra);
+        has_bracket = layout.integer(attr::has_bracket);
         has_stage = layout.integer(attr::has_stage);
-        spectrum_scale = layout.real(attr::spectrum_scale);
+        has_collision_rhs = layout.integer(attr::has_collision_rhs);
     }
     auto vp_halo = layout.input<double2>(), mu_halo = layout.input<double2>();
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid electrostatic RHS arguments");
@@ -56,7 +55,7 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     constexpr bool ds = std::is_same_v<Math, DoubleSingle>;
     auto select = [&]<bool Coll, bool Sharded>() {
         constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
-        constexpr ElectrostaticTerms terms{ds, Coll, RK, false};
+        constexpr ElectrostaticTerms terms{ds, Coll, RK};
         using Family = SweepFamily<terms.compact(), edges>;
         return Family::select(grid, [&]<class Schedule>() {
             int nt = grid.threads();
@@ -83,26 +82,18 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                 a.coll = coll(b, i);
                 if (vp) a.vp_halo = vp_halo(b, i);
                 if (mu) a.mu_halo = mu_halo(b, i);
+                a.out = out(b, i);
                 if constexpr (RK) {
-                    a.prev = prev(b, i);
-                    a.acc_in = acc(b, i);
-                    a.extra = {has_extra ? extra(b, i) : nullptr, spectrum_scale ? spectrum(b, i) : nullptr, spectrum_scale};
-                    a.coef = coef(b, i);
-                    a.acc_out = out(b, i);
-                    if (has_stage) a.stage_out = stage(b, i);
-                } else {
-                    a.rhs_out = out(b, i);
+                    a.rk = {coef(b, i), prev(b, i), acc(b, i), has_bracket ? bracket(b, i) : nullptr,
+                            has_collision_rhs ? collision_rhs(b, i) : nullptr,
+                            has_stage ? stage(b, i) : nullptr};
                 }
                 return a;
             };
-            auto generate = [&]<bool Spectrum>() {
-                using Recipe = Electrostatic<ds, Coll, RK, Spectrum, Sharded, Schedule::chunk,
-                                             std::is_same_v<typename Schedule::bounds, TallBounds>>;
-                static_assert(std::is_same_v<Schedule, typename Recipe::Schedule>);
-                return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
-            };
-            if constexpr (RK) return specialize(generate, spectrum_scale != 0);
-            else return generate.template operator()<false>();
+            using Recipe = Electrostatic<ds, Coll, RK, Sharded, Schedule::chunk,
+                                         std::is_same_v<typename Schedule::bounds, TallBounds>>;
+            static_assert(std::is_same_v<Schedule, typename Recipe::Schedule>);
+            return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
         });
     };
     return launch_status(specialize(select, colliding, vp || mu));

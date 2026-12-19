@@ -1,4 +1,4 @@
-"""Bind the selected FFT pipeline to local velocity blocks."""
+"""Bind the CUDA bracket to local velocity blocks."""
 
 import logging
 
@@ -32,7 +32,6 @@ def apply(
     mesh,
     fp64,
     fused,
-    raw_spectrum=False,
     plan: BracketPlan | None = None,
     efun_sign=1.0,
     fft_prefactor=1.0 + 0.0j,
@@ -41,11 +40,8 @@ def apply(
     chi_correction=None,
     apar=None,
     bpar=None,
-) -> tuple[jax.Array, float]:
-    """Return the raw complex64 spectrum and its FFT size, or a scaled complex128 term and zero."""
-    if raw_spectrum and fp64:
-        raise ValueError("Only mixed RK stages consume a complex64 spectrum")
-
+) -> jax.Array:
+    """Store the scaled bracket in the same layout and precision as the RK state."""
     if df.ndim == 5:
         nsp = 1
         nv, nmu, ns, nkx, nky = df.shape
@@ -86,6 +82,11 @@ def apply(
             warn_once(log, f"EM bracket transforms chi per vpar plane (slow): {why}")
             pot = pot + to6(pre.fields.apar_chi_factor) * apar
     n_pot_v = pot.shape[1]
+    if n_pot_v > 1:
+        size = df.size * 16 // dispatch.device_count(df, mesh)
+        log.debug(
+            f"CUDA bracket uses a separate velocity-dependent potential ({size:,} bytes per device)",
+        )
     pot = jnp.broadcast_to(pot, (nsp, n_pot_v, nmu, ns, nkx, nky))
     has_apar_batch = pot_apar is not None
     if has_apar_batch:
@@ -98,13 +99,11 @@ def apply(
 
     vel = dispatch.velocity_axes(df)
     if plan is None:
-        devices = dispatch.device_count(df, mesh)
         vp_devices = mesh.shape["vp"] if mesh is not None else 1
         plan = bracket.resolve(
             df.shape,
             pre,
             fp64=fp64,
-            devices=devices,
             vp_devices=vp_devices,
             n_pot_v=n_pot_v,
             apar_batch=has_apar_batch,
@@ -121,29 +120,23 @@ def apply(
 
     kernel_name = "bracket_fp64_ffi" if fp64 else "bracket_mixed_ffi"
     scale = None
-    if raw_spectrum:
-        kernel_name = "bracket_spectrum_ffi"
-    elif np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
+    if np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
         factor = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
         if factor.imag == 0:
             scale = factor.real
 
     def kernel(d, a_pot, b_pot, vf):
         nsp_l, nv_l, nmu_l = d.shape[:3] if d.ndim == 6 else (1,) + d.shape[:2]
-        n_pot_v_l = a_pot.shape[1]
         a_pot = a_pot.reshape(-1, nkx, nky)
         if has_apar_batch:
             # stack the local batches after velocity sharding
             a_pot = jnp.concatenate([a_pot, b_pot.reshape(-1, nkx, nky)], axis=0)
-        spec = jax.ShapeDtypeStruct(
-            (nsp_l * nv_l * nmu_l * ns, nkx, nky), jnp.complex64 if raw_spectrum else jnp.complex128
-        )
-        packed = d.reshape(-1, nkx, nky).astype(jnp.complex128)
-        operands = (packed, a_pot.astype(jnp.complex128), *static, vf.reshape(-1))
+        spec = jax.ShapeDtypeStruct(d.shape, jnp.complex128)
+        operands = (d.astype(jnp.complex128), a_pot.astype(jnp.complex128), *static, vf.reshape(-1))
         call = ffi.ffi_call(kernel_name, spec, vmap_method="sequential")
-        out = call(
+        return call(
             *operands,
-            batch=np.int32(nsp_l * nv_l * nmu_l),
+            tile_v=np.int32(bracket.tile_velocities(nv_l)),
             mrad=np.int32(mrad),
             mphi=np.int32(mphi),
             nkx=np.int32(nkx),
@@ -151,14 +144,13 @@ def apply(
             nspec=np.int32(ns),
             nsp=np.int32(nsp_l),
             nv=np.int32(nv_l),
-            b_inner=np.int32(n_pot_v_l * nmu_l * ns),
+            nmu=np.int32(nmu_l),
             ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
             iyzero=iyzero_static,
             em=np.int32(has_apar_batch),
             out_scale=1.0 if scale is None else scale,
             fused=np.int32(fused),
         )
-        return out.reshape(d.shape)
 
     args = (df, pot, pot_apar, vfac)
     if mesh is None:
@@ -168,8 +160,6 @@ def apply(
         out = sharding.velocity_map(
             kernel, mesh, args, (vel, pot_ax, pot_ax, ("sp", "vp")), PartitionSpec(*vel)
         )
-    if raw_spectrum:
-        return out, float(mrad * mphi)
     if scale is None:
         out = fft_prefactor * jnp.float64(mrad * mphi) * efun_sign * out
-    return out, 0.0
+    return out

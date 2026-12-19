@@ -9,7 +9,6 @@ using namespace stencil;
 
 ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
     Layout layout{args, rets, attrs};
-    const double spectrum_scale = layout.real(attr::spectrum_scale);
     const bool mixed = layout.integer(attr::mixed);
     const int32_t layout_arg = layout.integer(attr::layout);
     const bool fused = layout.integer(attr::has_coll);
@@ -20,10 +19,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     if (fused) weights = layout.input<double>();
     else coll = layout.input<Z>();
     auto prev = layout.input<Z>(), acc = layout.input<Z>();
-    Port<const float2> spectrum{};
-    Port<const Z> extra{};
-    if (spectrum_scale) spectrum = layout.input<float2>();
-    else extra = layout.input<Z>();
+    auto bracket = layout.input<Z>();
     auto bessel = layout.input<double>(), vfac = layout.input<double>();
     auto ampere_v = layout.input<double>(), ampere_gyro = layout.input<double>();
     auto coeff = layout.input<double>(), taps = layout.input<double>(), spatial = layout.input<double>();
@@ -62,8 +58,6 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     }
     const bool has_prev = layout.size(prev), has_acc = layout.size(acc);
     const bool is_rk = has_acc || has_prev;
-    if (!is_rk && spectrum_scale)
-        return ffi::Error::InvalidArgument("raw bracket spectrum requires an SBP RK stage");
     if (layout_arg < 0 || layout_arg > int32_t(TileLayout::wide))
         return ffi::Error::InvalidArgument("invalid SBP volume layout");
     auto tile_layout = TileLayout(layout_arg);
@@ -97,8 +91,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         else has_coll = check(coll, n, true);
         check(prev, n, true);
         check(acc, n, true);
-        if (spectrum_scale) check(spectrum, n);
-        const bool has_extra = !spectrum_scale && check(extra, rk ? n : 0, rk);
+        const bool has_bracket = check(bracket, rk ? n : 0, rk);
         check(bessel, N.has_apar ? reduced : 0);
         check(vfac, N.has_apar ? size_t(na) * nv : 0);
         check(ampere_v, N.has_apar && rk ? size_t(na) * nv : 0);
@@ -133,7 +126,6 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         if (!valid) return ffi::Error::InvalidArgument("inconsistent SBP volume buffers");
 
         if constexpr (N.has_apar) p.mixed.value = mixed;
-        if constexpr (rk) p.spectrum_scale.value = spectrum_scale;
         auto bind = [=](Buffers b) {
             auto v = p;
             v.g = g(b);
@@ -168,8 +160,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                     v.stage.value = stage(b);
                 }
                 if (has_acc) v.acc.value = acc(b);
-                if (spectrum_scale) v.spectrum.value = spectrum(b);
-                if (has_extra) v.extra.value = extra(b);
+                if (has_bracket) v.bracket.value = bracket(b);
                 v.weight.value = weight(b);
                 v.q.value = q(b);
                 v.t.value = t(b);

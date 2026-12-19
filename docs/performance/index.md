@@ -183,7 +183,7 @@ The face kernel projects the physical trace onto the magnetic moment basis at ea
 
 The local SAT cancels the signed endpoint term of the streaming operator. With outward normal $n$ and signed velocity $V$, this leaves $-|V|/2$ on the local trace at open ends and $nV/2$ on the peer trace at links. The packed difference stencil includes the modified row sum. The field contribution uses two velocity signs and the source gyroaverage at links. The lift and outgoing adjoint weights share the same two link classes. The drive is stored per unit $k_y$, so the velocity-dependent tables omit both Fourier axes. Electromagnetic volume, face and upwind projection kernels reconstruct the skin correction and $A_\parallel$ drive from the 4D Bessel table and a velocity factor rather than reading 6D coefficient arrays. The current weight is the product of a velocity factor and a 4D gyro factor, which carries the constrained-origin mask.
 
-The volume kernel applies the FFT scale in FP64 after the linear mask. Curvature prefetches the spectrum before the spatial barrier. Upwinding loads it at the update to limit register pressure. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three can overwrite the running sum, and stage four leaves the result buffer free for XLA to place directly in the scan output. The scan seeds the moments at entry and refreshes them after normalization.
+The volume kernel adds the scaled bracket after the linear mask. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three overwrites the running sum. In nonlinear runs stage four overwrites the bracket with the RK result. The scan seeds the moments at entry and refreshes them after normalization.
 
 The kinetic origin projection changes only $k_x=k_y=0$. After the fused fourth stage, the solver recomputes the projected moments at that point and keeps the CUDA sums elsewhere. Those sums accumulate in velocity order, so the result can differ at roundoff from recomputing the full grid with paired velocities.
 
@@ -207,7 +207,7 @@ Two-dimensional transforms and the decomposition into column and row passes.
 
 With $A_\parallel$ enabled, the potential transforms prepare two gradients per species, magnetic moment and parallel position. The first includes the $B_\parallel$ correction when present. The second comes from $J_0 A_\parallel$. The distribution kernel combines them with the signed parallel velocity coefficient in real space. On the kinetic grid this uses 864 gradient planes compared with 13,824 for a potential evaluated at every parallel velocity.
 
-Fused native and SBP stages read the unscaled mixed spectrum as `complex64` and apply the FFT scale in FP64. This halves the size of the bracket result read and written at each stage. The public nonlinear term and the full FP64 bracket return `complex128`. SBP can reuse a full-precision result as stage storage. The smaller mixed spectrum needs separate storage.
+Both FFT precisions apply the scale in FP64 at the final column store. Fused native and SBP updates consume this complex128 bracket in place. Stages one through three overwrite it with the outgoing stage and stage four overwrites it with the result. Mixed FFT arithmetic remains FP32. The wider stores trade memory bandwidth for the ability to reuse RK storage. Stencil inputs that supply neighbouring points must remain live throughout the sweep.
 
 ### Fused linear stage
 
@@ -227,7 +227,7 @@ The linear RHS is limited by FP64 throughput: about 60 ps per grid point on H100
 
 ### Fused bracket packing
 
-In mixed precision the CUDA bracket packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, in two kernels over the whole distribution. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. This option leaves FP64 unchanged. On the benchmark grids above, fusion helped the kinetic case on B300 and slowed both cases on H100. The A100 tests also showed a slowdown.
+In mixed precision the CUDA bracket packs the distribution and the potential into FP32 before the FFTs and unpacks the result after, using explicit kernels for each tile. `fused_bracket` moves both into the cuFFT load and store callbacks, as the FP64 path already does. This option leaves FP64 unchanged. On the benchmark grids above, fusion helped the kinetic case on B300 and slowed both cases on H100. The A100 tests also showed a slowdown.
 
 Bitwise agreement depends on the FFT plan. On H200 with CUDA 13.4, both benchmark grids gave bitwise identical mixed-precision brackets with and without fusion at the automatic column lengths (128 and 288). Forcing `GYARADAX_BRACKET_MRAD=native` on the kinetic grid (294) changed the cuFFT factorization from three passes to two with fusion. The relative L2 difference between the two brackets was $1.2\times 10^{-6}$ on a seeded perturbation. Keep the FFT length and fusion setting fixed when comparing trajectories bitwise.
 
@@ -262,7 +262,13 @@ Hints:
 
 ## Memory
 
-The fused stencils are stored as per-class tables rather than full 6D arrays, and each RK stage's RHS is freed before the next. Peak device memory of one compiled step on a 2, 64, 16, 32, 85, 64 grid with $A_\parallel$ (one df is 5.3 GiB), mixed precision: 62.7 GiB with JAX, 40.0 GiB with CUDA plus about 13 GiB of cuFFT workspace that the bracket allocates outside XLA's pool.
+The CUDA bracket keeps one reusable scratch allocation per device outside XLA's pool. A tile spans one species, one magnetic moment, all $n_s$ positions and at most eight local parallel velocities. The potential gradients are reused across velocities when separable. The forward transform overwrites the nonnegative bands of the inverse transform.
+
+For $D = n_s \min(8,n_{v,\mathrm{local}})$ distribution planes, the potential plane count $P$ is $n_s$ for a shared potential, $2n_s$ with separable $A_\parallel$, and $D$ for a velocity-dependent potential. The tile contains $m_{\mathrm{rad}}[(2n_{k_y}-1)\max(D,P) + m_\phi P]$ complex numbers. Allow for alignment and the largest cuFFT work area among the column passes.
+
+At 257 × 65 with $n_s=48$, separable $A_\parallel$, at least eight local velocities and padded lengths 392 × 196, the tile occupies 204.42 MiB in mixed precision or 408.84 MiB in FP64. The device retains the largest allocation it has needed. Streams wait for the previous bracket to finish before reusing it. These figures exclude solver inputs, outputs, callback metadata, cuFFT work space and XLA temporaries. Debug logging reports workspace growth and the per-device sizes of separate solver terms before compiler fusion or reuse.
+
+For example, one complex128 distribution at $(2,48,8,48,257,65)$ occupies 9.18 GiB. With rank-two upwinding, each projected direction occupies 2.29 GiB. A compiled three-step H200 scan with linked SBP, the constrained origin, both magnetic fields and fused collisions used 33.26 GiB of XLA temporary storage in both precisions. The compiler assigned each bracket to its outgoing RK buffer and each upwind correction to its projection. The scan inputs, outputs and external FFT workspace are additional. Buffer placement can change with the compiler and surrounding computation.
 
 The CLI runs with `XLA_PYTHON_CLIENT_PREALLOCATE=false`. On grids near the device limit the pool can fragment during setup, so that a large allocation fails although the compiled peak fits. `--mem-fraction 0.95` or `XLA_PYTHON_CLIENT_ALLOCATOR=platform` avoid it, and so does sharding.
 

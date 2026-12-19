@@ -16,6 +16,18 @@ from gyaradax.core.config import LinearArithmetic
 from gyaradax.operators.collisions import collisions_on
 
 
+def rk_aliases(acc_index, g, prev, acc, bracket, collision_rhs=None):
+    """RK operands are ordered acc, bracket, [collision_rhs]. Only pointwise reads may alias."""
+    aliases = {}
+    if prev is not None and acc is not None and acc is not g and acc is not prev:
+        aliases[acc_index] = 0
+    for index, term in enumerate((bracket, collision_rhs), acc_index + 1):
+        if term is not None and term is not g and term is not prev and term is not acc:
+            aliases[index] = 1 if prev is not None else 0
+            break
+    return aliases
+
+
 def velocity_axes(df) -> tuple[str, ...]:
     return ("sp", "vp", "mu") if df.ndim == 6 else ("vp", "mu")
 

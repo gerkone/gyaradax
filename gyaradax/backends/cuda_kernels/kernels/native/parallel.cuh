@@ -3,7 +3,7 @@
 #include <gyaradax/execution/launch.cuh>
 #include <gyaradax/ops/velocity.cuh>
 #include <gyaradax/ops/collision.cuh>
-#include <gyaradax/ops/native/rk_extra.cuh>
+#include <gyaradax/ops/native/rk_stage.cuh>
 
 #include <gyaradax/execution/native/parallel.cuh>
 #include <gyaradax/ops/native/em.cuh>
@@ -44,7 +44,7 @@ struct LinearRhsArgs {
     const double2* dproj_m1;      // (nsp, ns, nkx, nky)
     const double*  dproj_e0;      // (nsp, nv, nmu, ns, nkx, nky)
     const double*  dproj_e1;      // (nsp, nv, nmu, ns, nkx, nky)
-    double2*       rhs_out;       // (nsp, nv, nmu, ns, nkx, nky)
+    double2*       out;       // (nsp, nv, nmu, ns, nkx, nky)
     int nsp, nv, nmu, ns, nkx, nky, n_class;
     ModeTile modes;
     register_window<double, Velocity5> d1, d4;
@@ -53,12 +53,8 @@ struct LinearRhsArgs {
     const double2* df_halo;       // (nsp, 4, nmu, ns, nkx, nky)
     const double*  fm_halo;       // (nsp, 4, nmu, ns)
     const double*  g2f_halo;      // (nsp, 4)
-    struct Stage {
-        const double *coll, *coef;
-        const double2 *prev, *acc;
-        RkExtra extra;
-        double2* next;
-    } rk;
+    const double* coll;
+    RkStage rk;
 };
 
 template <ParallelTerms Terms, class Bounds, bool HALO, bool Tiled>
@@ -251,7 +247,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     if (!live) return;
     if constexpr (Terms.collisions) {
         const Offset pitch = Offset(nv_nmu) * ns;
-        auto weights = a.rk.coll + (collision_width - 1) * sp * pitch + v_mu_s_idx;
+        auto weights = a.coll + (collision_width - 1) * sp * pitch + v_mu_s_idx;
         fp64 sum{};
         CollisionStencil<fp64, Offset>{weights, pitch}.apply(sum, fv, [&](int2 d) {
             const int v = v_phys + d.x, m = mu_idx + d.y;
@@ -265,15 +261,12 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         res = axpy(res, 1, sum.value);
     }
     if constexpr (Terms.rk) {
-        if (a.rk.extra.spectrum)
-            a.rk.extra.add<true>(field_idx, __ldg(a.rk.extra.spectrum + field_idx), res.x, res.y);
-        else
-            a.rk.extra.add<false>(field_idx, {}, res.x, res.y);
-        a.rhs_out[field_idx] = axpy(__ldg(a.rk.acc + field_idx), __ldg(a.rk.coef), res);
-        if (a.rk.next)
-            a.rk.next[field_idx] = axpy(__ldg(a.rk.prev + field_idx), __ldg(a.rk.coef + 1), res);
+        a.rk.add(field_idx, res.x, res.y);
+        a.out[field_idx] = axpy(a.rk.acc[field_idx], __ldg(a.rk.coef), res);
+        if (a.rk.stage)
+            a.rk.stage[field_idx] = axpy(__ldg(a.rk.prev + field_idx), __ldg(a.rk.coef + 1), res);
     } else {
-        a.rhs_out[field_idx] = res;
+        a.out[field_idx] = res;
     }
 }
 

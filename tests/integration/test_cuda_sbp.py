@@ -65,9 +65,9 @@ def test_cuda_upwind_factors(model, nv, quadrature):
         return jnp.sum(q[:, None] * d[:, :, :, None], axis=2)
 
     hl = project(basis)
-    hr = sbp._backward(project(sbp._forward(basis, data.plus)), data.minus)
+    hr = project(sbp._forward(basis, data.plus))
     solve = sbp._zolotarev_paired if quadrature is None else sbp._zolotarev_general
-    ol, right = jax.jit(solve)(hl, hr, data.volume_upwind)
+    ol, right = jax.jit(solve)(hl, sbp._backward(hr, data.minus), data.volume_upwind)
     valid = sbp._complete_windows(g.shape[-3], data)
     expected = (
         hl,
@@ -195,7 +195,7 @@ def test_cuda_sbp_volume_layouts(scheme, model, ns, nv, damping, collisions):
     register_ffi()
     g = _state(pre)
     moments, fields = sbp_stage_fields(g, params, pre)
-    for rk in (None, (g, 2 * g, None, 0.0, 0.01, 0.03)):
+    for rk in (None, (g, 2 * g, None, 0.01, 0.03)):
         outputs = [
             _sbp.volume(
                 g,
@@ -287,6 +287,7 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
     "scheme,damping,ns",
     [
         ("sbp_4_2", "curvature", 8),
+        ("sbp_4_2_linked", "curvature", 17),
         ("sbp_4_2_linked", "upwind", 8),
         ("sbp_4_2_linked", "upwind", 17),  # wide strip above the compact register limit
         ("sbp_4_2_linked", "upwind", 47),  # short last strip and partial mode tile
