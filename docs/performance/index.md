@@ -281,3 +281,33 @@ The distribution function is sharded over species, $v_\parallel$ and $\mu$ (`jax
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
 
 Both SBP closures support species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
+
+### Estimating JAX SBP scaling
+
+On a fixed grid, start with the one-device step time divided by the device count $P$. The bracket transforms only the last two axes, so the FFTs and most volume work run on local blocks. Add four sets of field reductions and open-face communication per RK4 step. For a split in $v_\parallel$, add one exchange of two planes with each neighbour per stage. The skew derivative and fourth difference share that halo. The velocity moments use signed weights on each device, so reflected velocities need only meet in the reduced solves. Fluxes reduce over local velocities before combining species results at the end of a block.
+
+For a rough estimate on the electrostatic kinetic grid, a complex FP64 field occupies $16 \times 18 \times 191 \times 32$ bytes (1.68 MiB). Use one reduction of three such fields and one reduction of the projected faces (10.27 MiB) as a proxy for each stage. The two-plane halo on a pure velocity split is 80.58 MiB per neighbour. These are message sizes, not cumulative network traffic. With the measured collective times $t_f$, $t_b$ and $t_h$, the estimate is
+
+$$
+T(P) \simeq T(1)/P + 4(t_f + t_b + t_h).
+$$
+
+Set $t_h=0$ when all parallel velocities are local. This estimate omits overlap, repeated work on replicated fields, and changes in local FFT batching. In particular, the bracket can switch from looping over species to batching them when a local real-space intermediate fits its 1 GiB budget. Measure the actual mesh before extrapolating. The constrained origin, upwind damping and collisions have additional communication.
+
+On a single node with eight NVLink-connected H200s and JAX 0.12.1, the field and face reductions together took 0.097, 0.125 and 0.149 ms per stage on 2, 4 and 8 GPUs. The bidirectional halo on two GPUs took 0.355 ms. These timings use the median of seven runs of 40 consecutive operations on device.
+
+The table uses `configs/kinetic/nonlinear/benchmark.yaml` with `backend: jax`, `parallel_closure: sbp_4_2`, curvature damping, frozen origin and mixed precision (FP32 FFTs, FP64 linear terms). The grid is $2 \times 32 \times 12 \times 18 \times 191 \times 32$. After a 100-step warmup, time five 100-step blocks, synchronizing the distribution after each block. Use the median of the last four. The model uses the measured single-GPU time. Peak memory is the largest JAX allocator peak across devices, including setup.
+
+| GPUs | Species × $v_\parallel$ × $\mu$ | Model (ms/step) | Measured (ms/step) | Steps/s | Peak GiB/GPU |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 1 | 1 × 1 × 1 | 142.04 | 142.04 | 7.04 | 13.50 |
+| 2 | 2 × 1 × 1 | 71.41 | 66.43 | 15.05 | 8.55 |
+| 2 | 1 × 2 × 1 | 72.83 | 74.70 | 13.39 | 8.48 |
+| 4 | 2 × 1 × 2 | 36.01 | 33.90 | 29.50 | 4.45 |
+| 8 | 2 × 1 × 4 | 18.35 | 17.89 | 55.91 | 2.49 |
+
+On this grid, split species first and then $\mu$ to avoid sending parallel-velocity planes. The local real-space FFT array falls from 1.45 GiB to 0.73 GiB on two devices. The change in batching helps explain why the species split beats the simple estimate. On the smaller adiabatic `itg_high_shear` grid, two GPUs splitting $\mu$ gave 1.77 times the throughput of one GPU.
+
+The pure $v_\parallel$ split still reduces the even and odd velocity moments before contracting species and $\mu$. The compiled step contains four 20.14 MiB reductions per stage on this grid. The three-field proxy underestimates that cost. Include these partial moments and the two-plane halo when sizing a run that needs to split this axis.
+
+For linked SBP with upwind damping, the volume solve couples all species and parallel velocities independently at each $k_y$. When $\mu$ is split, all parallel velocities are local and $P$ divides the number of $k_y$ modes, each device solves a subset of modes after projecting onto the $\mu$ basis. This moves the smaller projections before expanding them over the rational approximation's poles. On eight H200s the largest collective array fell from 134.30 to 26.86 MiB and the rate rose from 35.42 to 38.81 steps/s. The latter is 6.38 times the single-device rate of 6.08 steps/s. Include the projection and return exchanges when estimating upwind scaling.
