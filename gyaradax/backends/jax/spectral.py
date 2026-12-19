@@ -9,7 +9,7 @@ from gyaradax.core.state import GKPre
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
 
 # budget for one full-batch real-space bracket intermediate before the bracket is looped
-_NL_CHUNK_BYTES = 1 << 30
+_NL_CHUNK_BYTES = 2 << 30
 
 
 # smallest divisor of nv whose vpar chunks keep one real-space intermediate in budget
