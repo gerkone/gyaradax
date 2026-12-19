@@ -81,45 +81,37 @@ ffi::Error parallel_rhs(Submit& submit, ffi::RemainingArgs args, ffi::RemainingR
     auto large = [&](auto port) { return layout.size(port) > UINT_MAX; };
     const bool wide = large(df) || large(maps) || large(t7) ||
                       (halo && large(df_halo)) || (collisions && large(coll));
-    auto select = [&]<bool RK, class Bounds>(ModeTile modes) {
-        auto bind = [=](Buffers b, int64_t i) {
-            LinearRhsArgs a{
-                df(b, i), phi(b, i), bessel(b, i), upar(b, i), t7(b, i), par_class(b, i), maps(b, i),
-                utrap(b, i), abs_vp(b, i), drift_x(b, i), drift_y(b, i), dmaxwel(b, i), fmaxwl(b, i),
-                hyper(b, i), kx(b, i), ky(b, i), signz0(b, i), tmp0(b, i), apar(b, i), chi_vfac(b, i),
-                g2f_vfac(b, i), bpar(b, i), bpar_chi(b, i), disp(b, i), m0(b, i), m1(b, i), e0(b, i),
-                e1(b, i), out(b, i), nsp, nv, nmu, ns, nkx, nky, n_class, modes, d1, d4,
-                dvp, disp_vp, drive_scale, halo ? df_halo(b, i) : nullptr,
-                halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr, {}};
-            if constexpr (RK) {
-                a.rk = {collisions ? coll(b, i) : nullptr, coef(b, i), prev(b, i), acc(b, i),
-                        {has_extra ? extra(b, i) : nullptr, scale ? plane(b, i) : nullptr, scale},
-                        write_stage ? stage(b, i) : nullptr};
-            }
-            return a;
-        };
-        auto generate = [&]<bool A, bool B, bool Conservative, bool Tiled, bool Halo, bool Coll>() {
-            using Recipe = Parallel<A, B, Conservative, Halo, std::is_same_v<Bounds, WideColumns>, Tiled, RK, Coll>;
-            static_assert(std::is_same_v<Bounds, typename Recipe::Bounds>);
-            using Storage = typename Recipe::Storage;
-            const int blocks = nsp * nv * nmu * nkx * modes.count, threads = ns * modes.width;
-            Launch launch{dim3(blocks), dim3(threads), Storage::bytes(threads),
-                          Storage::bytes(Bounds::threads), Storage::reciprocals * sizeof(double)};
-            return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
-        };
-        return specialize([&]<bool A, bool B, bool D, bool T, bool Auxiliary>() {
-            if constexpr (RK)
-                return generate.template operator()<A, B, D, T, false, Auxiliary>();
-            else
-                return generate.template operator()<A, B, D, T, Auxiliary, false>();
-        }, has_apar, has_bpar, has_dpc, modes.count > 1, RK ? collisions : halo);
-    };
-    return launch_status(specialize([&]<bool RK>() {
-        using Short = std::conditional_t<RK, StageColumns, CompactColumns>;
+    return launch_status(specialize([&]<bool RK, bool A, bool B, bool D, bool Auxiliary>() {
+        constexpr bool Halo = !RK && Auxiliary, Coll = RK && Auxiliary;
+        using Short = ShortColumns<ParallelTerms{{A, B}, D, RK, Coll}, Halo>;
         return ParallelFamily::plan<Short>(ns, nky, wide, [&]<class Bounds>(ModeTile modes) {
-            return select.template operator()<RK, Bounds>(modes);
+            auto bind = [=](Buffers b, int64_t i) {
+                LinearRhsArgs a{
+                    df(b, i), phi(b, i), bessel(b, i), upar(b, i), t7(b, i), par_class(b, i), maps(b, i),
+                    utrap(b, i), abs_vp(b, i), drift_x(b, i), drift_y(b, i), dmaxwel(b, i), fmaxwl(b, i),
+                    hyper(b, i), kx(b, i), ky(b, i), signz0(b, i), tmp0(b, i), apar(b, i), chi_vfac(b, i),
+                    g2f_vfac(b, i), bpar(b, i), bpar_chi(b, i), disp(b, i), m0(b, i), m1(b, i), e0(b, i),
+                    e1(b, i), out(b, i), nsp, nv, nmu, ns, nkx, nky, n_class, modes, d1, d4,
+                    dvp, disp_vp, drive_scale, halo ? df_halo(b, i) : nullptr,
+                    halo ? fm_halo(b, i) : nullptr, halo ? g2f_halo(b, i) : nullptr, {}};
+                if constexpr (RK) {
+                    a.rk = {collisions ? coll(b, i) : nullptr, coef(b, i), prev(b, i), acc(b, i),
+                            {has_extra ? extra(b, i) : nullptr, scale ? plane(b, i) : nullptr, scale},
+                            write_stage ? stage(b, i) : nullptr};
+                }
+                return a;
+            };
+            return specialize([&]<bool Tiled>() {
+                using Recipe = Parallel<A, B, D, Halo, std::is_same_v<Bounds, WideColumns>, Tiled, RK, Coll>;
+                static_assert(std::is_same_v<Bounds, typename Recipe::Bounds>);
+                using Storage = typename Recipe::Storage;
+                const int blocks = nsp * nv * nmu * nkx * modes.count, threads = ns * modes.width;
+                Launch launch{dim3(blocks), dim3(threads), Storage::bytes(threads),
+                              Storage::bytes(Bounds::threads), Storage::reciprocals * sizeof(double)};
+                return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
+            }, modes.count > 1);
         });
-    }, rk));
+    }, rk, has_apar, has_bpar, has_dpc, rk ? collisions : halo));
 }
 } // namespace
 

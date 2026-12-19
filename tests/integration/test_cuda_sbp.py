@@ -41,7 +41,9 @@ pytestmark = pytest.mark.cuda
     "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
 )
 @pytest.mark.parametrize(
-    "nv,quadrature", [(8, None), (9, None), (9, "balanced"), (32, None)], ids=quadrature_id
+    "nv,quadrature",
+    [(8, None), (9, None), (9, "balanced"), (32, None), (48, None)],
+    ids=quadrature_id,
 )
 def test_cuda_upwind_factors(model, nv, quadrature):
     """Check both incident projections and both masked pole sums on full and sliced grids."""
@@ -281,10 +283,18 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
 
 
 @pytest.mark.parametrize("nonlinear", [False, True], ids=("linear", "nonlinear"))
-@pytest.mark.parametrize("scheme,damping", [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind")])
-def test_cuda_sbp_scan(nonlinear, scheme, damping):
+@pytest.mark.parametrize(
+    "scheme,damping,ns",
+    [
+        ("sbp_4_2", "curvature", 8),
+        ("sbp_4_2_linked", "upwind", 8),
+        ("sbp_4_2_linked", "upwind", 17),  # wide strip above the compact register limit
+        ("sbp_4_2_linked", "upwind", 47),  # short last strip and partial mode tile
+    ],
+)
+def test_cuda_sbp_scan(nonlinear, scheme, damping, ns):
     """Exercise the one-ky CFL path, normalized restart and adaptive nonlinear scan."""
-    geom, params, _, _ = _case(scheme, "em", compute=stage_coefficients, damping=damping)
+    geom, params, _, _ = _case(scheme, "em", ns=ns, compute=stage_coefficients, damping=damping)
     params = replace(
         params,
         backend="cuda",

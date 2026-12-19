@@ -97,7 +97,12 @@ def _per_backend(pre, mixed_precision, call, *arrays):
 @pytest.mark.parametrize(
     "name, grid",
     [(name, "small") for name in CASES]
-    + [("kinetic_apar_bpar", "odd"), ("kinetic_apar_dpc", "tall")]
+    + [
+        ("kinetic_apar", "odd"),
+        ("kinetic_apar_bpar", "odd"),
+        ("kinetic_apar", "tall"),
+        ("kinetic_apar_dpc", "tall"),
+    ]
     + [
         (name, "tiled")
         for name in ("kinetic_es", "kinetic_apar_bpar", "kinetic_apar_dpc", "adiabatic_apar")

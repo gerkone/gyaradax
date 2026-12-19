@@ -10,6 +10,16 @@
 namespace sbp {
 using stencil::VolumeTerms;
 
+template <class Run>
+auto dispatch_volume(int width, int rank, bool apar, bool rk, bool collisions, Run run) {
+    return stencil::specialize([&]<bool FourRowClosure, bool Apar, bool RK, bool Coll>() {
+        constexpr int closure = FourRowClosure ? 4 : 3;
+        if (rank == 2) return run.template operator()<VolumeTerms{closure, 2, Apar, RK, Coll}>();
+        if (rank == 1) return run.template operator()<VolumeTerms{closure, 1, Apar, RK, Coll}>();
+        return run.template operator()<VolumeTerms{closure, 0, Apar, RK, Coll}>();
+    }, width == 4, apar, rk, collisions);
+}
+
 // A strip owns the physical velocity ring, private outgoing moments, then
 // (upwind only) two correction planes with asymmetric spatial halos.
 template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
@@ -45,22 +55,36 @@ template <VolumeTerms N>
 struct VolumeFamily {
     static constexpr int registers = (N.upwind() ? 72 : 64) +
         (N.collisions ? 2 * stencil::CollisionVelocity::size * int(sizeof(Z) / sizeof(int)) : 0);
+    static constexpr int warp_unit = stencil::SmResources::allocation / stencil::SmResources::warp;
+    static constexpr int compact_registers = registers +
+        (N.upwind_rank == 1 && N.has_apar && N.rk && !N.collisions ? warp_unit : 0);
     using Compact = stencil::Schedule<VolumeTile<N, stencil::Velocity5::size>,
-                                      registers, N.upwind() || N.collisions ? 3 : 4>;
+                                      compact_registers, N.upwind() || N.collisions ? 3 : 4>;
     static constexpr int address_registers =
-        2 * stencil::SmResources::allocation / stencil::SmResources::warp;
+        2 * warp_unit;
     using Wide = std::conditional_t<N.collisions && N.upwind(),
         stencil::Schedule<VolumeTile<N, stencil::Velocity5::size>, registers, 2>,
         stencil::Schedule<VolumeTile<N, 2>, registers + address_registers, 2>>;
     using Plans = stencil::TileFamily<Compact, Wide>;
 };
 
-// sm103 lowers the launch bound of fused collisions without changing the tile capacity
-template <VolumeTerms N, class Schedule>
-inline constexpr int volume_launch_blocks =
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1030
-    N.collisions ? Schedule::blocks - 1 :
+#ifdef __CUDA_ARCH__
+inline constexpr int target_sm = __CUDA_ARCH__ / 10;
+#else
+inline constexpr int target_sm = 0;
 #endif
-    Schedule::blocks;
+
+template <VolumeTerms N, class Schedule>
+struct VolumePolicy {
+    static constexpr int launch_blocks(int sm) {
+        return Schedule::blocks - int(sm == 103 && N.collisions);
+    }
+
+    __host__ __device__ static constexpr bool defer(int sm) {
+        constexpr bool compact = std::is_same_v<Schedule, typename VolumeFamily<N>::Compact>;
+        return sm != 103 && (sm == 90 || compact) && !N.upwind() && N.closure == 4 &&
+               N.rk && N.has_apar && !N.collisions;
+    }
+};
 
 } // namespace sbp
