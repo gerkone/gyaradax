@@ -41,8 +41,8 @@ def run(config=COMPONENT_CONFIG, test_z2z=False):
         reference = times["jax", "R2C"]
         if ("jax", "Z2Z") in times:
             print(f"{precision} JAX Z2Z vs R2C: {reference / times['jax', 'Z2Z']:.2f}x")
-        if ("cuda", "R2C") in times:
-            print(f"{precision} CUDA vs JAX R2C: {reference / times['cuda', 'R2C']:.2f}x")
+        if ("cuda", "cuFFTDx") in times:
+            print(f"{precision} CUDA vs JAX R2C: {reference / times['cuda', 'cuFFTDx']:.2f}x")
 
 
 if __name__ == "__main__":
