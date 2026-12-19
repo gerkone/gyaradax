@@ -9,7 +9,7 @@ from gyaradax.operators.collisions import collision_term
 from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
 
 
-@pytest.mark.parametrize("closure", ("native", "sbp_4_1", "sbp_4_2"))
+@pytest.mark.parametrize("closure", ("native", "sbp_4_2"))
 def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     """Electron collisions shorten the timestep of the coupled stage."""
     from gyaradax.operators.precompute import linear_precompute
@@ -33,7 +33,7 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     assert 0 < dt < float(free_dt)
 
 
-@pytest.mark.parametrize("closure", ("native", "sbp_4_1", "sbp_4_2"))
+@pytest.mark.parametrize("closure", ("native", "sbp_4_2"))
 @pytest.mark.parametrize("krhomax", (0.0, 0.5), ids=("origin", "finite_ky"))
 def test_stage_rhs_applies_collisions(closure, krhomax):
     """Assembled linear_rhs includes the collision operator for every parallel closure."""

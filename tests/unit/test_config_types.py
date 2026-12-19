@@ -61,7 +61,7 @@ def test_replace_rebuilds_views_and_keeps_external_spelling():
     assert str(scheme.closure) == "sbp_4_2_linked"
     assert json.loads(json.dumps(asdict(p)))["backend"] == "cuda"
     with pytest.raises(ValueError, match="sbp_damping"):
-        replace(p, parallel_closure="sbp_4_1")
+        replace(p, parallel_closure="native")
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ def test_unknown_choices_fail_at_construction(key):
 
 
 def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
-    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_1"}
+    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_2"}
     cfg = OmegaConf.create(
         {
             "solver": controls,

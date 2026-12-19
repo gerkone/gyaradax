@@ -270,7 +270,7 @@ def parallel_mode(ns):
     """Select the fundamental of the actual non-circulant SBP operator."""
     from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
-    norm = block_weights(ParallelClosure.SBP_4_2_LINKED, ns) / ns
+    norm = block_weights(ns) / ns
     link = np.zeros((1, 1), dtype=np.int32)
     sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, norm, link, link)
     d = _derivative(np.eye(ns)[:, :, None, None], sbp)[:, :, 0, 0].T

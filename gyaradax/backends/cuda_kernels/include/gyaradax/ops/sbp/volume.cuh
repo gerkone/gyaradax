@@ -10,7 +10,6 @@ using stencil::diff;
 using stencil::axpy;
 
 struct VolumeNumerics {
-    // Trace widths 2 and 3 share a three-row halo. Keep the actual width at runtime.
     int closure;
     int upwind_rank;
     bool has_apar;
@@ -58,7 +57,7 @@ template <VolumeNumerics N, VolumeWork Work> struct Volume {
     [[no_unique_address]] OptionalField<rk, Z *> stage;
     [[no_unique_address]] OptionalField<rk, Z *, 1> q;
     [[no_unique_address]] OptionalField<rk, Z *, 2> t;
-    int nv, nm, ns, nk, width, count, nf, face_rank, na, reduced;
+    int nv, nm, ns, nk, count, nf, face_rank, na, reduced;
 
     __host__ __device__ int current_slot() const {
         if constexpr (N.upwind())
@@ -149,14 +148,12 @@ template <VolumeNumerics N, VolumeWork Work, class Peer>
 __device__ __forceinline__ Z face_lift(const Volume<N, Work> &p, Z orbit, FaceCell cell,
                                         const double *coeff, Peer peer) {
     auto [link, side, k, dist, amu, av, c, nrows] = cell;
-    if (dist < p.width) [[unlikely]] {
+    if (dist < N.closure) [[unlikely]] {
         if (link >= 0) {
-            int width = (N.upwind() || N.closure == 4) ? N.closure : p.width;
-            constexpr int taps = (N.upwind() || N.closure == 4) ? N.closure : 1;
-#pragma unroll taps
-            for (int d = 0; d < width; ++d) {
+#pragma unroll
+            for (int d = 0; d < N.closure; ++d) {
                 int h = side ? nrows + d : -1 - d;
-                orbit = axpy(orbit, __ldg(p.peer + size_t(c) * width + d), peer(h));
+                orbit = axpy(orbit, __ldg(p.peer + size_t(c) * N.closure + d), peer(h));
             }
         } else {
             int slot = __ldg(p.slots + side * p.nk + k);

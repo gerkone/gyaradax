@@ -28,7 +28,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
     int width = trace->element_count();
     size_t nk = size_t(nx) * ny, cells = size_t(na) * nm * ns;
     size_t count = cells * nv, n = count * nk, reduced = cells * nk;
-    if ((width != 2 && width != 3 && width != 4) || ns < (width == 2 ? 5 : 8) || nv < 1 ||
+    if ((width != 3 && width != 4) || ns < 8 || nv < 1 ||
         nk == 0 || na * nm < 1 || na * nm > 65535 || reduced > INT_MAX || count > INT_MAX / 16)
         return ffi::Error::InvalidArgument("unsupported SBP volume extent");
 
@@ -44,7 +44,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
     int upwind_rank = 0;
     if (up_basis->element_count()) {
         auto dims = up_basis->dimensions();
-        if (width < 3 || dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
+        if (dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
             return ffi::Error::InvalidArgument("invalid SBP upwind basis");
         upwind_rank = dims[2];
     }
@@ -69,7 +69,6 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
         p.nm = nm;
         p.ns = ns;
         p.nk = nk;
-        p.width = width;
         p.count = count;
         bool valid = true;
         auto read = [&](auto &ptr, auto buffer, size_t size, bool optional = false) {

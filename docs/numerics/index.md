@@ -85,7 +85,7 @@ classes at the two open ends.
 
 ### SBP volume terms
 
-The default is curvature damping. On JAX and CUDA, both 4-2 closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
+The default is curvature damping. On JAX and CUDA, both SBP closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
 
 All SBP closures use the same moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
@@ -152,23 +152,14 @@ $$
 +2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
 $$
 
-For `sbp_4_1` and `sbp_4_2`, the distribution stencil combines these differences with streaming.
-Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms.
-Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$.
-Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$.
-The block streaming and raw linked damping terms are
+For `sbp_4_2`, the distribution stencil combines these differences with streaming. Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms. Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$. Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$. The block streaming and raw linked damping terms are
 
 $$
 V b_i f_{iv} + \sum_{j\ne i}(V S_{ij}+\lambda d_v D_{ij})(f_{jv}-f_{iv})
 + V E_v \sum_j S_{ij} F^0_j \psi_j,\qquad \psi=Je.
 $$
 
-The row sum restores the streaming diagonal when the amplitude varies.
-The damping part annihilates constants and retains the negative weighted curvature form.
-Interior rows share four off-centre distribution samples and the 4-2 closure can add one more.
-The field sum has no parallel velocity axis.
-Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$.
-The projected damping applies $D$ to the even moment before the field solve.
+The row sum restores the streaming diagonal when the amplitude varies. The damping part annihilates constants and retains the negative weighted curvature form. Interior rows share four off-centre distribution samples and a boundary closure row can add one more. The field sum has no parallel velocity axis. Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$. The projected damping applies $D$ to the even moment before the field solve.
 
 RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
@@ -220,16 +211,7 @@ k_\perp^2 = a(k_x + u k_y)^2 + d k_y^2,\qquad
 a=g^{xx},\quad u=g^{xy}/a,\quad d=g^{yy}-g^{xy}u .
 $$
 
-A positive-definite metric has $a,d>0$. From each boundary inward, let $T$
-be the one-sided trace with weights $(3,-1)/2$ for `sbp_4_1` or
-$(15,-10,3)/8$ for both 4-2 closures. Set $a_f=\exp(T\log a)$,
-$d_f=\exp(T\log d)$ and $u_f=Tu$. Reassemble the face metric as
-$(g_f^{yy},g_f^{xy},g_f^{xx})=(d_f+a_fu_f^2,a_fu_f,a_f)$.
-Its determinant is $a_fd_f>0$. Apply the same log reconstruction to $B$ and
-$|F|$, retaining the fixed orientation of $F$. The traces reproduce linear
-and quadratic polynomials, respectively. For smooth, resolved inputs the
-face geometry therefore has error $O(\Delta s^2)$ and $O(\Delta s^3)$,
-respectively, up to input rounding.
+A positive-definite metric has $a,d>0$. From each boundary inward, let $T$ be the one-sided trace with weights $(15,-10,3)/8$. Set $a_f=\exp(T\log a)$, $d_f=\exp(T\log d)$ and $u_f=Tu$. Reassemble the face metric as $(g_f^{yy},g_f^{xy},g_f^{xx})=(d_f+a_fu_f^2,a_fu_f,a_f)$. Its determinant is $a_fd_f>0$. Apply the same log reconstruction to $B$ and $|F|$, retaining the fixed orientation of $F$. The trace reproduces quadratic polynomials. For smooth, resolved inputs the face geometry therefore has error $O(\Delta s^3)$, up to input rounding.
 
 ## Velocity derivatives
 
