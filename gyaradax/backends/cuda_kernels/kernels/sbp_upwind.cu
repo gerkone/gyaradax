@@ -107,8 +107,7 @@ void sbp_upwind_project(Projection<HasSkin> p) {
     for (int r = 0; r < Rank; ++r) {
         size_t off = size_t(av * Rank + r) * stride;
         p.hl[off + j] = left[r];
-        if (next >= 0) p.hr[off + next] = right[r];
-        if (s == 0 && chain.links[k] < 0) p.hr[off + j] = {};
+        p.hr[off + j] = right[r];
     }
 }
 
@@ -335,8 +334,6 @@ __device__ void woodbury_both(const Poles &p, int j, int pole, const double (&la
 }
 
 // A pole solve at j uses the left projection of the window starting at j
-// and the right projection of its predecessor. Return both outputs in window
-// order so the volume sweep can read them with the same index.
 struct PoleWindow {
     int left, right;  // Negative indices mark incomplete windows.
 
@@ -383,20 +380,20 @@ __device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int 
 }
 
 template <UpwindCfg Cfg>
-__device__ __forceinline__ Channels load_channels(const Poles &p, PoleWindow window, int j,
+__device__ __forceinline__ Channels load_channels(const Poles &p, PoleWindow window,
                                                   int a, int v, int r) {
     const int m = Cfg.paired ? p.nv / 2 : p.nv;
     const int stride = p.chain.ns * p.chain.nk;
     auto offset = [&](int velocity) {
-        return size_t((a * p.nv + velocity) * Cfg.rank + r) * stride + j;
+        return size_t((a * p.nv + velocity) * Cfg.rank + r) * stride;
     };
     const auto hi = offset(p.nv - m + v);
-    Z left = window.left >= 0 ? p.hl[hi] : Z{};
-    Z right = window.right >= 0 ? p.hr[hi] : Z{};
+    Z left = window.left >= 0 ? p.hl[hi + window.left] : Z{};
+    Z right = window.right >= 0 ? p.hr[hi + window.right] : Z{};
     if constexpr (Cfg.paired) {
         const auto lo = offset(m - 1 - v);
-        Z left_lo = window.left >= 0 ? p.hl[lo] : Z{};
-        Z right_lo = window.right >= 0 ? p.hr[lo] : Z{};
+        Z left_lo = window.left >= 0 ? p.hl[lo + window.left] : Z{};
+        Z right_lo = window.right >= 0 ? p.hr[lo + window.right] : Z{};
         return {{left.x + left_lo.x, left.y + left_lo.y},
                 {left.x - left_lo.x, left.y - left_lo.y},
                 {right.x + right_lo.x, right.y + right_lo.y},
@@ -500,7 +497,7 @@ __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
 #pragma unroll
         for (int r = 0; r < rank; ++r) {
             int off = u * in_stride + r * Layout::column_words + 2 * t;
-            Layout::store(in_buf + off, load_channels<Cfg>(p, window, j, a, v, r));
+            Layout::store(in_buf + off, load_channels<Cfg>(p, window, a, v, r));
             if constexpr (!RegOut) Layout::store(out_buf + off, {});
         }
     }
@@ -857,7 +854,7 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                 int a = u / m, v = u - a * m;
 #pragma unroll
                 for (int r = 0; r < rank; ++r) {
-                    auto [xl_e, xl_o, xr_e, xr_o] = load_channels<Cfg>(p, window, j, a, v, r);
+                    auto [xl_e, xl_o, xr_e, xr_o] = load_channels<Cfg>(p, window, a, v, r);
                     in_at(u, r, 0) = xl_e;
                     in_at(u, r, 1) = xl_o;
                     in_at(u, r, 2) = xr_e;
@@ -1025,7 +1022,7 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                 Z yl_e[n]{}, yl_o[n]{}, yr_e[n]{}, yr_o[n]{};
 #pragma unroll
                 for (int r = 0; r < rank; ++r) {
-                    auto [xl_e, xl_o, xr_e, xr_o] = load_channels<Cfg>(p, window, j, a, v, r);
+                    auto [xl_e, xl_o, xr_e, xr_o] = load_channels<Cfg>(p, window, a, v, r);
 #pragma unroll
                     for (int i = 0; i < n; ++i) {
                         double c = coef(i, a, r);
@@ -1162,9 +1159,22 @@ ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
     }, rank == 2, layout.size(vfac) != 0));
 }
 
+template <UpwindCfg Cfg>
+cudaError_t pole_plan(SolvePlan& plan, int stride, int na, int nv, size_t limit) {
+    cudaFuncAttributes attr{};
+    auto status = cudaFuncGetAttributes(&attr, sbp_upwind_zolotarev_dmma<Cfg, false>);
+    if (status == cudaSuccess) plan = solve_plan<Cfg>(stride, na, nv, attr.ptxVersion, limit);
+    return status;
+}
+
+bool in_place(const SolvePlan& plan, size_t count) {
+    return plan.variant != SolveVariant::scalar || count <= plan.block.y;
+}
+
 ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
     Layout layout{args, rets, attrs};
     const int paired = layout.integer(attr::paired);
+    const bool reuse = layout.integer(attr::reuse);
     auto hl = layout.input<Z>();
     auto hr = layout.input<Z>();
     auto coef = layout.input<double>();
@@ -1207,10 +1217,10 @@ ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
     if (err != cudaSuccess) return launch_status(err);
 
     auto launch = [&]<UpwindCfg Cfg>() -> cudaError_t {
-        cudaFuncAttributes attr{};
-        auto status = cudaFuncGetAttributes(&attr, sbp_upwind_zolotarev_dmma<Cfg, false>);
+        SolvePlan plan{};
+        auto status = pole_plan<Cfg>(plan, stride, na, nv, shared.per_block);
         if (status != cudaSuccess) return status;
-        auto plan = solve_plan<Cfg>(stride, na, nv, attr.ptxVersion, shared.per_block);
+        if (reuse && !in_place(plan, count)) return cudaErrorInvalidConfiguration;
         Launch spec{plan.grid, plan.block, plan.bytes, shared.per_block};
         switch (plan.variant) {
         case SolveVariant::dmma_split:
@@ -1230,6 +1240,16 @@ ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
     return launch_status(dispatch_solve(ke, ko, rank, paired, launch));
 }
 } // namespace
+
+extern "C" int gyaradax_upwind_in_place(int na, int nv, int rank, int ke, int ko, int paired, int count) {
+    SharedMemory shared{};
+    if (device_memory(shared) != cudaSuccess) return -1;
+    return dispatch_solve(ke, ko, rank, paired, [&]<UpwindCfg Cfg>() -> int {
+        SolvePlan plan{};
+        if (pole_plan<Cfg>(plan, 1, na, nv, shared.per_block) != cudaSuccess) return -1;
+        return in_place(plan, count);
+    });
+}
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_project_ffi_initialize, initialize<project>, bind_initialize());
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_upwind_zolotarev_ffi_initialize, initialize<zolotarev>, bind_initialize());

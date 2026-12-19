@@ -161,6 +161,7 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
         "sbp_upwind_project_ffi_initialize",
         "sbp_upwind_zolotarev_ffi_initialize",
         "gyaradax_sweep_rows",
+        "gyaradax_upwind_in_place",
         "gyaradax_moment_chunks",
         "gyaradax_cufftdx_archs",
         "gyaradax_cufftdx_sizes",

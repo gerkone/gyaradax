@@ -209,6 +209,8 @@ With $A_\parallel$ enabled, the potential transforms prepare two gradients per s
 
 Both FFT precisions apply the scale in FP64 at the final column store. Fused native and SBP updates consume this complex128 bracket in place. Stages one through three overwrite it with the outgoing stage and stage four overwrites it with the result. Mixed FFT arithmetic remains FP32. The wider stores trade memory bandwidth for the ability to reuse RK storage. Stencil inputs that supply neighbouring points must remain live throughout the sweep.
 
+The upwind projection stores both incident directions in window order. The pole solve reads the right projection at the preceding window, including across a field-line link. Each direction has one writer. Solves that stage all inputs before writing reuse both projection arrays for their corrections. The streaming scalar solve needs separate corrections when it revisits the inputs for multiple batches of poles. CUDA logs this case with the buffer sizes.
+
 ### Fused linear stage
 
 With `fused_linear`, the native CUDA stencil writes the RK4 accumulator and the next mixed stage directly from registers. The electrostatic sweep reads $v_\parallel$ planes from a ring in shared memory. The FP64 electromagnetic and conservative parallel dissipation variants keep a field line together and use the shift maps for taps that cross its ends.
