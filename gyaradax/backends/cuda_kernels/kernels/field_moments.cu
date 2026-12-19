@@ -16,16 +16,15 @@ struct MomentArgs {
     const double* __restrict__ g2f;
     const double2* __restrict__ apar;
     double2* __restrict__ partial;
-    double2* __restrict__ physical;
     int n_rows;
     int n_spatial;
     int rows_per_chunk;
 };
 
-template <int NW, bool G2F, bool Emit = false>
+template <int NW, bool G2F>
 __global__ __launch_bounds__(MomentTile::threads)
 void field_moments_kernel(MomentArgs args) {
-    auto [g, w0, w1, g2f, apar, partial, physical, n_rows, n_spatial, rows_per_chunk] = args;
+    auto [g, w0, w1, g2f, apar, partial, n_rows, n_spatial, rows_per_chunk] = args;
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     if (x >= n_spatial) return;
     const int chunk = blockIdx.y;
@@ -41,7 +40,6 @@ void field_moments_kernel(MomentArgs args) {
             const double c = __ldg(&g2f[idx]);
             f = reconstruct(Mixed{f}, c, a).data;
         }
-        if constexpr (Emit) physical[idx] = f;
         const double c0 = __ldg(&w0[idx]);
         acc0_r += c0 * f.x;
         acc0_i += c0 * f.y;
@@ -72,24 +70,14 @@ ffi::Error moments(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
     auto w0 = layout.input<double>(), w1 = layout.input<double>(), g2f = layout.input<double>();
     auto apar = layout.input<double2>();
     auto out = layout.output();
-    const bool emit = rets.size() == 2;
-    Port<double2> f{};
-    if (emit) {
-        f = layout.output();
-        if (!physical || nw != 2 || !layout.valid ||
-            layout.size(f) != size_t(rows) * spatial * layout.batch)
-            return ffi::Error::InvalidArgument("invalid physical distribution output");
-    }
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid field moment arguments");
 
     const int rows_per_chunk = divide_up(rows, chunks);
     Launch launch{dim3(MomentTile::count(spatial), chunks), MomentTile::threads};
     auto bind = [=](Buffers b, int64_t i) {
         return MomentArgs{g(b, i), w0(b, i), w1(b, i), g2f(b, i), apar(b, i),
-                             out(b, i), emit ? f(b, i) : nullptr, rows, spatial, rows_per_chunk};
+                             out(b, i), rows, spatial, rows_per_chunk};
     };
-    if (emit)
-        return launch_status(prepare(submit, launch, field_moments_kernel<2, true, true>, bind, layout.batch));
     return launch_status(specialize([&]<bool Two, bool Physical>() {
         return prepare(submit, launch, field_moments_kernel<Two ? 2 : 1, Physical>, bind, layout.batch);
     }, nw == 2, physical));

@@ -17,11 +17,7 @@ def _native_stages(shape, params, pre, device):
     first = dict(kernel.reads)
     previous = first.pop("prev")
     accumulator = first.pop("acc")
-    extra = dict(kernel.extra_reads, prev_alias=previous)
-    if "g" in first:
-        extra["acc_alias"] = accumulator
-    else:
-        first["g"] = accumulator
+    extra = dict(kernel.extra_reads, prev_alias=previous, acc_alias=accumulator)
     initial = replace(kernel, reads=first, extra_reads=extra)
     last = dict(kernel.reads)
     del last["prev"]

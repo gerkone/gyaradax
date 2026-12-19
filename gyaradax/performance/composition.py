@@ -114,13 +114,17 @@ def partitions(operators):
 def _collision(work, plan, n, nv, nm, skin):
     sbp = "volume" in plan
     neighbours = 2 * (nm - 1) * (n // nm)
-    physical = "g" if sbp or not skin else "f"
-    reads = {physical: 16 * n, "collision_stencil": work.reads["collision_stencil"]}
-    extra = {physical: 16 * neighbours, "collision_stencil": 72 * n - reads["collision_stencil"]}
+    reads = {"g": 16 * n, "collision_stencil": work.reads["collision_stencil"]}
+    extra = {"g": 16 * neighbours, "collision_stencil": 72 * n - reads["collision_stencil"]}
     live = (3 * nv - 2) * (3 * nm - 2) * (n // (nv * nm))
     flops = {"collision contraction": 4 * live}
     repeated = {"collision zeros": 4 * (9 * n - live)}
-    if sbp and skin:
+    if skin and not sbp:
+        for key in ("apar", "bessel", "g2f_vfac", "fmaxwl"):
+            reads[key] = work.reads[key]
+            extra[key] = (16 if key == "apar" else 8) * (n + neighbours) - reads[key]
+        repeated["physical reconstruction"] = 7 * (n + neighbours)
+    elif skin:
         reads.update({key: work.reads[key] for key in ("apar", "bessel", "vfac")})
         reads["maxwell"] = work.reads["coeff"] // 6
         for key in ("apar", "bessel", "vfac", "maxwell"):
@@ -137,8 +141,12 @@ def _detach_native(work, plan, n):
         flops=work.flops.copy(),
         extra_flops=work.extra_flops.copy(),
     )
-    key = "f" if plan["apar"] else "g"
-    base.extra_reads[key] = base.extra_reads.get(key, 0) - 16 * plan["collision_side_loads"]
+    side = plan["collision_side_loads"]
+    base.extra_reads["g"] = base.extra_reads.get("g", 0) - 16 * side
+    if plan["apar"] and side:
+        for key in ("bessel", "g2f_vfac", "fmaxwl"):
+            base.extra_reads[key] -= 8 * side
+        base.extra_flops["g to f reloads and padding"] -= 7 * side
     del base.reads["collision_stencil"]
     base.extra_reads.pop("collision_stencil", None)
     del base.flops["collisions"]
@@ -194,8 +202,6 @@ def _cut_update(work, number, plan, groups, n):
             if not sbp:
                 rk.extra_reads["acc_alias"] = 16 * n
                 base.extra_reads.pop("acc_alias", None)
-                if plan["apar"]:
-                    del base.reads["g"]
         if number == 2 and sbp:
             rk.reads["g"] = 16 * n
             base.extra_reads.pop("mixed half step", None)

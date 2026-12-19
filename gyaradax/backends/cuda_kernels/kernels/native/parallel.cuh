@@ -66,7 +66,6 @@ __global__ __launch_bounds__(Bounds::threads, Bounds::blocks)
 void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     using Offset = typename Bounds::offset_type;
     constexpr bool APAR = Terms.fields.apar, BPAR = Terms.fields.bpar, DPC = Terms.conservative;
-    constexpr bool mixed = APAR && !Terms.rk;
     constexpr bool direct_rows = Terms.rk || local_apar<Terms, HALO>;
     const int ns = a.ns, nky = a.nky, ky_tile = Tiled ? a.modes.width : nky;
     const int nv = a.nv, nmu = a.nmu, nkx = a.nkx;
@@ -105,8 +104,8 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         s_recip[1] = 1.0 / a.dvp;
         s_recip[2] = 1.0 / fmax(tmp0, 1e-15);
     }
-    if constexpr (mixed) __syncthreads();
-    const double inv_tmp0 = mixed ? s_recip[0] : 0.;
+    if constexpr (APAR) __syncthreads();
+    const double inv_tmp0 = APAR ? s_recip[0] : 0.;
 
     // bessel dependency: (sp, mu, s, kx, ky)
     const double* bessel_mu = a.bessel + ((Offset)sp * nmu + mu_idx) * spatial_stride;
@@ -117,9 +116,8 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
     const NativeEm em{a.g2f_vfac, a.fmaxwl, inv_tmp0};
     const double2 apar_val  = APAR ? __ldg(&a.apar[spatial_idx]) : make_double2(0.0, 0.0);
 
-    // the RK stage shares physical f with the projection and collision terms
     double2 my_df = __ldg(&a.df[field_idx]);
-    if constexpr (mixed) my_df = em.physical(my_df, sp_v_idx, v_mu_s_idx, bes, apar_val);
+    if constexpr (APAR) my_df = em.physical(my_df, sp_v_idx, v_mu_s_idx, bes, apar_val);
     smem_df[local_tid] = my_df;
 
     const NativeFields<Terms.fields> fields{a.phi, a.bpar, bpar_chi_mu};
@@ -165,7 +163,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
                 v_df = __ldg(&a.df[slab_base + src_spatial_idx]);
 
                 double bes_src = __ldg(&bessel_mu[src_spatial_idx]);
-                if constexpr (mixed) {
+                if constexpr (APAR) {
                     v_df = em.physical(v_df, sp_v_idx, v_mu_s_idx - s + src_s,
                                        bes_src, __ldg(&a.apar[src_spatial_idx]));
                 }
@@ -191,13 +189,13 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
         if (v >= 0 && v < nv) {
             Offset av = sp_v_idx + dv;
             double2 g = __ldg(a.df + (av * nmu + mu_idx) * spatial_stride + spatial_idx);
-            if constexpr (!mixed) return g;
+            if constexpr (!APAR) return g;
             return em.physical(g, av, (av * nmu + mu_idx) * ns + s, bes, apar_val);
         }
         if constexpr (HALO) {
             Offset av = VelocityHalo::index(sp, v, nv);
             double2 g = __ldg(a.df_halo + (av * nmu + mu_idx) * spatial_stride + spatial_idx);
-            if constexpr (!mixed) return g;
+            if constexpr (!APAR) return g;
             NativeEm halo{a.g2f_halo, a.fm_halo, inv_tmp0};
             return halo.physical(g, av, (av * nmu + mu_idx) * ns + s, bes, apar_val);
         }
@@ -259,7 +257,10 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
             const int v = v_phys + d.x, m = mu_idx + d.y;
             if (v < 0 || v >= nv || m < 0 || m >= nmu) return double2{};
             const Offset row = (Offset(sp) * nv + v) * nmu + m;
-            return __ldg(a.df + row * spatial_stride + spatial_idx);
+            const double2 g = __ldg(a.df + row * spatial_stride + spatial_idx);
+            if constexpr (!APAR) return g;
+            const Offset gyro = (Offset(sp) * nmu + m) * spatial_stride + spatial_idx;
+            return em.physical(g, Offset(sp) * nv + v, row * ns + s, __ldg(a.bessel + gyro), apar_val);
         });
         res = axpy(res, 1, sum.value);
     }

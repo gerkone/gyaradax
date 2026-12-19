@@ -117,23 +117,22 @@ class CUDAOps(SolverOps):
                 )
             case RKStrategy.NATIVE:
                 extra, spectrum = (None, nl) if spectrum_scale else (nl, None)
-                f, dproj = dg, None
-                if plan.linear is LinearStrategy.GENERAL:
-                    f, dproj = general.stage_inputs(dg, apar, params, pre)
                 if plan.collisions is CollisionStrategy.CUDA:
+                    f = g_to_f(dg, apar, params, pre)
                     coll = native.collision_rhs(self.mesh, f, params, pre)
                     extra = coll if extra is None else extra + coll
                 rk = (prev, acc, extra, spectrum, spectrum_scale, c_acc, c_stage)
                 if plan.linear is LinearStrategy.GENERAL:
                     return general.linear_rhs(
                         self.mesh,
-                        f,
+                        dg,
                         phi,
                         pre,
                         params,
                         apar,
                         bpar,
-                        dproj=dproj,
+                        df_is_g=apar is not None,
+                        dproj=general.stage_projection(dg, apar, pre),
                         rk=rk,
                         collisions=plan.collisions is CollisionStrategy.FUSED,
                     )
