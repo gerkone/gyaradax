@@ -2,6 +2,7 @@
 #include <gyaradax/execution/sbp/projection.cuh>
 #include <gyaradax/execution/sbp/upwind.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
+#include <gyaradax/ops/sbp/em.cuh>
 
 namespace {
 using namespace sbp;
@@ -58,19 +59,16 @@ void sbp_upwind_project(Projection<HasSkin> p) {
 
     auto sample = [&](int m, int pos, int row_s) {
         if (pos < 0) return Z{};
-        int c = (av * p.nm + m) * chain.ns + row_s;
+        auto point = EmLayout{p.nm, chain.ns, chain.nk}.at(a, av, m, row_s, pos);
         size_t i = size_t(av * p.nm + m) * stride + pos;
-        int u = (a * p.nm + m) * stride + pos;
-        double maxwell = __ldg(p.maxwell + c);
+        double maxwell = CellFactor{p.maxwell}.read(point);
         Physical f = load_physical(p.g, phase_index<size_t>{i});
-        if constexpr (HasSkin) {
-            double skin = (__ldg(p.vfac.value + av) * maxwell) *
-                          __ldg(&gyro_view<const double>{p.bessel.value}[gyro_index{u}]);
-            f = reconstruct(Mixed{f.data}, skin,
-                            __ldg(&field_view<const Z>{p.apar.value}[field_index{pos}]));
-        }
-        return accumulate_response({}, __ldg(p.amplitude + c), f, maxwell,
-                                   __ldg(&gyro_view<const Z>{p.psi}[gyro_index{u}]));
+        if constexpr (HasSkin)
+            f = from_mixed(p, Mixed{f.data}, fixed_factor<double, coeff_index>{maxwell},
+                           point,
+                              VelocityFactor{p.vfac.value});
+        return accumulate_response({}, CellFactor{p.amplitude}.read(point), f, maxwell,
+                                   gyro_view<const Z>{p.psi}.read(point));
     };
 
     Z left[Rank]{}, right[Rank]{};

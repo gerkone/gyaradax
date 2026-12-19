@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "sbp.cuh"
 #include <gyaradax/ops/sbp/projection.cuh>
+#include <gyaradax/ops/sbp/em.cuh>
 
 namespace {
 using namespace sbp;
@@ -57,8 +58,8 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
     int rank = Cfg.rank > 0 ? Cfg.rank : p.rank;
     size_t b = (size_t(slot) * p.na + a) * p.nm * rank;
     size_t dest = (size_t(slot) * p.na * p.nv + av) * rank;
-    double vfac_av = 0.0;
-    if constexpr (Cfg.has_skin) vfac_av = __ldg(p.vfac.value + av);
+    fixed_factor<double, species_v_index> velocity{};
+    if constexpr (Cfg.has_skin) velocity.value = VelocityFactor{p.vfac.value}.read({av});
     constexpr int nr = Cfg.rank > 0 ? Cfg.rank : 1;
     Z projected[nr]{};
     for (int m = 0; m < p.nm; ++m) {
@@ -67,19 +68,16 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
         for (int t = 0; t < Cfg.width; ++t) {
             int s = side ? p.ns - 1 - t : t;
             int c = (av * p.nm + m) * p.ns + s;
+            auto point = EmLayout{p.nm, p.ns, p.nk}.at(a, av, m, s, s * p.nk + k);
             size_t i = size_t(c) * p.nk + k;
-            int u = ((a * p.nm + m) * p.ns + s) * p.nk + k;
-            double maxwell = __ldg(p.maxwell + c);
+            double maxwell = CellFactor{p.maxwell}.read(point);
             Physical f = load_physical(p.g, phase_index<size_t>{i});
-            if constexpr (Cfg.has_skin) {
-                double skin = (vfac_av * maxwell) *
-                              __ldg(&gyro_view<const double>{p.bessel.value}[gyro_index{u}]);
-                f = reconstruct(Mixed{f.data}, skin,
-                                __ldg(&field_view<const Z>{p.apar.value}[field_index{s * p.nk + k}]));
-            }
-            value = accumulate_response(value, __ldg(p.trace + t) * __ldg(p.amplitude + c),
-                                        f, maxwell,
-                                        __ldg(&gyro_view<const Z>{p.psi}[gyro_index{u}]));
+            if constexpr (Cfg.has_skin)
+                f = from_mixed(p, Mixed{f.data}, fixed_factor<double, coeff_index>{maxwell},
+                           point, velocity);
+            value = accumulate_response(
+                value, __ldg(p.trace + t) * CellFactor{p.amplitude}.read(point), f, maxwell,
+                gyro_view<const Z>{p.psi}.read(point));
         }
         if constexpr (Cfg.rank > 0) {
 #pragma unroll
