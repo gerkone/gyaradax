@@ -157,7 +157,6 @@ def apar_response(geometry, params, bessel, fmax):
         "kperp_sq": kperp_sq,
         "g2f_factor": g2f,
         "apar_g2f_correction": correction,
-        "apar_chi_factor": vfac * bessel,
         "g2f_vfac": gfac,
         "apar_chi_vfac": vfac,
     }

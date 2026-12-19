@@ -34,12 +34,9 @@ class SpectralCoefficients:
     mrad: int = field(metadata={"static": True})
     mphi: int = field(metadata={"static": True})
     mphiw3: int = field(metadata={"static": True})
-    fft_scale: Array
     lxinv: Array
     lyinv: Array
     jind: Array
-    kx2d: Array
-    ky2d: Array
     dum_s: Array
 
 
@@ -132,7 +129,6 @@ class FieldCoefficients:
     apar_gyro_weight: Array | None = None
     apar_diag: Array | None = None
     apar_g2f_correction: Array | None = None
-    apar_chi_factor: Array | None = None
     apar_chi_vfac: Array | None = None
     g2f_factor: Array | None = None
     g2f_vfac: Array | None = None

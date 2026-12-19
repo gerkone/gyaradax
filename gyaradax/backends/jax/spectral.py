@@ -91,6 +91,7 @@ def bracket(
     spectral = pre.spectral
     mrad, mphi, mphiw3 = spectral.mrad, spectral.mphi, spectral.mphiw3
     jind, nky = spectral.jind, df.shape[-1]
+    kx, ky = pre.grid.kx_b.reshape(-1), pre.grid.ky_b.reshape(-1)
     fft_dtype = jnp.complex64 if mixed_precision else jnp.complex128
     real_dtype = jnp.float32 if mixed_precision else jnp.float64
     plane_bytes = mrad * mphi * (4 if mixed_precision else 8)
@@ -103,8 +104,8 @@ def bracket(
         def gradients(field):
             packed = _pack_full_z2z(
                 field,
-                spectral.kx2d[:, 0],
-                spectral.ky2d[0, :],
+                kx,
+                ky,
                 jind,
                 rev_jind,
                 mrad,
@@ -116,8 +117,8 @@ def bracket(
             pair = jnp.fft.ifft2(packed, axes=(-2, -1), norm="backward")
             return pair.real, pair.imag
     else:
-        ikx = (1j * pack_half_spectrum(spectral.kx2d, jind, mrad, mphiw3)).astype(fft_dtype)
-        iky = (1j * pack_half_spectrum(spectral.ky2d, jind, mrad, mphiw3)).astype(fft_dtype)
+        ikx = jnp.zeros((mrad, 1), dtype=fft_dtype).at[jind, 0].set((1j * kx).astype(fft_dtype))
+        iky = jnp.pad((1j * ky).astype(fft_dtype), (0, mphiw3 - nky))
 
         def gradients(field):
             packed = pack_half_spectrum(field, jind, mrad, mphiw3).astype(fft_dtype)
@@ -136,29 +137,32 @@ def bracket(
         raw = jnp.fft.rfft2(real, s=(mrad, mphi), norm="backward")
         half = (
             jnp.asarray(fft_prefactor, dtype=jnp.complex128)
-            * jnp.asarray(spectral.fft_scale, dtype=jnp.complex128)
+            * (mrad * mphi)
             * raw.astype(jnp.complex128)
         )
         return unpack_half_spectrum(half, jind, nky)
 
     def per_species(f, j0, correction):
-        def chunk(values, corr):
+        def chunk(values, weights, corr):
             return jax.vmap(per_s, in_axes=(2, 0, 2, 0, 2), out_axes=2)(
-                values, phi, j0, spectral.dum_s, corr
+                values, phi, weights, spectral.dum_s, corr
             )
 
         nv = f.shape[0]
         count = _nl_v_chunks(nv, f.shape[1] * f.shape[2], plane_bytes)
         if count == 1:
-            return chunk(f, correction)
-        split = (count, nv // count)
-        blocks = f.reshape(split + f.shape[1:])
-        if correction is not None and correction.shape[0] == nv:
-            corr = correction.reshape(split + correction.shape[1:])
-            result = jax.lax.map(lambda xs: chunk(*xs), (blocks, corr))
-        else:
-            result = jax.lax.map(lambda values: chunk(values, correction), blocks)
-        return result.reshape(f.shape)
+            return chunk(f, j0, correction)
+        width = nv // count
+
+        def apply_block(start):
+            def block(x):
+                if x is None or x.shape[0] == 1:
+                    return x
+                return jax.lax.dynamic_slice_in_dim(x, start, width)
+
+            return chunk(block(f), block(j0), block(correction))
+
+        return jax.lax.map(apply_block, jnp.arange(0, nv, width)).reshape(f.shape)
 
     if df.ndim == 5:
         nl = per_species(df, bessel, chi_correction)

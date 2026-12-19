@@ -5,9 +5,11 @@ constructed once from precomputed data and used throughout the solve.
 """
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Dict
 
 import jax.numpy as jnp
+from jax.sharding import Mesh
 
 from gyaradax.core.state import GKPre
 from gyaradax.backends.planning import ExecutionPlan
@@ -22,33 +24,18 @@ def warn_once(logger, msg: str) -> None:
         logger.warning(msg)
 
 
-def em_chi_correction(ndim: int, pre, apar=None, bpar=None):
-    """Velocity-dependent electromagnetic part of ``chi = J0 phi + correction``.
-
-    Args:
-        ndim: Dimension of the distribution (5 or 6).
-        pre: Precomputed coefficients with ``apar_chi_factor`` / ``bpar_chi_factor``.
-        apar: A_par, (ns, nkx, nky), or None.
-        bpar: B_par, (ns, nkx, nky), or None.
-
-    Returns:
-        The correction broadcast to the distribution's shape, or None without EM fields.
-    """
-    chi_corr = None
-    if apar is not None and pre.fields.apar_chi_factor is not None:
-        apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
-        if ndim == 6:
-            apar_b = apar_b[jnp.newaxis]
-        chi_corr = pre.fields.apar_chi_factor * apar_b
+def em_chi_correction(pre, bessel, apar=None, bpar=None):
+    """Electromagnetic correction using the same gyroaverage as the electrostatic term."""
+    correction = None
+    if apar is not None and pre.fields.apar_chi_vfac is not None:
+        correction = pre.fields.apar_chi_vfac * bessel * apar
     if bpar is not None and pre.fields.bpar_chi_factor is not None:
-        bpar_b = bpar[jnp.newaxis, jnp.newaxis, :, :, :]
-        if ndim == 6:
-            bpar_b = bpar_b[jnp.newaxis]
-        bpar_chi = pre.fields.bpar_chi_factor * bpar_b
-        chi_corr = bpar_chi if chi_corr is None else chi_corr + bpar_chi
-    return chi_corr
+        compression = pre.fields.bpar_chi_factor * bpar
+        correction = compression if correction is None else correction + compression
+    return correction
 
 
+@dataclass(eq=False)
 class SolverOps(ABC):
     """Field solve, linear RHS and nonlinear bracket of one backend.
 
@@ -56,27 +43,9 @@ class SolverOps(ABC):
     and registered as a pytree, so it can be closed over or passed into ``jit``.
     """
 
-    def __init__(
-        self,
-        pre: GKPre,
-        use_z2z: bool = False,
-        mixed_precision: bool = True,
-        mesh=None,
-    ):
-        self.pre = pre
-        self.use_z2z = use_z2z
-        self.mixed_precision = mixed_precision
-        # device mesh of a sharded run (None on a single device)
-        self.mesh = mesh
-
-    def tree_flatten(self) -> tuple[tuple[GKPre], tuple]:
-        return (self.pre,), (self.use_z2z, self.mixed_precision, self.mesh)
-
-    @classmethod
-    def tree_unflatten(cls, aux_data, children):
-        (pre,) = children
-        use_z2z, mixed_precision, mesh = aux_data
-        return cls(pre, use_z2z=use_z2z, mixed_precision=mixed_precision, mesh=mesh)
+    pre: GKPre
+    mixed_precision: bool = field(kw_only=True, default=True, metadata={"static": True})
+    mesh: Mesh | None = field(kw_only=True, default=None, metadata={"static": True})
 
     @abstractmethod
     def plan(self, dg, params) -> ExecutionPlan:
@@ -119,7 +88,7 @@ class SolverOps(ABC):
             bessel: Optional Bessel function array
             chi_correction: Optional velocity-dependent EM correction added to J0*phi
             apar: A_par (ns, nkx, nky), or None. The advecting potential becomes
-                chi = J0*phi + apar_chi_factor*apar + bpar_chi_factor*bpar.
+                chi = J0*phi + apar_chi_vfac*J0*apar + bpar_chi_factor*bpar.
             bpar: B_par (ns, nkx, nky), or None.
 
         Returns:

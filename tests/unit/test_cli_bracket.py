@@ -2,9 +2,10 @@
 
 from types import SimpleNamespace
 
+import jax
 import pytest
 
-from gyaradax import cli
+from gyaradax import backends, cli
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends.cuda import library
 from gyaradax.core.params import GKParams
@@ -37,7 +38,7 @@ def test_bracket_telemetry(monkeypatch, options, mrad, expected):
     pre = SimpleNamespace(
         grid=SimpleNamespace(ixzero=42),
         spectral=SimpleNamespace(mphi=96, mrad=144),
-        fields=SimpleNamespace(apar_chi_factor=None),
+        fields=SimpleNamespace(apar_chi_vfac=None),
         native=None,
         sbp=None,
         collisions=None,
@@ -69,3 +70,15 @@ def test_bracket_info_by_precision(monkeypatch, capsys):
     assert "cuFFTDx rows, cuFFT columns (SM 80, 90)" in output
     assert "96 (nky <= 32)" in output
     assert "128 (nky <= 43)" in output
+
+
+def test_jax_fft_layout_does_not_change_cuda_pytree(monkeypatch):
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    pre = SimpleNamespace()
+    for backend in ("jax", "cuda"):
+        ops = [
+            backends.create_ops(pre, GKParams(backend=backend, use_z2z=mode))
+            for mode in (False, True)
+        ]
+        same = jax.tree.structure(ops[0]) == jax.tree.structure(ops[1])
+        assert same == (backend == "cuda")

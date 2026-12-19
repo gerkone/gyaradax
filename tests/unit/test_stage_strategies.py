@@ -121,12 +121,12 @@ def test_cfl_includes_intermediate_electromagnetic_peak():
             mphi=4,
             mphiw3=3,
             jind=jnp.array([0]),
-            kx2d=jnp.zeros((1, 2)),
-            ky2d=jnp.array([[0.0, 1.0]]),
             lxinv=1.0,
             lyinv=1.0,
         ),
-        grid=SimpleNamespace(vpmax=3.0, vthrat_max=2.0),
+        grid=SimpleNamespace(
+            vpmax=3.0, vthrat_max=2.0, kx_b=jnp.zeros(1), ky_b=jnp.array([0.0, 1.0])
+        ),
     )
     # A single ky=1 coefficient has peak real-space gradient 2 after FFT scaling.
     mode = jnp.array([[[0.0, 1.0]]])

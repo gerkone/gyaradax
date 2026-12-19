@@ -92,13 +92,9 @@ def linear_rhs(
     dummy_c = jnp.zeros((1,), dtype=jnp.complex128)
     dummy_r = jnp.zeros((1,), dtype=jnp.float64)
 
-    has_apar = apar is not None and pre.fields.apar_chi_factor is not None
+    has_apar = apar is not None and pre.fields.apar_chi_vfac is not None
     if has_apar:
         assert apar is not None
-        if pre.fields.apar_chi_vfac is None:
-            raise ValueError(
-                "CUDA EM linear_rhs needs pre.fields.apar_chi_vfac (linear_precompute)"
-            )
         vel = (nsp, nv, 1, 1, 1, 1)
         chi_vfac = table(pre.fields.apar_chi_vfac, vel, (nsp, nv))
         # g2f = 0 makes the in-kernel g -> f conversion the identity

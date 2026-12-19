@@ -177,6 +177,24 @@ def test_bracket_summary_and_local_strides(monkeypatch, fft_strides):
         _plan(params, shape, **pre)
 
 
+def test_bracket_rejects_mismatched_spatial_grid():
+    pre = SimpleNamespace(
+        grid=SimpleNamespace(kx_b=jnp.zeros(9), ky_b=jnp.zeros(4)),
+        spectral=SimpleNamespace(dum_s=jnp.ones(8)),
+    )
+    df = jnp.zeros((4, 2, 8, 11, 4))
+    with pytest.raises(ValueError, match="spatial grid"):
+        CUDAOps(pre).nonlinear_term_iii(df, df[0, 0], {})
+
+
+@pytest.mark.parametrize("choice", ["auto", "native"])
+def test_bracket_rejects_short_padding_on_offset_grid(monkeypatch, choice):
+    monkeypatch.setenv("GYARADAX_BRACKET_MRAD", choice)
+    pre = dict(grid=SimpleNamespace(ixzero=30), spectral=SimpleNamespace(mphi=96, mrad=128))
+    with pytest.raises(ValueError, match="kx product needs 139"):
+        _plan(GKParams(non_linear=True), (8, 2, 8, 85, 32), **pre)
+
+
 @pytest.mark.parametrize("n_pot_v, apar_batch", [(1, True), (6, False)])
 def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch):
     pre = SimpleNamespace(
