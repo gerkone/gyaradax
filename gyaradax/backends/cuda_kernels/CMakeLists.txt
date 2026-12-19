@@ -49,3 +49,14 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "Install directory" FORCE)
 endif()
 install(TARGETS gyaradax_cuda LIBRARY DESTINATION . COMPONENT runtime)
+
+if(BUILD_TESTING)
+    add_test(NAME stencil_codegen_parser
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_codegen.py")
+    add_test(NAME sbp_volume_spills
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_codegen.py"
+                --check-spills "$<TARGET_FILE:gyaradax_cuda>")
+    get_filename_component(compiler_bin "${CMAKE_CUDA_COMPILER}" DIRECTORY)
+    set_tests_properties(sbp_volume_spills PROPERTIES ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${CUDAToolkit_BIN_DIR};PATH=path_list_prepend:${compiler_bin}")
+endif()
