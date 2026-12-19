@@ -36,9 +36,17 @@ def _run(*argv):
     assert main(["run", *argv]) == 0
 
 
-def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config):
+@pytest.mark.parametrize(
+    "sharded", [False, pytest.param(True, marks=pytest.mark.multi_device)], ids=["single", "mesh"]
+)
+def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     a, b = str(tmp_path / "a"), str(tmp_path / "b")
     common = ["--from-scratch", "--block-size", "2", "--backend", "jax"]
+    if sharded:
+        cfg = OmegaConf.load(tiny_config)
+        cfg.solver.parallel_closure = "sbp_4_2"
+        OmegaConf.save(cfg, tiny_config)
+        common.extend(["--n-gpus-sp", "2"])
     _run(tiny_config, *common, "--n-steps", "4", "--output-dir", a)
     _run(tiny_config, *common, "--n-steps", "2", "--output-dir", b)
     _run(b, "--n-steps", "2")

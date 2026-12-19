@@ -99,16 +99,15 @@ def _initial_state(df, geometry, params, pre, time=0.0):
         if origin is not None:
             d = project_origin(jnp.asarray(d), params, origin)
         phi = calculate_phi(geometry, d, params=params, pre=p)
-        return d, mode_amplitude(phi, geometry, params.integration.norm_eps)
+        state = dataclasses.replace(
+            default_state(nky=len(geometry["krho"])),
+            time=jnp.asarray(time, dtype=jnp.float64),
+            window_start_amp=mode_amplitude(phi, geometry, params.integration.norm_eps),
+        )
+        return d, state
 
-    # one program, as distributions spanning several processes need
-    df, amplitude = (jax.jit(start) if distributed(df) else start)(df, pre)
-    state = dataclasses.replace(
-        default_state(nky=len(geometry["krho"])),
-        time=jnp.asarray(time, dtype=jnp.float64),
-        window_start_amp=amplitude,
-    )
-    return df, state
+    # initialize all history leaves on the same mesh as subsequent blocks
+    return (jax.jit(start) if distributed(df) else start)(df, pre)
 
 
 def gk_init(

@@ -21,7 +21,7 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.prepare import _initial_state, gk_init
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import rel_l2
-from tests.support.sharding import all_gather_sizes
+from tests.support.sharding import collective_sizes
 
 pytestmark = pytest.mark.multi_device
 
@@ -83,7 +83,7 @@ def _params(scheme, origin, model, em, collisions, damping="curvature"):
     return p
 
 
-def _case(*model, nmu=2, **solver):
+def _case(*model, nmu=2, nvpar=8, **solver):
     geom = compute_geometry(
         q=1.5,
         shat=0.35,
@@ -91,7 +91,7 @@ def _case(*model, nmu=2, **solver):
         ns=9,
         nkx=3,
         nky=2,
-        nvpar=8,
+        nvpar=nvpar,
         nmu=nmu,
         geom_type="circ",
         ikxspace=1,
@@ -159,11 +159,52 @@ def test_sharded_matches_single_device(model, mesh):
     assert rel_l2(rate_s, rate) < 1e-13
     assert rel_l2(out[0], ref[0]) < 1e-13
     assert rel_l2(out[1][0], ref[1][0]) < 1e-13
+    for value, expected in zip(jax.tree.leaves(out[1][1]), jax.tree.leaves(ref[1][1]), strict=True):
+        np.testing.assert_allclose(value, expected, rtol=2e-12, atol=1e-15)
     assert abs(float(pre_s.linear_dt_limit) / float(pre.linear_dt_limit) - 1) < 1e-12
     # only the origin plane and the reduced face values are gathered
     plane = df.nbytes // (df.shape[-1] * df.shape[-2])
     compiled = run.lower(df_s, state, pre_s).compile().as_text()
-    assert max(all_gather_sizes(compiled), default=0) <= plane
+    assert max(collective_sizes(compiled, "all-gather"), default=0) <= plane
+
+
+@pytest.mark.parametrize("axis", ["sp", "vp"])
+def test_sbp_communication_bound(axis):
+    """Neither reflected pairs nor a species block may move for moments or fluxes."""
+    df, geom, params, _, _ = _case("sbp_4_2", "frozen", "kinetic", "es", False, nvpar=16, nmu=4)
+    df, params, pre = _distribute(df, geom, params, {f"n_gpus_{axis}": 2})
+    df, state = _initial_state(df, geom, params, pre)
+    run = jax.jit(lambda d, s, p: gksolve(d, geom, params, s, n_steps=2, pre=p))
+    compiled = run.lower(df, state, pre).compile()
+    out, _, history = compiled(df, state, pre)
+    # the next block must accept the outputs with the original placement
+    compiled(out, history, pre)
+    for x, y in zip(jax.tree.leaves(state), jax.tree.leaves(history), strict=True):
+        assert x.sharding.is_equivalent_to(y.sharding, x.ndim)
+    # the largest message on this grid is a two-plane halo
+    limit = 2 * df.nbytes // df.shape[1]
+    hlo = compiled.as_text()
+    for op in ("collective-permute", "all-to-all", "all-gather", "all-reduce"):
+        assert max(collective_sizes(hlo, op), default=0) <= limit, op
+
+
+def test_velocity_sharded_stage_gradient():
+    """Compare the adjoint of the two-plane halo and local moments with one device."""
+    df, geom, params, _, pre = _case("sbp_4_2", "frozen", "kinetic", "es", False)
+
+    def gradient(f, p, coeff):
+        ops = create_ops(coeff, p)
+
+        def loss(x):
+            rate, phi, _, _ = ops.linear_stage(x, geom, p)
+            rhs = rate + ops.nonlinear_term_iii(x, phi, geom)
+            return jnp.vdot(rhs, rhs).real
+
+        return jax.jit(jax.grad(loss))(f)
+
+    ref = gradient(df, params, pre)
+    actual = gradient(*_distribute(df, geom, params, {"n_gpus_vp": 2}))
+    assert rel_l2(actual, ref) < 1e-13
 
 
 def test_initial_state_and_diagnostics_trace():

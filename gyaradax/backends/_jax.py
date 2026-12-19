@@ -314,7 +314,7 @@ class JAXOps(LinearStencils, SolverOps):
         if pre.sbp is not None:
             if moments is None:
                 moments = sbp_moments(df, pre)
-            total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments)
+            total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments, mesh=self.mesh)
             origin = 0
             if pre.origin is not None:
                 origin = origin_rate(df, params, pre.origin)[..., None, None]

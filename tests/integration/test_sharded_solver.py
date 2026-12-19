@@ -13,7 +13,7 @@ from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from tests.support.backends import LINEAR_SOLVERS
 from tests.support.cases import config_path, noisy_case, rel_l2
-from tests.support.sharding import all_gather_sizes
+from tests.support.sharding import collective_sizes
 
 _GRID = {"nvpar": 8, "nmu": 4, "ns": 8, "nkx": 9, "nky": 3}
 
@@ -127,7 +127,7 @@ def _assert_sharded_matches_single(df, geometry, params, state, sharded_params):
     run = jax.jit(lambda d, s, p: gksolve(d, geometry, sharded_params, s, n_steps=3, pre=p))
     out = run(df_sharded, state, pre)
     compiled = run.lower(df_sharded, state, pre).compile().as_text()
-    assert sum(all_gather_sizes(compiled)) < df.nbytes / 100
+    assert sum(collective_sizes(compiled, "all-gather")) < df.nbytes / 100
     assert rel_l2(out[0], ref[0]) < 1e-12
     assert rel_l2(out[1][0], ref[1][0]) < 1e-12
 

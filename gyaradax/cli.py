@@ -303,6 +303,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     ``run_dir`` (a previous run's directory) resumes from its latest
     ``step_*.npz`` snapshot and keeps writing into it.
     """
+    import jax
     import jax.numpy as jnp
     import numpy as np
 
@@ -387,6 +388,9 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
                     window_elapsed=jnp.asarray(ck["window_elapsed"], dtype=jnp.float64),
                     last_growth_rate=jnp.asarray(ck["last_growth_rate"], dtype=jnp.float64),
                 )
+            if solver.ops.mesh is not None:
+                replicated = jax.sharding.NamedSharding(solver.ops.mesh, jax.sharding.PartitionSpec())
+                state = jax.device_put(state, replicated)
             initial = SolverState(jnp.asarray(df), state)
             print(f"  resumed from {path} (step {int(state.step)}, t={float(state.time):.4f})")
         case None, str(path):
