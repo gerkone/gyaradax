@@ -15,12 +15,17 @@ struct FacesCfg {
 };
 
 template <FacesCfg Cfg> struct Trace {
-    const Z *g, *psi;
-    [[no_unique_address]] OptionalField<Cfg.has_skin, const Z *> apar;
-    [[no_unique_address]] OptionalField<Cfg.has_skin, const double *> skin;
-    const double *amplitude, *maxwell, *trace, *basis;
-    const int *slots;
-    Z *x;
+    const Z *__restrict__ g;
+    const Z *__restrict__ psi;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, const Z *__restrict__> apar;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, const double *__restrict__> bessel;
+    [[no_unique_address]] OptionalField<Cfg.has_skin, const double *__restrict__, 1> vfac;
+    const double *__restrict__ amplitude;
+    const double *__restrict__ maxwell;
+    const double *__restrict__ trace;
+    const double *__restrict__ basis;
+    const int *__restrict__ slots;
+    Z *__restrict__ x;
     int na, nv, nm, ns, nk, rank;
 };
 
@@ -52,6 +57,8 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
     int rank = Cfg.rank > 0 ? Cfg.rank : p.rank;
     size_t b = (size_t(slot) * p.na + a) * p.nm * rank;
     size_t dest = (size_t(slot) * p.na * p.nv + av) * rank;
+    double vfac_av = 0.0;
+    if constexpr (Cfg.has_skin) vfac_av = __ldg(p.vfac.value + av);
     constexpr int nr = Cfg.rank > 0 ? Cfg.rank : 1;
     Z projected[nr]{};
     for (int m = 0; m < p.nm; ++m) {
@@ -62,14 +69,17 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
             int c = (av * p.nm + m) * p.ns + s;
             size_t i = size_t(c) * p.nk + k;
             int u = ((a * p.nm + m) * p.ns + s) * p.nk + k;
-            Physical f;
-            if constexpr (Cfg.has_skin)
-                f = load_physical(p.g, phase_index<size_t>{i}, p.skin.value,
-                                  p.apar.value + s * p.nk, field_index{k});
-            else
-                f = load_physical(p.g, phase_index<size_t>{i});
+            double maxwell = __ldg(p.maxwell + c);
+            Physical f = load_physical(p.g, phase_index<size_t>{i});
+            if constexpr (Cfg.has_skin) {
+                double skin = (vfac_av * maxwell) *
+                              __ldg(&gyro_view<const double>{p.bessel.value}[gyro_index{u}]);
+                f = reconstruct(Mixed{f.data}, skin,
+                                __ldg(&field_view<const Z>{p.apar.value}[field_index{s * p.nk + k}]));
+            }
             value = accumulate_response(value, __ldg(p.trace + t) * __ldg(p.amplitude + c),
-                                        f, __ldg(p.maxwell + c), __ldg(p.psi + u));
+                                        f, maxwell,
+                                        __ldg(&gyro_view<const Z>{p.psi}[gyro_index{u}]));
         }
         if constexpr (Cfg.rank > 0) {
 #pragma unroll
@@ -151,7 +161,7 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
     }
 }
 
-ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real skin,
+ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real bessel, Real vfac,
                  Real amplitude, Real maxwell, Real trace, Real basis, Real core, Index slots,
                  ffi::Result<Complex> x, ffi::Result<Complex> y) {
     auto shape = g.dimensions();
@@ -169,8 +179,9 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
         nf == 0 || nf > 2 * nk || basis.element_count() != nf * na * nm * rank ||
         core.element_count() != nf * (paired ? 2 : 1) * dim * dim ||
         psi.element_count() != cells / nv * nk ||
-        (skin.element_count() &&
-         (skin.element_count() != g.element_count() || apar.element_count() != ns * nk)) ||
+        (vfac.element_count() &&
+         (vfac.element_count() != av || bessel.element_count() != cells / nv * nk ||
+          apar.element_count() != ns * nk)) ||
         amplitude.element_count() != cells || maxwell.element_count() != cells ||
         slots.element_count() != 2 * nk || x->element_count() != nf * av * rank ||
         y->element_count() != x->element_count())
@@ -184,6 +195,7 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
     auto run = [&]<FacesCfg Cfg>() {
         Trace<Cfg> p{complex_data(g),
                      complex_data(psi),
+                     {},
                      {},
                      {},
                      amplitude.typed_data(),
@@ -200,13 +212,14 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
                      rank};
         if constexpr (Cfg.has_skin) {
             p.apar.value = complex_data(apar);
-            p.skin.value = skin.typed_data();
+            p.bessel.value = bessel.typed_data();
+            p.vfac.value = vfac.typed_data();
         }
         dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
         sbp_trace<Cfg><<<grid, face_threads, 0, stream>>>(p);
     };
     auto dispatch_rank = [&]<int Width, int Rank>() {
-        if (skin.element_count())
+        if (vfac.element_count())
             run.template operator()<FacesCfg{Width, Rank, true}>();
         else
             run.template operator()<FacesCfg{Width, Rank, false}>();

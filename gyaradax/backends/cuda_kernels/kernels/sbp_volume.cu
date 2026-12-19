@@ -8,12 +8,13 @@ using namespace stencil;
 // positional inputs to the sbp_volume_ffi call in _sbp.py
 enum Operand {
     G, PSI, FIELD, ADJOINT, PROJECTED, APAR, FACE, COLL, PREV, ACC, EXTRA,
-    SKIN, CHI, AMPERE, COEFF, TAPS, STREAM, ENVELOPE, SPEED, TRACE, WEIGHT,
+    BESSEL, VFAC, AMPERE_V, AMPERE_GYRO, COEFF, TAPS, STREAM, ENVELOPE, SPEED, TRACE, WEIGHT,
     KX, KY, HYPER, SCALARS, LINKS, ACTIVE, WIDE, PEER, BASIS, ORIGIN, SLOTS,
     UP_BASIS, UP_LEFT, UP_NEXT, OPERAND_COUNT
 };
 
-ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs args,
+ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
+                  ffi::RemainingArgs args,
                   ffi::Result<Complex> out, ffi::Result<Complex> stage, ffi::Result<Complex> q,
                   ffi::Result<Complex> t, ffi::Result<Complex> speed_q,
                   ffi::Result<Complex> current) {
@@ -80,10 +81,10 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
                 ptr = reinterpret_cast<Ptr>(buffer->untyped_data());
             }
         };
-        auto z = [&](Operand slot, const Z *&ptr, size_t size, bool optional = false) {
+        auto z = [&](Operand slot, auto &ptr, size_t size, bool optional = false) {
             read(ptr, args.get<Complex>(slot), size, optional);
         };
-        auto real = [&](Operand slot, const double *&ptr, size_t size, bool optional = false) {
+        auto real = [&](Operand slot, auto &ptr, size_t size, bool optional = false) {
             read(ptr, args.get<Real>(slot), size, optional);
         };
         const Z *unused_z{};
@@ -111,16 +112,20 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
             z(EXTRA, unused_z, 0);
         }
         if constexpr (N.has_apar) {
-            real(SKIN, p.skin.value, n, true);
-            real(CHI, p.chi.value, n);
+            real(BESSEL, p.bessel.value, reduced);
+            real(VFAC, p.vfac.value, size_t(na) * nv);
+            p.mixed.value = mixed_arg != 0;
         } else {
-            real(SKIN, unused_real, 0);
-            real(CHI, unused_real, 0);
+            real(BESSEL, unused_real, 0);
+            real(VFAC, unused_real, 0);
         }
-        if constexpr (N.has_apar && rk)
-            real(AMPERE, p.ampere.value, n);
-        else
-            real(AMPERE, unused_real, 0);
+        if constexpr (N.has_apar && rk) {
+            real(AMPERE_V, p.ampere_v.value, size_t(na) * nv);
+            real(AMPERE_GYRO, p.ampere_gyro.value, reduced);
+        } else {
+            real(AMPERE_V, unused_real, 0);
+            real(AMPERE_GYRO, unused_real, 0);
+        }
         real(COEFF, p.coeff, 6 * count);
         real(TAPS, p.taps, Velocity5::size * count);
         real(STREAM, p.stream, 2 * N.stream_width() * count);
@@ -222,6 +227,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, ffi::RemainingArgs ar
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi, launch,
                               bind_stream()
                                   .Attr<double>("plane_scale")
+                                  .Attr<int32_t>("mixed")
                                   .RemainingArgs()
                                   .Ret<Complex>()
                                   .Ret<Complex>()

@@ -85,16 +85,21 @@ void sbp_volume(Volume<N, Work> p) {
     }
     // only the current plane crosses threads, v-3 was last read locally at v-1
     if (live) [[likely]] {
+        int av0 = a * p.nv, c0 = (av0 * p.nm + mu) * p.ns + s;
         sample(row, 3) = {};
         sample(row, 4) = {};
-        sample(row, 0) = physical(p, base + j, j);
-        sample(row, 1) = p.nv > 1 ? physical(p, base + stride + j, j) : Z{};
+        sample(row, 0) = physical(p, base + j, av0, c0, int(u), j);
+        sample(row, 1) =
+            p.nv > 1 ? physical(p, base + stride + j, av0 + 1, c0 + p.nm * p.ns, int(u), j) : Z{};
     }
     // Prime the halo and correction buffers before the first velocity barrier.
     if constexpr (N.upwind()) {
-        if (row < 2 * halo_rows)
-            sample(target, 0) = halo >= 0 ? physical(p, base + halo, halo) : Z{};
         int av0 = a * p.nv;
+        if (row < 2 * halo_rows) {
+            int ch0 = (av0 * p.nm + mu) * p.ns + halo_s;
+            int hu = amu * p.ns * p.nk + halo;
+            sample(target, 0) = halo >= 0 ? physical(p, base + halo, av0, ch0, hu, halo) : Z{};
+        }
         if (live) [[likely]]
             corr(0, row) = correction(p, amu, av0, j, next_j);
         if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)))
@@ -109,19 +114,29 @@ void sbp_volume(Volume<N, Work> p) {
             if (live && p.spectrum.value) nl.value = __ldg(p.spectrum.value + i);
         }
         if (live) [[likely]]
-            sample(row, (v + 2) % planes) = v + 2 < p.nv ? physical(p, i + 2 * stride, j) : Z{};
+            sample(row, (v + 2) % planes) =
+                v + 2 < p.nv
+                    ? physical(p, i + 2 * stride, av + 2, c + 2 * p.nm * p.ns, int(u), j)
+                    : Z{};
         int plane = v % planes;
         if constexpr (!N.upwind()) {
-            if (row < 2 * halo_rows)
-                sample(target, plane) = halo >= 0 ? physical(p, off + halo, halo) : Z{};
+            if (row < 2 * halo_rows) {
+                int ch = (av * p.nm + mu) * p.ns + halo_s;
+                int hu = amu * p.ns * p.nk + halo;
+                sample(target, plane) =
+                    halo >= 0 ? physical(p, off + halo, av, ch, hu, halo) : Z{};
+            }
         }
         // Publish this plane before filling the alternate correction buffer.
         __syncthreads();
         if constexpr (N.upwind()) {
             if (v + 1 < p.nv) [[likely]] {
-                if (row < 2 * halo_rows)
+                if (row < 2 * halo_rows) {
+                    int ch = ((av + 1) * p.nm + mu) * p.ns + halo_s;
+                    int hu = amu * p.ns * p.nk + halo;
                     sample(target, (v + 1) % planes) =
-                        halo >= 0 ? physical(p, off + stride + halo, halo) : Z{};
+                        halo >= 0 ? physical(p, off + stride + halo, av + 1, ch, hu, halo) : Z{};
+                }
                 int nbuf = (v + 1) & 1;
                 if (live) [[likely]]
                     corr(nbuf, row) = correction(p, amu, av + 1, j, next_j);
@@ -163,7 +178,7 @@ void sbp_volume(Volume<N, Work> p) {
             velocity_stencil(local, fv, velocity_weights<fp64>{w});
             Z psi = __ldg(p.psi + u);
             double2 sp67 = load2(sp + 6);
-            VolumeCell point{c, k, i, j, u};
+            VolumeCell point{c, av, k, i, j, u};
             Z y = volume_rhs(p, point, f, orbit, local.value, sp67.x, psi, coeff);
             if constexpr (Work == VolumeWork::rhs) {
                 p.out[i] = y;
@@ -184,7 +199,7 @@ void sbp_volume(Volume<N, Work> p) {
                 }
                 if constexpr (N.has_apar)
                     moment(p.current_slot()) =
-                        axpy(moment(p.current_slot()), p.ampere.value[i], next);
+                        axpy(moment(p.current_slot()), __ldg(p.ampere_v.value + av), next);
             }
         }
     }
@@ -195,7 +210,12 @@ void sbp_volume(Volume<N, Work> p) {
             if constexpr (!N.upwind()) {
                 if (p.cur.value.speed_q) p.cur.value.speed_q[u] = moment(2);
             }
-            if constexpr (N.has_apar) p.current.value[u] = moment(p.current_slot());
+            if constexpr (N.has_apar) {
+                double scale =
+                    __ldg(&gyro_view<const double>{p.ampere_gyro.value}[gyro_index{int(u)}]);
+                Z cur = moment(p.current_slot());
+                p.current.value[u] = {scale * cur.x, scale * cur.y};
+            }
         }
     }
 }

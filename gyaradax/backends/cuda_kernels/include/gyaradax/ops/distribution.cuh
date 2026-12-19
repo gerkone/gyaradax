@@ -17,13 +17,6 @@ __device__ __forceinline__ Physical load_physical(const double2* f, phase_index<
     return {phase_view<const double2>{f}[i]};
 }
 
-__device__ __forceinline__ Physical load_physical(const double2* g, phase_index<size_t> i,
-                                                  const double* skin, const double2* apar,
-                                                  field_index j) {
-    return reconstruct(Mixed{phase_view<const double2>{g}[i]}, phase_view<const double>{skin}[i],
-                       __ldg(&field_view<const double2>{apar}[j]));
-}
-
 __device__ __forceinline__ Response gyroaverage(Physical f, double maxwell, double2 psi) {
     return {axpy(f.data, maxwell, psi)};
 }

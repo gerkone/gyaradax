@@ -659,9 +659,9 @@ def _direct_stage(g, geom, params, pre, ops):
     apar = None
     if params.nlapar:
         mixed = g[None] if g.ndim == 5 else g
-        apar = (
-            jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, mixed) / pre.fields.apar_diag
-        )
+        assert pre.fields.apar_weight is None
+        weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
+        apar = jnp.einsum("avmjkl,avmjkl->jkl", weight, mixed) / pre.fields.apar_diag
     f = g_to_f(g, apar, params, pre)
     q = parallel_moment(f, pre.fields.field_vp)
     phi = phi_from_moment(q, f, params, pre)

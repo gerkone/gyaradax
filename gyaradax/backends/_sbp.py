@@ -173,7 +173,7 @@ def _links(data):
     return jnp.where(links < 0, -1, links * ny + jnp.arange(ny, dtype=jnp.int32))
 
 
-def _upwind_project(g, psi, apar, skin, data, links):
+def _upwind_project(g, psi, apar, bessel, vfac, data, links):
     """Project complete third differences onto the two incident cell bases."""
     basis = data.volume_basis
     out = _result((*g.shape[:2], basis.shape[2], *g.shape[-3:]))
@@ -182,7 +182,8 @@ def _upwind_project(g, psi, apar, skin, data, links):
         _complex(g),
         _complex(psi),
         _complex(apar),
-        _real(skin),
+        _real(bessel),
+        _real(vfac),
         data.amplitude,
         data.maxwell,
         basis,
@@ -244,7 +245,7 @@ def _field_lifts(q, t, psi, pre, curvature, links):
     return sbp._adjoint_lift(dual, data), sbp._project_lift(projected, pre) if cur else None
 
 
-def _face_response(g, psi, apar, skin, data):
+def _face_response(g, psi, apar, bessel, vfac, data):
     """Return C B^T x only on open faces, with adjacent slots for the volume lift."""
     nsp, nv = g.shape[:2]
     basis = data.mu_basis
@@ -258,7 +259,8 @@ def _face_response(g, psi, apar, skin, data):
         _complex(g),
         _complex(psi),
         _complex(apar),
-        _real(skin),
+        _real(bessel),
+        _real(vfac),
         data.amplitude,
         data.maxwell,
         data.trace,
@@ -358,7 +360,11 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     g6 = _complex(g).reshape(nsp, nv, nmu, ns, nx, ny)
     q, t, speed_q = moments
     psi = sbp._gyro_field(phi, bpar, pre)
-    skin = pre.fields.g2f_factor if mixed and apar is not None else None
+    has_apar = apar is not None
+    bessel = pre.species.bessel if has_apar else None
+    vfac = pre.fields.apar_chi_vfac if has_apar else None
+    skin_bessel = bessel if mixed and has_apar else None
+    skin_vfac = vfac if mixed and has_apar else None
     coll = None
     if collisions_on(params, pre):
         coll = collision_term(g_to_f(g, apar, params, pre) if mixed else g, params, pre.collisions)
@@ -373,7 +379,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         c_acc = 0.0
 
     if data.damping == SBPDamping.UPWIND:
-        hl, hr = _upwind_project(g6, psi, apar, skin, data, links)
+        hl, hr = _upwind_project(g6, psi, apar, skin_bessel, skin_vfac, data, links)
         ol, on = _upwind_zolotarev(hl, hr, data.volume_upwind, links)
         up = (data.volume_basis, ol, on)
     else:
@@ -381,7 +387,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
     adjoint, projected = _field_lifts(
         q if speed_q is None else speed_q, t, psi, pre, tables.curvature, links
     )
-    response = _face_response(g6, psi, apar, skin, data)
+    response = _face_response(g6, psi, apar, skin_bessel, skin_vfac, data)
     moment = q.shape
     out = (
         _result(g.shape, not defer),
@@ -417,9 +423,10 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         *inputs,
         _complex(acc),
         extra if plane_scale else _complex(extra),
-        _real(skin),
-        _real(pre.fields.apar_chi_factor if apar is not None else None),
-        _real(pre.fields.apar_weight if apar is not None and rk is not None else None),
+        _real(bessel),
+        _real(vfac),
+        _real(pre.fields.apar_v_weight if has_apar and rk is not None else None),
+        _real(pre.fields.apar_gyro_weight if has_apar and rk is not None else None),
         tables.coeff,
         tables.taps,
         tables.spatial,
@@ -440,6 +447,7 @@ def volume(g, fields, moments, params, pre, *, mixed, rk=None):
         data.face_slot,
         *up,
         plane_scale=plane_scale,
+        mixed=np.int32(mixed and has_apar),
     )
     if rk is None:
         return total

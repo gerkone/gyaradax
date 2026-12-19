@@ -9,11 +9,16 @@ using namespace stencil;
 
 template <bool HasSkin> struct Projection {
     Chain chain;
-    const Z *g, *psi;
-    const double *amplitude, *maxwell, *basis;
-    [[no_unique_address]] OptionalField<HasSkin, const Z *> apar;
-    [[no_unique_address]] OptionalField<HasSkin, const double *> skin;
-    Z *hl, *hr;
+    const Z *__restrict__ g;
+    const Z *__restrict__ psi;
+    const double *__restrict__ amplitude;
+    const double *__restrict__ maxwell;
+    const double *__restrict__ basis;
+    [[no_unique_address]] OptionalField<HasSkin, const Z *__restrict__> apar;
+    [[no_unique_address]] OptionalField<HasSkin, const double *__restrict__> bessel;
+    [[no_unique_address]] OptionalField<HasSkin, const double *__restrict__, 1> vfac;
+    Z *__restrict__ hl;
+    Z *__restrict__ hr;
     int nm, nv, na;
 };
 
@@ -55,14 +60,17 @@ void sbp_upwind_project(Projection<HasSkin> p) {
         if (pos < 0) return Z{};
         int c = (av * p.nm + m) * chain.ns + row_s;
         size_t i = size_t(av * p.nm + m) * stride + pos;
-        Physical f;
-        if constexpr (HasSkin)
-            f = load_physical(p.g, phase_index<size_t>{i}, p.skin.value, p.apar.value,
-                              field_index{pos});
-        else
-            f = load_physical(p.g, phase_index<size_t>{i});
-        return accumulate_response({}, __ldg(p.amplitude + c), f, __ldg(p.maxwell + c),
-                                   __ldg(p.psi + (a * p.nm + m) * stride + pos));
+        int u = (a * p.nm + m) * stride + pos;
+        double maxwell = __ldg(p.maxwell + c);
+        Physical f = load_physical(p.g, phase_index<size_t>{i});
+        if constexpr (HasSkin) {
+            double skin = (__ldg(p.vfac.value + av) * maxwell) *
+                          __ldg(&gyro_view<const double>{p.bessel.value}[gyro_index{u}]);
+            f = reconstruct(Mixed{f.data}, skin,
+                            __ldg(&field_view<const Z>{p.apar.value}[field_index{pos}]));
+        }
+        return accumulate_response({}, __ldg(p.amplitude + c), f, maxwell,
+                                   __ldg(&gyro_view<const Z>{p.psi}[gyro_index{u}]));
     };
 
     Z left[Rank]{}, right[Rank]{};
@@ -1088,9 +1096,9 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
     }
 }
 
-ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real skin,
-                   Real amplitude, Real maxwell, Real basis, Index links, ffi::Result<Complex> hl,
-                   ffi::Result<Complex> hr) {
+ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real bessel,
+                   Real vfac, Real amplitude, Real maxwell, Real basis, Index links,
+                   ffi::Result<Complex> hl, ffi::Result<Complex> hr) {
     auto shape = g.dimensions();
     if (shape.size() != 6 || basis.dimensions().size() != 6)
         return ffi::Error::InvalidArgument("invalid SBP projection dimensions");
@@ -1100,8 +1108,9 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
         size_t(na) * nv > 65535 || nm < 1 || cells > INT_MAX ||
         size_t(na) * nm * stride > INT_MAX || (rank != 1 && rank != 2) ||
         links.element_count() != 2 * nk || psi.element_count() != na * nm * stride ||
-        (skin.element_count() &&
-         (skin.element_count() != g.element_count() || apar.element_count() != stride)) ||
+        (vfac.element_count() &&
+         (vfac.element_count() != size_t(na) * nv || bessel.element_count() != na * nm * stride ||
+          apar.element_count() != stride)) ||
         amplitude.element_count() != cells || maxwell.element_count() != cells ||
         basis.element_count() != na * nm * rank * stride ||
         hl->element_count() != na * nv * rank * stride ||
@@ -1122,6 +1131,7 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
                               basis.typed_data(),
                               {},
                               {},
+                              {},
                               complex_data(*hl),
                               complex_data(*hr),
                               nm,
@@ -1129,13 +1139,14 @@ ffi::Error project(cudaStream_t stream, Complex g, Complex psi, Complex apar, Re
                               na};
         if constexpr (HasSkin) {
             p.apar.value = complex_data(apar);
-            p.skin.value = skin.typed_data();
+            p.bessel.value = bessel.typed_data();
+            p.vfac.value = vfac.typed_data();
         }
         dim3 grid(nv, nk_blocks, na * strips);
         sbp_upwind_project<Rank><<<grid, dim3(ProjectTile::modes, tile), smem_bytes, stream>>>(p);
     };
     auto dispatch = [&]<int Rank>() {
-        if (skin.element_count())
+        if (vfac.element_count())
             run.template operator()<Rank, true>();
         else
             run.template operator()<Rank, false>();

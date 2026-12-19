@@ -73,15 +73,13 @@ def _compute_phi(df, geometry, params, pre):
         return calculate_phi(geometry, df, params=params, pre=pre)
 
 
-def _apar_current(dg, pre):
-    """Contract mixed g. The g-to-f correction is already in the Ampère diagonal."""
-    g = dg[None] if dg.ndim == 5 else dg
-    return jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, g)
-
-
 def sbp_carry(dg, params, pre):
     """Contract the evolved g once: SBP moments and, with A_parallel, the Ampère current."""
-    current = _apar_current(dg, pre) if params.physics.nlapar else None
+    current = None
+    if params.physics.nlapar:
+        g = dg[None] if dg.ndim == 5 else dg
+        weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
+        current = jnp.einsum("avmjkl,avmjkl->jkl", weight, g)
     return sbp_moments(dg, pre), current
 
 
@@ -97,7 +95,7 @@ def sbp_projected_carry(dg, params, pre, carry):
     local = replace(sbp, minus=plane(sbp.minus), plus=plane(sbp.plus))
     fields = pre.fields
     if params.physics.nlapar:
-        fields = replace(fields, apar_weight=plane(fields.apar_weight))
+        fields = replace(fields, apar_gyro_weight=plane(fields.apar_gyro_weight))
     coeff = replace(pre, sbp=local, fields=fields)
     updated = sbp_carry(plane(dg), params, coeff)
 
@@ -172,7 +170,7 @@ def _compute_fields(dg, geometry, params, pre):
 
     apar = None
     if params.physics.nlapar:
-        apar = _apar_current(dg_6d, pre) / pre.fields.apar_diag
+        apar = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, dg_6d) / pre.fields.apar_diag
         df_6d = g_to_f(dg_6d, apar, params, pre)
     else:
         df_6d = dg_6d

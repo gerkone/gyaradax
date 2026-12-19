@@ -227,7 +227,10 @@ class TestAmpereSolve:
         dg = _random_complex(shape, seed=101)
 
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
-        weight, diag, _ = precompute_apar(geometry, params)
+        v_weight, gyro_weight, diag, _ = precompute_apar(geometry, params)
+        weight = v_weight * gyro_weight
+        assert pre.fields.apar_v_weight is None
+        assert pre.fields.apar_gyro_weight is None
         np.testing.assert_array_equal(weight, pre.fields.apar_weight)
         np.testing.assert_array_equal(diag, pre.fields.apar_diag)
         direct_apar = jnp.einsum("avmjkl,avmjkl->jkl", weight, dg) / diag

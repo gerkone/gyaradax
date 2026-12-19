@@ -128,6 +128,8 @@ class FieldCoefficients:
     bpar_mu_weight: Array | None = None
     bpar_chi_factor: Array | None = None
     apar_weight: Array | None = None
+    apar_v_weight: Array | None = None
+    apar_gyro_weight: Array | None = None
     apar_diag: Array | None = None
     apar_g2f_correction: Array | None = None
     apar_chi_factor: Array | None = None

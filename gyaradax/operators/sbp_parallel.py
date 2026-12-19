@@ -586,9 +586,8 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
         g2f_o = np.take(np.asarray(pre.fields.g2f_factor), pivot_o, axis=-5).reshape(
             nsp, nmu, ns, nx, ny
         )
-        aw_o = np.take(np.asarray(pre.fields.apar_weight), pivot_o, axis=-5).reshape(
-            nsp, nmu, ns, nx, ny
-        )
+        aw_o = np.take(np.asarray(pre.fields.apar_v_weight), [pivot_o], axis=1)
+        aw_o = (aw_o * np.asarray(pre.fields.apar_gyro_weight)).reshape(nsp, nmu, ns, nx, ny)
         apar_diag = np.asarray(pre.fields.apar_diag).reshape(1, 1, ns, nx, ny)
         kperp_sq = np.asarray(pre.fields.kperp_sq).reshape(1, 1, ns, nx, ny)
         x_o = (g2f_o * root_o) / scale_o
@@ -1065,7 +1064,7 @@ def _mode_response(pre, params, mass, fz):
     if params.physics.nlapar:
         magnetic = (
             np.asarray(pre.fields.g2f_factor),
-            np.asarray(pre.fields.apar_weight),
+            np.asarray(pre.fields.apar_v_weight) * np.asarray(pre.fields.apar_gyro_weight),
             np.asarray(pre.fields.apar_diag),
         )
 

@@ -182,7 +182,7 @@ def test_sbp_stage_aliases(damping):
 
     graph = jax.make_jaxpr(advance)(df)
     calls = [e for e in graph.jaxpr.eqns if e.params.get("target_name") == "sbp_volume_ffi"]
-    assert [len(e.invars) for e in calls] == [35] * 4
+    assert [len(e.invars) for e in calls] == [36] * 4
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
         {10: 1},
         {10: 1},
