@@ -268,12 +268,43 @@ def _upwind_zolotarev(hl, hr, up, links):
     )
 
 
+def _upwind_modes(pair, up, links, mesh):
+    """Solve a disjoint interval of ky modes with all species on each device."""
+    ny = links.shape[-1]
+    ky = pair[0].ndim - 1
+    width = ny // mesh.size
+    start = jax.lax.axis_index(("mu", "sp")) * width
+
+    def tile(x):
+        return None if x is None else jax.lax.dynamic_slice_in_dim(x, start, width, axis=-1)
+
+    # links preserve ky but their flattened row stride changes inside the tile
+    local = tile(links)
+    offsets = (local // ny) * width + jnp.arange(width, dtype=jnp.int32)
+    local_links = jnp.where(local < 0, -1, offsets)
+    factors = replace(up, **sbp._upwind_planes(up, tile))
+
+    # reduce mu into ky tiles, then exchange species and ky in opposite directions
+    if mesh.shape["mu"] > 1:
+        pair = jax.lax.psum_scatter(pair, "mu", scatter_dimension=ky, tiled=True)
+    pair = jax.lax.all_to_all(pair, "sp", split_axis=ky, concat_axis=0, tiled=True)
+    pair = _upwind_zolotarev(*pair, factors, local_links)
+    pair = jax.lax.all_to_all(pair, "sp", split_axis=0, concat_axis=ky, tiled=True)
+    if mesh.shape["mu"] > 1:
+        pair = jax.lax.all_gather(pair, "mu", axis=ky, tiled=True)
+    return pair
+
+
 def _upwind_corrections(g, psi, apar, bessel, vfac, data, links, mesh):
     """Reduce the two incident projections before the coupled velocity solve."""
+    # only a species split has a full projection gather to replace
+    tiled = mesh is not None and mesh.shape["sp"] > 1 and g.shape[-1] % mesh.size == 0
 
     def local(g, psi, apar, bessel, vfac, amplitude, maxwell, basis, links):
         block = replace(data, amplitude=amplitude, maxwell=maxwell, volume_basis=basis)
         pair = _upwind_project(g, psi, apar, bessel, vfac, block, links)
+        if tiled:
+            return _upwind_modes(pair, data.volume_upwind, links, mesh)
         if mesh is not None:
             if mesh.shape["mu"] > 1:
                 pair = jax.lax.psum(pair, "mu")
@@ -293,7 +324,8 @@ def _upwind_corrections(g, psi, apar, bessel, vfac, data, links, mesh):
         (data.volume_basis, ("sp", "mu")),
         (links, ()),
     )
-    return _map_blocks(local, mesh, operands, (PartitionSpec(), PartitionSpec()))
+    output = PartitionSpec("sp") if tiled else PartitionSpec()
+    return _map_blocks(local, mesh, operands, (output, output))
 
 
 def _field_lifts(q, t, psi, pre, curvature, links, mesh):

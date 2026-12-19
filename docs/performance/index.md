@@ -282,7 +282,11 @@ On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes f
 
 Both SBP closures support species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
 
-On CUDA, split SBP over species and $\mu$. The sweep keeps $v_\parallel$ local. Each $\mu$ block must accommodate the open-face rank. Use fewer $\mu$ partitions or select `backend: jax` if the block is too small. The CUDA field contractions sum the local contributions before lifting the fields. With upwinding, each device sums the two projected third differences over $\mu$ and gathers them over species for the coupled pole solve. Each projected direction occupies $16 N_{\rm sp} N_v r N_s N_{kx} N_{ky}$ bytes per device in FP64 for basis rank $r$. The pole solve reuses those buffers when its schedule reads each input once.
+On CUDA, split SBP over species and $\mu$. The sweep keeps $v_\parallel$ local. Each $\mu$ block must accommodate the open-face rank. Use fewer $\mu$ partitions or select `backend: jax` if the block is too small. The CUDA field contractions sum the local contributions before lifting the fields.
+
+With upwinding, the volume solve couples all species and parallel velocities at each $k_y$. If species are split and the number of $k_y$ modes is divisible by the device count $P$, each GPU solves a distinct interval of $k_y$. The devices reduce the two projections over $\mu$, exchange species for Fourier modes, then return the corrections to the local species. The distribution and its FFTs stay on the velocity mesh. For a pure $\mu$ split or uneven mode counts, the devices sum over $\mu$ and gather any split species before solving all modes locally.
+
+Each projected direction in the tiled pole solve occupies $16 N_{\rm sp} N_v r N_s N_{kx} N_{ky}/P$ bytes per device in FP64 for basis rank $r$. The solve reuses its inputs for the corrections when the kernel reads each input once. On the kinetic electrostatic grid with linked upwinding, the four-device solve operates on 26.86 MiB per direction. The largest exchanged array is 53.72 MiB. Gathering both species before the solve would require 107.44 MiB per direction.
 
 ### Estimating JAX SBP scaling
 

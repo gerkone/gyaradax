@@ -255,16 +255,16 @@ def test_initial_state_and_diagnostics_trace():
 
 
 CUDA_CASES = [
-    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, dict(n_gpus_sp=2)),
-    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, dict(n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), 2, dict(n_gpus_sp=2)),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), 4, dict(n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "kinetic", "a", False), 4, dict(n_gpus_mu=2)),
-    (("sbp_4_2", "frozen", "adiabatic", "es", False), 2, dict(n_gpus_mu=2)),
-    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, dict(n_gpus_sp=2)),
-    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, dict(n_gpus_mu=2)),
-    (("sbp_4_2_linked", "frozen", "adiabatic", "es", True, "upwind"), 2, dict(n_gpus_mu=2)),
-    (("sbp_4_2_linked", "constrained", "kinetic", "a", True), 4, dict(n_gpus_sp=2, n_gpus_mu=2)),
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_sp": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "b", True), 2, {"n_gpus_sp": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "b", True), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "constrained", "kinetic", "a", False), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2", "frozen", "adiabatic", "es", False), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_sp": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "frozen", "adiabatic", "es", True, "upwind"), 2, {"n_gpus_mu": 2}),
+    (("sbp_4_2_linked", "constrained", "kinetic", "a", True), 4, {"n_gpus_sp": 2, "n_gpus_mu": 2}),
 ]
 
 
@@ -348,11 +348,12 @@ def test_cuda_sbp_local_collisions(axis):
 
 
 @pytest.mark.cuda
-def test_cuda_prepared_sbp_mesh():
-    """The mixed-precision RK scan keeps the distribution local on a 2 by 2 mesh."""
+@pytest.mark.parametrize("nky", [2, 8])
+def test_cuda_prepared_sbp_mesh(nky):
+    """Check both whole and tiled upwind solves in the mixed-precision RK scan."""
     if jax.device_count() < 4:
         pytest.skip("requires four devices")
-    geom = _geometry(4)
+    geom = _geometry(4, nky=nky)
     params = replace(
         _params("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"),
         backend="cuda",
@@ -374,5 +375,7 @@ def test_cuda_prepared_sbp_mesh():
     assert rel_l2(out.state.df, ref.state.df) < 1e-6
     assert rel_l2(out.phi, ref.phi) < 1e-6
     assert out.state.df.addressable_shards[0].data.nbytes == state.df.nbytes // 4
-    # the largest gather is at most one rank-two upwind projection
-    assert max(collective_sizes(scan.as_text(), "all-gather"), default=0) <= state.df.nbytes // 2
+    # tiled solves return only the local species of each rank-two projection
+    projection = state.df.nbytes // 2
+    limit = projection // 2 if nky % 4 == 0 else projection
+    assert max(collective_sizes(scan.as_text(), "all-gather"), default=0) <= limit
