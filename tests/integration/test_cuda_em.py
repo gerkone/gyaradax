@@ -27,7 +27,6 @@ pytestmark = pytest.mark.cuda
 SMALL_GRID = {"nvpar": 16, "nmu": 4, "ns": 16, "nkx": 21, "nky": 5}
 # 9 x 5 modes -> 16 x 16 dealiased planes (power-of-two FFT path)
 POW2_GRID = {"nvpar": 16, "nmu": 4, "ns": 16, "nkx": 9, "nky": 5}
-# ns * nky = 1280 > 1024 -> ky-tiled linear kernel
 TILED_GRID = {"nvpar": 8, "nmu": 2, "ns": 32, "nkx": 11, "nky": 40}
 # nky = 23 -> 70-point dealiased ky planes, a length cuFFTDx runs only with a workspace
 NKY23_GRID = dict(SMALL_GRID, nky=23)
@@ -35,6 +34,8 @@ GRIDS = {
     "small": SMALL_GRID,
     "pow2": POW2_GRID,
     "tiled": TILED_GRID,
+    "odd": dict(TILED_GRID, ns=19, nky=35),
+    "tall": dict(TILED_GRID, ns=513, nky=3),
     "nky23": NKY23_GRID,
     "nky32": dict(SMALL_GRID, nky=32),
 }
@@ -96,6 +97,7 @@ def _per_backend(pre, mixed_precision, call, *arrays):
 @pytest.mark.parametrize(
     "name, grid",
     [(name, "small") for name in CASES]
+    + [("kinetic_apar_bpar", "odd"), ("kinetic_apar_dpc", "tall")]
     + [
         (name, "tiled")
         for name in ("kinetic_es", "kinetic_apar_bpar", "kinetic_apar_dpc", "adiabatic_apar")

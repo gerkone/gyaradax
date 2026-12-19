@@ -46,7 +46,7 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
         inverse.element_count() != cur * components * n ||
         curvature.element_count() != cur * 8 * (n / nk) || links.element_count() != cur * 2 * nk)
         return ffi::Error::InvalidArgument("inconsistent SBP field buffers");
-    dim3 grid((ns * nk + 127) / 128);
+    Launch launch{dim3(PointBlock::count(ns * nk)), PointBlock::threads};
     auto run = [&]<FieldsCfg Cfg>() {
         Fields<Cfg> p{{complex_data(t)}, {complex_data(psi)}, {response.typed_data()}, {gyro.typed_data()},
                       {}, {}, complex_data(*dual), int(ns), int(nk), int(n / (ns * nk))};
@@ -54,19 +54,13 @@ ffi::Error fields(cudaStream_t stream, Complex q, Complex t, Complex psi, Real r
         if constexpr (Cfg.curvature)
             p.cur.value = {complex_data(q), inverse.typed_data(), curvature.typed_data(), links.typed_data(),
                            complex_data(*projected)};
-        sbp_fields<Cfg><<<grid, 128, 0, stream>>>(p);
+        return launch.submit(stream, sbp_fields<Cfg>, p);
     };
     auto dispatch = [&]<bool Curvature>() {
-        if (components == 2)
-            run.template operator()<FieldsCfg{Curvature, true}>();
-        else
-            run.template operator()<FieldsCfg{Curvature, false}>();
+        return components == 2 ? run.template operator()<FieldsCfg{Curvature, true}>()
+                               : run.template operator()<FieldsCfg{Curvature, false}>();
     };
-    if (cur)
-        dispatch.template operator()<true>();
-    else
-        dispatch.template operator()<false>();
-    return launch_status(cudaGetLastError());
+    return launch_status(cur ? dispatch.template operator()<true>() : dispatch.template operator()<false>());
 }
 } // namespace
 

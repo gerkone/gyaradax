@@ -1,4 +1,3 @@
-#include <algorithm>
 #include "sbp.cuh"
 #include <gyaradax/ops/sbp/projection.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
@@ -6,8 +5,6 @@
 namespace {
 using namespace sbp;
 using namespace stencil;
-
-constexpr int face_threads = 128;
 
 struct FacesCfg {
     int width;
@@ -115,8 +112,8 @@ template <bool Paired> __global__ void sbp_characteristics(Characteristics p) {
             }
         }
     }
-    __shared__ Z even[face_threads];
-    __shared__ OptionalField<Paired, Z[face_threads]> odd;
+    __shared__ Z even[PointBlock::threads];
+    __shared__ OptionalField<Paired, Z[PointBlock::threads]> odd;
     for (int base = 0; base < p.dim; base += blockDim.x) {
         int row = base + lane;
         Z u{};
@@ -171,9 +168,9 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
     size_t nf = basis.dimensions()[0];
     bool paired = core.dimensions().size() == 4;
     size_t dim = size_t(na) * (paired ? nv / 2 : nv) * rank;
-    if (av == 0 || av > 65535 || nm < 1 || ns < sbp::min_cells ||
+    if (av == 0 || av > SmResources::max_grid_yz || nm < 1 || ns < sbp::min_cells ||
         (width != 3 && width != 4) || nk == 0 || nk > INT_MAX / 2 ||
-        cells > INT_MAX || cells / nv * nk > INT_MAX || rank < 1 || rank > nm || rank > 65535 / 2 ||
+        cells > INT_MAX || cells / nv * nk > INT_MAX || rank < 1 || rank > nm || rank > SmResources::max_grid_yz / 2 ||
         nf == 0 || nf > 2 * nk || basis.element_count() != nf * na * nm * rank ||
         core.element_count() != nf * (paired ? 2 : 1) * dim * dim ||
         psi.element_count() != cells / nv * nk ||
@@ -189,7 +186,7 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
         auto status = cudaMemsetAsync(complex_data(*x), 0, x->element_count() * sizeof(Z), stream);
         if (status != cudaSuccess) return launch_status(status);
     }
-    int nk_blocks = (nk + face_threads - 1) / face_threads;
+    int nk_blocks = PointBlock::count(nk);
     auto run = [&]<FacesCfg Cfg>() {
         Trace<Cfg> p{complex_data(g),
                      complex_data(psi),
@@ -214,37 +211,25 @@ ffi::Error faces(cudaStream_t stream, Complex g, Complex psi, Complex apar, Real
             p.vfac.value = vfac.typed_data();
         }
         dim3 grid = Cfg.rank > 0 ? dim3(nv, nk_blocks, 2 * na) : dim3(nk_blocks, 2 * rank, av);
-        sbp_trace<Cfg><<<grid, face_threads, 0, stream>>>(p);
+        return Launch{grid, PointBlock::threads}.submit(stream, sbp_trace<Cfg>, p);
     };
     auto dispatch_rank = [&]<int Width, int Rank>() {
-        if (vfac.element_count())
-            run.template operator()<FacesCfg{Width, Rank, true}>();
-        else
-            run.template operator()<FacesCfg{Width, Rank, false}>();
+        return vfac.element_count() ? run.template operator()<FacesCfg{Width, Rank, true}>()
+                                    : run.template operator()<FacesCfg{Width, Rank, false}>();
     };
     auto dispatch = [&]<int Width>() {
-        if (rank == 1 && nk_blocks <= 65535 && 2 * na <= 65535)
-            dispatch_rank.template operator()<Width, 1>();
-        else if (rank == 2 && nk_blocks <= 65535 && 2 * na <= 65535)
-            dispatch_rank.template operator()<Width, 2>();
-        else
-            dispatch_rank.template operator()<Width, 0>();
+        if (nk_blocks <= SmResources::max_grid_yz && 2 * na <= SmResources::max_grid_yz) {
+            if (rank == 1) return dispatch_rank.template operator()<Width, 1>();
+            if (rank == 2) return dispatch_rank.template operator()<Width, 2>();
+        }
+        return dispatch_rank.template operator()<Width, 0>();
     };
-    switch (width) {
-    case 3:
-        dispatch.template operator()<3>();
-        break;
-    case 4:
-        dispatch.template operator()<4>();
-        break;
-    }
+    auto status = width == 3 ? dispatch.template operator()<3>() : dispatch.template operator()<4>();
+    if (status != cudaSuccess) return launch_status(status);
     Characteristics p{complex_data(*x), core.typed_data(), complex_data(*y), na, nv, rank, int(dim), int(nf)};
-    int threads = std::clamp((p.dim + 31) / 32 * 32, 32, face_threads);
-    if (paired)
-        sbp_characteristics<true><<<nf, threads, 0, stream>>>(p);
-    else
-        sbp_characteristics<false><<<nf, threads, 0, stream>>>(p);
-    return launch_status(cudaGetLastError());
+    Launch launch{dim3(nf), dim3(PointBlock::active(p.dim))};
+    return launch_status(launch.submit(stream, paired ? sbp_characteristics<true>
+                                                       : sbp_characteristics<false>, p));
 }
 } // namespace
 

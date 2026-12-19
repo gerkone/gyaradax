@@ -1,19 +1,25 @@
 #pragma once
 
-#include <cuda_runtime.h>
-#include <cstddef>
+#include <gyaradax/ops/native/tables.cuh>
 
-// shard halo slot of point (v, m) outside a local (vpar, mu) block, as a block-uniform shift from its df address; false if none
-__device__ __forceinline__ bool halo_shift(
-    const double2* df,
-    const double2* vp_halo,  // (nsp, 4, nmu, nspat): planes v0 - 2, v0 - 1, v0 + nv, v0 + nv + 1, zero past the grid
-    const double2* mu_halo,  // (nsp, nv + 2, 2, nspat): planes mu0 - 1, mu0 + nmu for v0 - 1 .. v0 + nv, zero past the grid
-    int sp, int v, int m, int nv, int nmu, int nspat, ptrdiff_t& shift) {
-    const ptrdiff_t at = (ptrdiff_t)((sp * nv + v) * nmu + m) * nspat;
-    if (m < 0 || m >= nmu) {
-        shift = (mu_halo - df) + (ptrdiff_t)((sp * (nv + 2) + v + 1) * 2 + (m >= nmu)) * nspat - at;
-        return mu_halo != nullptr && v >= -1 && v <= nv;
+namespace stencil {
+
+struct VelocityHalo {
+    static constexpr int planes = Velocity5::size - 1;
+    __host__ __device__ static constexpr size_t index(int sp, int v, int nv) {
+        return size_t(sp) * planes + ((v < 0 ? v : v - nv) - Velocity5::lower);
     }
-    shift = (vp_halo - df) + (ptrdiff_t)((sp * 4 + (v < 0 ? v + 2 : v - nv + 2)) * nmu + m) * nspat - at;
-    return vp_halo != nullptr && v >= -2 && v <= nv + 1;
+};
+
+__device__ __forceinline__ const double2* halo_plane(
+    const double2* vp, const double2* mu, int sp, int v, int m, int nv, int nmu, int nspat) {
+    if (m < 0 || m >= nmu) {
+        if (!mu || v < CollisionVelocity::lower || v >= nv + CollisionVelocity::upper) return nullptr;
+        size_t row = size_t(sp) * (nv + CollisionVelocity::size - 1) + (v - CollisionVelocity::lower);
+        return mu + (row * (CollisionMu::size - 1) + (m >= nmu)) * nspat;
+    }
+    if (!vp || v < Velocity5::lower || v >= nv + Velocity5::upper) return nullptr;
+    return vp + (VelocityHalo::index(sp, v, nv) * nmu + m) * nspat;
 }
+
+} // namespace stencil

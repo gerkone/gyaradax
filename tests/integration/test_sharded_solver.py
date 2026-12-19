@@ -10,7 +10,7 @@ import pytest
 from gyaradax import gk_init, gksolve, load_config, sharding
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.geometry import compute_geometry_from_config
-from gyaradax.operators.precompute import linear_precompute
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from tests.support.backends import LINEAR_SOLVERS
 from tests.support.cases import config_path, noisy_case, rel_l2
 
@@ -203,7 +203,9 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
     sharded = replace(params, **{axis: 2})
     mesh = sharding.build_mesh(sharded.execution)
     grid = sharding.grid_shape_from(sharded, geometry)
-    pre = linear_precompute(geometry, params)
+    pre = stage_coefficients(geometry, sharded)
+    single = create_ops(jax.device_put(pre, df.sharding), params)
+    distributed = create_ops(pre, sharded)
     phi = df[0, 0, 0] * 0.1
 
     def stage(ops, d, p):
@@ -214,9 +216,8 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
         fields = (phi, None, None)
         return ops.rk_stage(d, fields, p, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
 
-    ref = jax.jit(lambda d: stage(create_ops(pre, params), d, params))(df)
-    ops = create_ops(linear_precompute(geometry, sharded), sharded)
-    out = jax.jit(lambda d: stage(ops, d, sharded))(sharding.shard_df(df, mesh, grid))
+    ref = jax.jit(lambda d: stage(single, d, params))(df)
+    out = jax.jit(lambda d: stage(distributed, d, sharded))(sharding.shard_df(df, mesh, grid))
     for a, b in zip(out, ref):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     _assert_sharded_matches_single(df, geometry, params, state, sharded)

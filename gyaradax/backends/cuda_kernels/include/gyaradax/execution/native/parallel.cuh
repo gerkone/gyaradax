@@ -1,30 +1,20 @@
 #pragma once
 
-#include <cuda_runtime.h>
+#include <gyaradax/execution/native/grid.cuh>
 
 namespace stencil {
 
 struct ParallelTerms {
     bool apar, bpar, conservative;
-    consteval bool electromagnetic() const { return apar || bpar; }
 };
 
-// A zero extent is dynamic. A partial ky tile keeps its padded lanes alive
-// until after the last barrier.
-struct ParallelBlock {
-    int max_threads;
-    int rows = 0, modes = 0;
-    bool tiled = false;
-
-    consteval bool valid() const {
-        return max_threads > 0 && max_threads <= 1024 &&
-               ((rows == 0 && modes == 0) ||
-                (!tiled && rows > 0 && modes > 0 && rows * modes == max_threads));
-    }
-};
+template <int Blocks>
+struct ParallelColumns : LaunchBounds<64, Blocks> { using offset_type = size_t; };
+using ParallelFamily = ColumnFamily<ParallelColumns<2>, ParallelColumns<1>>;
 
 template <bool Conservative>
 struct ParallelScratch {
+    static constexpr int reciprocals = 3;  // 1/T, 1/dv and 1/max(T, epsilon)
     static constexpr int distribution = 0, gyro = 1, projection = 2;
 
     static constexpr size_t bytes(int threads) {

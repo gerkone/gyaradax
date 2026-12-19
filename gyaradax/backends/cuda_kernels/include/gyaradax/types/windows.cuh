@@ -7,7 +7,7 @@
 
 namespace stencil {
 
-enum class axis { spatial, velocity };
+enum class axis { spatial, velocity, mu };
 
 template <axis Axis, int Lo, int Hi>
 struct support {

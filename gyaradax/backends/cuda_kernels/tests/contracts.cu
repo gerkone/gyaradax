@@ -1,6 +1,8 @@
 // Compile with just the numerical library on the include path. No XLA or GPU required.
 #include <gyaradax/execution/native/parallel.cuh>
+#include <gyaradax/execution/native/shard_halo.cuh>
 #include <gyaradax/execution/native/sweep.cuh>
+#include <gyaradax/execution/native/velocity.cuh>
 #include <gyaradax/execution/sbp/projection.cuh>
 #include <gyaradax/execution/sbp/upwind.cuh>
 #include <gyaradax/execution/sbp/volume.cuh>
@@ -14,6 +16,8 @@ using namespace stencil;
 
 using Velocity = register_window<double2, Velocity5>;
 static_assert(WindowFor<Velocity, Velocity5>);
+static_assert(WindowFor<Velocity, CollisionVelocity>);
+static_assert(!WindowFor<Velocity, CollisionMu>);
 static_assert(!WindowFor<Velocity, Stream5>);
 static_assert(!SampleAt<Velocity, -3> && !SampleAt<Velocity, 3>);
 static_assert(WindowFor<register_window<double2, Stream7>, Stream5>);
@@ -82,9 +86,40 @@ constexpr bool ring_layout() {
 }
 static_assert(ring_layout());
 
-static_assert(ParallelBlock{512, 16, 32}.valid());
-static_assert(!ParallelBlock{256, 16, 32}.valid());
-static_assert(!ParallelBlock{512, 16, 32, true}.valid());
+static_assert(VelocityHalo::index(1, -2, 7) == 4);
+static_assert(VelocityHalo::index(1, -1, 7) == 5);
+static_assert(VelocityHalo::index(1, 7, 7) == 6);
+static_assert(VelocityHalo::index(1, 8, 7) == 7);
+static_assert(PointBlock::active(1) == SmResources::warp);
+static_assert(PointBlock::active(PointBlock::threads + 1) == PointBlock::threads);
+static_assert(!ModeTile::plan(0, 3, 32).count);
+static_assert(!ModeTile::plan(1, 0, 32).count);
+static_assert(!ModeTile::plan(33, 3, 32).count);
+static_assert(ModeTile::plan(19, 35, 512).width == 18);
+static_assert(ModeTile{2, 18}.lane(17, 1, 35).ky == 34);
+static_assert(!ModeTile{2, 18}.lane(17, 1, 35).live);
+static_assert(ModeTile{1, 32}.lane<false>(35, 0, 32).row == 1);
+
+constexpr bool columns() {
+    for (int rows = 1; rows <= ParallelFamily::max_rows; ++rows) {
+        for (int modes : {1, 17, 32, 63, 65}) {
+            bool valid = ParallelFamily::select(rows, modes, [&]<class Bounds>(ModeTile tile) {
+                return tile.width * rows <= Bounds::threads &&
+                       tile.count * tile.width >= modes &&
+                       (tile.count - 1) * tile.width < modes &&
+                       tile.count == divide_up(modes, Bounds::threads / rows);
+            });
+            if (!valid) return false;
+        }
+    }
+    return true;
+}
+static_assert(columns());
+static_assert(MomentTile::chunks(8, 256) == 8);
+static_assert(MomentTile::chunks(1024, 1024) == 256);
+static_assert(MomentTile::chunks(16, 1024 * 1024) == 1);
+static_assert(CollisionTile::samples == CollisionTile::chunk + 2);
+
 static_assert(ParallelScratch<true>::bytes(512) == 3 * 512 * sizeof(double2));
 static_assert(ParallelScratch<false>::bytes(512) == 2 * 512 * sizeof(double2));
 
@@ -162,14 +197,21 @@ static_assert(sbp::PoleScratch<2, 1>::bytes<true>(9) ==
               sbp::PoleScratch<2, 1>::bytes<false>(9) + 2 * 9 * 4 * 8 * sizeof(double2));
 static_assert(sbp::DmmaScratch<2, 1>::bytes<false>(9) ==
               sbp::DmmaScratch<2, 1>::bytes<true>(9) + 9 * 36 * sizeof(double));
+static_assert(sbp::DmmaScratch<2, 1>::register_output(2, 16));
+static_assert(!sbp::DmmaScratch<2, 1>::register_output(3, 16));
+static_assert(!sbp::DmmaScratch<2, 2>::register_output(1, 16));
 } // namespace contracts
 
 int main() {
     // At most four complete ky columns fit here. A third tile is essential.
     using namespace electrostatic;
-    auto grid = SweepGrid::tile(Grid{1, 8, 2, 128, 11, 9, 1});
-    if (grid.n_tiles != 3 || grid.ky_tile != 3) return 1;
-    int threads = SweepGrid::threads(grid.ns, grid.ky_tile);
+    SweepGrid grid{8, 2, 128, 11, 9, 1, {}};
+    auto status = SweepFamily<false, Boundary::zero>::select(grid, [&]<class Schedule>() {
+        return Schedule::chunk == 8 ? cudaSuccess : cudaErrorInvalidConfiguration;
+    });
+    if (status != cudaSuccess) return 4;
+    if (grid.modes.count != 3 || grid.modes.width != 3) return 1;
+    int threads = grid.threads();
     if (Scratch<double2>::bytes(threads) != 6 * 384 * sizeof(double2)) return 2;
     if (Scratch<cds>::bytes(threads) != 6 * 384 * sizeof(cds)) return 3;
     return 0;
