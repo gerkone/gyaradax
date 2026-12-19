@@ -54,7 +54,7 @@ def feasible_cases():
     for case in starmap(PlanCase, domain):
         if case.fields in ("bpar", "full-em") and case.electrons != "kinetic":
             continue
-        if case.closure != "native" and case.mesh != "single":
+        if case.backend == "cuda" and case.closure != "native" and case.mesh == "vp2":
             continue
         if case.arithmetic == "ds" or case.fusion == "fused":
             if (case.backend, case.closure) != ("cuda", "native"):

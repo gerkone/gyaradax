@@ -276,6 +276,8 @@ The CLI runs with `XLA_PYTHON_CLIENT_PREALLOCATE=false`. On grids near the devic
 
 ## Multi-GPU
 
-The distribution function is sharded over species, $v_\parallel$ and $\mu$ (`jax.sharding`). The kernels and the bracket run on each device's local block through `shard_map`. Only the field moments are summed across devices, plus a two-plane $v_\parallel$ halo per stage when $v_\parallel$ is split (and one plane for the collision stencil). Species and $\mu$ need no halo. All three axes run at about the same speed.
+The distribution function is sharded over species, $v_\parallel$ and $\mu$ (`jax.sharding`). The kernels and the bracket run on each device's local block through `shard_map`. The native closure reduces field moments across devices and exchanges two neighbouring planes per stage when $v_\parallel$ is split. The collision stencil exchanges one plane on each split velocity axis.
 
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
+
+Both SBP closures support species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
