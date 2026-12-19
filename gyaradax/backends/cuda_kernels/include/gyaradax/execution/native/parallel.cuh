@@ -8,9 +8,17 @@ struct ParallelTerms {
     bool apar, bpar, conservative;
 };
 
-template <int Blocks>
-struct ParallelColumns : LaunchBounds<64, Blocks> { using offset_type = size_t; };
-using ParallelFamily = ColumnFamily<ParallelColumns<2>, ParallelColumns<1>>;
+template <class Offset, int Blocks>
+struct ParallelColumns : LaunchBounds<64, Blocks> { using offset_type = Offset; };
+using WideColumns = ParallelColumns<size_t, 1>;
+struct ParallelFamily : ColumnFamily<ParallelColumns<unsigned, 2>, WideColumns> {
+    template <class Submit>
+    static constexpr auto plan(int ns, int nky, bool wide, Submit submit) {
+        if (wide)
+            return submit.template operator()<WideColumns>(ModeTile::plan(ns, nky, WideColumns::threads));
+        return select(ns, nky, submit);
+    }
+};
 
 template <bool Conservative>
 struct ParallelScratch {

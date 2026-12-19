@@ -115,6 +115,12 @@ constexpr bool columns() {
     return true;
 }
 static_assert(columns());
+constexpr bool wide_offsets() {
+    return ParallelFamily::plan(8, 8, true, [&]<class Policy>(ModeTile) {
+        return std::same_as<typename Policy::offset_type, size_t>;
+    });
+}
+static_assert(wide_offsets());
 static_assert(MomentTile::chunks(8, 256) == 8);
 static_assert(MomentTile::chunks(1024, 1024) == 256);
 static_assert(MomentTile::chunks(16, 1024 * 1024) == 1);
