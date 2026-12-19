@@ -284,7 +284,7 @@ void linear_rhs_fused_kernel(const LinearRhsArgs a) {
 }
 
 template <ParallelTerms Terms, bool Halo>
-static cudaError_t launch_sized(LinearRhsArgs& args, cudaStream_t stream) {
+static cudaError_t launch_sized(LinearRhsArgs& args, bool wide, cudaStream_t stream) {
     using Storage = ParallelScratch<Terms.conservative>;
     auto submit = [&]<class Bounds>(ModeTile modes) {
         args.modes = modes;
@@ -296,7 +296,7 @@ static cudaError_t launch_sized(LinearRhsArgs& args, cudaStream_t stream) {
                                            : linear_rhs_fused_kernel<Terms, Bounds, Halo, false>;
         return launch.submit(stream, kernel, args);
     };
-    return ParallelFamily::select(args.ns, args.nky, submit);
+    return ParallelFamily::plan(args.ns, args.nky, wide, submit);
 }
 
 ffi::Error LinearRhsFusedImpl(
@@ -347,6 +347,8 @@ ffi::Error LinearRhsFusedImpl(
         return ffi::Error(XLA_FFI_Error_Code_INVALID_ARGUMENT,
             "invalid linear RHS column dimensions");
 
+    const bool wide = df.element_count() > UINT_MAX || packed_maps.element_count() > UINT_MAX ||
+                      s_t7_tab.element_count() > UINT_MAX || df_halo.element_count() > UINT_MAX;
     const int64_t n = batch_count(*rhs_out, *nsp, *nv, *nmu, *ns, *nkx, *nky);
     for (int64_t i = 0; i < n; ++i) {
         LinearRhsArgs args = {
@@ -379,8 +381,8 @@ ffi::Error LinearRhsFusedImpl(
 
         auto launch = [&]<bool Apar, bool Bpar, bool Conservative>() {
             constexpr ParallelTerms terms{Apar, Bpar, Conservative};
-            return args.df_halo ? launch_sized<terms, true>(args, stream)
-                                : launch_sized<terms, false>(args, stream);
+            return args.df_halo ? launch_sized<terms, true>(args, wide, stream)
+                                : launch_sized<terms, false>(args, wide, stream);
         };
         auto dissipation = [&]<bool Apar, bool Bpar>() {
             return *has_dpc ? launch.template operator()<Apar, Bpar, true>()
