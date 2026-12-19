@@ -76,18 +76,20 @@ def measure(label, functions, inputs, pairs):
     return a
 
 
-def compare(case, libraries, pairs, isolated):
+def compare(case, libraries, pairs, isolated, grid, collisions):
     sbp = case in ("curvature", "upwind")
     from solver_cases import benchmark_case
 
-    g, geom, params, _ = benchmark_case(case)
+    g, geom, params, _ = benchmark_case(case, shape=grid, collisions=collisions)
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, params)
     plan = ops.plan(g, params)
-    if plan.rk is RKStrategy.EXPLICIT:
+    if plan.rk is RKStrategy.EXPLICIT and case != "em":
         raise RuntimeError(f"Fused RK unavailable for {case}")
 
     def stage(x, acc, ops):
+        if case == "em":
+            return ops.linear_stage(x, geom, params, plan=plan)
         if sbp:
             moments, fields = sbp_stage_fields(x, params, ops.pre)
         else:
@@ -95,7 +97,8 @@ def compare(case, libraries, pairs, isolated):
         return ops.rk_stage(x, fields, params, x, acc, 0.01, 0.03, moments, plan=plan)
 
     inputs = (g, 2 * g, ops)
-    measure(case + " RK", [lib.compile(stage, inputs) for lib in libraries], inputs, pairs)
+    label = case + (" linear" if case == "em" else " RK")
+    measure(label, [lib.compile(stage, inputs) for lib in libraries], inputs, pairs)
     if isolated:
         # Capture actual operands and aliases at each eager FFI boundary.
         # Feed the verified baseline result into the following operation.
@@ -118,20 +121,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    cases = ("es", "ds", "collisions", "curvature", "upwind")
+    cases = ("es", "ds", "em", "collisions", "curvature", "upwind")
     parser.add_argument("cases", nargs="+", choices=cases)
     parser.add_argument("--pairs", type=int, default=30)
     parser.add_argument("--isolated", action="store_true", help="also time individual RK FFI calls")
+    parser.add_argument("--grid", nargs=5, type=int, action="append",
+                        metavar=("NV", "NMU", "NS", "NKX", "NKY"),
+                        help="repeat to compare multiple stencil grids")
+    parser.add_argument("--collisions", action="store_true",
+                        help="include the collision operator")
     args = parser.parse_args()
+    if any(min(grid) < 1 for grid in args.grid or []):
+        parser.error("grid dimensions must be positive")
     if args.pairs < 2:
         parser.error("use at least two pairs to exercise both orders")
     library.LIB_PATH = args.candidate.resolve()
     library.register_ffi()
     print(jax.devices("cuda")[0], args.pairs, "pairs", flush=True)
     libraries = [Library(args.baseline, "baseline_"), Library(args.candidate, "candidate_")]
-    for case in args.cases:
-        compare(case, libraries, args.pairs, args.isolated)
-        jax.clear_caches()
+    if args.collisions:
+        print("Collisions enabled", flush=True)
+    for grid in args.grid or [None]:
+        if grid:
+            print("Grid", *grid, flush=True)
+        for case in args.cases:
+            compare(case, libraries, args.pairs, args.isolated, grid, args.collisions)
+            jax.clear_caches()
 
 
 if __name__ == "__main__":
