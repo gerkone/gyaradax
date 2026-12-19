@@ -98,7 +98,15 @@ def resolve(
                     diagnostics.append(f"linear_arith='ds' falls back to fp64: {why}")
                 else:
                     linear = LinearStrategy.DS
-            if fused and reason:
+            if fused and (has_em or pre.native.streaming.projection is not None):
+                if devices == 1:
+                    rk = RKStrategy.NATIVE
+                else:
+                    diagnostics.append(
+                        "Native RK fusion for electromagnetic fields or conservative parallel "
+                        "dissipation requires one device"
+                    )
+            elif fused and reason:
                 diagnostics.append(
                     f"fused_linear falls back to the default linear kernel: {reason}"
                 )
@@ -112,7 +120,7 @@ def resolve(
         conserve = params.physics.coll_mom_conservation or params.physics.coll_ene_conservation
         coll = (
             CollisionStrategy.CUDA
-            if conserve or linear is LinearStrategy.GENERAL
+            if conserve or (linear is LinearStrategy.GENERAL and rk is RKStrategy.EXPLICIT)
             else CollisionStrategy.FUSED
         )
     return ExecutionPlan(rk, linear, fields, coll, bracket, parallel, execution, tuple(diagnostics))

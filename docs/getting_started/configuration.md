@@ -144,7 +144,7 @@ See {doc}`../performance/index` for when to use them.
 | `backend` | `jax` | `jax`, `cuda`, or `auto` (CUDA when available) |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
 | `use_z2z` | false | Z2Z FFTs in the JAX bracket |
-| `fused_linear` | false | Fuse the native electrostatic CUDA update with RK4. On CUDA SBP, fuse local collisions into the volume sweep unless momentum or energy conservation is enabled |
+| `fused_linear` | false | Fuse the native CUDA stencil with RK4. Electromagnetic and projected updates require one device. On CUDA SBP, fuse local collisions into the volume sweep unless momentum or energy conservation is enabled |
 | `linear_arith` | `fp64` | CUDA: `ds` for double-single linear arithmetic on weak-FP64 GPUs |
 | `fused_bracket` | false | CUDA v6 mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 

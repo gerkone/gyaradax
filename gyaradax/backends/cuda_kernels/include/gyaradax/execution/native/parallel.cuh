@@ -7,14 +7,15 @@ namespace stencil {
 
 template <class Offset, int Blocks>
 struct ParallelColumns : LaunchBounds<64, Blocks> { using offset_type = Offset; };
+struct StageColumns : LaunchBounds<96, 2> { using offset_type = unsigned; };
 using CompactColumns = ParallelColumns<unsigned, 2>;
 using WideColumns = ParallelColumns<size_t, 1>;
 struct ParallelFamily : ColumnFamily<CompactColumns, WideColumns> {
-    template <class Submit>
+    template <class Short = CompactColumns, class Submit>
     static constexpr auto plan(int ns, int nky, bool wide, Submit submit) {
         if (wide)
             return submit.template operator()<WideColumns>(ModeTile::plan(ns, nky, WideColumns::threads));
-        return select(ns, nky, submit);
+        return ColumnFamily<Short, WideColumns>::select(ns, nky, submit);
     }
 };
 

@@ -208,11 +208,13 @@ Set `GYARADAX_BRACKET=plane` to try the mixed-precision ES or EM bracket for cen
 
 With $A_\parallel$ enabled, the first kernel transforms two potential gradients per species, magnetic moment and parallel position. The first includes the $B_\parallel$ correction when present. The second comes from $J_0 A_\parallel$. The distribution kernel combines them with the signed parallel velocity coefficient in real space. On the kinetic grid this uses 864 gradient planes (182.25 MiB) instead of 13,824 (2,916 MiB) for a potential evaluated at every parallel velocity.
 
-The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX update widens it to `complex128` and applies the FFT scale in the RHS expression. All SBP closures consume the raw spectrum directly in the CUDA volume kernel. Native electrostatic runs do the same with `fused_linear`. All three paths keep the RK4 accumulation in FP64. The SBP kernel can reuse a full-precision cuFFT result as stage storage. The smaller plane spectrum needs separate storage from the FP64 stage. On the kinetic benchmark, the intermediate occupies 676 MB per stage and saves 5.41 GB of logical reads and writes per four-stage step. Peak device memory also depends on how XLA reuses the other buffers.
+The bracket passes its unscaled spectrum to RK4 in `complex64`. The JAX update widens it to `complex128` and applies the FFT scale in the RHS expression. All SBP closures consume the raw spectrum directly in the CUDA volume kernel. Fused native stages also consume the raw spectrum, including the single-device electromagnetic and conservative variants. All three paths keep the RK4 accumulation in FP64. The SBP kernel can reuse a full-precision cuFFT result as stage storage. The smaller plane spectrum needs separate storage from the FP64 stage. On the kinetic benchmark, the intermediate occupies 676 MB per stage and saves 5.41 GB of logical reads and writes per four-stage step. Peak device memory also depends on how XLA reuses the other buffers.
 
 ### Fused linear stage
 
-`fused_linear` runs a whole electrostatic RK4 stage in one kernel: the linear RHS reads $v_\parallel$ planes from a ring in shared memory, adds the collision stencil and writes the RK update from registers, so the stage's RHS is never stored.
+With `fused_linear`, the native CUDA stencil writes the RK4 accumulator and the next mixed stage directly from registers. The electrostatic sweep reads $v_\parallel$ planes from a ring in shared memory. The FP64 electromagnetic and conservative parallel dissipation variants keep a field line together and use the shift maps for taps that cross its ends.
+
+The electromagnetic field solve still precedes the stencil. The per-species projection reduces both dissipation moments together. With $A_\parallel$ this reduction also writes the physical distribution $f=g+KA_\parallel$, which the stencil reuses for streaming, velocity derivatives and local collisions. The nonlinear bracket and RK update still use $g$. The chunked sums can differ from the explicit projection at FP64 roundoff.
 
 ```{figure} ../_static/figs/diagrams/fused_linear.png
 :width: 65%
@@ -265,7 +267,7 @@ Hints:
 - The CUDA v6 bracket has a cuFFTDx row kernel for every `nky` up to `BRACKET_V6_NKY_MAX` (build option, default 192). Lengths cuFFTDx can only run with a workspace (70, 90, 98, 140, ...) are replaced by the next built length that is still alias free, so only round-off changes (`nky = 24` runs at 80).
 - Along x the v6 column passes pick the smallest alias-free length that cuFFT runs as a single kernel (the GKW length 294 at `nkx = 191` needs three passes). `GYARADAX_BRACKET_MRAD=native|auto|N` overrides the choice.
 - v6 needs an even number of distribution planes per device. Otherwise, and for any grid the build does not cover, the bracket runs v5 and warns once with the reason. `GYARADAX_BRACKET=v5` selects v5 quietly.
-- `fused_linear` and `linear_arith: ds` need `ns <= 576` and fewer than 2^31 points per device, and do not cover conservative dissipation. Otherwise they fall back to the default kernel with a one-time warning. Native electromagnetic runs always use the default kernel. With the momentum or energy conservation corrections on, the collisions run outside the fused kernel.
+- The electrostatic velocity sweep needs `ns <= 576` and fewer than 2^31 points per device. Double-single arithmetic requires this sweep. With electromagnetic fields or conservative parallel dissipation, `fused_linear` selects the general FP64 RK stage on one device. Sharded runs with those terms use an explicit update. Momentum or energy conservation corrections keep collisions separate.
 
 ## Memory
 

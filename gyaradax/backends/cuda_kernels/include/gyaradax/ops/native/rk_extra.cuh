@@ -10,8 +10,8 @@ struct RkExtra {
     const float2* plane;
     double plane_scale;
 
-    template<bool PLANE>
-    __device__ __forceinline__ void add(int field, float2 v, double& x, double& y) const {
+    template<bool PLANE, class Index>
+    __device__ __forceinline__ void add(Index field, float2 v, double& x, double& y) const {
         double2 e;
         if constexpr (PLANE) {
             e = make_double2(plane_scale * double(v.x), plane_scale * double(v.y));

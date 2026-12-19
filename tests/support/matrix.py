@@ -56,9 +56,10 @@ def feasible_cases():
             continue
         if case.closure != "native" and case.mesh != "single":
             continue
-        # Both optimizations target CUDA's native electrostatic stencil.
         if case.arithmetic == "ds" or case.fusion == "fused":
-            if (case.backend, case.closure, case.fields) != ("cuda", "native", "es"):
+            if (case.backend, case.closure) != ("cuda", "native"):
+                continue
+            if case.fields != "es" and (case.arithmetic == "ds" or case.mesh != "single"):
                 continue
         yield case
 
@@ -80,6 +81,9 @@ MANDATORY = (
     ),
     PlanCase(
         "cuda", "kinetic", "native", "fp64", "full-em", "collisionless", "plain", "single", "linear"
+    ),
+    PlanCase(
+        "cuda", "kinetic", "native", "fp64", "full-em", "collisional", "fused", "single", "linear"
     ),
     PlanCase("cuda", "kinetic", "native", "fp64", "es", "momentum", "fused", "single", "linear"),
     PlanCase("cuda", "kinetic", "native", "ds", "es", "collisional", "fused", "vp2", "nonlinear"),

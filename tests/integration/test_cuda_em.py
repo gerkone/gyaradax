@@ -438,18 +438,39 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar
 
 
 @pytest.mark.parametrize(
-    "config,nkx,arith,conserve,closure",
+    "config,nkx,arith,physics,closure",
     [
-        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False, "native"),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", True, "native"),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "ds", False, "native"),
-        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", False, "sbp_4_2"),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", False, "sbp_4_2"),
-        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", False, "sbp_4_2_linked"),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", {}, "native"),
+        (
+            "kinetic/nonlinear/benchmark.yaml",
+            191,
+            "fp64",
+            dict(collisions=True, coll_mom_conservation=True, **_ZERO_FLUX_COLLISIONS),
+            "native",
+        ),
+        (
+            "kinetic/nonlinear/benchmark.yaml",
+            191,
+            "fp64",
+            dict(
+                nlapar=True,
+                nlbpar=True,
+                beta=0.01,
+                disp_par_conserve=2,
+                collisions=True,
+                **_ZERO_FLUX_COLLISIONS,
+            ),
+            "native",
+        ),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "ds", {}, "native"),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", 85, "fp64", {}, "sbp_4_2"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", {}, "sbp_4_2"),
+        ("kinetic/nonlinear/benchmark.yaml", 191, "fp64", {}, "sbp_4_2_linked"),
     ],
     ids=[
         "adiabatic-native",
         "kinetic-conserving",
+        "kinetic-em",
         "kinetic-ds",
         "adiabatic-sbp42",
         "kinetic-sbp42",
@@ -457,7 +478,7 @@ def test_bracket_plane_matches_jax(monkeypatch, dynamic, config, nkx, mrad, apar
     ],
 )
 def test_plane_rk_stage_matches_jax_update(
-    monkeypatch, config, nkx, arith, conserve, closure, record_property
+    monkeypatch, config, nkx, arith, physics, closure, record_property
 ):
     """Use the same field solve and stencil to isolate where the plane is scaled."""
     from gyaradax.backends.cuda import library
@@ -472,9 +493,8 @@ def test_plane_rk_stage_matches_jax_update(
         "fused_linear": closure == "native",
         "linear_arith": arith,
         "non_linear": True,
+        **physics,
     }
-    if conserve:
-        opts.update(collisions=True, coll_mom_conservation=True, **_ZERO_FLUX_COLLISIONS)
     if closure == "sbp_4_2_linked":
         opts.update(sbp_damping="upwind", nlapar=True, beta=0.01)
     df, geometry, params, state = noisy_case(
@@ -487,14 +507,18 @@ def test_plane_rk_stage_matches_jax_update(
     record_property("resolved_plan", str(plan))
     assert plan.bracket.strategy is BracketStrategy.PLANE
     assert plan.rk is (RKStrategy.NATIVE if closure == "native" else RKStrategy.SBP)
-    if closure == "native":
+    if physics.get("nlapar"):
+        assert plan.linear is LinearStrategy.GENERAL
+    elif closure == "native":
         assert plan.linear is (LinearStrategy.DS if arith == "ds" else LinearStrategy.ES)
 
     def step(d, backend):
         return gkstep_single(d, geometry, params, state, backend)[0]
 
     fused = jax.jit(step).lower(df, ops)
-    if closure == "native":
+    if plan.linear is LinearStrategy.GENERAL:
+        target = "gyaradax.stencil.linear_rhs_fused"
+    elif closure == "native":
         precision = "ds" if arith == "ds" else "es"
         target = f"gyaradax.stencil.linear_rhs_{precision}_rk"
     else:
@@ -569,3 +593,44 @@ def test_bracket_dynamic_scale(monkeypatch, mode, mixed_precision):
     ref = ops.nonlinear_term_iii(df, phi, geometry, apar=apar, bpar=bpar)
     for sign, scale in ((-1.0, 0.25 + 0.5j), (1.0, 2.0 + 0j)):
         assert rel_l2(bracket(df, sign, scale), sign * scale * ref) < 1e-12
+
+
+@pytest.mark.parametrize(
+    "name,grid,projection,collide,conserve",
+    [
+        ("kinetic_apar_bpar", "odd", 2, True, False),
+        ("kinetic_apar", "small", 1, False, False),
+        ("kinetic_bpar", "small", 3, True, False),
+        ("kinetic_apar_bpar", "small", 0, True, True),
+        ("kinetic_es", "tall", 2, False, False),
+        ("adiabatic_apar", "small", 2, True, False),
+    ],
+)
+def test_native_projected_rk_matches_jax(name, grid, projection, collide, conserve):
+    """Check all four stage updates, including the final accumulator without a stage."""
+    from gyaradax.backends.planning import CollisionStrategy
+
+    df, geometry, params, state, pre = _setup(
+        name,
+        grid=grid,
+        backend="cuda",
+        fused_linear=True,
+        disp_par_conserve=projection,
+        non_linear=False,
+        collisions=collide,
+        coll_mom_conservation=conserve,
+        **_ZERO_FLUX_COLLISIONS,
+    )
+    ops = create_ops(pre, params)
+    plan = ops.plan(df, params)
+    assert plan.linear is LinearStrategy.GENERAL and plan.rk is RKStrategy.NATIVE
+    if collide:
+        assert plan.collisions is (CollisionStrategy.CUDA if conserve else CollisionStrategy.FUSED)
+
+    def advance(d, backend):
+        return gkstep_single(d, geometry, params, state, backend, dt_override=1e-5)[0]
+
+    step = jax.jit(advance)
+    actual = step(df, ops)
+    reference = step(df, create_ops(pre, replace(params, backend="jax", fused_linear=False)))
+    assert rel_l2(actual - df, reference - df) < 1e-11
