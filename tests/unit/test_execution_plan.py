@@ -133,6 +133,29 @@ def test_collision_and_field_selection(caplog):
     assert conservative.collisions is CollisionStrategy.JAX
 
 
+@pytest.mark.parametrize("sp,mu", [(2, 1), (1, 2), (2, 2)])
+def test_cuda_sbp_collision_halos(sp, mu):
+    params = GKParams(
+        backend="cuda",
+        parallel_closure="sbp_4_2_linked",
+        adiabatic_electrons=False,
+        collisions=True,
+        fused_linear=True,
+        n_gpus_sp=sp,
+        n_gpus_mu=mu,
+    )
+    mesh = SimpleNamespace(shape={"sp": sp, "vp": 1, "mu": mu})
+    plan = _plan(
+        params,
+        (2, 8, 4, 9, 7, 4),
+        mesh,
+        sbp=SimpleNamespace(mu_basis=jax.ShapeDtypeStruct((4, 2, 4, 2), jnp.float64)),
+        collisions=SimpleNamespace(self_stencil=None),
+    )
+    assert plan.rk is RKStrategy.SBP
+    assert plan.collisions is (CollisionStrategy.CUDA if mu > 1 else CollisionStrategy.FUSED)
+
+
 @pytest.mark.parametrize("fp64", [False, True])
 @pytest.mark.parametrize(
     "nkx,nky,mrad,mphi,expected",
