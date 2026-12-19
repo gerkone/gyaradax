@@ -26,6 +26,7 @@ add_library(gyaradax_cuda SHARED
     kernels/cufft_graph_bracket_fp64.cu
     kernels/cufft_graph_bracket_true_fp32.cu
     lto_callbacks/bracket_v5_lto_fatbins.cu
+    kernels/plan.cu
     kernels/linear_rhs_fused.cu
     kernels/linear_rhs_es.cu
     kernels/sbp_volume.cu
@@ -51,6 +52,11 @@ endif()
 install(TARGETS gyaradax_cuda LIBRARY DESTINATION . COMPONENT runtime)
 
 if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    add_executable(stencil_plans tests/plans.cu)
+    target_link_libraries(stencil_plans PRIVATE gyaradax_stencil JAX::FFI Threads::Threads)
+    set_property(TARGET stencil_plans PROPERTY CUDA_ARCHITECTURES "${GPU_ARCHITECTURES}")
+    add_test(NAME stencil_plans COMMAND stencil_plans)
     add_test(NAME stencil_codegen_parser
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_codegen.py")
     get_filename_component(compiler_bin "${CMAKE_CUDA_COMPILER}" DIRECTORY)

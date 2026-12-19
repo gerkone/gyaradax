@@ -1,7 +1,6 @@
-#include "stencil_ffi.cuh"
+#include "layout.cuh"
 #include <gyaradax/execution/launch.cuh>
 
-#include "radius_batch.cuh"
 #include <gyaradax/ops/distribution.cuh>
 #include <gyaradax/execution/native/velocity.cuh>
 
@@ -52,38 +51,32 @@ extern "C" int gyaradax_moment_chunks(int rows, int spatial) {
     return MomentTile::chunks(rows, spatial);
 }
 
-// ── FFI Implementation ──────────────────────────────────────────────────────
+namespace {
+ffi::Error moments(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    const int rows = layout.integer(attr::n_rows), spatial = layout.integer(attr::n_spatial),
+              chunks = layout.integer(attr::n_chunks), nw = layout.integer(attr::n_w);
+    const bool physical = layout.integer(attr::use_g2f);
+    if (rows < 1 || spatial < 1 || chunks < 1 || (nw != 1 && nw != 2))
+        return ffi::Error::InvalidArgument("invalid field moment dimensions");
+    layout.set_batch(chunks, nw, spatial);
+    auto g = layout.input<double2>();
+    auto w0 = layout.input<double>(), w1 = layout.input<double>(), g2f = layout.input<double>();
+    auto apar = layout.input<double2>();
+    auto out = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid field moment arguments");
 
-ffi::Error FieldMomentsImpl(
-    cudaStream_t stream,
-    Complex g,
-    Real w0,
-    Real w1,
-    Real g2f,
-    Complex apar,
-    ffi::Result<Complex> partial,
-    I32<attr::n_rows> n_rows, I32<attr::n_spatial> n_spatial, I32<attr::n_chunks> n_chunks,
-    I32<attr::n_w> n_w, I32<attr::use_g2f> use_g2f
-) {
-    const int rows_per_chunk = divide_up(*n_rows, *n_chunks);
-    Launch launch{dim3(MomentTile::count(*n_spatial), *n_chunks), MomentTile::threads};
-
-    auto kernel = *n_w == 2
-        ? (*use_g2f ? field_moments_kernel<2, true> : field_moments_kernel<2, false>)
-        : (*use_g2f ? field_moments_kernel<1, true> : field_moments_kernel<1, false>);
-    const int64_t n = batch_count(*partial, *n_chunks, *n_w, *n_spatial);
-    for (int64_t i = 0; i < n; ++i) {
-        const double2* g_p = batch_at<const double2>(g, n, i);
-        const double* w0_p = batch_at<const double>(w0, n, i);
-        const double* w1_p = batch_at<const double>(w1, n, i);
-        const double* g2f_p = batch_at<const double>(g2f, n, i);
-        const double2* apar_p = batch_at<const double2>(apar, n, i);
-        double2* out = batch_at<double2>(*partial, n, i);
-        auto status = launch.submit(stream, kernel, g_p, w0_p, w1_p, g2f_p, apar_p, out,
-                                    *n_rows, *n_spatial, rows_per_chunk);
-        if (status != cudaSuccess) return launch_status(status);
-    }
+    const int rows_per_chunk = divide_up(rows, chunks);
+    Launch launch{dim3(MomentTile::count(spatial), chunks), MomentTile::threads};
+    auto kernel = nw == 2
+        ? (physical ? field_moments_kernel<2, true> : field_moments_kernel<2, false>)
+        : (physical ? field_moments_kernel<1, true> : field_moments_kernel<1, false>);
+    submit = batched(layout.batch, [=](cudaStream_t stream, Buffers b, int64_t i) {
+        return launch.submit(stream, kernel, g(b, i), w0(b, i), w1(b, i), g2f(b, i), apar(b, i),
+                             out(b, i), rows, spatial, rows_per_chunk);
+    });
     return ffi::Error::Success();
 }
+} // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(field_moments_ffi, FieldMomentsImpl);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(field_moments_ffi_initialize, initialize<moments>, bind_initialize());

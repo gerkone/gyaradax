@@ -31,7 +31,7 @@ class Library:
     @cache
     def target(self, name):
         target = self.prefix + name
-        ffi.register_ffi_target(target, ffi.pycapsule(getattr(self.lib, name)), platform="CUDA")
+        library.register_targets(self.lib, (name,), self.prefix)
         return target
 
     def redirect(self, name, *args, **kwargs):

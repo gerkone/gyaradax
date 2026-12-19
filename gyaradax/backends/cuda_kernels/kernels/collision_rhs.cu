@@ -1,9 +1,8 @@
-#include "stencil_ffi.cuh"
+#include "layout.cuh"
 #include <gyaradax/execution/launch.cuh>
 #include <gyaradax/execution/native/velocity.cuh>
 #include <gyaradax/ops/velocity.cuh>
 
-#include "radius_batch.cuh"
 #include <gyaradax/execution/native/shard_halo.cuh>
 
 using namespace stencil;
@@ -68,31 +67,31 @@ __global__ __launch_bounds__(CollisionTile::threads, CollisionTile::blocks) void
     }
 }
 
-ffi::Error CollisionRhsImpl(
-    cudaStream_t stream,
-    Complex df,
-    Real stencil,
-    Complex vp_halo,
-    Complex mu_halo,
-    ffi::Result<Complex> out,
-    I32<attr::nsp> nsp, I32<attr::nv> nv, I32<attr::nmu> nmu, I32<attr::ns> ns, I32<attr::nxy> nxy,
-    I32<attr::has_vp_halo> has_vp_halo, I32<attr::has_mu_halo> has_mu_halo)
-{
+namespace {
+ffi::Error collision(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
+    Layout layout{args, rets, attrs};
+    const int nsp = layout.integer(attr::nsp), nv = layout.integer(attr::nv), nmu = layout.integer(attr::nmu),
+              ns = layout.integer(attr::ns), nxy = layout.integer(attr::nxy);
+    const bool vp = layout.integer(attr::has_vp_halo), mu = layout.integer(attr::has_mu_halo);
+    if (nsp < 1 || nv < 1 || nmu < 1 || ns < 1 || nxy < 1)
+        return ffi::Error::InvalidArgument("invalid collision dimensions");
+    layout.set_batch(nsp, nv, nmu, ns, nxy);
+    auto df = layout.input<double2>();
+    auto weights = layout.input<double>();
+    auto vp_halo = layout.input<double2>(), mu_halo = layout.input<double2>();
+    auto out = layout.output();
+    if (!layout.complete()) return ffi::Error::InvalidArgument("invalid collision arguments");
+
     constexpr int threads = CollisionTile::threads;
-    const int nspat = (*ns) * (*nxy);
-    Launch launch{dim3(divide_up(nspat, threads), divide_up(*nv, CollisionTile::chunk), *nsp * *nmu),
+    Launch launch{dim3(divide_up(ns * nxy, threads), divide_up(nv, CollisionTile::chunk), nsp * nmu),
                   threads};
-    const int64_t n = batch_count(*out, *nsp, *nv, *nmu, *ns, *nxy);
-    for (int64_t i = 0; i < n; ++i) {
-        const double2* vh = *has_vp_halo ? batch_at<const double2>(vp_halo, n, i) : nullptr;
-        const double2* mh = *has_mu_halo ? batch_at<const double2>(mu_halo, n, i) : nullptr;
-        auto kernel = vh || mh ? collision_rhs_kernel<true> : collision_rhs_kernel<false>;
-        auto status = launch.submit(stream, kernel, batch_at<const double2>(df, n, i),
-                                    batch_at<const double>(stencil, n, i), vh, mh,
-                                    batch_at<double2>(*out, n, i), *nv, *nmu, *ns, *nxy);
-        if (status != cudaSuccess) return launch_status(status);
-    }
+    auto kernel = vp || mu ? collision_rhs_kernel<true> : collision_rhs_kernel<false>;
+    submit = batched(layout.batch, [=](cudaStream_t stream, Buffers b, int64_t i) {
+        return launch.submit(stream, kernel, df(b, i), weights(b, i), vp ? vp_halo(b, i) : nullptr,
+                             mu ? mu_halo(b, i) : nullptr, out(b, i), nv, nmu, ns, nxy);
+    });
     return ffi::Error::Success();
 }
+} // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(collision_rhs_ffi, CollisionRhsImpl);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(collision_rhs_ffi_initialize, initialize<collision>, bind_initialize());
