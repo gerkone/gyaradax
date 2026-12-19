@@ -1,5 +1,7 @@
 # Solver component benchmarks
 
+For per-kernel CUDA traffic, interface work and roofline estimates, use the [stencil analysis workflow](../../docs/performance/stencil-analysis.md).
+
 Run these commands from the repository root with the solver environment active. Set `--device` to an assigned GPU index or use `-1` to keep the current visibility.
 
 ```bash

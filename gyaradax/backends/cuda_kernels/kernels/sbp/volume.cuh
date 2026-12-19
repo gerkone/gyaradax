@@ -1,5 +1,6 @@
 #pragma once
 
+#include <gyaradax/ops/sbp/volume.cuh>
 #include <gyaradax/execution/sbp/volume.cuh>
 
 namespace sbp {

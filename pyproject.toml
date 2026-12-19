@@ -28,8 +28,9 @@ torax = ["torax>=2.0,<2.1"]
 [tool.setuptools.packages.find]
 include = ["gyaradax*"]
 
-# ship the bundled saturation-rule calibrations as package data
+# Ship the offline CUDA planning probes and saturation-rule calibrations.
 [tool.setuptools.package-data]
+"gyaradax.backends" = ["cuda_kernels/include/**/*.cuh", "cuda_kernels/include/gyaradax/analysis/*.cpp"]
 "gyaradax.quasilinear" = ["weights/*.json"]
 
 [tool.ruff]

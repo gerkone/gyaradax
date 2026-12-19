@@ -24,6 +24,15 @@ struct ProjectTile {
         return (rows + halos) * modes;
     }
 
+    __host__ __device__ static constexpr int halo_row(Strip strip, int row) {
+        static_assert(left == 1);
+        return row == 0 ? strip.start + Support::lower : strip.stop + row - left;
+    }
+
+    static dim3 grid(int na, int nv, int nk, int strips) {
+        return dim3(nv, stencil::divide_up(nk, modes), na * strips);
+    }
+    static dim3 block(int rows) { return dim3(modes, rows); }
     static constexpr size_t bytes(int rows) { return 2 * plane_stride(rows) * sizeof(Z); }
 };
 

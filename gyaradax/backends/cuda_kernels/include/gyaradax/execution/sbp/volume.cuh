@@ -3,10 +3,12 @@
 #include <gyaradax/execution/sbp/strip.cuh>
 #include <gyaradax/execution/schedule.cuh>
 #include <gyaradax/memory/ring.cuh>
-#include <gyaradax/ops/sbp/volume.cuh>
+#include <gyaradax/ops/collision.cuh>
+#include <gyaradax/types/physics.cuh>
 #include <gyaradax/types/sbp.cuh>
 
 namespace sbp {
+using stencil::VolumeTerms;
 
 // A strip owns the physical velocity ring, private outgoing moments, then
 // (upwind only) two correction planes with asymmetric spatial halos.

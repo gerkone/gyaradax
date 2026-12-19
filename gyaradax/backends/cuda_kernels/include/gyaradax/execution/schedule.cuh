@@ -23,6 +23,7 @@ struct SmResources {
 
 template <int Registers, int Blocks, class Arch = SmResources>
 struct LaunchBounds {
+    static constexpr int register_floor = Registers;
     static_assert(Blocks > 0 && Registers > 0);
     static constexpr int blocks = Blocks;
     static constexpr int threads = [] {
