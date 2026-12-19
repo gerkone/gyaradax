@@ -31,7 +31,7 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
     size_t nk = size_t(nx) * ny, cells = size_t(na) * nm * ns;
     size_t count = cells * nv, n = count * nk, reduced = cells * nk;
     if ((width != 3 && width != 4) || ns < min_cells || nv < 1 ||
-        nk == 0 || na * nm < 1 || na * nm > 65535 || reduced > INT_MAX || count > INT_MAX / 16)
+        nk == 0 || na * nm < 1 || na * nm > SmResources::max_grid_yz || reduced > INT_MAX || count > INT_MAX / 16)
         return ffi::Error::InvalidArgument("unsupported SBP volume extent");
 
     auto basis = args.get<Real>(BASIS);
@@ -190,25 +190,15 @@ ffi::Error launch(cudaStream_t stream, double plane_scale, int32_t mixed_arg,
 
         using Family = VolumeFamily<N>;
         static_assert(Family::Compact::tile_type::min_extent <= min_cells);
-        int device, sm_bytes, block_limit, reserved;
-        auto status = cudaGetDevice(&device);
+        SharedMemory shared{};
+        auto status = device_memory(shared);
         if (status != cudaSuccess) return launch_status(status);
-        status = cudaDeviceGetAttribute(&sm_bytes, cudaDevAttrMaxSharedMemoryPerMultiprocessor, device);
-        if (status != cudaSuccess) return launch_status(status);
-        status = cudaDeviceGetAttribute(&block_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device);
-        if (status != cudaSuccess) return launch_status(status);
-        status = cudaDeviceGetAttribute(&reserved, cudaDevAttrReservedSharedMemoryPerBlock, device);
-        if (status != cudaSuccess) return launch_status(status);
-        SharedMemory shared{size_t(sm_bytes), size_t(block_limit), size_t(reserved)};
         auto submit = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
             size_t bytes = Schedule::bytes(plan, p.moment_count());
-            auto kernel = sbp_volume<N, Work, Schedule>;
-            auto error = configure_shared(kernel, bytes, block_limit);
-            if (error != cudaSuccess) return launch_status(error);
-            kernel<<<grid, plan.threads(), bytes, stream>>>(p);
-            return launch_status(cudaGetLastError());
+            Launch launch{grid, unsigned(plan.threads()), bytes, shared.per_block};
+            return launch_status(launch.submit(stream, sbp_volume<N, Work, Schedule>, p));
         };
         return std::visit(submit, Family::Plans::select(ns, p.moment_count(), shared, tile_layout));
     };

@@ -1,4 +1,5 @@
 #include <type_traits>
+#include <gyaradax/execution/launch.cuh>
 
 #include "native/linear_rhs_es.cuh"
 #include "radius_batch.cuh"
@@ -10,25 +11,19 @@ using namespace stencil;
 using Spectrum = ffi::Buffer<ffi::DataType::C64>;
 using Output = ffi::Result<Complex>;
 
-template <class Math, Collisions Coll, class Schedule>
-cudaError_t launch(const Args<typename Math::Scalar>& a, int nsp, cudaStream_t stream) {
-    const int nt = SweepGrid::threads(a.grid.ns, a.grid.ky_tile);
-    const int blocks = Schedule::blocks(a.grid, nsp);
-    const size_t smem = Scratch<typename Math::Value>::bytes(nt);
-    auto kernel = a.extra.plane
-        ? linear_rhs_es_kernel<Work<Math, Coll, Plane::prefetched>, Schedule>
-        : linear_rhs_es_kernel<Work<Math, Coll, Plane::absent>, Schedule>;
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(smem));
-    if (e != cudaSuccess) return e;
-    kernel<<<blocks, nt, smem, stream>>>(a);
-    return cudaGetLastError();
-}
-
 template <class Math, Collisions Coll, Boundary Edges>
-cudaError_t launch_chunk(const Args<typename Math::Scalar>& a, int nsp, cudaStream_t stream) {
-    if (a.grid.nv % 32 == 0) return launch<Math, Coll, Sweep<32, Edges>>(a, nsp, stream);
-    if (a.grid.nv % 16 == 0) return launch<Math, Coll, Sweep<16, Edges>>(a, nsp, stream);
-    return launch<Math, Coll, Sweep<8, Edges>>(a, nsp, stream);
+cudaError_t launch_chunk(Args<typename Math::Scalar>& a, int nsp, cudaStream_t stream) {
+    using Storage = Scratch<typename Math::Value>;
+    using Family = SweepFamily<std::is_same_v<Math, DoubleSingle> && Coll == Collisions::separate, Edges>;
+    return Family::select(a.grid, [&]<class Schedule>() {
+        const int nt = a.grid.threads();
+        auto kernel = a.extra.plane
+            ? linear_rhs_es_kernel<Work<Math, Coll, Plane::prefetched>, Schedule>
+            : linear_rhs_es_kernel<Work<Math, Coll, Plane::absent>, Schedule>;
+        Launch launch{dim3(Schedule::grid_size(a.grid, nsp)), dim3(nt), Storage::bytes(nt),
+                      Storage::bytes(Schedule::threads)};
+        return launch.submit(stream, kernel, a);
+    });
 }
 
 template <class Math>
@@ -47,17 +42,16 @@ struct Handler {
 
     template <class SetOutput>
     static ffi::Error run(cudaStream_t stream, Grid g, const Inputs& in, Complex out, SetOutput set_output) {
-        if (g.ns <= 0 || g.nky <= 0 || g.ns > SweepGrid::max_threads)
-            return ffi::Error::InvalidArgument("electrostatic RHS needs 0 < ns <= 576 and nky > 0");
+        if (g.ns <= 0 || g.nky <= 0 || g.ns > max_rows)
+            return ffi::Error::InvalidArgument("invalid electrostatic RHS column dimensions");
         if (g.points() >= (1LL << 31))
             return ffi::Error::InvalidArgument("electrostatic RHS grid too large for 32-bit indices");
 
-        const SweepGrid grid = SweepGrid::tile(g);
         const int64_t n = batch_count(out, g.points());
         for (int64_t i = 0; i < n; ++i) {
             auto table = [&](Table b) { return batch_at<const Scalar>(b, n, i); };
             Args<Scalar> a{};
-            a.grid = grid;
+            a.grid = {g.nv, g.nmu, g.ns, g.nkx, g.nky, g.n_class, {}};
             a.df = batch_at<const double2>(in.df, n, i);
             a.phi = batch_at<const double2>(in.phi, n, i);
             a.bessel = table(in.bessel);

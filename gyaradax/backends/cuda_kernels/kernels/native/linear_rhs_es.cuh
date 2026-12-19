@@ -14,7 +14,6 @@ using stencil::first_tap;
 using stencil::end_tap;
 using stencil::parallel_width;
 using stencil::collision_width;
-using stencil::collision_shift;
 
 template <class Scalar>
 struct Args {
@@ -62,32 +61,28 @@ constexpr int off_kx = 1 << 30;
 
 // One block per (species, mu, kx, vpar chunk, ky tile), marching along vpar.
 template <class Op, class Schedule>
-__global__ __launch_bounds__(SweepGrid::max_threads, 2)
+__global__ __launch_bounds__(Schedule::threads, Schedule::blocks)
 void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     using Math = typename Op::Math;
     using Scalar = typename Math::Scalar;
     using Value = typename Math::Value;
     constexpr int ring_size = Velocity5::size;
     const auto& g = a.grid;
-    const int ns = g.ns, nky = g.nky, nv = g.nv, nmu = g.nmu, nkx = g.nkx, kyt = g.ky_tile;
+    const int ns = g.ns, nky = g.nky, nv = g.nv, nmu = g.nmu, nkx = g.nkx, kyt = g.modes.width;
 
     extern __shared__ double2 storage[];
-    Scratch<Value> scratch(reinterpret_cast<Value*>(storage), SweepGrid::threads(ns, kyt));
+    Scratch<Value> scratch(reinterpret_cast<Value*>(storage), g.threads());
     auto& ring = scratch.ring;
 
     const int tid = threadIdx.x;
-    const int n_tiles = g.n_tiles;
+    const int n_tiles = g.modes.count;
     const int n_vch = Schedule::chunks(nv);
     const int tile = blockIdx.x % n_tiles;
     const int vch = (blockIdx.x / n_tiles) % n_vch;
     const int mu = (blockIdx.x / (n_tiles * n_vch)) % nmu;
     const int kx = (blockIdx.x / (n_tiles * n_vch * nmu)) % nkx;
     const int sp = blockIdx.x / (n_tiles * n_vch * nmu * nkx);
-    const int s = tid / kyt;
-    const int ky_local = tid % kyt;
-    // padding threads of a partial last tile load a valid ky and never store
-    const bool live = tile * kyt + ky_local < nky;
-    const int ky = live ? tile * kyt + ky_local : nky - 1;
+    const auto [s, ky_local, ky, live] = g.modes.lane(tid, tile, nky);
     const int v0 = vch * Schedule::chunk;
     const int v1 = min(v0 + Schedule::chunk, nv);
 
@@ -120,10 +115,12 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     const double c_stage = a.acc_out ? __ldg(&a.coef[1]) : 0.0;
 
     auto load_plane = [&](int v, bool inside) {
-        ptrdiff_t shift = 0;
-        const bool halo = !inside && Schedule::halo &&
-            halo_shift(a.df, a.vp_halo, nullptr, sp, v, mu, nv, nmu, nspat, shift);
-        return inside || halo ? Math::read(a.df + shift, base0 + v * plane) : Value{};
+        if (inside) return Math::read(a.df, base0 + v * plane);
+        if constexpr (Schedule::halo) {
+            auto halo = stencil::halo_plane(a.vp_halo, nullptr, sp, v, mu, nv, nmu, nspat);
+            if (halo) return Math::read(halo, spatial);
+        }
+        return Value{};
     };
     #pragma unroll
     for (int d = Velocity5::lower; d < Velocity5::upper; ++d) {
@@ -178,18 +175,19 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
             // same-mu shifts reuse the ring, the remaining six need global loads
             const int cstride = nv * nmu * ns;
             const Scalar* cs = a.coll + ((sp * collision_width * nv + v) * nmu + mu) * ns + s;
-            rhs.add(my_df, Math::load(cs));
-            rhs.add(fv.template get<1>(), Math::load(cs + cstride));
-            rhs.add(fv.template get<-1>(), Math::load(cs + 2 * cstride));
+            const stencil::CollisionStencil<Math, int> op{cs, cstride};
+            op.centre(rhs, fv);
             #pragma unroll
-            for (int k = 3; k < collision_width; ++k) {
-                const int2 delta = collision_shift(k);
+            for (int k = op.first_neighbour; k < collision_width; ++k) {
+                const int2 delta = op.neighbour(k);
                 const int vv = v + delta.x, mm = mu + delta.y;
                 const bool inside = vv >= 0 && vv < nv && mm >= 0 && mm < nmu;
-                ptrdiff_t shift = 0;
-                if (inside || (Schedule::halo && halo_shift(a.df, a.vp_halo, a.mu_halo, sp, vv, mm, nv, nmu, nspat, shift))) {
-                    const Value f = Math::read(a.df + shift, ((sp * nv + vv) * nmu + mm) * nspat + spatial);
-                    rhs.add(f, Math::load(cs + k * cstride));
+                if (inside) {
+                    const Value f = Math::read(a.df, ((sp * nv + vv) * nmu + mm) * nspat + spatial);
+                    rhs.add(f, op.weight(k));
+                } else if constexpr (Schedule::halo) {
+                    auto halo = stencil::halo_plane(a.vp_halo, a.mu_halo, sp, vv, mm, nv, nmu, nspat);
+                    if (halo) rhs.add(Math::read(halo, spatial), op.weight(k));
                 }
             }
         }

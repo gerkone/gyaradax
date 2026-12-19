@@ -1,15 +1,9 @@
 #pragma once
 
-#include <cuda_runtime.h>
+#include <gyaradax/execution/schedule.cuh>
 
 namespace sbp {
-constexpr int default_shared_bytes = 48 * 1024;
-
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
-constexpr int resident_blocks = 2;
-#else
-constexpr int resident_blocks = 4;
-#endif
+constexpr int strip_modes = stencil::SmResources::warp / 2;
 
 struct Strip {
     int start, stop;

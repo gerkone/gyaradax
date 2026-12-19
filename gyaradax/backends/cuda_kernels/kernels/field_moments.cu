@@ -1,14 +1,16 @@
 #include "stencil_ffi.cuh"
+#include <gyaradax/execution/launch.cuh>
 
 #include "radius_batch.cuh"
 #include <gyaradax/ops/distribution.cuh>
+#include <gyaradax/execution/native/velocity.cuh>
 
 using namespace stencil;
 
 // partial field moments sum_r w_k[r, x] * f[r, x] over a chunk of (sp, v, mu) rows, f = g + g2f*apar if G2F
 
 template <int NW, bool G2F>
-__global__ __launch_bounds__(128)
+__global__ __launch_bounds__(MomentTile::threads)
 void field_moments_kernel(
     const double2* __restrict__ g,        // (n_rows, n_spatial)
     const double*  __restrict__ w0,       // (n_rows, n_spatial)
@@ -59,9 +61,8 @@ ffi::Error FieldMomentsImpl(
     I32<attr::n_rows> n_rows, I32<attr::n_spatial> n_spatial, I32<attr::n_chunks> n_chunks,
     I32<attr::n_w> n_w, I32<attr::use_g2f> use_g2f
 ) {
-    const int threads = 128;
-    const int rows_per_chunk = (*n_rows + *n_chunks - 1) / *n_chunks;
-    dim3 grid((*n_spatial + threads - 1) / threads, *n_chunks);
+    const int rows_per_chunk = divide_up(*n_rows, *n_chunks);
+    Launch launch{dim3(MomentTile::count(*n_spatial), *n_chunks), MomentTile::threads};
 
     auto kernel = *n_w == 2
         ? (*use_g2f ? field_moments_kernel<2, true> : field_moments_kernel<2, false>)
@@ -74,11 +75,11 @@ ffi::Error FieldMomentsImpl(
         const double* g2f_p = batch_at<const double>(g2f, n, i);
         const double2* apar_p = batch_at<const double2>(apar, n, i);
         double2* out = batch_at<double2>(*partial, n, i);
-        kernel<<<grid, threads, 0, stream>>>(
-            g_p, w0_p, w1_p, g2f_p, apar_p, out, *n_rows, *n_spatial, rows_per_chunk);
+        auto status = launch.submit(stream, kernel, g_p, w0_p, w1_p, g2f_p, apar_p, out,
+                                    *n_rows, *n_spatial, rows_per_chunk);
+        if (status != cudaSuccess) return launch_status(status);
     }
-
-    return launch_status(cudaGetLastError());
+    return ffi::Error::Success();
 }
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(field_moments_ffi, FieldMomentsImpl);

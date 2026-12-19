@@ -10,13 +10,38 @@ namespace stencil {
 struct SmResources {
     static constexpr int warp = 32, partitions = 4;
     static constexpr int registers = 65536, allocation = 256;
-    static constexpr int max_threads = 1024;
+    static constexpr int max_threads = 1024, max_grid_yz = 65535;
+    static constexpr size_t default_shared = 48 * 1024;
 
     static constexpr int reg_cap(int threads, int blocks) {
         int warps = (threads + warp - 1) / warp;
         int busiest = (warps * blocks + partitions - 1) / partitions;
         int cap = registers / partitions / busiest / allocation * allocation / warp;
         return cap < 255 ? cap : 255;
+    }
+};
+
+template <int Registers, int Blocks, class Arch = SmResources>
+struct LaunchBounds {
+    static_assert(Blocks > 0 && Registers > 0);
+    static constexpr int blocks = Blocks;
+    static constexpr int threads = [] {
+        int n = Arch::max_threads;
+        while (n && Arch::reg_cap(n, blocks) < Registers) n -= Arch::warp;
+        return n;
+    }();
+    static_assert(threads > 0);
+};
+
+__host__ __device__ constexpr int divide_up(int extent, int width) {
+    return 1 + (extent - 1) / width;
+}
+
+struct PointBlock {
+    static constexpr int threads = SmResources::warp * SmResources::partitions;
+    static constexpr int count(int points) { return divide_up(points, threads); }
+    static constexpr int active(int points) {
+        return points >= threads ? threads : divide_up(points, SmResources::warp) * SmResources::warp;
     }
 };
 
@@ -34,8 +59,9 @@ struct StripPlan {
     int strips, rows;
 
     static constexpr StripPlan balance(int extent, int capacity) {
-        int strips = 1 + (extent - 1) / capacity;
-        return {strips, 1 + (extent - 1) / strips};
+        if (capacity <= 0 || extent <= 0) return {};
+        int strips = divide_up(extent, capacity);
+        return {strips, divide_up(extent, strips)};
     }
 };
 
@@ -54,18 +80,14 @@ public:
 };
 
 template <class Tile, int Registers, int Blocks, class Arch = SmResources>
-struct Schedule {
+struct Schedule : LaunchBounds<Registers, Blocks, Arch> {
     using tile_type = Tile;
-    static constexpr int blocks = Blocks;
+    using LaunchBounds<Registers, Blocks, Arch>::threads;
+    using LaunchBounds<Registers, Blocks, Arch>::blocks;
     static constexpr int lanes = Tile::modes;
     static constexpr int rows_per_warp = Arch::warp / lanes;
     static constexpr int min_rows = Tile::min_rows;
-    static_assert(Arch::warp % lanes == 0 && Blocks > 0 && Registers > 0);
-    static constexpr int threads = [] {
-        int n = Arch::max_threads;
-        while (n && Arch::reg_cap(n, blocks) < Registers) n -= Arch::warp;
-        return n;
-    }();
+    static_assert(Arch::warp % lanes == 0);
     static_assert(threads / lanes >= Tile::min_rows);
     static_assert(Tile::min_extent >= Tile::min_rows);
 
@@ -80,7 +102,7 @@ struct Schedule {
 
     // empty when any strip would launch fewer than min_rows rows
     static constexpr Plan<Schedule> plan(int ns, int moments, SharedMemory shared) {
-        constexpr int max_strips = 65535;  // cuda grid.y
+        constexpr int max_strips = Arch::max_grid_yz;
         int rows = capacity(moments, shared);
         if (ns < Tile::min_extent || rows < Tile::min_rows) return {};
         auto plan = StripPlan::balance(ns, rows);

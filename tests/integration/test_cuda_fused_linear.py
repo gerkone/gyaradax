@@ -1,5 +1,7 @@
 """fused_linear (CUDA) against the default CUDA path: linear RHS and short trajectories."""
 
+from dataclasses import replace
+
 import jax
 import numpy as np
 import pytest
@@ -45,6 +47,8 @@ def _run(name, fused, grid):
         seed=7,
         mixed_precision=False,
     )
+    if grid["ns"] > GRID["ns"]:
+        params = replace(params, dt=params.dt * GRID["ns"] / grid["ns"])
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     plan = ops.plan(df, params)
@@ -63,7 +67,11 @@ def _run(name, fused, grid):
         pytest.param("kinetic_collisions", {**GRID, "nky": 64}, id="two-ky-tiles"),
         pytest.param("kinetic_collisions", {**GRID, "nky": 37}, id="partial-ky-tile"),
         pytest.param("kinetic_collisions", {**GRID, "nvpar": 36}, id="vpar-tail"),
-        # Only four whole ky columns fit per block even though 128 * 9 == 2 * 576.
+        pytest.param(
+            "kinetic_collisions",
+            {"nvpar": 8, "nmu": 2, "ns": 514, "nkx": 7, "nky": 3},
+            id="tall-column",
+        ),
         pytest.param(
             "kinetic_collisions",
             {"nvpar": 8, "nmu": 2, "ns": 128, "nkx": 11, "nky": 9},

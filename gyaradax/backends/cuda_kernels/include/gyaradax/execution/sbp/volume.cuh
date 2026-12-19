@@ -13,7 +13,7 @@ namespace sbp {
 template <VolumeNumerics N, int HaloPlanes> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
-    static constexpr int modes = 16, halo_rows = N.closure;
+    static constexpr int modes = strip_modes, halo_rows = N.closure;
     static constexpr int min_rows = 2 * halo_rows, min_extent = min_rows;
     static_assert(HaloPlanes >= 2);
     using Ring = stencil::row_ring<Z, stencil::Velocity5, modes, halo_rows, HaloPlanes>;
@@ -34,7 +34,7 @@ template <VolumeNumerics N, int HaloPlanes> struct VolumeTile {
 
     // Group mu blocks per (a, strip, k-tile) on upwind for correction reuse in L2.
     static dim3 grid(int na, int nm, int nk, int strips) {
-        int nk_blocks = (nk + modes - 1) / modes;
+        int nk_blocks = stencil::divide_up(nk, modes);
         return N.upwind() ? dim3(nk_blocks * nm, strips, na) : dim3(nk_blocks, strips, na * nm);
     }
 };

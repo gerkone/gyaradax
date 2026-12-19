@@ -9,12 +9,15 @@ namespace sbp {
 // Two alternating mu planes, each extended by the asymmetric third difference.
 struct ProjectTile {
     using Support = stencil::Project4;
-    static constexpr int modes = 16, max_rows = 18;
+    using Bounds = stencil::LaunchBounds<56, 4>;
+    using SkinBounds = stencil::LaunchBounds<72, 3>;
+    static_assert(Bounds::threads == SkinBounds::threads);
+    static constexpr int modes = strip_modes, max_rows = Bounds::threads / modes;
     static constexpr int left = -Support::lower, halos = left + Support::upper;
-    static constexpr int threads = modes * max_rows;
+    static_assert(Bounds::threads % modes == 0);
 
     template <int Rank, bool HasSkin> static consteval int blocks() {
-        return (Rank == 2 && HasSkin && resident_blocks > 2) ? 3 : resident_blocks;
+        return Rank == 2 && HasSkin ? SkinBounds::blocks : Bounds::blocks;
     }
 
     __host__ __device__ static constexpr int plane_stride(int rows) {

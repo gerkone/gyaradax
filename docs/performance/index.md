@@ -152,6 +152,10 @@ The linear RHS as one fused kernel.
 The bracket as separate passes (left) and fused into cuFFT callbacks (right).
 ```
 
+### CUDA stencil schedules
+
+Native and SBP stencils share the same register allocation model, tile balancing and CUDA launch code. Their spatial dependencies determine which axis can be divided. Native parallel maps can connect arbitrary spatial rows, so a block keeps whole field lines and divides the binormal modes. SBP uses local spatial differences with explicit halos and divides the spatial rows.
+
 ### SBP volume update
 
 The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution. If collisions are enabled, the collision operator supplies a separate contribution on the physical distribution.
