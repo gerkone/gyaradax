@@ -324,3 +324,20 @@ The following rates use the same timing protocol. Kinetic cases use meshes of 1 
 The electromagnetic run uses $A_\parallel$, $\beta=0.005$, a constrained origin and collision frequency 0.1 with energy scattering, friction and both conservation corrections. The total and self-collision stencils share a velocity block with one exterior plane per side. Physical boundaries use zero padding and adjacent shards exchange neighbouring planes. The block is temporary. On one GPU the logical padded block is 1.56 GiB and the measured allocator peak for the full run is 20.31 GiB.
 
 For linked SBP with upwind damping, the volume solve couples all species and parallel velocities independently at each $k_y$. When $\mu$ is split, all parallel velocities are local and $P$ divides the number of $k_y$ modes, each device solves a subset of modes after projecting onto the $\mu$ basis. This moves the smaller projections before expanding them over the rational approximation's poles. The largest collective array is 134.30 MiB on the two-device species split and 26.86 MiB on the four- and eight-device meshes. Include the projection and return exchanges when estimating upwind scaling.
+
+### Weak scaling along the magnetic moment axis
+
+Keep the work per GPU fixed by setting the mesh to $1 \times 1 \times P$ and multiplying the number of magnetic moment points by $P$. The kinetic runs use $12P$ points and the adiabatic runs use $8P$. The velocity domain remains fixed, so the perpendicular velocity spacing decreases by a factor of $P$. Each GPU retains the single-device distribution shape and FFT batch size.
+
+The table reports ms per step on one NVLink-connected H200 node with JAX 0.12.1. The workloads and timing protocol are the same as above, with fresh single-device measurements. Weak-scaling efficiency is $T(1)/T(P)$. Aggregate grid throughput grows by $P T(1)/T(P)$.
+
+| Workload | 1 GPU | 2 GPUs | 4 GPUs | 8 GPUs | 8-GPU efficiency | 8-GPU throughput gain |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kinetic electrostatic | 131.27 | 133.44 | 134.68 | 136.34 | 96.3% | 7.70× |
+| Kinetic electromagnetic with collisions | 281.01 | 288.17 | 290.69 | 293.54 | 95.7% | 7.66× |
+| Kinetic linked upwind | 153.75 | 161.94 | 161.96 | 163.45 | 94.1% | 7.53× |
+| Adiabatic electrostatic | 14.60 | 15.04 | 15.15 | 15.22 | 95.9% | 7.67× |
+
+Grid throughput and simulated time per wall second can diverge. In the collisional run the mean timestep fell from 0.004 at 12 points to 0.00009746 at 96 points. The latter matched the coupled solver's linear stability limit with its safety factor. At eight GPUs the run advanced 2.33% as much simulated time per wall second as the single-device run. The finer velocity grid makes the explicit collision operator stiffer.
+
+Setup and initialization also grew from 73 to 322 seconds for this case. Peak JAX memory per GPU rose from 20.31 to 25.25 GiB. For kinetic electrostatics the corresponding peaks were 15.24 and 16.67 GiB. These measurements cover a single node and refinement along $\mu$ only.
