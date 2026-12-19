@@ -1,7 +1,7 @@
 #pragma once
 
 #include <gyaradax/ops/complex.cuh>
-#include <gyaradax/ops/distribution.cuh>
+#include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
 #include <gyaradax/types/sbp.cuh>
 
@@ -101,18 +101,14 @@ __device__ __forceinline__ double2 load2(const double *ptr) {
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
 
 template <VolumeNumerics N, VolumeWork Work>
-__device__ __forceinline__ Z physical(const Volume<N, Work> &p, size_t i, int av, int c,
-                                      int u, int j) {
+__device__ __forceinline__ Z physical(const Volume<N, Work> &p, size_t i,
+                                      EmPoint point) {
     auto g = stencil::load_physical(p.g, stencil::phase_index<size_t>{i});
     if constexpr (N.has_apar) {
-        if (p.mixed.value) {
-            double skin = (__ldg(p.vfac.value + av) * __ldg(p.coeff + 6 * c)) *
-                          __ldg(&stencil::gyro_view<const double>{p.bessel.value}[stencil::gyro_index{u}]);
-            return stencil::reconstruct(
-                       stencil::Mixed{g.data}, skin,
-                       __ldg(&stencil::field_view<const Z>{p.apar.value}[stencil::field_index{j}]))
-                .data;
-        }
+        if (p.mixed.value)
+            return from_mixed(p, stencil::Mixed{g.data},
+                              stencil::view<const double, stencil::coeff_index, 6>{p.coeff}, point,
+                                 VelocityFactor{p.vfac.value}).data;
     }
     return g.data;
 }
@@ -222,10 +218,9 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N, Work> &p, VolumeCell cel
     Z y = iaxpy({}, -drift, f);
     y = iaxpy(y, __fma_rn(-drift, cf01.x, drive), psi);
     if constexpr (N.has_apar) {
-        double chi = __ldg(p.vfac.value + av) *
-                     __ldg(&stencil::gyro_view<const double>{p.bessel.value}[stencil::gyro_index{int(u)}]);
-        y = iaxpy(y, drive * chi,
-                  __ldg(&stencil::field_view<const Z>{p.apar.value}[stencil::field_index{j}]));
+        EmPoint point{{av}, {c}, {int(u)}, {j}};
+        auto chi = stencil::factored_view{VelocityFactor{p.vfac.value}, GyroFactor{p.bessel.value}};
+        y = iaxpy(y, drive * chi[point], stencil::field_view<const Z>{p.apar.value}.read(point));
     }
     y = axpy(y, __ldg(p.hyper + k), f);
     if (p.coll) y = axpy(y, 1, p.coll[i]);

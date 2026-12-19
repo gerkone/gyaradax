@@ -41,6 +41,25 @@ static_assert(sizeof(Physical) == sizeof(double2));
 static_assert(!std::convertible_to<Mixed, Physical>);
 static_assert(!std::convertible_to<Response, Physical>);
 
+using Skin = factored_view<sbp::VelocityFactor, view<const double, coeff_index, 6>, sbp::GyroFactor>;
+static_assert(Indexable<Skin, sbp::EmPoint>);
+static_assert(!Indexable<Skin, point<species_v_index, gyro_index>>);
+static_assert(!Indexable<Skin, point<coeff_index, gyro_index>>);
+static_assert(sizeof(Skin) == 3 * sizeof(const double*));
+
+constexpr bool factors() {
+    constexpr double v[] = {2, 3}, bessel[] = {5, 7, 11, 13};
+    double packed[24]{};
+    packed[18] = 17;
+    constexpr sbp::EmLayout layout{1, 2, 2};
+    auto p = layout.advance(layout.at(0, 0, 0, 1, 2), 1);
+    Skin skin{{v}, {packed}, {bessel}};
+    auto cached = factored_view{fixed_factor<double, species_v_index>{v[1]},
+                                view<const double, coeff_index, 6>{packed}, sbp::GyroFactor{bessel}};
+    return skin[p] == 3 * 17 * 11 && cached[p] == skin[p] && p.field_index::offset == 2;
+}
+static_assert(factors());
+
 static_assert(ParallelBlock{512, 16, 32}.valid());
 static_assert(!ParallelBlock{256, 16, 32}.valid());
 static_assert(!ParallelBlock{512, 16, 32, true}.valid());
