@@ -34,6 +34,17 @@ def _setup(name, mixed_precision):
     return df, geometry, params, state, linear_precompute(geometry, params)
 
 
+@pytest.mark.parametrize("override", ["bessel", "chi_correction"])
+@pytest.mark.parametrize("budget", [1, spectral._NL_CHUNK_BYTES], ids=["chunked", "batched"])
+def test_bracket_rejects_mismatched_vpar(monkeypatch, override, budget):
+    df, geometry, params, _, pre = _setup("kinetic_es", mixed_precision=False)
+    ops = create_ops(pre, params)
+    monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
+    bad = df[:, :4].real if override == "bessel" else df[:, :4]
+    with pytest.raises(ValueError, match=rf"{override}.*vpar.*1 or 8.*got 4"):
+        ops.nonlinear_term_iii(df, df[0, 0, 0], geometry, **{override: bad})
+
+
 @pytest.mark.parametrize("use_z2z", [False, True], ids=("r2c", "z2z"))
 @pytest.mark.parametrize(
     "mixed_precision,bitwise",

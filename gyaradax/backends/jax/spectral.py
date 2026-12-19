@@ -154,26 +154,29 @@ def bracket(
             return chunk(f, j0, correction)
         width = nv // count
 
-        def apply_block(start):
-            def block(x):
-                if x is None or x.shape[0] == 1:
-                    return x
-                return jax.lax.dynamic_slice_in_dim(x, start, width)
+        def blocks(x):
+            # keep velocity-independent inputs outside the map
+            if x is None or x.shape[0] == 1:
+                return None
+            return x.reshape(count, width, *x.shape[1:])
 
-            return chunk(block(f), block(j0), block(correction))
+        def apply_block(xs):
+            values, weights, corr = xs
+            return chunk(
+                values, j0 if weights is None else weights, correction if corr is None else corr
+            )
 
-        return jax.lax.map(apply_block, jnp.arange(0, nv, width)).reshape(f.shape)
+        inputs = blocks(f), blocks(j0), blocks(correction)
+        return jax.lax.map(apply_block, inputs).reshape(f.shape)
 
     if df.ndim == 5:
         nl = per_species(df, bessel, chi_correction)
-    elif df.ndim == 6:
+    else:
         args = df, bessel, chi_correction
         if math.prod(df.shape[:4]) * plane_bytes > _NL_CHUNK_BYTES:
             nl = jax.lax.map(lambda xs: per_species(*xs), args)
         else:
             nl = jax.vmap(per_species)(*args)
-    else:
-        raise ValueError(f"nonlinear_term_iii: expected df with ndim 5 or 6, got {df.ndim}")
     if exclude_zero_mode:
         nl = nl.at[..., pre.grid.ixzero, pre.grid.iyzero].set(0.0)
     return nl

@@ -29,7 +29,9 @@ def _bracket_mrad(
     else:
         m = native if choice == "native" else int(choice)
     if m < m_min:
-        raise ValueError(f"GYARADAX_BRACKET_MRAD={choice} aliases: the kx product needs {m_min}")
+        raise ValueError(
+            f"mrad={m} (GYARADAX_BRACKET_MRAD={choice}) aliases: the kx product needs {m_min}"
+        )
     return m
 
 

@@ -191,7 +191,7 @@ def test_bracket_rejects_mismatched_spatial_grid():
 def test_bracket_rejects_short_padding_on_offset_grid(monkeypatch, choice):
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", choice)
     pre = dict(grid=SimpleNamespace(ixzero=30), spectral=SimpleNamespace(mphi=96, mrad=128))
-    with pytest.raises(ValueError, match="kx product needs 139"):
+    with pytest.raises(ValueError, match=rf"mrad=128 .*GYARADAX_BRACKET_MRAD={choice}.*needs 139"):
         _plan(GKParams(non_linear=True), (8, 2, 8, 85, 32), **pre)
 
 

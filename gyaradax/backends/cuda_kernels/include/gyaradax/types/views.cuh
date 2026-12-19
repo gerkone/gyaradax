@@ -15,7 +15,8 @@ struct gyro_index { int offset; };
 struct field_index { int offset; };
 struct species_v_index { int offset; };
 struct coeff_index { int offset; };
-struct mode_index { int offset; };
+struct kx_index { int offset; };    // retained kx column
+struct mode_index { int offset; };  // flattened kx * nky + ky
 struct position_index { int offset; };
 struct velocity_index { int offset; };
 // one end of a field line, side * modes + mode

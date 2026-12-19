@@ -82,8 +82,19 @@ class JAXOps(LinearStencils, SolverOps):
         bpar: jnp.ndarray | None = None,
         plan=None,
     ) -> jnp.ndarray:
+        if df.ndim not in (5, 6):
+            raise ValueError(f"nonlinear_term_iii: expected df with ndim 5 or 6, got {df.ndim}")
         if bessel is None:
             bessel = self.pre.species.bessel
+        # validate the global vpar axis before sharding can reduce it to a singleton
+        nv = df.shape[-5]
+        for name, x in (("bessel", bessel), ("chi_correction", chi_correction)):
+            if x is None:
+                continue
+            if x.ndim != df.ndim:
+                raise ValueError(f"{name} must have {df.ndim} dimensions, got {x.ndim}")
+            if x.shape[-5] not in (1, nv):
+                raise ValueError(f"{name} vpar length must be 1 or {nv}, got {x.shape[-5]}")
         if apar is not None or bpar is not None:
             if chi_correction is not None:
                 raise ValueError("pass either chi_correction or apar/bpar, not both")
