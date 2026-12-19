@@ -9,7 +9,6 @@ from gyaradax.operators.precompute import (
     extended_firstdim_fft_size,
     extended_seconddim_fft_size,
     pack_half_spectrum,
-    pack_half_spectrum_gather,
     unpack_half_spectrum,
 )
 
@@ -28,10 +27,9 @@ def test_real_spectrum_packing(nkx, nky):
     expected = np.zeros((len(sources), mrad, width), dtype=np.complex128)
     expected[:, kx, :nky] = modes
     indices = build_jind(nkx, mrad, nkx // 2)
-    for pack in (pack_half_spectrum, pack_half_spectrum_gather):
-        padded = pack(jnp.asarray(modes), indices, mrad, width)
-        np.testing.assert_array_equal(padded, expected)
-        np.testing.assert_array_equal(unpack_half_spectrum(padded, indices, nky), modes)
-        real = jnp.fft.irfft2(padded, s=(mrad, mphi))
-        actual = unpack_half_spectrum(jnp.fft.rfft2(real), indices, nky)
-        np.testing.assert_allclose(actual, modes, rtol=2e-14, atol=2e-14)
+    padded = pack_half_spectrum(jnp.asarray(modes), indices, mrad, width)
+    np.testing.assert_array_equal(padded, expected)
+    np.testing.assert_array_equal(unpack_half_spectrum(padded, indices, nky), modes)
+    real = jnp.fft.irfft2(padded, s=(mrad, mphi))
+    actual = unpack_half_spectrum(jnp.fft.rfft2(real), indices, nky)
+    np.testing.assert_allclose(actual, modes, rtol=2e-14, atol=2e-14)

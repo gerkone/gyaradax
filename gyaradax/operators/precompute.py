@@ -281,27 +281,10 @@ def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKP
 def pack_half_spectrum(
     spec_kxky: jnp.ndarray, jind: jnp.ndarray, mrad: int, mphiw3: int
 ) -> jnp.ndarray:
-    """Scatter modes into the zero-padded half spectrum of the dealiased grid.
+    """Gather FFT rows, including a zero row for padding, in one batched operation.
 
-    Args:
-        spec_kxky: Modes, (..., nkx, nky).
-        jind: FFT-order index of each kx mode.
-        mrad: Dealiased x length.
-        mphiw3: Half-spectrum y length.
-
-    Returns:
-        Half spectrum, (..., mrad, mphiw3).
-    """
-    out_shape = spec_kxky.shape[:-2] + (mrad, mphiw3)
-    out = jnp.zeros(out_shape, dtype=jnp.complex128)
-    nky = spec_kxky.shape[-1]
-    return out.at[..., jind, :nky].set(spec_kxky)
-
-
-def pack_half_spectrum_gather(
-    spec_kxky: jnp.ndarray, jind: jnp.ndarray, mrad: int, mphiw3: int
-) -> jnp.ndarray:
-    """:func:`pack_half_spectrum` as a gather, which stays one kernel under ``vmap``.
+    Inverting the small index vector avoids scattering every velocity batch
+    into a full complex128 workspace under vmap.
 
     Args:
         spec_kxky: Modes, (..., nkx, nky).
