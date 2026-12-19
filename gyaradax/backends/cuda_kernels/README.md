@@ -86,10 +86,13 @@ Native and SBP are peers. The headers under `include/gyaradax/` use CUDA and C++
 Save the baseline library before rebuilding. Use the same toolkit, build type and GPU architectures for both libraries. From this directory run
 
 ```bash
-cmake --build _build --target stencil_contracts
+cmake --build _build --parallel
 ctest --test-dir _build --output-on-failure
 python tests/compare_codegen.py /path/to/baseline.so _build/libgyaradax_cuda.so
+python tests/compare_codegen.py --check-spills _build/libgyaradax_cuda.so
 ```
+
+Backend builds register the spill check and its parser tests with CTest. The check disassembles each SBP volume specialization, finds backward branches spanning a block barrier and rejects local stores in those loops. It counts local loads separately, since these can reload invariants saved before the loop rather than values spilled on every iteration. It fails if the family or loop is missing. To inspect another sweep with the same loop structure use `--kernel NAME`.
 
 The contract test runs on a CPU. It checks valid and invalid compositions, scratch sizes and the partial ky tile case. The comparison uses `cuobjdump`, `readelf` and `c++filt`. It counts identical device text and resource records per architecture and kernel family, allowing C++ template names to change. A difference returns a nonzero exit status for inspection. Matching sets alone cannot verify dispatch, host launch dimensions or runtime.
 
