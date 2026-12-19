@@ -11,16 +11,18 @@ namespace {
 using namespace sbp;
 using namespace stencil;
 
+struct projection_basis_index { size_t offset; };
+
 template <bool HasSkin> struct Projection {
     Chain chain;
     const Z *__restrict__ g;
-    const Z *__restrict__ psi;
-    const double *__restrict__ amplitude;
-    const double *__restrict__ maxwell;
-    const double *__restrict__ basis;
-    [[no_unique_address]] OptionalField<HasSkin, const Z *__restrict__> apar;
-    [[no_unique_address]] OptionalField<HasSkin, const double *__restrict__> bessel;
-    [[no_unique_address]] OptionalField<HasSkin, const double *__restrict__, 1> vfac;
+    gyro_view<const Z> psi;
+    CellFactor amplitude;
+    CellFactor maxwell;
+    view<const double, projection_basis_index> basis;
+    [[no_unique_address]] OptionalField<HasSkin, stencil::field_view<const Z>> apar;
+    [[no_unique_address]] OptionalField<HasSkin, GyroFactor> bessel;
+    [[no_unique_address]] OptionalField<HasSkin, VelocityFactor, 1> vfac;
     Z *__restrict__ hl;
     Z *__restrict__ hr;
     int nm, nv, na;
@@ -62,14 +64,14 @@ void sbp_upwind_project(Projection<HasSkin> p) {
         if (pos < 0) return Z{};
         auto point = EmLayout{p.nm, chain.ns, chain.nk}.at(a, av, m, row_s, pos);
         size_t i = size_t(av * p.nm + m) * stride + pos;
-        double maxwell = CellFactor{p.maxwell}.read(point);
+        double maxwell = p.maxwell.read(point);
         Physical f = load_physical(p.g, phase_index<size_t>{i});
         if constexpr (HasSkin)
             f = from_mixed(p, Mixed{f.data}, fixed_factor<double, coeff_index>{maxwell},
                            point,
-                              VelocityFactor{p.vfac.value});
-        return accumulate_response({}, CellFactor{p.amplitude}.read(point), f, maxwell,
-                                   gyro_view<const Z>{p.psi}.read(point));
+                              p.vfac.value);
+        return accumulate_response({}, p.amplitude.read(point), f, maxwell,
+                                   p.psi.read(point));
     };
 
     Z left[Rank]{}, right[Rank]{};
@@ -91,8 +93,8 @@ void sbp_upwind_project(Projection<HasSkin> p) {
 #pragma unroll
             for (int r = 0; r < Rank; ++r) {
                 size_t b = size_t((a * p.nm + m) * Rank + r) * stride;
-                left[r] = axpy(left[r], __ldg(p.basis + b + j), d);
-                right[r] = axpy(right[r], __ldg(p.basis + b + next), d);
+                left[r] = axpy(left[r], p.basis.read({b + j}), d);
+                right[r] = axpy(right[r], p.basis.read({b + next}), d);
             }
         }
         if (m + 1 < p.nm) [[likely]] {
@@ -119,10 +121,20 @@ constexpr int gram_count(bool odd, bool paired) {
     return GBE + 1 + !paired;
 }
 
+struct pole_index { int offset; };
+struct pole_mode_index { int offset; };
+struct pole_coeff_index { int offset; };
+struct gram_index { int offset; };
+struct transform_index { int64_t offset; };
+
 struct Poles {
     Chain chain;
     const Z *hl, *hr;
-    const double *coef, *lambda, *one_plus, *omega, *phi, *gram;
+    view<const double, pole_coeff_index> coef;
+    view<const double, pole_mode_index> lambda, one_plus;
+    view<const double, pole_index> omega;
+    view<const double, transform_index> phi;
+    view<const double, gram_index> gram;
     Z *ol, *on;
     int na, nv, count;
 };
@@ -210,9 +222,9 @@ __device__ void woodbury_both(const Poles &p, int j, int pole, const double (&la
             for (int i = 0; i < n; ++i) {
 #pragma unroll
                 for (int r = 0; r < Cfg.rank; ++r)
-                    c[i][r] = __ldg(p.coef + ((i * p.na + a) * Cfg.rank + r) * stride + j);
+                    c[i][r] = p.coef.read({((i * p.na + a) * Cfg.rank + r) * stride + j});
             }
-            auto tab = [&](int t) { return __ldg(p.gram + (t * p.na + a) * p.count + pole); };
+            auto tab = [&](int t) { return p.gram.read({(t * p.na + a) * p.count + pole}); };
             double ge = tab(GE), gbe = tab(GBE);
             double go = 0.0, gbo = 0.0, xeo = 0.0;
             if constexpr (Cfg.ko > 0) {
@@ -263,11 +275,11 @@ __device__ void woodbury_both(const Poles &p, int j, int pole, const double (&la
 #pragma unroll
                     for (int r = 0; r < Cfg.rank; ++r) {
                         auto coef = [&](int u) {
-                            return __ldg(p.coef + ((u * p.na + a) * Cfg.rank + r) * stride + j);
+                            return p.coef.read({((u * p.na + a) * Cfg.rank + r) * stride + j});
                         };
                         dot += coef(i) * coef(l);
                     }
-                    auto tab = [&](int t) { return __ldg(p.gram + (t * p.na + a) * p.count + pole); };
+                    auto tab = [&](int t) { return p.gram.read({(t * p.na + a) * p.count + pole}); };
                     if (odd == other) {
                         g += dot * tab(odd ? GO : GE);
                         if (i == l) comp += dot * tab(odd ? GBO : GBE);
@@ -290,7 +302,7 @@ __device__ void woodbury_both(const Poles &p, int j, int pole, const double (&la
     }
     T adj[n][n];
     T inv;
-    invert_adj(mat, adj, inv, -__ldg(p.omega + pole));
+    invert_adj(mat, adj, inv, -p.omega.read({pole}));
     if constexpr (Cfg.paired) {
 #pragma unroll
         for (int i = 0; i < n; ++i) {
@@ -351,7 +363,7 @@ __device__ __forceinline__ PoleWindow prepare_window(const Poles &p, int j, int 
     const int prev = chain.cell(s - 1, k);
     const bool left = chain.complete(s, k);
     const bool right = chain.previous_complete(s, k, prev);
-    const bool open_right = s == chain.ns - 1 && chain.links[chain.nk + k] < 0;
+    const bool open_right = s == chain.ns - 1 && chain.links.read({chain.nk + k}) < 0;
     if (clear && (!left || (prev >= 0 && !right) || open_right)) {
         for (int av = row; av < p.na * p.nv; av += Rows) {
 #pragma unroll
@@ -475,7 +487,7 @@ __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
     int m = Cfg.paired ? p.nv / 2 : p.nv;
     int total_u = p.na * m;
     auto coef = [&](int i, int a, int r) {
-        return __ldg(p.coef + ((i * p.na + a) * rank + r) * stride + j);
+        return p.coef.read({((i * p.na + a) * rank + r) * stride + j});
     };
     if (!__any_sync(0xffffffffu, active)) return;
 
@@ -483,8 +495,8 @@ __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
     if (active) {
 #pragma unroll
         for (int i = 0; i < n; ++i) {
-            lam[i] = __ldg(p.lambda + i * stride + j);
-            one_plus[i] = __ldg(p.one_plus + i * stride + j);
+            lam[i] = p.lambda.read({i * stride + j});
+            one_plus[i] = p.one_plus.read({i * stride + j});
         }
     }
 
@@ -510,59 +522,59 @@ __global__ void sbp_upwind_zolotarev_dmma(Poles p) {
     int phi_species = p.count * m;
     auto load_phi_an = [&](int tab, int a, int base, int v0, double &a0, double &a1, double &a2,
                            double &a3, double &a4, double &a5, double &a6, double &a7) {
-        const double *pb = p.phi + (tab * p.na + a) * phi_species;
-        const double *r0 = pb + (base + g) * m + v0 + t;
-        const double *r1 = r0 + 8 * m;
+        int64_t pb = (tab * p.na + a) * phi_species;
+        int64_t r0 = pb + (base + g) * m + v0 + t;
+        int64_t r1 = r0 + 8 * m;
         if (base + 15 < p.count && (Split || v0 + 15 < m)) [[likely]] {
-            a0 = __ldg(r0 + 0);
-            a1 = __ldg(r1 + 0);
-            a2 = __ldg(r0 + 4);
-            a3 = __ldg(r1 + 4);
-            a4 = __ldg(r0 + 8);
-            a5 = __ldg(r1 + 8);
-            a6 = __ldg(r0 + 12);
-            a7 = __ldg(r1 + 12);
+            a0 = p.phi.read({r0});
+            a1 = p.phi.read({r1});
+            a2 = p.phi.read({r0 + 4});
+            a3 = p.phi.read({r1 + 4});
+            a4 = p.phi.read({r0 + 8});
+            a5 = p.phi.read({r1 + 8});
+            a6 = p.phi.read({r0 + 12});
+            a7 = p.phi.read({r1 + 12});
         } else {
             bool p0 = base + g < p.count, p1 = base + g + 8 < p.count;
             bool k0 = v0 + t < m, k1 = v0 + t + 4 < m, k2 = v0 + t + 8 < m, k3 = v0 + t + 12 < m;
-            a0 = (p0 && k0) ? __ldg(r0 + 0) : 0.0;
-            a1 = (p1 && k0) ? __ldg(r1 + 0) : 0.0;
-            a2 = (p0 && k1) ? __ldg(r0 + 4) : 0.0;
-            a3 = (p1 && k1) ? __ldg(r1 + 4) : 0.0;
-            a4 = (p0 && k2) ? __ldg(r0 + 8) : 0.0;
-            a5 = (p1 && k2) ? __ldg(r1 + 8) : 0.0;
-            a6 = (p0 && k3) ? __ldg(r0 + 12) : 0.0;
-            a7 = (p1 && k3) ? __ldg(r1 + 12) : 0.0;
+            a0 = (p0 && k0) ? p.phi.read({r0}) : 0.0;
+            a1 = (p1 && k0) ? p.phi.read({r1}) : 0.0;
+            a2 = (p0 && k1) ? p.phi.read({r0 + 4}) : 0.0;
+            a3 = (p1 && k1) ? p.phi.read({r1 + 4}) : 0.0;
+            a4 = (p0 && k2) ? p.phi.read({r0 + 8}) : 0.0;
+            a5 = (p1 && k2) ? p.phi.read({r1 + 8}) : 0.0;
+            a6 = (p0 && k3) ? p.phi.read({r0 + 12}) : 0.0;
+            a7 = (p1 && k3) ? p.phi.read({r1 + 12}) : 0.0;
         }
     };
     auto load_phi_sy = [&](int tab, int a, int base, int v0, double &a0, double &a1, double &a2,
                            double &a3, double &a4, double &a5, double &a6, double &a7) {
-        const double *pb = p.phi + (tab * p.na + a) * phi_species;
-        const double *r0 = pb + (base + t) * m + v0 + g;
-        const double *r1 = r0 + 4 * m;
-        const double *r2 = r0 + 8 * m;
-        const double *r3 = r0 + 12 * m;
+        int64_t pb = (tab * p.na + a) * phi_species;
+        int64_t r0 = pb + (base + t) * m + v0 + g;
+        int64_t r1 = r0 + 4 * m;
+        int64_t r2 = r0 + 8 * m;
+        int64_t r3 = r0 + 12 * m;
         if (base + 15 < p.count && (Split || v0 + 15 < m)) [[likely]] {
-            a0 = __ldg(r0 + 0);
-            a1 = __ldg(r0 + 8);
-            a2 = __ldg(r1 + 0);
-            a3 = __ldg(r1 + 8);
-            a4 = __ldg(r2 + 0);
-            a5 = __ldg(r2 + 8);
-            a6 = __ldg(r3 + 0);
-            a7 = __ldg(r3 + 8);
+            a0 = p.phi.read({r0});
+            a1 = p.phi.read({r0 + 8});
+            a2 = p.phi.read({r1});
+            a3 = p.phi.read({r1 + 8});
+            a4 = p.phi.read({r2});
+            a5 = p.phi.read({r2 + 8});
+            a6 = p.phi.read({r3});
+            a7 = p.phi.read({r3 + 8});
         } else {
             bool k0 = v0 + g < m, k1 = v0 + g + 8 < m;
             bool p0 = base + t < p.count, p1 = base + t + 4 < p.count;
             bool p2 = base + t + 8 < p.count, p3 = base + t + 12 < p.count;
-            a0 = (p0 && k0) ? __ldg(r0 + 0) : 0.0;
-            a1 = (p0 && k1) ? __ldg(r0 + 8) : 0.0;
-            a2 = (p1 && k0) ? __ldg(r1 + 0) : 0.0;
-            a3 = (p1 && k1) ? __ldg(r1 + 8) : 0.0;
-            a4 = (p2 && k0) ? __ldg(r2 + 0) : 0.0;
-            a5 = (p2 && k1) ? __ldg(r2 + 8) : 0.0;
-            a6 = (p3 && k0) ? __ldg(r3 + 0) : 0.0;
-            a7 = (p3 && k1) ? __ldg(r3 + 8) : 0.0;
+            a0 = (p0 && k0) ? p.phi.read({r0}) : 0.0;
+            a1 = (p0 && k1) ? p.phi.read({r0 + 8}) : 0.0;
+            a2 = (p1 && k0) ? p.phi.read({r1}) : 0.0;
+            a3 = (p1 && k1) ? p.phi.read({r1 + 8}) : 0.0;
+            a4 = (p2 && k0) ? p.phi.read({r2}) : 0.0;
+            a5 = (p2 && k1) ? p.phi.read({r2 + 8}) : 0.0;
+            a6 = (p3 && k0) ? p.phi.read({r3}) : 0.0;
+            a7 = (p3 && k1) ? p.phi.read({r3 + 8}) : 0.0;
         }
     };
 
@@ -821,7 +833,7 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
     int m = Cfg.paired ? p.nv / 2 : p.nv;
     int total_u = p.na * m;
     auto coef = [&](int i, int a, int r) {
-        return __ldg(p.coef + ((i * p.na + a) * rank + r) * stride + j);
+        return p.coef.read({((i * p.na + a) * rank + r) * stride + j});
     };
     if (!__any_sync(0xffffffffu, active)) return;
 
@@ -829,8 +841,8 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
     if (active) {
 #pragma unroll
         for (int i = 0; i < n; ++i) {
-            lam[i] = __ldg(p.lambda + i * stride + j);
-            one_plus[i] = __ldg(p.one_plus + i * stride + j);
+            lam[i] = p.lambda.read({i * stride + j});
+            one_plus[i] = p.one_plus.read({i * stride + j});
         }
     }
 
@@ -878,7 +890,7 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                     Z ae_l[rank]{}, ao_l[rank]{}, ae_r[rank]{}, ao_r[rank]{};
                     Z oe_l{}, oo_l{}, oe_r{}, oo_r{};
                     double co[rank];
-                    const double *pe0_p = p.phi + a * phi_species + pole * m;
+                    int phi_offset = a * phi_species + pole * m;
                     if constexpr (Cfg.ko > 0) {
 #pragma unroll
                         for (int r = 0; r < rank; ++r)
@@ -886,12 +898,12 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                     }
                     const Z *in_p = in_buf + a * m * Layout::velocity_stride + lane;
                     for (int v = 0; v < m; ++v) {
-                        double pe0 = __ldg(pe0_p + v);
-                        double pe1 = __ldg(pe0_p + table_stride + v);
+                        double pe0 = p.phi.read({phi_offset + v});
+                        double pe1 = p.phi.read({phi_offset + table_stride + v});
                         double po0 = 0.0, po1 = 0.0;
                         if constexpr (Cfg.ko > 0) {
-                            po0 = __ldg(pe0_p + Cfg.phi_table(true, false) * table_stride + v);
-                            po1 = __ldg(pe0_p + Cfg.phi_table(true, true) * table_stride + v);
+                            po0 = p.phi.read({phi_offset + Cfg.phi_table(true, false) * table_stride + v});
+                            po1 = p.phi.read({phi_offset + Cfg.phi_table(true, true) * table_stride + v});
                         }
 #pragma unroll
                         for (int r = 0; r < rank; ++r) {
@@ -947,11 +959,11 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                 for (int u = ty; u < total_u; u += W) {
                     int a = u / m, v = u - a * m;
                     Z yl_e[n]{}, yl_o[n]{}, yr_e[n]{}, yr_o[n]{};
-                    const double *pe0_p = p.phi + a * phi_species + base * m + v;
+                    int phi_offset = a * phi_species + base * m + v;
                     const Z *sp = s_buf + lane;
                     for (int t = 0; t < count_p; ++t) {
-                        double pe0 = __ldg(pe0_p);
-                        double pe1 = __ldg(pe0_p + table_stride);
+                        double pe0 = p.phi.read({phi_offset});
+                        double pe1 = p.phi.read({phi_offset + table_stride});
 #pragma unroll
                         for (int i = 0; i < Cfg.ke; ++i) {
                             yl_e[i] = axpy(yl_e[i], pe0, sp[(i * 4 + 0) * B]);
@@ -961,14 +973,14 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
                         }
                         if constexpr (Cfg.ko > 0) {
                             constexpr int i = Cfg.ke;
-                            double po0 = __ldg(pe0_p + Cfg.phi_table(true, false) * table_stride);
-                            double po1 = __ldg(pe0_p + Cfg.phi_table(true, true) * table_stride);
+                            double po0 = p.phi.read({phi_offset + Cfg.phi_table(true, false) * table_stride});
+                            double po1 = p.phi.read({phi_offset + Cfg.phi_table(true, true) * table_stride});
                             yl_e[i] = axpy(yl_e[i], po0, sp[(i * 4 + 0) * B]);
                             yl_o[i] = axpy(yl_o[i], po1, sp[(i * 4 + 1) * B]);
                             yr_e[i] = axpy(yr_e[i], po0, sp[(i * 4 + 2) * B]);
                             yr_o[i] = axpy(yr_o[i], po1, sp[(i * 4 + 3) * B]);
                         }
-                        pe0_p += m;
+                        phi_offset += m;
                         sp += Layout::pole_stride;
                     }
 #pragma unroll
@@ -1010,7 +1022,7 @@ __global__ __launch_bounds__(PoleScratch<Cfg.order(), Cfg.rank>::threads,
 
     // fallback for very large na * nv that exceed block shared memory
     auto phi_at = [&](int table, int a, int pole, int v) {
-        return __ldg(p.phi + ((table * p.na + a) * p.count + pole) * m + v);
+        return p.phi.read({((table * p.na + a) * p.count + pole) * m + v});
     };
     for (int base = 0; base < p.count; base += W) {
         int pole = base + ty;
@@ -1142,12 +1154,12 @@ ffi::Error project(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets r
     size_t smem_bytes = ProjectTile::bytes(tile);
     auto run = [&]<int Rank, bool HasSkin>() {
         auto bind = [=](Buffers b) {
-            Projection<HasSkin> p{{links(b), ns, int(nk)}, g(b), psi(b), amplitude(b), maxwell(b),
-                                  basis(b), {}, {}, {}, hl(b), hr(b), nm, nv, na};
+            Projection<HasSkin> p{{links(b), ns, int(nk)}, g(b), {psi(b)}, {amplitude(b)}, {maxwell(b)},
+                                  {basis(b)}, {}, {}, {}, hl(b), hr(b), nm, nv, na};
             if constexpr (HasSkin) {
-                p.apar.value = apar(b);
-                p.bessel.value = bessel(b);
-                p.vfac.value = vfac(b);
+                p.apar.value = {apar(b)};
+                p.bessel.value = {bessel(b)};
+                p.vfac.value = {vfac(b)};
             }
             return p;
         };
@@ -1209,8 +1221,8 @@ ffi::Error zolotarev(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets
         layout.size(on) != layout.size(hl))
         return ffi::Error::InvalidArgument("inconsistent SBP pole buffers");
     auto bind = [=](Buffers b) {
-        return Poles{{links(b), ns, int(nk)}, hl(b), hr(b), coef(b), lambda(b), one_plus(b),
-                     omega(b), phi(b), gram(b), ol(b), on(b), na, nv, int(count)};
+        return Poles{{links(b), ns, int(nk)}, hl(b), hr(b), {coef(b)}, {lambda(b)}, {one_plus(b)},
+                     {omega(b)}, {phi(b)}, {gram(b)}, ol(b), on(b), na, nv, int(count)};
     };
     SharedMemory shared{};
     auto err = device_memory(shared);

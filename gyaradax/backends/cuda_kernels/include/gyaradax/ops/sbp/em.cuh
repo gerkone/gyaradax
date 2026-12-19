@@ -29,12 +29,8 @@ using GyroFactor = stencil::gyro_view<const double>;
 template <class Params, class Maxwell, class Velocity>
 __device__ __forceinline__ stencil::Physical from_mixed(
     const Params& p, stencil::Mixed g, Maxwell maxwell, EmPoint point, Velocity velocity) {
-    auto skin = stencil::factored_view{
-        velocity,
-        maxwell,
-        GyroFactor{p.bessel.value}};
-    auto apar = stencil::field_view<const double2>{p.apar.value};
-    return stencil::reconstruct(g, skin[point], apar.read(point));
+    auto skin = stencil::factored_view{velocity, maxwell, p.bessel.value};
+    return stencil::reconstruct(g, skin[point], p.apar.value.read(point));
 }
 
 } // namespace sbp

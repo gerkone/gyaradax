@@ -11,6 +11,7 @@
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/sbp/fields.cuh>
 #include <gyaradax/ops/sbp/projection.cuh>
+#include <gyaradax/ops/sbp/volume.cuh>
 
 namespace contracts {
 using namespace stencil;
@@ -64,6 +65,20 @@ constexpr bool factors() {
     return skin[p] == 3 * 17 * 11 && cached[p] == skin[p] && p.field_index::offset == 2;
 }
 static_assert(factors());
+
+static_assert(Indexable<view<const int, end_index>, end_index>);
+static_assert(!Indexable<view<const int, end_index>, mode_index>);
+static_assert(!Indexable<view<const double, mode_index>, velocity_index>);
+static_assert(!Indexable<view<const double, coeff_index, 6>, sbp::stream_row_index>);
+
+constexpr bool records() {
+    double table[12]{};
+    for (int i = 0; i < 12; ++i) table[i] = i;
+    view<const double, coeff_index, 6> rows{table};
+    double2 pair = rows.read_pair<4>({1});
+    return rows.read({1}, 3) == 9 && pair.x == 10 && pair.y == 11 && rows.read({1}) == 6;
+}
+static_assert(records());
 
 // short last strip with two halo planes, over several wraps of the velocity window
 constexpr bool ring_layout() {

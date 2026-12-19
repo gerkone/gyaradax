@@ -129,28 +129,28 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         auto bind = [=](Buffers b) {
             auto v = p;
             v.g = g(b);
-            v.psi = psi(b);
-            v.field = field(b);
-            v.adjoint = adjoint(b);
-            v.face = face(b);
+            v.psi = {psi(b)};
+            v.field = {field(b)};
+            v.adjoint = {adjoint(b)};
+            v.face = {face(b)};
             if constexpr (N.collisions) v.coll = weights(b);
             else if (has_coll) v.coll = coll(b);
-            if (has_origin) v.origin = origin(b);
+            if (has_origin) v.origin = {origin(b)};
             if (!defer) v.out = out(b);
             if constexpr (N.upwind()) {
-                v.up.value = {up_basis(b), up_left(b), up_next(b)};
+                v.up.value = {{up_basis(b)}, {up_left(b)}, {up_next(b)}};
             } else {
-                v.cur.value.projected = projected(b);
-                if (has_speed) v.cur.value.speed = speed(b);
+                v.cur.value.projected = {projected(b)};
+                if (has_speed) v.cur.value.speed = {speed(b)};
                 if (rk && has_speed) v.cur.value.speed_q = speed_q(b);
             }
             if constexpr (N.has_apar) {
-                v.apar.value = apar(b);
-                v.bessel.value = bessel(b);
-                v.vfac.value = vfac(b);
+                v.apar.value = {apar(b)};
+                v.bessel.value = {bessel(b)};
+                v.vfac.value = {vfac(b)};
                 if constexpr (rk) {
-                    v.ampere_v.value = ampere_v(b);
-                    v.ampere_gyro.value = ampere_gyro(b);
+                    v.ampere_v.value = {ampere_v(b)};
+                    v.ampere_gyro.value = {ampere_gyro(b)};
                     v.current.value = current(b);
                 }
             }
@@ -161,25 +161,25 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 }
                 if (has_acc) v.acc.value = acc(b);
                 if (has_bracket) v.bracket.value = bracket(b);
-                v.weight.value = weight(b);
+                v.weight.value = {weight(b)};
                 v.q.value = q(b);
                 v.t.value = t(b);
             }
-            v.coeff = coeff(b);
-            v.taps = taps(b);
-            v.stream = spatial(b);
-            v.envelope = envelope(b);
-            v.trace = trace(b);
-            v.kx = kx(b);
-            v.ky = ky(b);
-            v.hyper = hyper(b);
-            v.scalars = scalars(b);
-            v.links = links(b);
-            v.active = active(b);
-            v.correction_row = correction_rows(b);
-            v.peer = peer(b);
-            v.basis = basis(b);
-            v.slots = slots(b);
+            v.coeff = {coeff(b)};
+            v.taps = {taps(b)};
+            v.stream = {spatial(b)};
+            v.envelope = {envelope(b)};
+            v.trace = {trace(b)};
+            v.kx = {kx(b)};
+            v.ky = {ky(b)};
+            v.hyper = {hyper(b)};
+            v.scalars = {scalars(b)};
+            v.links = {links(b)};
+            v.active = {active(b)};
+            v.correction_row = {correction_rows(b)};
+            v.peer = {peer(b)};
+            v.basis = {basis(b)};
+            v.slots = {slots(b)};
             return v;
         };
         using Family = VolumeFamily<N>;

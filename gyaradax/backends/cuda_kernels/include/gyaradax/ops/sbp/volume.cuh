@@ -12,16 +12,35 @@ using stencil::diff;
 using stencil::axpy;
 
 using stencil::VolumeTerms;
+using stencil::view;
+using stencil::coeff_index;
+using stencil::gyro_view;
+using stencil::mode_index;
+using stencil::velocity_index;
+
+// one rank of a magnetic moment or velocity group at a field position
+struct upwind_basis_index { size_t offset; };
+struct upwind_flux_index { size_t offset; };
+// one rank of a magnetic moment or velocity group at an open face slot
+struct face_basis_index { size_t offset; };
+struct face_response_index { size_t offset; };
+// velocity sign and gyro position of the streaming field
+struct signed_gyro_index { size_t offset; };
+// link class and cell of the packed streaming table
+struct stream_row_index { int offset; };
+// distance of a row from its open end
+struct boundary_index { int offset; };
+struct scalar_index { int offset; };
+inline constexpr scalar_index volume_damping{0}, accumulate_step{1}, stage_step{2};
 
 struct Upwind {
-    const double *__restrict__ basis;
-    const Z *__restrict__ left;
-    const Z *__restrict__ next;
+    view<const double, upwind_basis_index> basis;
+    view<const Z, upwind_flux_index> left, next;
 };
 
 struct Curvature {
-    const Z *__restrict__ projected;
-    const double *__restrict__ speed;
+    gyro_view<const Z> projected;
+    view<const double, velocity_index> speed;
     Z *__restrict__ speed_q;
 };
 
@@ -30,37 +49,33 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.upwind(), Upwind> up;
     [[no_unique_address]] OptionalField<!N.upwind(), Curvature> cur;
     const Z *__restrict__ g;
-    const Z *__restrict__ psi;
-    const Z *__restrict__ field;
-    const Z *__restrict__ adjoint;
-    const Z *__restrict__ face;
+    gyro_view<const Z> psi, adjoint;
+    view<const Z, signed_gyro_index> field;
+    view<const Z, face_response_index> face;
     const std::conditional_t<N.collisions, double, Z> *__restrict__ coll;
     [[no_unique_address]] OptionalField<rk, const Z *__restrict__> prev;
     [[no_unique_address]] OptionalField<rk, const Z *, 1> acc;
     [[no_unique_address]] OptionalField<rk, const Z *, 2> bracket;
-    const Z *__restrict__ origin;
-    [[no_unique_address]] OptionalField<N.has_apar, const Z *__restrict__> apar;
-    [[no_unique_address]] OptionalField<N.has_apar, const double *__restrict__> bessel;
-    [[no_unique_address]] OptionalField<N.has_apar, const double *__restrict__, 1> vfac;
-    [[no_unique_address]] OptionalField<N.has_apar && rk, const double *__restrict__, 2> ampere_v;
-    [[no_unique_address]] OptionalField<N.has_apar && rk, const double *__restrict__, 3> ampere_gyro;
+    view<const Z, coeff_index> origin;
+    [[no_unique_address]] OptionalField<N.has_apar, stencil::field_view<const Z>> apar;
+    [[no_unique_address]] OptionalField<N.has_apar, GyroFactor> bessel;
+    [[no_unique_address]] OptionalField<N.has_apar, VelocityFactor, 1> vfac;
+    [[no_unique_address]] OptionalField<N.has_apar && rk, VelocityFactor, 2> ampere_v;
+    [[no_unique_address]] OptionalField<N.has_apar && rk, GyroFactor, 3> ampere_gyro;
     [[no_unique_address]] OptionalField<N.has_apar, bool> mixed;
-    const double *__restrict__ coeff;
-    const double *__restrict__ taps;
-    const double *__restrict__ stream;
-    const double *__restrict__ envelope;
-    const double *__restrict__ trace;
-    [[no_unique_address]] OptionalField<rk, const double *__restrict__> weight;
-    const double *__restrict__ kx;
-    const double *__restrict__ ky;
-    const double *__restrict__ hyper;
-    const double *__restrict__ scalars;
-    const double *__restrict__ peer;
-    const double *__restrict__ basis;
-    const int *__restrict__ links;
-    const int *__restrict__ active;
-    const int *__restrict__ correction_row;
-    const int *__restrict__ slots;
+    view<const double, coeff_index, 6> coeff;
+    view<const double, coeff_index, stencil::Velocity5::size> taps;
+    view<const double, stream_row_index, N.stream_width()> stream;
+    VelocityFactor envelope;
+    view<const double, boundary_index> trace;
+    [[no_unique_address]] OptionalField<rk, view<const double, velocity_index>> weight;
+    view<const double, mode_index> kx, ky, hyper;
+    view<const double, scalar_index> scalars;
+    view<const double, coeff_index, N.closure> peer;
+    view<const double, face_basis_index> basis;
+    view<const int, stencil::end_index> links, slots;
+    view<const int, mode_index> active;
+    view<const int, stencil::position_index> correction_row;
     Z *out;
     [[no_unique_address]] OptionalField<rk, Z *> stage;
     [[no_unique_address]] OptionalField<rk, Z *__restrict__, 1> q;
@@ -85,10 +100,6 @@ template <VolumeTerms N> struct Volume {
     }
 };
 
-__device__ __forceinline__ double2 load2(const double *ptr) {
-    return __ldg(reinterpret_cast<const double2 *>(ptr));
-}
-
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
 
 template <VolumeTerms N>
@@ -97,9 +108,8 @@ __device__ __forceinline__ Z physical(const Volume<N> &p, size_t i,
     auto g = stencil::load_physical(p.g, stencil::phase_index<size_t>{i});
     if constexpr (N.has_apar) {
         if (p.mixed.value)
-            return from_mixed(p, stencil::Mixed{g.data},
-                              stencil::view<const double, stencil::coeff_index, 6>{p.coeff}, point,
-                                 VelocityFactor{p.vfac.value}).data;
+            return from_mixed(p, stencil::Mixed{g.data}, p.coeff, point,
+                              p.vfac.value).data;
     }
     return g.data;
 }
@@ -114,8 +124,8 @@ __device__ Z correction(const Volume<N> &p, int amu, int av, int pos, int next) 
     for (int r = 0; r < upwind_rank; ++r) {
         size_t b = size_t(amu * upwind_rank + r) * stride;
         size_t i = size_t(av * upwind_rank + r) * stride + pos;
-        value = axpy(value, __ldg(up.basis + b + pos), __ldg(up.left + i));
-        value = axpy(value, __ldg(up.basis + b + next), __ldg(up.next + i));
+        value = axpy(value, up.basis.read({b + pos}), up.left.read({i}));
+        value = axpy(value, up.basis.read({b + next}), up.next.read({i}));
     }
     return value;
 }
@@ -126,29 +136,29 @@ struct FoldedStream {
     double correction_weight;
 };
 
-template <stencil::WindowFor<stencil::Stream5> Window>
-__device__ __forceinline__ FoldedStream folded_stream(const double *sp, Window field) {
+template <class Table, stencil::WindowFor<stencil::Stream5> Window>
+__device__ __forceinline__ FoldedStream folded_stream(Table sp, stream_row_index c, Window field) {
     Z f = field.template get<0>();
-    double2 sp01 = load2(sp + 0);
+    double2 sp01 = sp.template read_pair<0>(c);
     Z orbit = axpy({}, sp01.x, f);
     orbit = axpy(orbit, sp01.y, diff(field.template get<-2>(), f));
-    double2 sp23 = load2(sp + 2);
+    double2 sp23 = sp.template read_pair<2>(c);
     orbit = axpy(orbit, sp23.x, diff(field.template get<-1>(), f));
     orbit = axpy(orbit, sp23.y, diff(field.template get<1>(), f));
-    double2 sp45 = load2(sp + 4);
+    double2 sp45 = sp.template read_pair<4>(c);
     orbit = axpy(orbit, sp45.x, diff(field.template get<2>(), f));
     return {orbit, sp45.y};
 }
 
-template <stencil::WindowFor<stencil::Stream7> Field,
+template <VolumeTerms N, stencil::WindowFor<stencil::Stream7> Field,
           stencil::WindowFor<stencil::Correct4> Flux>
-__device__ __forceinline__ Z upwind_stream(Z orbit, double2 sp89, Field field, Flux corr,
-                                           const double *scalars, const double *coeff, int c) {
+__device__ __forceinline__ Z upwind_stream(const Volume<N> &p, Z orbit, double2 sp89, Field field,
+                                           Flux corr, coeff_index c) {
     orbit = axpy(orbit, sp89.x, field.template get<-3>());
     orbit = axpy(orbit, sp89.y, field.template get<3>());
     Z flux = axpy(diff(corr.template get<-2>(), corr.template get<1>()), 3,
                   diff(corr.template get<0>(), corr.template get<-1>()));
-    return axpy(orbit, -__ldg(scalars) * __ldg(coeff + 6 * c + 1), flux);
+    return axpy(orbit, -p.scalars.read(volume_damping) * p.coeff.read(c, 1), flux);
 }
 
 struct FaceCell {
@@ -156,26 +166,25 @@ struct FaceCell {
 };
 
 template <VolumeTerms N, class Peer>
-__device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell,
-                                        const double *coeff, Peer peer) {
+__device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell, Peer peer) {
     auto [link, side, k, dist, amu, av, c, nrows] = cell;
     if (dist < N.closure) [[unlikely]] {
         if (link >= 0) {
 #pragma unroll
             for (int d = 0; d < N.closure; ++d) {
                 int h = side ? nrows + d : -1 - d;
-                orbit = axpy(orbit, __ldg(p.peer + size_t(c) * N.closure + d), peer(h));
+                orbit = axpy(orbit, p.peer.read({c}, d), peer(h));
             }
         } else {
-            int slot = __ldg(p.slots + side * p.nk + k);
+            int slot = p.slots.read({side * p.nk + k});
             if (slot >= 0) {
                 Z correction{};
                 for (int r = 0; r < p.face_rank; ++r) {
                     size_t b = (size_t(slot) * p.na * p.nm + amu) * p.face_rank + r;
-                    correction = axpy(correction, __ldg(p.basis + b),
-                                      __ldg(p.face + size_t(av * p.face_rank + r) * p.nf + slot));
+                    correction = axpy(correction, p.basis.read({b}),
+                                      p.face.read({size_t(av * p.face_rank + r) * p.nf + slot}));
                 }
-                orbit = axpy(orbit, -__ldg(p.trace + dist) * __ldg(coeff + 1), correction);
+                orbit = axpy(orbit, -p.trace.read({dist}) * p.coeff.read({c}, 1), correction);
             }
         }
     }
@@ -183,42 +192,41 @@ __device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cel
 }
 
 struct VolumeCell {
-    int coeff_row, species_v, mode;
-    size_t phase;
-    int field;
-    size_t gyro;
+    EmPoint point;
+    mode_index mode;
+    stencil::phase_index<> phase;
 };
 
 template <VolumeTerms N>
 __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell,
                                         stencil::Physical f, Z orbit, Z local, double psi_weight,
-                                        stencil::Potential psi, const double *coeff, Z collision) {
-    auto [c, av, k, i, j, u] = cell;
+                                        stencil::Potential psi, Z collision) {
+    auto [point, mode, phase] = cell;
     Z parallel = axpy(axpy(orbit, 1, local), psi_weight, psi.data);
-    double2 cf01 = load2(coeff + 0);
-    double2 cf23 = load2(coeff + 2);
-    parallel = axpy(parallel, -0.5 * cf23.x, __ldg(p.adjoint + u));
+    double2 cf01 = p.coeff.template read_pair<0>(point);
+    double2 cf23 = p.coeff.template read_pair<2>(point);
+    parallel = axpy(parallel, -0.5 * cf23.x, p.adjoint.read(point));
     if constexpr (!N.upwind())
-        parallel = axpy(parallel, -__ldg(p.scalars) * cf01.x, __ldg(p.cur.value.projected + u));
+        parallel = axpy(parallel, -p.scalars.read(volume_damping) * cf01.x,
+                        p.cur.value.projected.read(point));
 
-    double2 cf45 = load2(coeff + 4);
-    double ky_k = __ldg(p.ky + k);
-    auto drift = stencil::Drift::at(cf45.x, cf45.y, __ldg(p.kx + k), ky_k);
+    double2 cf45 = p.coeff.template read_pair<4>(point);
+    double ky_k = p.ky.read(mode);
+    auto drift = stencil::Drift::at(cf45.x, cf45.y, p.kx.read(mode), ky_k);
     double drive = cf23.y * ky_k;
     Z y = iaxpy({}, -drift.frequency, f.data);
     y = iaxpy(y, __fma_rn(-drift.frequency, cf01.x, drive), psi.data);
     if constexpr (N.has_apar) {
-        EmPoint point{{av}, {c}, {int(u)}, {j}};
-        auto chi = stencil::factored_view{VelocityFactor{p.vfac.value}, GyroFactor{p.bessel.value}};
-        y = iaxpy(y, drive * chi[point], stencil::field_view<const Z>{p.apar.value}.read(point));
+        auto chi = stencil::factored_view{p.vfac.value, p.bessel.value};
+        y = iaxpy(y, drive * chi[point], p.apar.value.read(point));
     }
-    y = axpy(y, __ldg(p.hyper + k), f.data);
+    y = axpy(y, p.hyper.read(mode), f.data);
     if constexpr (N.collisions) y = axpy(y, 1, collision);
-    else if (p.coll) y = axpy(y, 1, p.coll[i]);
-    if (__ldg(p.active + k)) [[likely]]
+    else if (p.coll) y = axpy(y, 1, p.coll[phase.offset]);
+    if (p.active.read(mode)) [[likely]]
         y = axpy(y, 1, parallel);
     else
-        y = p.origin ? __ldg(p.origin + c) : Z{};
+        y = p.origin.data ? p.origin.read(point) : Z{};
     return y;
 }
 
@@ -238,12 +246,12 @@ __device__ __forceinline__ Z advance(const Volume<N> &p, size_t i, Z f, Z y) {
             }
             a = axpy(g0, 1.0 / 3.0, diff(mixed, g0));
         }
-        sum = stencil::axpy(a, __ldg(p.scalars + 1), y);
+        sum = stencil::axpy(a, p.scalars.read(accumulate_step), y);
         p.out[i] = sum;
     }
     Z next = sum;
     if (p.stage.value) {
-        next = stencil::axpy(g0, __ldg(p.scalars + 2), y);
+        next = stencil::axpy(g0, p.scalars.read(stage_step), y);
         p.stage.value[i] = next;
     }
     return next;
