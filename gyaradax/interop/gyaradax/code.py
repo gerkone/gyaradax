@@ -13,7 +13,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from gyaradax.interop.base import Code
-from gyaradax.interop.case import KINETIC_DENSITY_LIMIT, Case, case_from_config, config_from_case
+from gyaradax.interop.case import Case, case_from_config, config_from_case
 from gyaradax.interop.quantities import Integrated, reference_fluxes
 from gyaradax.interop.units import GKW, Reference
 from gyaradax.io.rundir import load_run
@@ -24,8 +24,6 @@ def gyaradax_unsupported(case: Case) -> list[str]:
     bad = []
     if case.adiabatic and case.nsp != 1:
         bad.append("adiabatic electrons with more than one kinetic species")
-    if any(s.dens != 1.0 for s in case.species):
-        bad.append(KINETIC_DENSITY_LIMIT)
     if case.model == "slab":
         bad.append("geometry slab (gyaradax YAML requires a registered analytic geometry)")
     if case.kxmax and (case.nkx < 3 or (case.nky > 1 and case.shat != 0.0 and case.eps != 0.0)):

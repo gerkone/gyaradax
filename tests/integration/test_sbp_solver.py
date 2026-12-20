@@ -461,9 +461,9 @@ def test_geom_dat_slab_open_faces():
 
 def test_zonal_inverse_with_guarded_surface_diagonal():
     geom, params, _, _ = _case("sbp_4_2", "adiabatic")
-    # Keep F_M fixed while changing units so the stage's absolute surface
-    # floor engages on an otherwise well-conditioned active radial harmonic.
-    params = replace(params, de=1e16, dgrid=1e16)
+    # a huge density engages the stage's absolute surface floor on an
+    # otherwise well-conditioned active radial harmonic
+    params = replace(params, de=1e16)
     pre = linear_precompute(geom, params)
     ops = create_ops(pre, params)
     g = _state(pre)

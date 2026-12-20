@@ -174,7 +174,7 @@ The GKW interop reader and writer use `&linear_term_switches.idisp` for the diss
 | several ion species, impurities | yes | yes | yes | yes |
 | rotation, flow shear | no | no (refused) | no (refused) | no (refused) |
 
-The gyaradax interop path requires unit density for every kinetic species. GKW normalises each species' Maxwellian by its own density. The gyaradax YAML representation has one scalar `dgrid`, so translation with non-unit kinetic densities would change the Maxwellian and field weights. This restriction also applies when constructing gyaradax YAML directly with `config_from_case`.
+The gyaradax deck preserves each kinetic species' density in `physics.de`. Distributions use the local species density as their unit, and charge, current and pressure moments carry that density explicitly.
 
 `geometry.gradp_type: beta_prime` makes gyaradax's Miller equilibrium take `physics.betaprime`, as GKW's `gradp_type = 'beta_prime'`. CGYRO and GX always put $\beta'$ into their equilibrium, so their writers need it.
 

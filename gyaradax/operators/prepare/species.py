@@ -73,20 +73,19 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
         params.physics.signz,
         params.physics.vthrat,
         params.physics.tmp,
-        params.physics.de,
         params.physics.rln,
         params.physics.rlt,
     )
     uprim = jnp.asarray(params.physics.uprim, dtype=jnp.float64).reshape(-1)
     match layout:
         case SpeciesLayout.ADIABATIC:
-            mas, signz, vthrat, tmp, de, rln, rlt = values
+            mas, signz, vthrat, tmp, rln, rlt = values
             uprim = uprim[0]
             species_shape = ()
         case SpeciesLayout.KINETIC:
             nsp = jnp.asarray(params.physics.mas).size
             shape = (nsp, 1, 1, 1, 1, 1)
-            mas, signz, vthrat, tmp, de, rln, rlt = (
+            mas, signz, vthrat, tmp, rln, rlt = (
                 jnp.asarray(value, dtype=jnp.float64).reshape(shape) for value in values
             )
             uprim = jnp.broadcast_to(uprim, (nsp,)).reshape(shape)
@@ -105,8 +104,9 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     )
     bessel = j0(b_arg)
 
-    # species-normalized vpgr with tmp/tgrid = 1 (GKW init.f90:1977-1979)
-    fmax = maxwellian(de, params.numerics.dgrid, vp2, bn_b, mu)
+    # unit-density Maxwellian in species thermal units (GKW init.f90:1977-1979)
+    fmax = maxwellian(vp2, bn_b, mu)
+    fmax = jnp.broadcast_to(fmax, species_shape + fmax.shape[-5:])
     et = (vp2 + 2.0 * bn_b * mu) - 1.5
     # toroidal velocity gradient in species units (GKW linear_terms.f90:4769-4771)
     up_drive = 0.0

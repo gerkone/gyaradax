@@ -1,10 +1,15 @@
 """Initial distribution profiles for gyrokinetic simulations."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.core.params import GKParams
+from gyaradax.operators.ampere import maxwellian
+from gyaradax.operators.precompute import stage_coefficients
+from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.sharding import GridShape, build_mesh, distribution_sharding, grid_shape_from
 from gyaradax.solver.rk4 import normalize_per_ky
 
@@ -59,14 +64,28 @@ def init_f(
         mesh = build_mesh(params.execution)
         kinetic = not params.physics.adiabatic_electrons
         grid = grid_shape_from(params, geometry)
+        geometry = species_geometry(geometry, params)
+        if not kinetic:
+            geometry = {**geometry, "de": params.physics.de}
     shape = grid.distribution_shape(kinetic=kinetic)
     iy0 = _zonal_index(geometry) if grid.nky > 1 or finit == "zonal" else 0
     ix0 = int(np.argmin(np.abs(np.asarray(geometry["kxrh"])))) if finit == "zonal" else 0
 
+    normalize = finit != "zonal" and normalize_per_toroidal_mode
+    if normalize:
+        norm_params = (
+            replace(params, norm_eps=norm_eps) if params is not None
+            else GKParams(norm_eps=norm_eps, adiabatic_electrons=not kinetic)
+        )
+        pre = (
+            stage_coefficients(geometry, norm_params)
+            if norm_params.physics.nlbpar or norm_params.constrained_origin else None
+        )
+
     def initialize(geom, real, imag, key):
         df = _distribution(geom, finit, real, imag, key, shape, ix0, iy0)
-        if finit != "zonal" and normalize_per_toroidal_mode:
-            df, _, _ = normalize_per_ky(df, geom, GKParams(norm_eps=norm_eps))
+        if normalize:
+            df, _, _ = normalize_per_ky(df, geom, norm_params, pre)
         return df
 
     if mesh is not None:
@@ -144,15 +163,4 @@ def _maxwellian(geometry):
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64)
 
-    # velocity-space Maxwellian (GKW components.f90, dens=dref=tref=1):
-    # (n/n_grid) * exp(-(vpar^2 + 2*mu*B)/T) / (sqrt(T*pi))^3
-    vp2 = vpgr**2
-    tmp_val = jnp.asarray(geometry.get("tmp", jnp.ones(1)), dtype=jnp.float64)
-    if tmp_val.ndim > 0:
-        tmp_val = tmp_val[0]
-    tgrid_val = jnp.asarray(geometry.get("tgrid", jnp.ones(1)), dtype=jnp.float64)
-    if tgrid_val.ndim > 0:
-        tgrid_val = tgrid_val[0]
-    t_rat = tmp_val / tgrid_val
-    energy = vp2[:, None, None] + 2.0 * mugr[None, :, None] * bn[None, None, :]
-    return jnp.exp(-energy / t_rat) / (jnp.sqrt(t_rat * jnp.pi) ** 3)
+    return maxwellian(vpgr[:, None, None] ** 2, bn, mugr[None, :, None])

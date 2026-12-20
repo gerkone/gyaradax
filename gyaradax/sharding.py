@@ -264,13 +264,13 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
     if collisions is not None:
         stencil = (*sp, None, *_VELOCITY)
         collisions = replace(
-            collisions,
+            result.collisions,
             stencil=layout(collisions.stencil, stencil),
             self_stencil=layout(collisions.self_stencil, stencil),
-            mom_factor=layout(collisions.mom_factor, phase),
-            ene_factor=layout(collisions.ene_factor, phase),
-            vpar_weight=layout(collisions.vpar_weight, phase),
-            vsq_weight=layout(collisions.vsq_weight, phase),
+            mom_factor=layout(collisions.mom_factor, _VELOCITY),
+            ene_factor=layout(collisions.ene_factor, _VELOCITY),
+            vpar_weight=layout(collisions.vpar_weight, _VELOCITY),
+            vsq_weight=layout(collisions.vsq_weight, _VELOCITY),
         )
 
     # packed CUDA tables retain the species axis and trailing hi/lo pair

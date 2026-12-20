@@ -66,8 +66,8 @@ def _reference(geom, params, o, x):
         _check("velocity bands", flux[:, 0] - dense, dense, 1e-14)
         factor = (
             params.tmp
-            * params.de**2
-            / (params.dgrid * np.pi**1.5)
+            * params.de
+            / np.pi**1.5
             * params.vthrat
             * np.sign(geom["ffun"])
             * geom["intmu"][m]

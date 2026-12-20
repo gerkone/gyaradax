@@ -92,6 +92,7 @@ class NativeCoefficients:
 class CollisionCoefficients:
     stencil: Array
     self_stencil: Array | None = None
+    self_groups: Array | None = None
     mom_factor: Array | None = None
     ene_factor: Array | None = None
     vpar_weight: Array | None = None

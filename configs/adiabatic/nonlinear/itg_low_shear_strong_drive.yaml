@@ -22,8 +22,6 @@ physics:
   de: 1.0
   signz: 1.0
   vthrat: 1.0
-  dgrid: 1.0
-  tgrid: 1.0
 geometry:
   shat: 1.3112
   q: 5.4468
