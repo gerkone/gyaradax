@@ -285,46 +285,15 @@ def _collect_species_arrays(params):
     By default every evolved species contributes to the collision background.
     """
 
-    def _arr(x):
-        return jnp.atleast_1d(jnp.asarray(x, dtype=jnp.float64))
-
-    tgt_mas = _arr(params.physics.mas)
-    tgt_signz = _arr(params.physics.signz)
-    tgt_tmp = _arr(params.physics.tmp)
-    tgt_de = _arr(params.physics.de)
-    tgt_vthrat = _arr(params.physics.vthrat)
-
-    if params.physics.coll_bg_signz is None:
-        bg_mas, bg_signz, bg_tmp, bg_de, bg_vthrat = (
-            tgt_mas,
-            tgt_signz,
-            tgt_tmp,
-            tgt_de,
-            tgt_vthrat,
+    def columns(prefix):
+        return tuple(
+            jnp.atleast_1d(jnp.asarray(getattr(params.physics, prefix + name), dtype=jnp.float64))
+            for name in ("mas", "signz", "tmp", "de", "vthrat")
         )
-    else:
-        bg_mas = _arr(params.physics.coll_bg_mas)
-        bg_signz = _arr(params.physics.coll_bg_signz)
-        bg_tmp = _arr(params.physics.coll_bg_tmp)
-        bg_de = _arr(params.physics.coll_bg_de)
-        bg_vthrat = _arr(params.physics.coll_bg_vthrat)
 
-    # electron density (ne19 = sum_e de_b * nref), for Coulomb log
-    ne19 = jnp.sum(jnp.where(bg_signz < 0, bg_de, 0.0)) * params.physics.coll_nref
-    ne19 = jnp.maximum(ne19, EPS)
-    return (
-        tgt_mas,
-        tgt_signz,
-        tgt_tmp,
-        tgt_de,
-        tgt_vthrat,
-        bg_mas,
-        bg_signz,
-        bg_tmp,
-        bg_de,
-        bg_vthrat,
-        ne19,
-    )
+    targets = columns("")
+    backgrounds = targets if params.physics.coll_bg_signz is None else columns("coll_bg_")
+    return targets, backgrounds
 
 
 def _reference_log(params, bg_mas, bg_signz, bg_tmp, bg_de, ne19):
@@ -357,18 +326,22 @@ def _same_maxwellian(a, b):
 
 def _collision_pairs(params):
     """Collect target and background species and bind their common Coulomb reference."""
-    species = _collect_species_arrays(params)
-    targets, backgrounds, ne19 = species[:5], species[5:10], species[-1]
+    targets, backgrounds = _collect_species_arrays(params)
+    # Complete lists already include the evolved labels. A fixed bath may
+    # omit them, but their densities still enter the Coulomb logarithms.
+    missing = None
+    electrons = jnp.sum(jnp.where(backgrounds[1] < 0, backgrounds[3], 0))
+    if params.physics.coll_bg_signz is not None:
+        present = jax.vmap(lambda a: jnp.any(_same_maxwellian(a, backgrounds)))(targets)
+        missing = jnp.where(present, 0, targets[3])
+        electrons += jnp.sum(jnp.where(targets[1] < 0, missing, 0))
+    ne19 = jnp.maximum(electrons * params.physics.coll_nref, EPS)
 
     def screening_density(a):
-        # A complete background already includes the evolved labels. A fixed
-        # bath can omit the target entirely, but it still screens the pair.
-        matches = _same_maxwellian(a, backgrounds)
-        density = jnp.sum(jnp.where(matches, backgrounds[3], 0))
-        if params.physics.coll_bg_signz is None:
-            return density
-        evolved = jnp.sum(jnp.where(_same_maxwellian(a, targets), targets[3], 0))
-        return jnp.where(jnp.any(matches), density, evolved)
+        density = jnp.sum(jnp.where(_same_maxwellian(a, backgrounds), backgrounds[3], 0))
+        if missing is not None:
+            density += jnp.sum(jnp.where(_same_maxwellian(a, targets), missing, 0))
+        return density
 
     bg_density = jax.vmap(screening_density)(backgrounds)
     reference = _reference_log(params, *backgrounds[:3], bg_density, ne19)
@@ -577,4 +550,3 @@ def _apply_stencil(ext, stencil):
         shifted = ext[1 + di : 1 + di + nv, 1 + dj : 1 + dj + nmu]
         out = out + stencil[k][:, :, :, None, None] * shifted
     return out
-

@@ -398,6 +398,22 @@ def test_ion_screening_with_fixed_bath(density, include_targets):
     np.testing.assert_allclose(gamma, 6.5141e-5 * expected, rtol=1e-13)
 
 
+@pytest.mark.parametrize("include_targets", [False, True])
+def test_electron_screening_with_fixed_ion_bath(include_targets):
+    """The electron density includes kinetic electrons exactly once."""
+    p = replace(_kinetic_params(coll_freq_override=False), de=jnp.array([1.0, 0.6]))
+    bath = jnp.array([2.0, 1.0, 0.75, 1.0, np.sqrt(0.75 / 2)])
+    background = {
+        f"coll_bg_{key}": jnp.append(getattr(p, key), value) if include_targets else value[None]
+        for key, value in zip(("mas", "signz", "tmp", "de", "vthrat"), bath, strict=True)
+    }
+    evolved, scatterers, pair = _collision_pairs(replace(p, **background))
+    gamma, log = pair(tuple(x[1] for x in evolved), tuple(x[-1] for x in scatterers))
+    expected = 14.8 - 0.5 * np.log(0.1 * 0.6)
+    np.testing.assert_allclose(log, expected, rtol=1e-13)
+    np.testing.assert_allclose(gamma, 6.5141e-5 * expected, rtol=1e-13)
+
+
 def test_yaml_collisions_section_sets_references():
     """The YAML section carries rref/nref/tref and freq_override false."""
     from omegaconf import OmegaConf
