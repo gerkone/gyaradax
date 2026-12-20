@@ -6,7 +6,6 @@ constructed once from precomputed data and used throughout the solve.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict
 
 import jax.numpy as jnp
 from jax.sharding import Mesh
@@ -24,12 +23,12 @@ def warn_once(logger, msg: str) -> None:
         logger.warning(msg)
 
 
-def em_chi_correction(pre, bessel, apar=None, bpar=None):
+def em_chi_correction(pre, apar, bpar):
     """Electromagnetic correction using the same gyroaverage as the electrostatic term."""
     correction = None
-    if apar is not None and pre.fields.apar_chi_vfac is not None:
-        correction = pre.fields.apar_chi_vfac * bessel * apar
-    if bpar is not None and pre.fields.bpar_chi_factor is not None:
+    if apar is not None:
+        correction = pre.fields.apar_chi_vfac * pre.species.bessel * apar
+    if bpar is not None:
         compression = pre.fields.bpar_chi_factor * bpar
         correction = compression if correction is None else correction + compression
     return correction
@@ -60,44 +59,12 @@ class SolverOps(ABC):
         self,
         df: jnp.ndarray,
         phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
         *,
-        efun_sign: float = 1.0,
-        fft_prefactor: complex = 1.0 + 0.0j,
-        exclude_zero_mode: bool = True,
-        bessel: jnp.ndarray | None = None,
-        chi_correction: jnp.ndarray | None = None,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
         plan=None,
     ) -> jnp.ndarray:
-        """Compute term III (nonlinear ExB advection) via pseudospectral method.
-
-        Backend must handle both 5D (nv, nmu, ns, nkx, nky) and 6D (nsp, nv, nmu, ns, nkx, nky) df,
-        or raise NotImplementedError/ValueError if unsupported.
-
-        Mixed precision is controlled by self.mixed_precision (set at construction time).
-
-        Args:
-            df: Distribution function, 5D or 6D
-            phi: Electrostatic potential (ns, nkx, nky)
-            geometry: Geometry dict with grid and metric data
-            efun_sign: Sign factor for ExB bracket
-            fft_prefactor: Prefactor for FFT
-            exclude_zero_mode: Zero out (kx=0, ky=0) mode
-            bessel: Optional Bessel function array
-            chi_correction: Optional velocity-dependent EM correction added to J0*phi
-            apar: A_par (ns, nkx, nky), or None. The advecting potential becomes
-                chi = J0*phi + apar_chi_vfac*J0*apar + bpar_chi_factor*bpar.
-            bpar: B_par (ns, nkx, nky), or None.
-
-        Returns:
-            Nonlinear RHS contribution (same shape as df)
-
-        Raises:
-            ValueError: If df has an unsupported shape, or if ``chi_correction`` is
-                given together with ``apar`` / ``bpar``.
-        """
+        """Apply the ExB bracket with the prepared gyroaverage and optional magnetic fields."""
         raise NotImplementedError
 
     @abstractmethod
@@ -105,7 +72,6 @@ class SolverOps(ABC):
         self,
         df: jnp.ndarray,
         phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
         params,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
@@ -119,7 +85,6 @@ class SolverOps(ABC):
         Args:
             df: Distribution function, 5D (nv, nmu, ns, nkx, nky) or 6D (nsp, nv, nmu, ns, nkx, nky)
             phi: Electrostatic potential (ns, nkx, nky)
-            geometry: Geometry dict with grid and metric data
             params: GKParams with physical parameters
             apar: Parallel vector potential (ns, nkx, nky), None for electrostatic
             bpar: Parallel magnetic perturbation (ns, nkx, nky), or None
@@ -139,34 +104,6 @@ class SolverOps(ABC):
     def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
         """Apply the field-coupled linear stage to the evolved distribution."""
         phi, apar, bpar = self.compute_fields(dg, geometry, params)
-        slope = self.linear_rhs_from_g(dg, phi, geometry, params, apar=apar, bpar=bpar)
+        df = g_to_f(dg, apar, params, self.pre) if apar is not None else dg
+        slope = self.linear_rhs(df, phi, params, apar=apar, bpar=bpar)
         return slope, phi, apar, bpar
-
-    def linear_rhs_from_g(
-        self,
-        dg: jnp.ndarray,
-        phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
-        params,
-        apar: jnp.ndarray | None = None,
-        bpar: jnp.ndarray | None = None,
-    ) -> jnp.ndarray:
-        """Linear RHS from the mixed variable g: :meth:`linear_rhs` of ``f = g_to_f(g)``.
-
-        Backends may form f inside the kernel instead.
-
-        Args:
-            dg: Mixed variable g, 5D or 6D.
-            phi: Potential, (ns, nkx, nky).
-            geometry: Geometry dict.
-            params: Run parameters.
-            apar: A_par, (ns, nkx, nky), or None.
-            bpar: B_par, (ns, nkx, nky), or None.
-
-        Returns:
-            The linear RHS, same shape as ``dg``.
-        """
-        # backends may fuse the g -> f conversion
-        pre = self.pre
-        df = g_to_f(dg, apar, params, pre) if apar is not None else dg
-        return self.linear_rhs(df, phi, geometry, params, apar=apar, bpar=bpar)

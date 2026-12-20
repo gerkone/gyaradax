@@ -67,7 +67,7 @@ def test_cuda_bracket_padded_size(backend, use_z2z, mixed_precision, nonlin_run,
 
     def bracket(size):
         monkeypatch.setenv("GYARADAX_BRACKET_MRAD", size)
-        return np.asarray(ops.nonlinear_term_iii(df, phi, nonlin_run.geometry))
+        return np.asarray(ops.nonlinear_term_iii(df, phi))
 
     ref = bracket("native")
     tol = 1e-5 if mixed_precision else 1e-12

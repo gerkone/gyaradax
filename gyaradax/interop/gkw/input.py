@@ -15,9 +15,8 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from gyaradax.geometry.spec import GRADP_TYPES
 from gyaradax.interop.case import ELECTRON_MASS_DEUTERIUM, Case, Species
-from gyaradax.io.gkw import as_bool, as_float, parse_input_dat, resolve_betaprime, species_blocks
+from gyaradax.io.gkw import as_bool, as_float, miller_pressure, parse_input_dat, resolve_betaprime, species_blocks
 
 GEOM_TYPES = {"circ": "circ", "s-alpha": "s-alpha", "miller": "miller"}
 MILLER_NAMES = {"kappa": "kappa", "delta": "delta", "square": "square", "skappa": "skappa", "sdelta": "sdelta",
@@ -257,14 +256,8 @@ def read_input(path: str, name: str | None = None) -> Case:
     gradp_type = gradp = None
     if model == "miller":
         shape = {k: as_float(geo.get(n), 1.0 if k == "kappa" else 0.0) for k, n in MILLER_NAMES.items()}
-        gp = _str(geo.get("gradp_type"), "alpha_mhd")
-        if gp not in GRADP_TYPES:
-            raise NotImplementedError(f"{path}: gradp_type {gp!r} is not mapped")
-        value = as_float(geo.get("gradp"), 0.0)
-        if "gradp_type" in geo or value != 0.0:
-            gradp_type = gp
-            if gp != "beta_prime":
-                gradp = value
+        pressure = miller_pressure(geo)
+        gradp_type, gradp = pressure.get("gradp_type"), pressure.get("gradp")
     if as_bool(mode.get("mode_box", False), False):
         nky = int(grid.get("nmod", 2))
         krhomax = as_float(mode.get("krhomax"), 1.4)

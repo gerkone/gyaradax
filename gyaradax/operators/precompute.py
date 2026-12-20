@@ -17,7 +17,6 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.core.constants import EPS
-from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GridCoefficients, SpectralCoefficients, NativeCoefficients
 from gyaradax.operators.collisions import precompute_collisions
@@ -26,8 +25,6 @@ from gyaradax.operators.prepare.parallel import native_tables
 from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
 from gyaradax.operators.sbp_origin import precompute_sbp_origin
 from gyaradax.operators.sbp_parallel import precompute_sbp_parallel
-
-enable_x64()
 
 
 def prime_factors_smallereq_than(number: int, max_prime: int) -> bool:
@@ -188,10 +185,6 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     """Build the coefficients for a linear stage on the supplied grid."""
     kx = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
     ky = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    if kx.ndim == 2:
-        kx = kx[0]
-    if ky.ndim == 2:
-        ky = ky[:, 0]
 
     if params.physics.nlbpar and params.physics.adiabatic_electrons:
         raise NotImplementedError(

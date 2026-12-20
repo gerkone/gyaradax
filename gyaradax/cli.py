@@ -29,15 +29,7 @@ if TYPE_CHECKING:
 
 from omegaconf import DictConfig, OmegaConf
 
-from gyaradax.core.runtime_config import append_xla_flags, configure_runtime_env
-
-_MULTI_GPU_XLA_FLAGS = (
-    "--xla_gpu_enable_latency_hiding_scheduler=true",
-    "--xla_gpu_enable_pipelined_all_reduce=true",
-    "--xla_gpu_enable_pipelined_all_gather=true",
-    "--xla_gpu_enable_while_loop_double_buffering=true",
-)
-
+from gyaradax.core.runtime_config import configure_runtime_env
 
 # ---------------------------------------------------------------------------
 # config inspection (must stay JAX-free, runs before backend init)
@@ -185,9 +177,6 @@ def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) 
         n_gpus_vp=mesh[1],
         n_gpus_mu=mesh[2],
     )
-    if n_devices > 1:
-        # also needed when the mesh came from the config rather than the flags
-        append_xla_flags(_MULTI_GPU_XLA_FLAGS)
     return mesh
 
 

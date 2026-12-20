@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _runtime_config_loader import runtime_parser
 
-_runtime_parser = runtime_parser(multi_device=True)
+_runtime_parser = runtime_parser()
 
 from workflows.comparisons.registry import add_selection, selection
 from workflows.comparisons.rollouts import em_inputs, flux_channels

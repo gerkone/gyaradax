@@ -373,7 +373,7 @@ def test_channels_share_one_intensity(monkeypatch, rule):
     cn = fit.pop("cn")
 
     def fluxes(flux_sp):
-        harvest = (spec, 1, 1, spec["growth_rate"], jnp.asarray(flux_sp), None)
+        harvest = (spec, 1, 1, jnp.asarray(flux_sp), None)
         monkeypatch.setattr(point_eval, "_linear_harvest", lambda *a, **k: harvest)
         out = point_eval.ql_at_point(params, geom, (1, 1, NS, NKX, NKY), rule=rule, cn=cn,
                                      rule_options={**cal["options"], **fit}, qi_tiny=0.0)

@@ -71,34 +71,17 @@ class JAXOps(LinearStencils, SolverOps):
         self,
         df: jnp.ndarray,
         phi: jnp.ndarray,
-        geometry: dict[str, jnp.ndarray],
         *,
-        efun_sign: float = 1.0,
-        fft_prefactor: complex = 1.0 + 0.0j,
-        exclude_zero_mode: bool = True,
-        bessel: jnp.ndarray | None = None,
-        chi_correction: jnp.ndarray | None = None,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,
         plan=None,
     ) -> jnp.ndarray:
         if df.ndim not in (5, 6):
             raise ValueError(f"nonlinear_term_iii: expected df with ndim 5 or 6, got {df.ndim}")
-        if bessel is None:
-            bessel = self.pre.species.bessel
-        # validate the global vpar axis before sharding can reduce it to a singleton
-        nv = df.shape[-5]
-        for name, x in (("bessel", bessel), ("chi_correction", chi_correction)):
-            if x is None:
-                continue
-            if x.ndim != df.ndim:
-                raise ValueError(f"{name} must have {df.ndim} dimensions, got {x.ndim}")
-            if x.shape[-5] not in (1, nv):
-                raise ValueError(f"{name} vpar length must be 1 or {nv}, got {x.shape[-5]}")
-        if apar is not None or bpar is not None:
-            if chi_correction is not None:
-                raise ValueError("pass either chi_correction or apar/bpar, not both")
-            chi_correction = em_chi_correction(self.pre, bessel, apar, bpar)
+        if plan is not None and plan.strategy is not BracketStrategy.JAX:
+            raise ValueError(f"Expected a JAX bracket, got {plan.strategy}")
+        bessel = self.pre.species.bessel
+        chi_correction = em_chi_correction(self.pre, apar, bpar)
 
         def local(d, p, b, correction=None):
             return bracket(
@@ -109,9 +92,6 @@ class JAXOps(LinearStencils, SolverOps):
                 self.pre,
                 use_z2z=self.use_z2z,
                 mixed_precision=self.mixed_precision,
-                efun_sign=efun_sign,
-                fft_prefactor=fft_prefactor,
-                exclude_zero_mode=exclude_zero_mode,
             )
 
         if self.mesh is None:
@@ -258,14 +238,13 @@ class JAXOps(LinearStencils, SolverOps):
             return super().linear_stage(dg, geometry, params)
         moments, (phi, apar, bpar) = sbp_stage_fields(dg, params, pre, carry)
         df = g_to_f(dg, apar, params, pre)
-        slope = self.linear_rhs(df, phi, geometry, params, apar, bpar, moments=moments)
+        slope = self.linear_rhs(df, phi, params, apar, bpar, moments=moments)
         return slope, phi, apar, bpar
 
     def linear_rhs(
         self,
         df: jnp.ndarray,
         phi: jnp.ndarray,
-        geometry: dict[str, jnp.ndarray],
         params: GKParams,
         apar: jnp.ndarray | None = None,
         bpar: jnp.ndarray | None = None,

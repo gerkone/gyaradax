@@ -39,20 +39,6 @@ class LinearStencils:
     pre: GKPre
     mesh: jax.sharding.Mesh | None
 
-    def _apply_vpar(self, field: jnp.ndarray, coeffs) -> jnp.ndarray:
-        """Apply 5-point vpar stencil (shifts -2..+2) with zero boundary."""
-        nv = field.shape[0]
-        out = jnp.zeros_like(field)
-        for c, s in zip(coeffs, (-2, -1, 0, 1, 2)):
-            if _is_exact_zero(c):
-                continue
-            idx = jnp.clip(jnp.arange(nv, dtype=jnp.int32) + s, 0, nv - 1)
-            valid = jnp.logical_and(jnp.arange(nv) + s >= 0, jnp.arange(nv) + s < nv)
-            shifted = jnp.take(field, idx, axis=0)
-            masked = jnp.where(valid[:, None, None, None, None], shifted, 0.0)
-            out = out + _mul_real(c, masked)
-        return out
-
     def _apply_vpar_dual(
         self, field: jnp.ndarray, coeffs_d1, coeffs_d4
     ) -> tuple[jnp.ndarray, jnp.ndarray]:

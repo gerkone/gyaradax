@@ -208,6 +208,8 @@ def case_from_config(config: Any, name: str | None = None) -> Case:
     coll = section_get(config, "collisions", None)
     collisions = None
     if coll is not None and bool(section_get(coll, "enabled", True)):
+        if section_get(coll, "background", None) is not None:
+            raise NotImplementedError("Interop cannot represent explicit collision backgrounds")
         collisions = {k: section_get(coll, k) for k in COLLISION_KEYS if section_get(coll, k) is not None}
     diss = {k: float(section_get(sol, k)) for k in DISSIPATION_KEYS if section_get(sol, k) is not None}
     return Case(

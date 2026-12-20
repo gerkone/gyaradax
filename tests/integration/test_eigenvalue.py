@@ -59,8 +59,6 @@ def _es_adiabatic_case(**param_overrides):
         naverage=100,
         disp_par=1.0,
         disp_vp=0.2,
-        dvp=float(geom["dvp"]),
-        sgr_dist=float(geom["sgr_dist"]),
         kxmax=float(geom["kxmax"]),
         kymax=float(geom["kymax"]),
         rlt=6.9,
@@ -73,7 +71,6 @@ def _es_adiabatic_case(**param_overrides):
         shat=0.78,
         q=1.4,
         eps=0.19,
-        kthnorm=float(np.asarray(geom["kthnorm"]).reshape(-1)[0]),
         adiabatic_electrons=True,
     )
     params = replace(params, **param_overrides)
@@ -526,8 +523,6 @@ class TestMultiChain:
             naverage=100,
             disp_par=1.0,
             disp_vp=0.2,
-            dvp=float(geom["dvp"]),
-            sgr_dist=float(geom["sgr_dist"]),
             kxmax=float(geom["kxmax"]),
             kymax=float(geom["kymax"]),
             rlt=6.9,
@@ -540,7 +535,6 @@ class TestMultiChain:
             shat=0.78,
             q=1.4,
             eps=0.19,
-            kthnorm=float(np.asarray(geom["kthnorm"]).reshape(-1)[0]),
             adiabatic_electrons=True,
         )
         return geom, params, 1
@@ -578,9 +572,9 @@ K, IKY, NSTEPS = 3, 1, 50
 
 
 def test_jax_arnoldi_overlaps_arpack():
-    geom, params, nsp = _es_adiabatic_case()
+    geom, params, _ = _es_adiabatic_case()
     pre = linear_precompute(geom, params)
-    kw = dict(pre=pre, n_species=nsp, k=K, mode="exp", n_steps_per_matvec=NSTEPS, ky_select=IKY)
+    kw = dict(pre=pre, k=K, mode="exp", n_steps_per_matvec=NSTEPS, ky_select=IKY)
 
     ref_vals, ref_vecs, ref_res = eigensolve_linear(
         **kw, geometry=geom, params=params, tol=1e-10, return_residuals=True

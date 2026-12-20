@@ -100,7 +100,7 @@ def test_cuda_upwind_volume(scheme, model):
     ref = create_ops(pre, replace(params, backend="jax"))
     rhs, phi, apar, bpar = ref.linear_stage(g, geom, params)
     f = g_to_f(g, apar, params, pre)
-    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_rhs(f, phi, params, apar, bpar), rhs, 5e-14)
     _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
 
 
@@ -136,11 +136,10 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
     rhs = ref.linear_stage(g, geom, params)[0]
-    _assert_close(ops.linear_rhs(f, phi, geom, params, apar, bpar), rhs, 5e-14)
-    _assert_close(ops.linear_rhs_from_g(g, phi, geom, params, apar, bpar), rhs, 5e-14)
+    _assert_close(ops.linear_rhs(f, phi, params, apar, bpar), rhs, 5e-14)
     _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
     if params.non_linear:
-        rhs = rhs + ref.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+        rhs = rhs + ref.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
     empty, half, carry = ops.rk_stage(
@@ -152,7 +151,7 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
     second = ref.linear_stage(half, geom, params)[0]
     if params.non_linear:
         phi2, apar2, bpar2 = second_fields
-        second += ref.nonlinear_term_iii(half, phi2, geom, apar=apar2, bpar=bpar2)
+        second += ref.nonlinear_term_iii(half, phi2, apar=apar2, bpar=bpar2)
     total, _, _ = ops.rk_stage(
         half, second_fields, params, g, None, 0.02, 0.03, second_moments, plan=plan
     )

@@ -8,8 +8,8 @@ import pytest
 from omegaconf import OmegaConf
 
 from gyaradax.cli import main
+from tests.support.cases import config_path
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 STATE_KEYS = (
     "df",
     "time",
@@ -23,10 +23,9 @@ STATE_KEYS = (
 
 @pytest.fixture
 def tiny_config(tmp_path):
-    cfg = OmegaConf.load(os.path.join(REPO_ROOT, "configs", "em", "nl_em_waltz_b01.yaml"))
+    cfg = OmegaConf.load(config_path("em/nl_em_waltz_b01.yaml"))
     for key, value in dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5).items():
         cfg.grid[key] = value
-    cfg.run.pop("data_dir", None)
     path = tmp_path / "tiny.yaml"
     OmegaConf.save(cfg, path)
     return str(path)

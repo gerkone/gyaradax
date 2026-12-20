@@ -242,9 +242,9 @@ def _parse_namelist_value(value: str):
         return v[1:-1]
 
     lv = v.lower()
-    if lv in (".true.", "true", "t"):
+    if lv in _TRUE_STRINGS:
         return True
-    if lv in (".false.", "false", "f"):
+    if lv in _FALSE_STRINGS:
         return False
 
     # handle fortran double-exponent notation 1.0d+00
@@ -402,6 +402,21 @@ def resolve_betaprime(inp: Dict[str, Any]) -> float:
     )
 
 
+def miller_pressure(geom):
+    """Read GKW's Miller pressure convention, leaving beta_prime tied to the deck."""
+    from gyaradax.geometry.spec import GRADP_TYPES
+
+    kind = str(geom.get("gradp_type", "alpha_mhd")).strip().strip("'\"").lower()
+    if kind not in GRADP_TYPES:
+        raise NotImplementedError(f"gradp_type {kind!r} is not mapped")
+    if kind == "beta_prime":
+        return {"gradp_type": kind}
+    value = as_float(geom.get("gradp"), 0.0)
+    if "gradp_type" not in geom and value == 0.0:
+        return {}
+    return {"gradp_type": kind, "gradp": value}
+
+
 def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
     """Runtime controls of a GKW ``input.dat`` as typed scalars for :class:`~gyaradax.core.params.GKParams`.
 
@@ -423,20 +438,7 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
     def _bool(name, default):
         return as_bool(control.get(name, default), default)
 
-    method_val = control.get("method", "EXP")
-    method = str(method_val).strip().strip("'").strip('"').upper()
-
-    finit = inp.get("spcgeneral", {}).get("finit", "cosine2")
-    if not finit:
-        finit = inp.get("components", {}).get("finit", "cosine2")
-
-    # adiabatic_electrons can appear in gridsize or spcgeneral depending on GKW version
-    ae_val = inp.get("gridsize", {}).get("adiabatic_electrons")
-    if ae_val is None:
-        ae_val = inp.get("spcgeneral", {}).get("adiabatic_electrons", True)
-    adiabatic_electrons = bool(ae_val)
-
-    # collisions namelist parsing
+    general = inp.get("spcgeneral", {})
     coll = inp.get("collisions", {})
 
     def _coll_bool(name, default):
@@ -479,16 +481,11 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
         "drift_gradp_type": str(
             inp.get("spcgeneral", {}).get("drift_gradp_type", "full_drift")
         ).strip().strip("'").strip('"').lower(),
-        "method": method,
-        "meth": _int("meth", 0),
-        "finit": finit,
-        "adiabatic_electrons": adiabatic_electrons,
-        "amp_init": float(
-            inp.get("spcgeneral", {}).get(
-                "amp_init",
-                inp.get("components", {}).get("amp_init", 1.0e-3),
-            )
-        ),
+        "idisp": as_int(inp.get("linear_term_switches", {}).get("idisp"), 2),
+        "vcor": as_float(inp.get("rotation", {}).get("vcor"), 0.0),
+        "finit": general.get("finit", "cosine2"),
+        "adiabatic_electrons": as_bool(general.get("adiabatic_electrons"), True),
+        "amp_init": as_float(general.get("amp_init"), 1.0e-3),
         "collisions": collisions_on,
         "coll_pitch_angle": _coll_bool("pitch_angle", True),
         "coll_en_scatter": _coll_bool("en_scatter", True),
@@ -509,11 +506,11 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
 
 def species_arrays(blocks):
     """Species columns in deck order. A deck without species uses the file-backed defaults."""
-    columns = dict(mas="mass", tmp="temp", de="dens", signz="z", rlt="rlt", rln="rln")
+    columns = dict(mas="mass", tmp="temp", de="dens", signz="z", rlt="rlt", rln="rln", uprim="uprim")
     arrays = {}
     for key, source in columns.items():
-        default = 0.0 if key in ("rlt", "rln") else 1.0
-        arrays[key] = np.array([float(sp.get(source, default)) for sp in blocks] or [1.0])
+        default = 0.0 if key in ("rlt", "rln", "uprim") else 1.0
+        arrays[key] = np.array([float(sp.get(source, default)) for sp in blocks] or [default])
     arrays["vthrat"] = np.sqrt(arrays["tmp"] / arrays["mas"])
     return arrays
 
@@ -521,65 +518,6 @@ def species_arrays(blocks):
 def species_scalars(arrays):
     """Collapse single-species columns for GKParams and YAML."""
     return {key: float(values[0]) if len(values) == 1 else values for key, values in arrays.items()}
-
-
-def load_scalars(directory: str, input_data: ParsedInput) -> Dict[str, Any]:
-    """Scalar run, physics and geometry parameters of a GKW run directory.
-
-    A lighter alternative to :func:`load_geometry` that returns only what
-    :class:`~gyaradax.core.params.GKParams` and the YAML config need.
-
-    Args:
-        directory: GKW run directory.
-        input_data: Parsed GKW namelist.
-
-    Returns:
-        Dict of scalars (species values as arrays for several species).
-    """
-    geom = load_geom_dat_file(os.path.join(directory, "geom.dat"))
-    runtime = runtime_params(input_data)
-
-    def _scalar(key, default=0.0):
-        return float(np.asarray(geom.get(key, default)).item())
-
-    scalars: dict[str, Any] = {
-        "shat": _scalar("shat", 0.0),
-        "q": _scalar("q", 1.0),
-        "eps": _scalar("eps", 0.0),
-        "kthnorm": _scalar("kthnorm", 1.0),
-        "Rref": abs(_scalar("Rref", 1.0)),
-        "d2X": 1.0,
-        "signB": float(input_data.get("geom", {}).get("signb", 1.0)),
-        "signJ": float(input_data.get("geom", {}).get("signj", 1.0)),
-    }
-
-    num_sp = as_int(input_data.get("gridsize", {}).get("number_of_species", 1), 1)
-    species = species_blocks(input_data, limit=num_sp)
-    scalars.update(species_scalars(species_arrays(species)))
-
-    kxrh = grid_axis(os.path.join(directory, "kxrh"))
-    scalars["kxmax"] = float(np.max(np.abs(kxrh)))
-
-    krho = grid_axis(os.path.join(directory, "krho"))
-    scalars["kymax"] = float(np.max(np.abs(krho / scalars["kthnorm"])))
-
-    vpgr = grid_axis(os.path.join(directory, "vpgr.dat"))
-    scalars["dvp"] = float(np.mean(np.diff(vpgr))) if len(vpgr) > 1 else 1.0
-
-    sgrid = grid_axis(os.path.join(directory, "sgrid"))
-    scalars["sgr_dist"] = float(np.abs(sgrid[1] - sgrid[0])) if len(sgrid) > 1 else 1.0
-
-    scalars.update(runtime)
-    return scalars
-
-
-def _to_native(v):
-    """Convert numpy scalars/arrays to plain Python types for OmegaConf."""
-    if isinstance(v, np.ndarray):
-        return v.tolist()
-    if isinstance(v, (np.integer, np.floating)):
-        return v.item()
-    return v
 
 
 def gkw_to_yaml(gkw_dir, output_yaml):
@@ -594,82 +532,76 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     if not os.path.isdir(gkw_dir):
         raise FileNotFoundError(f"GKW run directory {gkw_dir} not found")
 
-    raw_input = parse_input_dat(os.path.join(gkw_dir, "input.dat"))
-    scalars = {k: _to_native(v) for k, v in load_scalars(gkw_dir, raw_input).items()}
-    gridsize = raw_input.get("gridsize", {})
+    from gyaradax.core.params import gkparams_from_input_and_geometry
+    from gyaradax.geometry.geom import geometry_spec_from_namelist
 
-    # 3. build structured config matching GKParams.from_config expectations
+    deck = parse_input_dat(os.path.join(gkw_dir, "input.dat"))
+    control = deck.get("control", {})
+    spec = geometry_spec_from_namelist(deck, gkw_dir)
+    geom = load_geom_dat_file(os.path.join(gkw_dir, "geom.dat"))
+
+    def scalar(key, default):
+        return float(np.asarray(geom.get(key, default)).item())
+
+    geometry = {
+        "geometry_model": spec.model,
+        "shat": scalar("shat", spec.shat),
+        "q": scalar("q", spec.q),
+        "eps": scalar("eps", spec.eps),
+        "Rref": abs(scalar("Rref", spec.Rref)),
+        "signB": spec.signB,
+        "signJ": spec.signJ,
+        "kxmax": float(spec.kxmax),
+        "kymax": float(np.max(np.abs(grid_axis(os.path.join(gkw_dir, "krho")) / scalar("kthnorm", 1.0)))),
+        **spec.model_params,
+    }
+    if spec.model == "miller":
+        # Keep the source convention so editing physics.betaprime also updates the equilibrium.
+        geometry.pop("gradp", None)
+        geometry.update(miller_pressure(deck["geom"]))
+    params = gkparams_from_input_and_geometry(deck, geometry)
+    solver_keys = (
+        "dt", "naverage", "disp_par", "disp_vp", "disp_x", "disp_y", "idisp",
+        "non_linear", "adaptive_dt", "fac_dtim_est", "fac_dtim_nl", "finit",
+        "amp_init", "nlapar", "nlbpar",
+    )
+    physics_keys = (
+        "rlt", "rln", "mas", "tmp", "de", "signz", "vthrat", "vcor", "uprim",
+        "beta", "betaprime", "drift_gradp_type",
+    )
+    grid_keys = ("nvpar", "nmu", "ns", "nkx", "nky", "krhomax", "ikxspace", "nperiod", "vpar_max")
     config = {
         "run": {
             "name": os.path.basename(os.path.normpath(gkw_dir)),
             "data_dir": os.path.abspath(gkw_dir),
         },
         "solver": {
-            "dt": scalars.get("dtim", 0.01),
-            "naverage": scalars.get("naverage", 40),
-            "n_steps": scalars.get("ntime", 400),
-            "dump_interval": scalars.get("ndump_ts", 3),
-            "disp_par": scalars.get("disp_par", 1.0),
-            "disp_vp": scalars.get("disp_vp", 0.2),
-            "disp_x": scalars.get("disp_x", 0.1),
-            "disp_y": scalars.get("disp_y", 0.1),
-            "idisp": scalars.get("meth", 2),
-            "non_linear": scalars.get("non_linear", False),
-            "adaptive_dt": not scalars.get("adiabatic_electrons", True),
-            "finit": scalars.get("finit", "cosine2"),
+            **{k: getattr(params, k) for k in solver_keys},
+            "n_steps": int(control["ntime"]) * params.naverage if "ntime" in control else 400,
+            "dump_interval": as_int(control.get("ndump_ts"), 3),
         },
-        "physics": {
-            "rlt": scalars.get("rlt", 0.0),
-            "rln": scalars.get("rln", 0.0),
-            "mas": scalars.get("mas", 1.0),
-            "tmp": scalars.get("tmp", 1.0),
-            "de": scalars.get("de", 1.0),
-            "signz": scalars.get("signz", 1.0),
-            "vthrat": scalars.get("vthrat", 1.0),
-        },
-        "geometry": {
-            "shat": scalars.get("shat", 0.0),
-            "q": scalars.get("q", 1.0),
-            "eps": scalars.get("eps", 0.0),
-            "kthnorm": scalars.get("kthnorm", 1.0),
-            "Rref": scalars.get("Rref", 1.0),
-            "d2X": scalars.get("d2X", 1.0),
-            "signB": scalars.get("signB", 1.0),
-            "signJ": scalars.get("signJ", 1.0),
-            "dvp": scalars.get("dvp", 1.0),
-            "sgr_dist": scalars.get("sgr_dist", 1.0),
-            "kxmax": scalars.get("kxmax", 1.0),
-            "kymax": scalars.get("kymax", 1.0),
-        },
+        "physics": {k: np.asarray(getattr(params, k)).tolist() for k in physics_keys},
+        "geometry": geometry,
         "grid": {
-            "nvpar": int(gridsize.get("n_vpar_grid", 0)),
-            "nmu": int(gridsize.get("n_mu_grid", 0)),
-            "ns": int(gridsize.get("n_s_grid", 0)),
-            "nkx": int(gridsize.get("nx", 0)),
-            "nky": int(gridsize.get("nmod", 0)),
-            "adiabatic_electrons": scalars.get("adiabatic_electrons", True),
+            **{k: getattr(spec, k) for k in grid_keys},
+            "adiabatic_electrons": params.adiabatic_electrons,
         },
     }
-
-    # the analytic geometry of the run, so the config does not depend on the gkw files
-    from gyaradax.geometry.geom import geometry_spec_from_namelist
-
-    spec = geometry_spec_from_namelist(raw_input, gkw_dir)
-    config["geometry"].update(
-        {"geometry_model": spec.model, "kxmax": spec.kxmax, "signB": spec.signB, "signJ": spec.signJ,
-         **{k: float(v) for k, v in spec.model_params.items()}}
-    )
-    config["grid"].update(
-        {"krhomax": spec.krhomax, "ikxspace": spec.ikxspace, "nperiod": spec.nperiod, "vpar_max": spec.vpar_max}
-    )
-
-    if scalars.get("collisions"):
+    for key in ("tmp_e", "de_e"):
+        if getattr(params, key) is not None:
+            config["physics"][key] = getattr(params, key)
+    if params.collisions:
         keys = ("pitch_angle", "en_scatter", "friction", "freq_override", "mass_conserve")
         keys += ("mom_conservation", "ene_conservation", "rref", "nref", "tref")
-        coll = {"enabled": True}
-        coll.update({k: scalars[f"coll_{k}"] for k in keys if f"coll_{k}" in scalars})
-        if coll.get("freq_override"):
-            coll["freq"] = scalars.get("coll_freq", 0.0)
+        coll = {"enabled": True, **{k: getattr(params, f"coll_{k}") for k in keys}}
+        if params.coll_freq_override:
+            coll["freq"] = params.coll_freq
+        # GKW can include collision partners that are absent from the evolved grid.
+        if params.coll_bg_mas is not None and len(params.coll_bg_mas) > np.size(params.mas):
+            coll["background"] = {
+                name: getattr(params, f"coll_bg_{name}").tolist()
+                for name in ("mas", "signz", "tmp", "de")
+            }
         config["collisions"] = coll
 
     conf = OmegaConf.create(config)

@@ -138,19 +138,16 @@ def apar_response(geometry, params, bessel, fmax):
     v_weight, gyro_weight, diag, kperp_sq = precompute_apar(
         geometry, params, bessel=bessel[None] if adiabatic else bessel
     )
-    weight = v_weight * gyro_weight
-    correction = jnp.einsum("avmjkl,avmjkl->jkl", weight, g2f[None] if adiabatic else g2f)
     current = (
         {"apar_v_weight": v_weight, "apar_gyro_weight": gyro_weight}
         if isinstance(params.numerics.parallel, SBP)
-        else {"apar_weight": weight}
+        else {"apar_weight": v_weight * gyro_weight}
     )
     return {
         **current,
         "apar_diag": diag,
         "kperp_sq": kperp_sq,
         "g2f_factor": g2f,
-        "apar_g2f_correction": correction,
         "g2f_vfac": gfac,
         "apar_chi_vfac": vfac,
     }

@@ -27,12 +27,7 @@ def forward(geometry, rlt, rln=2.22, disp_par=0.1):
         "q",
         "shat",
         "eps",
-        "kthnorm",
-        "Rref",
-        "d2X",
         "signB",
-        "dvp",
-        "sgr_dist",
         "kxmax",
         "kymax",
     )

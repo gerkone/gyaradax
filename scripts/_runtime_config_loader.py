@@ -19,29 +19,14 @@ _SPEC.loader.exec_module(_MODULE)
 configure_runtime_env = cast(Callable[..., None], getattr(_MODULE, "configure_runtime_env"))
 
 
-def runtime_parser(*, default_device=-1, multi_device=False):
+def runtime_parser():
     """Apply runtime flags before JAX import and reuse them in the command parser."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument(
-        "--device", type=int, default=default_device, help="CUDA index, -1 keeps current visibility"
+        "--device", type=int, default=-1, help="CUDA index, -1 keeps current visibility"
     )
-    if multi_device:
-        parser.add_argument(
-            "--device-list", help="Comma-separated CUDA indices, overrides --device"
-        )
-        parser.add_argument("--preallocate", choices=("true", "false"), default="false")
+    parser.add_argument("--device-list", help="Comma-separated CUDA indices, overrides --device")
+    parser.add_argument("--preallocate", choices=("true", "false"), default="false")
     options, _ = parser.parse_known_args()
     configure_runtime_env(**vars(options))
-    return parser
-
-
-COMPONENT_CONFIG = "configs/adiabatic/nonlinear/itg_high_shear.yaml"
-
-
-def component_parser(*, precision=False):
-    """Common options for standalone components and the benchmark runner."""
-    parser = runtime_parser(default_device=1)
-    parser.add_argument("--config", default=COMPONENT_CONFIG)
-    if precision:
-        parser.add_argument("--mp", action="store_true", help="Enable mixed precision")
     return parser

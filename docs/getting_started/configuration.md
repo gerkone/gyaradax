@@ -166,7 +166,7 @@ Both CUDA precision modes use cuFFTDx rows and cuFFT columns. With `mixed_precis
 
 Species values are scalars for one species and lists (ions first) for several.
 
-Rigid toroidal rotation (`vcor`, `uprim`) is read from GKW input files only.
+Set rigid toroidal rotation with `physics.vcor` and the velocity gradient with `physics.uprim` per species. GKW input uses `rotation.vcor` and `species.uprim`.
 
 ## `geometry`
 
@@ -178,7 +178,7 @@ Rigid toroidal rotation (`vcor`, `uprim`) is read from GKW input files only.
 | `kappa`, `delta`, `square`, `skappa`, `sdelta`, `ssquare`, `Zmil`, `dRmil`, `dZmil` | Miller shape |
 | `gradp`, `gradp_type` | Miller pressure gradient of the equilibrium, as GKW's `geom` namelist: `gradp_type` is `alpha`, `alpha_mhd`, `pprime`, `beta_prime_input` (each takes `gradp`) or `beta_prime` (takes `physics.betaprime`, so the equilibrium and the drift share one value); supply the corresponding value explicitly, including zero; omitting both geometry keys leaves the Miller equilibrium unshifted |
 
-Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp`, `sgr_dist`, `kxmax`, `kymax`). They are recomputed when absent.
+For the nonlinear CFL estimate, the solver uses the mode spacing from the geometry. In a direction with only one mode, it uses the configured kxmax or kymax (default 1.0).
 
 ## `grid`
 
@@ -203,6 +203,8 @@ Configs written by `gyaradax convert` also store derived values (`kthnorm`, `dvp
 ## `collisions`
 
 The section switches collisions on (`enabled: true` by default once present). The defaults are GKW's. With a constrained SBP origin, the term switches `pitch_angle`, `en_scatter` and `friction`, and the corrections `mom_conservation` and `ene_conservation`, control the [nine-point collision stencil](../numerics/index.md#collisions) at nonzero wave number only. The origin exchanges momentum and energy between kinetic species through the Landau operator linearized at their configured Maxwellian temperatures. Its physical velocity scale is fixed by species temperature and mass. A configured adiabatic electron collision background supplies test-particle diffusion and drag. Background temperatures are held fixed.
+
+When a GKW deck includes additional collision partners, `gyaradax convert` writes `collisions.background`. It lists **all** collision partners in deck order, including evolved species, as equal-length arrays of `mas`, `signz`, `tmp` and `de`. The solver derives thermal speeds from mass and temperature. Without this section the evolved species supply the background. Cross-code export rejects explicit backgrounds.
 
 | Key | Default | Meaning |
 |---|---|---|

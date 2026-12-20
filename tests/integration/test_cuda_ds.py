@@ -38,7 +38,7 @@ def _rhs(name, linear_arith, grid):
     plan = ops.plan(df, params)
     assert plan.linear is (LinearStrategy.DS if linear_arith == "ds" else LinearStrategy.GENERAL)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
-    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df)), plan
+    return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, params))(df)), plan
 
 
 @pytest.mark.parametrize(

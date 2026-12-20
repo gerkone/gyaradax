@@ -31,7 +31,7 @@ def test_views_partition_inputs_without_duplicating_serialized_state():
         for f in fields(group)
         if f.name != "parallel"
     ]
-    names.extend(("parallel_closure", "sbp_origin", "sbp_damping"))
+    names.extend(("parallel_closure", "sbp_origin", "sbp_damping", "q", "eps", "shat"))
     assert sorted(names) == sorted(vars(p)) == sorted(asdict(p))
     assert p.numerics.parallel == Native()
     assert p.integration.finit is InitialCondition.COSINE2
@@ -99,7 +99,6 @@ def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
     assert yaml.integration.fac_dtim_nl == 0.95 and not yaml.integration.adaptive_dt
     assert runtime.integration.fac_dtim_nl == 1 and runtime.integration.adaptive_dt
     np.testing.assert_array_equal(yaml.physics.de, [0.3, 0.7])
-    assert yaml.numerics.sgr_dist == 0.1
     assert yaml.physics.collisions and yaml.physics.coll_freq == 0.3
     np.testing.assert_array_equal(yaml.physics.vthrat, [1, 4])
 
@@ -130,4 +129,3 @@ def test_constrained_origin_checks_use_replaced_physics_and_grid():
     with pytest.raises(ValueError, match="kinetic electrons"):
         replace(p, nlapar=True, adiabatic_electrons=True)
     replace(p, nlapar=True).validate_origin_grid(8)
-    replace(p, n_gpus_vp=2)

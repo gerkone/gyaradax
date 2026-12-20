@@ -1,19 +1,13 @@
-"""Geometry construction dispatchers and compatibility entry points.
-
-This module keeps the historical public wrappers while delegating model
-formulas, grids, topology, tensor construction, and final dict assembly to the
-smaller ``gyaradax.geometry`` submodules.
-"""
+"""Construct analytic and file-backed flux-tube geometries."""
 
 import os
-from typing import Any, Dict, Mapping, cast
+from typing import Any, Dict, Mapping
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.geometry.assembly import assemble_geometry_dict
-from gyaradax.geometry.circular import register_circular_geometry_models
+from gyaradax.geometry.assembly import _f64, _i32, assemble_geometry_dict
 from gyaradax.geometry.grids import (
     _build_mode_label,
     _build_velocity_grids,
@@ -22,12 +16,12 @@ from gyaradax.geometry.grids import (
     _parallel_weights,
     _zero_shear,
 )
-from gyaradax.geometry.miller import register_miller_geometry_model
-from gyaradax.geometry.registry import ContinuousGeometryModel, get_geometry_model
+from gyaradax.geometry.registry import get_geometry_model
 from gyaradax.geometry.spec import (
     GeometrySpec,
     geometry_spec_from_compute_kwargs,
     geometry_spec_from_config,
+    miller_gradp_from_config,
 )
 from gyaradax.geometry.tensors import _calc_geom_tensors
 from gyaradax.geometry.topology import (
@@ -36,15 +30,7 @@ from gyaradax.geometry.topology import (
     _build_pos_par_grid_classes,
     connection_flip,
 )
-from gyaradax.io.gkw import grid_axis
-
-
-def _f64(x):
-    return jnp.array(x, dtype=jnp.float64)
-
-
-def _i32(x):
-    return jnp.array(x, dtype=jnp.int32)
+from gyaradax.io.gkw import grid_axis, miller_pressure, resolve_betaprime
 
 
 def compute_geometry(
@@ -121,7 +107,7 @@ def compute_geometry(
     return create_geometry(spec)
 
 
-def _compute_geometry_impl(
+def create_geometry(
     spec: GeometrySpec, topology: Mapping[str, Any] | None = None
 ) -> Dict[str, Any]:
     """Build the geometry dict from a spec.
@@ -133,7 +119,7 @@ def _compute_geometry_impl(
     """
     geom_type = spec.model
     try:
-        model = cast(ContinuousGeometryModel, get_geometry_model(geom_type))
+        model = get_geometry_model(geom_type)
     except KeyError as exc:
         raise AssertionError(f"unknown geom_type: {geom_type}") from exc
     q = spec.q
@@ -242,10 +228,6 @@ def _compute_geometry_impl(
     )
 
 
-register_circular_geometry_models(_compute_geometry_impl)
-register_miller_geometry_model(_compute_geometry_impl)
-
-
 _FLIP_KEYS = ("ixplus", "ixminus", "pos_par_grid_class", "s_shift", "kx_shift", "valid_shift")
 
 
@@ -260,15 +242,7 @@ def _oriented_topology(topology, q, shat, eps, signB, signJ, periodic):
         flip = connection_flip(q, shat, eps, signB, signJ)
     except (TypeError, jax.errors.ConcretizationTypeError, jax.errors.TracerBoolConversionError):
         flip = None
-    if topology.get("flip") is not None:
-        if flip is not None and bool(topology["flip"]) != flip:
-            raise ValueError(
-                "prebuilt topology has flip=%s but signB*signJ*q*shat/eps gives flip=%s; "
-                "build it with build_topology(..., flip=None) or flip=connection_flip(...)"
-                % (topology["flip"], flip)
-            )
-        oriented = topology
-    elif flip is not None:
+    if flip is not None:
         oriented = {**topology, **topology["flipped"]} if flip else topology
     else:
         flip_t = signB * signJ * jnp.sign(q * shat * eps) < 0
@@ -284,7 +258,7 @@ def _oriented_topology(topology, q, shat, eps, signB, signJ, periodic):
     }
 
 
-def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
+def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1):
     """Discrete topology of a grid: mode labels, parallel connectivity, stencil classes.
 
     Precompute the sheared and periodic alternatives. The physical shear
@@ -298,8 +272,6 @@ def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
         ns: Parallel grid points.
         max_shift: Half width of the parallel stencil.
         nperiod: Poloidal turns parameter.
-        flip: Direction of the field line in kx (see ``connection_flip``); None keeps
-            both and picks one from (q, shat, eps) at use.
 
     Returns:
         Dict of int32 / bool / int8 arrays and Python ints.
@@ -328,14 +300,11 @@ def build_topology(nkx, nky, ikxspace, ns, max_shift=4, nperiod=1, flip=None):
             "s_shift": _i32(ss),
             "kx_shift": _i32(ks),
             "valid_shift": jnp.array(vs, dtype=jnp.bool_),
-            "flip": bool(f),
         }
 
-    topology = oriented(bool(flip))
-    if flip is None:
-        flipped = oriented(True)
-        topology["flip"] = None
-        topology["flipped"] = {k: flipped[k] for k in _FLIP_KEYS}
+    topology = oriented(False)
+    flipped = oriented(True)
+    topology["flipped"] = {k: flipped[k] for k in _FLIP_KEYS}
     # All periodic stencils are identical to the zonal one. Store one ky
     # column and broadcast it at selection time, keeping labels distinct.
     zonal = topology if nky > 1 else oriented(False, ky=np.zeros(1))
@@ -359,6 +328,7 @@ def compute_continuous_geometry(
     krhomax: float = 1.4,
     ikxspace: int = 5,
     signB: float = 1.0,
+    signJ: float = 1.0,
     Rref: float = 100.0,
     geom_type: str = "circ",
     topology: Mapping[str, Any] | None = None,
@@ -385,6 +355,7 @@ def compute_continuous_geometry(
         krhomax: Largest ``k_theta rho``.
         ikxspace: Connected modes are (2 nperiod - 1) * ikxspace * iy kx cells apart at the iy-th ky.
         signB: Sign of the magnetic field.
+        signJ: Sign of the plasma current.
         Rref: Reference major radius.
         geom_type: ``"circ"``, ``"s-alpha"`` or ``"miller"``.
         topology: Prebuilt topology, or None to build it.
@@ -408,27 +379,12 @@ def compute_continuous_geometry(
         krhomax=krhomax,
         ikxspace=ikxspace,
         signB=signB,
+        signJ=signJ,
         Rref=Rref,
         geom_type=geom_type,
         **miller_params,
     )
-    return _compute_geometry_impl(spec, topology=topology)
-
-
-def create_geometry(spec: GeometrySpec) -> Dict[str, Any]:
-    """Geometry dict from a :class:`~gyaradax.geometry.spec.GeometrySpec`, through the model registry.
-
-    Args:
-        spec: Geometry specification.
-
-    Returns:
-        Geometry dict.
-    """
-    try:
-        model = get_geometry_model(spec.model)
-    except KeyError as exc:
-        raise AssertionError(f"unknown geom_type: {spec.model}") from exc
-    return model.compute(spec)
+    return create_geometry(spec, topology=topology)
 
 
 def geometry_spec_from_input_dat(input_dat_path: str) -> GeometrySpec:
@@ -499,6 +455,10 @@ def geometry_spec_from_namelist(inp, data_dir, *, reference=False):
         ):
             if k in geom_sec:
                 miller_params[alias.get(k, k)] = float(geom_sec[k])
+        pressure = miller_pressure(geom_sec)
+        if pressure.get("gradp_type") == "beta_prime":
+            pressure = miller_gradp_from_config(pressure, {"betaprime": resolve_betaprime(inp)})
+        miller_params.update(pressure)
 
     return geometry_spec_from_compute_kwargs(
         q=q,
@@ -656,7 +616,6 @@ def geometry_from_geom_dat_and_input(input_dat_path: str) -> Dict[str, Any]:
         "vthrat": _f64([1.0]),
         "rlt": _f64([1.0]),
         "rln": _f64([1.0]),
-        "d2X": _f64(1.0),
         "signB": _f64(signB),
         "mode_label": _i32(ml_kxky),
         "ixplus": _i32(ixp),

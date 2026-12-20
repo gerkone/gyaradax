@@ -35,7 +35,7 @@ def test_n2_signed_interactions(use_z2z):
         phi, apar, bpar = [
             jnp.asarray(field) if i == channel else jnp.zeros_like(field) for i in range(3)
         ]
-        actual = ops.nonlinear_term_iii(jnp.asarray(f), phi, g, apar=apar, bpar=bpar)
+        actual = ops.nonlinear_term_iii(jnp.asarray(f), phi, apar=apar, bpar=bpar)
         chi_p = potential_factors(g, 0.6)[channel, ..., None] * a
         chi_q = potential_factors(g, 0.4)[channel, ..., None] * b
         expected = np.zeros_like(f)
@@ -57,7 +57,7 @@ def test_n3_zonal_generation_and_adaptive_transfer():
     initial, potential, rhs = zonal_triad(g)
     u = jnp.asarray(triad_spectrum(initial))
     phi = ops.compute_fields(u, g, p)[0]
-    rate = ops.nonlinear_term_iii(u, phi, g)
+    rate = ops.nonlinear_term_iii(u, phi)
     prediction = rhs(0, initial.ravel()).reshape(initial.shape)
     assert_allclose(rate, triad_spectrum(prediction), atol=1e-13, rtol=2e-13)
     zonal = ops.compute_fields(rate, g, p)[0][:, 4, 0]

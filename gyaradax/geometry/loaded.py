@@ -97,7 +97,6 @@ def geometry_from_gkw_files(directory, input_data):
 
     geometry["Rref"] = jnp.array(jnp.abs(geom["Rref"]), dtype=jnp.float64)
     _add_loaded_species_metadata(geometry, input_data)
-    geometry["d2X"] = jnp.array(1.0, dtype=jnp.float64)
     geom_nml = input_data.get("geom", {})
     sign_b = float(geom_nml.get("signb", 1.0))
     sign_j = float(geom_nml.get("signj", 1.0))

@@ -35,7 +35,7 @@ def calculate_fluxes(
         ``(pflux, eflux, vflux)``, scalars or (nkx, nky) fields.
     """
     bn, bt_frac, parseval = geom.bn, geom.bt_frac, geom.parseval
-    rfun, efun, d2X, signB = geom.rfun, geom.efun, geom.d2X, geom.signB
+    rfun, efun, signB = geom.rfun, geom.efun, geom.signB
     ints, intvp, intmu = geom.ints, geom.intvp, geom.intmu
     vpgr, mugr, krho = geom.vpgr, geom.mugr, geom.krho
     bessel = geom.bessel
@@ -46,7 +46,7 @@ def calculate_fluxes(
     dum = parseval * ints * (efun * krho) * df
     dum1 = dum * jnp.conj(phi_gyro)
     dum2 = dum1 * bn
-    d3v = d2X * intmu * bn * intvp
+    d3v = intmu * bn * intvp
 
     pflux = d3v * jnp.imag(dum1)
     eflux = d3v * (vpgr**2 * jnp.imag(dum1) + 2 * mugr * jnp.imag(dum2))
@@ -165,7 +165,6 @@ def calculate_em_fluxes(
         rfun = jnp.asarray(geometry["rfun"], dtype=jnp.float64)
         bt_frac = jnp.asarray(geometry["bt_frac"], dtype=jnp.float64)
         signB = jnp.asarray(geometry["signB"], dtype=jnp.float64)
-        d2X = jnp.asarray(geometry.get("d2X", 1.0), dtype=jnp.float64)
 
         if pre is not None:
             bessel = jnp.asarray(pre.species.bessel, dtype=jnp.float64)
@@ -185,7 +184,7 @@ def calculate_em_fluxes(
         rfun_b = rfun.reshape(1, 1, -1, 1, 1)
         bt_frac_b = bt_frac.reshape(1, 1, -1, 1, 1)
 
-        d3v = d2X * intmu_b * bn_b * intvp_b
+        d3v = intmu_b * bn_b * intvp_b
         dum = parseval_b * ints_b * (efun_b * krho_b) * df
 
         # integrand shape (nvpar, nmu, ns, nkx, nky); axes (0,1,2) are velocity-space + s.
@@ -210,7 +209,7 @@ def calculate_em_fluxes(
             gt = geom_tensors(
                 {**geometry, **species}, bessel=None if bessel is None else bessel[None]
             )
-            d3v = gt.d2X * gt.intmu * gt.bn * gt.intvp
+            d3v = gt.intmu * gt.bn * gt.intvp
             dum = gt.parseval * gt.ints * (gt.efun * gt.krho) * f
             axes = tuple(range(dum.ndim if reduce else dum.ndim - 2))
 

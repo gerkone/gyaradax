@@ -129,7 +129,6 @@ class FieldCoefficients:
     apar_v_weight: Array | None = None
     apar_gyro_weight: Array | None = None
     apar_diag: Array | None = None
-    apar_g2f_correction: Array | None = None
     apar_chi_vfac: Array | None = None
     g2f_factor: Array | None = None
     g2f_vfac: Array | None = None
@@ -148,7 +147,6 @@ class GeometryTensors:
     vpgr: Array
     mugr: Array
     bn: Array
-    ffun: Array
     efun: Array
     rfun: Array
     bt_frac: Array
@@ -156,7 +154,6 @@ class GeometryTensors:
     mas: Array
     tmp: Array
     de: Array
-    d2X: Array
     signz: Array
     signB: Array
     tmp_e: Array

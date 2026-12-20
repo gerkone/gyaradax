@@ -32,9 +32,7 @@ from gyaradax.geometry.geom import (
 )
 from gyaradax.geometry.registry import (
     ContinuousGeometryModel,
-    GeometryModel,
     get_geometry_model,
-    list_geometry_models,
 )
 from gyaradax.geometry.spec import (
     GeometrySpec,
@@ -47,13 +45,11 @@ __all__ = [
     "create_geometry",
     "compute_geometry_from_config",
     "GeometrySpec",
-    "GeometryModel",
     "ContinuousGeometryModel",
     "geometry_spec_from_compute_kwargs",
     "geometry_spec_from_config",
     "geometry_spec_from_input_dat",
     "get_geometry_model",
-    "list_geometry_models",
     "compute_geometry_from_input",
     "geometry_from_geom_dat_and_input",
     "build_topology",

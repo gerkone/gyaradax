@@ -71,7 +71,7 @@ def geom_tensors(
         return jnp.reshape(jnp.asarray(val, dtype=jnp.float64), (1, 1, 1, 1, 1, 1))
 
     mas, tmp, de = scalar("mas"), scalar("tmp"), scalar("de")
-    d2X, signz, signB = scalar("d2X"), scalar("signz"), scalar("signB")
+    signz, signB = scalar("signz"), scalar("signB")
     vthrat = scalar("vthrat")
     tmp_e = getattr(params, "tmp_e", None)
     de_e = getattr(params, "de_e", None)
@@ -113,7 +113,6 @@ def geom_tensors(
         vpgr=vpgr,
         mugr=mugr,
         bn=bn,
-        ffun=ffun,
         efun=efun,
         rfun=rfun,
         bt_frac=bt_frac,
@@ -121,7 +120,6 @@ def geom_tensors(
         mas=mas,
         tmp=tmp,
         de=de,
-        d2X=d2X,
         signz=signz,
         signB=signB,
         tmp_e=tmp_e,
@@ -154,9 +152,8 @@ def _phi_adiabatic(geom: GeometryTensors, df: jnp.ndarray) -> jnp.ndarray:
     poisson_int = signz * de * intmu * intvp * bessel * bn
     poisson_int = jnp.where(jnp.abs(intvp) < EPS, 0.0, poisson_int)
 
-    cfen = 0.0
-    diagz = signz * (gamma - 1.0) * jnp.exp(-cfen) / tmp
-    denom = diagz - jnp.exp(-cfen) / tmp_e
+    diagz = signz * (gamma - 1.0) / tmp
+    denom = diagz - 1.0 / tmp_e
     denom = jnp.where(jnp.abs(denom) < EPS, 1.0, denom)
     matz = -ints / (signz * de * denom)
     has_zonal = geom.has_zonal
@@ -175,8 +172,8 @@ def _phi_adiabatic(geom: GeometryTensors, df: jnp.ndarray) -> jnp.ndarray:
     bufphi = matz * phi
     bufphi = jnp.sum(bufphi, axis=3, keepdims=True)
 
-    maty_sum = jnp.sum(-matz * jnp.exp(-cfen), axis=3, keepdims=True)
-    maty = tmp_e / (de_e * jnp.exp(-cfen)) + maty_sum / jnp.exp(-cfen)
+    maty_sum = jnp.sum(-matz, axis=3, keepdims=True)
+    maty = tmp_e / de_e + maty_sum
 
     # at kx=0 (ixzero), set maty=1 to skip the correction
     x_is_zero = jnp.arange(phi.shape[-2]) == ixzero
@@ -186,11 +183,11 @@ def _phi_adiabatic(geom: GeometryTensors, df: jnp.ndarray) -> jnp.ndarray:
     maty_val = 1.0 / maty_val
     phi = phi + maty_val * bufphi * y_mask
 
-    poisson_diag = jnp.exp(-cfen) * (signz**2) * de * (gamma - 1.0) / tmp
+    poisson_diag = (signz**2) * de * (gamma - 1.0) / tmp
     norm_mask = jnp.ones_like(phi)
     norm_mask = norm_mask.at[..., ixzero, iyzero].set(1.0 - has_zonal)
 
-    pdiag = poisson_diag * norm_mask - jnp.exp(-cfen) * de_e / tmp_e
+    pdiag = poisson_diag * norm_mask - de_e / tmp_e
     pdiag = jnp.where(jnp.abs(pdiag) < EPS, -1.0, pdiag)
 
     phi = phi * (-1.0 / pdiag)
@@ -216,9 +213,8 @@ def precompute_phi_adiabatic(geom: GeometryTensors):
     # weights for the first reduction: (nv, nmu, ns, nkx, nky)
     phi_weight = _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn)
 
-    cfen = 0.0
-    diagz = signz * (gamma - 1.0) * jnp.exp(-cfen) / tmp
-    denom = diagz - jnp.exp(-cfen) / tmp_e
+    diagz = signz * (gamma - 1.0) / tmp
+    denom = diagz - 1.0 / tmp_e
     denom = jnp.where(jnp.abs(denom) < 1e-15, 1.0, denom)
     matz = -ints / (signz * de * denom)
 
@@ -271,12 +267,10 @@ def calculate_phi_adiabatic(
     phi_raw = jnp.sum(phi_weight * df, axis=(0, 1), keepdims=True)
     bufphi = jnp.sum(phi_corr_weight * phi_raw, axis=2, keepdims=True)
 
-    cfen = 0.0
-    exp_cfen = jnp.exp(-cfen)
 
     # maty_val correction (ky=0 only)
-    maty_sum = jnp.sum(-phi_corr_weight * exp_cfen, axis=2, keepdims=True)
-    maty = tmp_e / (de_e * exp_cfen) + maty_sum / exp_cfen
+    maty_sum = jnp.sum(-phi_corr_weight, axis=2, keepdims=True)
+    maty = tmp_e / de_e + maty_sum
 
     nkx, nky = phi_raw.shape[3], phi_raw.shape[4]
     y_mask = jnp.zeros((1, 1, 1, 1, nky), dtype=phi_raw.dtype).at[..., iyzero].set(has_zonal)
@@ -286,11 +280,11 @@ def calculate_phi_adiabatic(
     maty_val = jnp.where(jnp.abs(maty_val) < ADIABATIC_SURFACE_FLOOR, 1.0, maty_val)
     phi_corr = phi_raw + (1.0 / maty_val) * bufphi * y_mask
 
-    poisson_diag = exp_cfen * (signz**2) * de * (gamma - 1.0) / tmp
+    poisson_diag = (signz**2) * de * (gamma - 1.0) / tmp
     zonal_mask = x_mask * y_mask
     norm_mask = jnp.ones_like(zonal_mask) - zonal_mask
 
-    pdiag = poisson_diag * norm_mask - exp_cfen * de_e / tmp_e
+    pdiag = poisson_diag * norm_mask - de_e / tmp_e
     pdiag = jnp.where(jnp.abs(pdiag) < 1e-15, -1.0, pdiag)
 
     phi = phi_corr * (-1.0 / pdiag)

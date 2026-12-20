@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from workflows.core import ROOT, digest, solver_windows
+from workflows.core import digest, solver_windows
 
 EM = ("waltz", "eigenmode")
 
@@ -57,8 +57,6 @@ def _kinetic(point):
         vthrat=jnp.sqrt(1.0 / mass),
         rlt=jnp.array(gradients[: len(mass)]),
         rln=jnp.full_like(mass, 1.0 if drift else 2.2),
-        sgr_dist=float(geometry["sgr_dist"]),
-        dvp=float(geometry["dvp"]),
         kxmax=float(np.max(np.abs(geometry["kxrh"]))) or 1.0,
         kymax=float(np.max(geometry["krho"])) or 1.0,
         nlapar=False,
@@ -109,8 +107,10 @@ def run(point):
 
     meta = {}
     if point.scan in EM:
-        root = Path(os.getenv("GKW_EM_DATA_ROOT", ROOT / "tests/data/gkw_cases"))
-        path = root / "em_apar_waltz/input.dat"
+        root = os.getenv("GKW_EM_DATA_ROOT")
+        if not root:
+            raise RuntimeError("EM points need GKW_EM_DATA_ROOT with em_apar_waltz/input.dat")
+        path = Path(root) / "em_apar_waltz/input.dat"
         meta["input_sha256"] = digest(path)
         geometry, params = _waltz(point, path)
     else:

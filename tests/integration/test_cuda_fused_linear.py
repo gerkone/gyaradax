@@ -55,7 +55,7 @@ def _run(name, fused, grid):
     assert plan.linear is (LinearStrategy.ES if fused else LinearStrategy.GENERAL)
     assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
-    rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, geometry, params))(df)
+    rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, params))(df)
     out, _, _ = jax.jit(lambda d, s: gksolve(d, geometry, params, s, 20, pre=pre))(df, state)
     return np.asarray(rhs), np.asarray(out), plan
 
@@ -109,7 +109,7 @@ def test_vmap_matches_single_calls(fused, record_property):
     phis = dfs[:, 0, 0, 0] * 0.1
 
     def rhs(d, p):
-        return ops.linear_rhs(d, p, geometry, params)
+        return ops.linear_rhs(d, p, params)
 
     batched = np.asarray(jax.jit(jax.vmap(rhs))(dfs, phis))
     single = np.stack([np.asarray(jax.jit(rhs)(dfs[i], phis[i])) for i in range(2)])

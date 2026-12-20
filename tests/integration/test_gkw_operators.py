@@ -28,7 +28,7 @@ def test_runtime_params_types_and_values(nonlin_dir):
     assert isinstance(runtime["dtim"], float)
     assert isinstance(runtime["naverage"], int)
     assert isinstance(runtime["non_linear"], bool)
-    assert isinstance(runtime["method"], str)
+    assert isinstance(runtime["idisp"], int)
 
 
 def test_term_iii_fft_roundtrip(nonlin_run):
@@ -63,7 +63,7 @@ def test_term_iii_rhs_shapes(nonlin_run, backend, use_z2z, mixed_precision):
     )
     pre = stage_coefficients(nonlin_run.geometry, params)
     phi = calculate_phi(nonlin_run.geometry, df, params=params, pre=pre)
-    rhs_nl = create_ops(pre, params).nonlinear_term_iii(df, phi, nonlin_run.geometry)
+    rhs_nl = create_ops(pre, params).nonlinear_term_iii(df, phi)
     assert rhs_nl.shape == nonlin_run.shape
 
 

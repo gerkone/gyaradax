@@ -72,7 +72,7 @@ def tile_velocities(nv: int) -> int:
     return min(nv, 8)
 
 
-def resolve(shape, pre, *, fp64, vp_devices, n_pot_v, apar_batch) -> BracketPlan:
+def resolve(shape, pre, *, fp64, vp_devices, apar_batch) -> BracketPlan:
     """Resolve the row length and local column strides before tracing a kernel."""
     nkx, nky = shape[-2:]
     mphi = pre.spectral.mphi
@@ -81,7 +81,7 @@ def resolve(shape, pre, *, fp64, vp_devices, n_pot_v, apar_batch) -> BracketPlan
     row = row_size(fp64, mphi, nky)
     ns = shape[-3]
     b_df = tile_velocities(shape[-5] // vp_devices) * ns
-    b_pot = (1 + apar_batch) * ns if n_pot_v == 1 else b_df
+    b_pot = (1 + apar_batch) * ns
     pot = b_pot * (2 * nky - 1)
     pitch = b_df * (2 * nky - 1)
     strides = tuple(dict.fromkeys(((pot, pot), (pitch, pitch), (pitch, b_df * nky))))
@@ -99,6 +99,5 @@ def stage_bracket(params, shape, pre, *, fp64, vp_devices) -> BracketPlan:
         pre,
         fp64=fp64,
         vp_devices=vp_devices,
-        n_pot_v=1,
         apar_batch=batch,
     )

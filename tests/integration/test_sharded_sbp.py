@@ -201,7 +201,7 @@ def test_velocity_sharded_stage_gradient():
 
         def loss(x):
             rate, phi, _, _ = ops.linear_stage(x, geom, p)
-            rhs = rate + ops.nonlinear_term_iii(x, phi, geom)
+            rhs = rate + ops.nonlinear_term_iii(x, phi)
             return jnp.vdot(rhs, rhs).real
 
         return jax.jit(jax.grad(loss))(f)

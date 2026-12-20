@@ -9,7 +9,7 @@ import pytest
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import geometry_spec_from_config, get_geometry_model
 from gyaradax.geometry.tensors import _calc_geom_tensors
-from gyaradax.interop import cgyro, config_from_case
+from gyaradax.interop import config_from_case, get
 from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
 from tests.support.cases import rel_max
 
@@ -185,7 +185,7 @@ def test_beta_star_map_matches_cgyro_geo(tmp_path):
     }
     path = tmp_path / "input.cgyro"
     path.write_text("".join(f"{key}={value}\n" for key, value in native.items()))
-    case = cgyro.read_input(str(path))
+    case = get("cgyro").read_input(str(path))
     betaprime = case.betaprime
     assert betaprime == pytest.approx(-GEO_BETA_STAR * GEO_RMAJ * b_u**2)
     spec = geometry_spec_from_config(config_from_case(case))
@@ -218,6 +218,8 @@ def test_beta_star_map_matches_cgyro_geo(tmp_path):
             dfun=dfun,
             little_g=jnp.ones((len(S_GEO), 3)),
             vpgr=jnp.array([vp]),
+            vpgr_rms=abs(vp),
+            mugr_rms=abs(mu),
             mugr=jnp.array([mu]),
         )
         sp, _ = species_coefficients(

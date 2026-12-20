@@ -22,12 +22,14 @@ from workflows.comparisons.rollouts import checkpoint_row, em_inputs
 from workflows.comparisons.registry import EM_ROOT, structured_paths
 
 pytestmark = pytest.mark.slow
-GKW_EM_DATA_ROOT = os.environ.get("GKW_EM_DATA_ROOT", GKW_CASES_DIR)
 
 
 def _load_external_em_case(name):
-    """Load an optional EM fixture from GKW_EM_DATA_ROOT, skip if missing."""
-    d = os.path.join(GKW_EM_DATA_ROOT, name)
+    """Load an optional EM fixture from GKW_EM_DATA_ROOT, skip if unset or missing."""
+    root = os.environ.get("GKW_EM_DATA_ROOT")
+    if not root:
+        pytest.skip(f"GKW_EM_DATA_ROOT is not set; it must hold the external {name} GKW run")
+    d = os.path.join(root, name)
     if not os.path.exists(d):
         pytest.skip(f"external EM GKW reference data not found at {d}")
     return d

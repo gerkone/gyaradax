@@ -114,7 +114,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
         up_drive = 2.0 * along_s(bt_frac * rfun) * uprim * vp / vthrat
     gradient = (rln + rlt * et + up_drive) * fmax
 
-    # drifts: GKW drift() scales by tgrid(is) = tmp(is) (linear_terms.f90:4154-4156).
+    # drifts: GKW drift() scales by species temperature (linear_terms.f90:4154-4156).
     ed = vp2 + bn_b * mu
     drift_x = tmp * ed * along_s(dfun[:, 0]) / sz
     drift_y = tmp * ed * along_s(dfun[:, 1]) / sz
@@ -135,12 +135,8 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     utrap = vthrat * mu * bn_b * gfun_b
 
     # global grid RMS from GKW linear_terms.f90:643,911
-    if "vpgr_rms" in geometry:
-        vp_rms = jnp.asarray(geometry["vpgr_rms"], dtype=jnp.float64)
-        mu_rms = jnp.asarray(geometry.get("mugr_rms", 1.0), dtype=jnp.float64)
-    else:
-        vp_rms = jnp.sqrt(jnp.mean(vpgr**2))
-        mu_rms = jnp.sqrt(jnp.mean(mugr**2))
+    vp_rms = jnp.asarray(geometry["vpgr_rms"], dtype=jnp.float64)
+    mu_rms = jnp.asarray(geometry["mugr_rms"], dtype=jnp.float64)
     idisp = jnp.asarray(params.numerics.idisp, dtype=jnp.int32)
     use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))

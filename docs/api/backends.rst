@@ -25,7 +25,7 @@ CUDA backend
 ------------
 
 .. autoclass:: gyaradax.backends._cuda.CUDAOps
-   :members: nonlinear_term_iii, linear_rhs, linear_rhs_from_g, compute_fields
+   :members: nonlinear_term_iii, linear_rhs, linear_stage, compute_fields
 
 .. autofunction:: gyaradax.backends.cuda.library.is_available
 

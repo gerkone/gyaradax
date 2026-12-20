@@ -129,7 +129,6 @@ def _minimal_species_input(adiabatic_electrons: bool) -> str:
  /
  &GRIDSIZE
  number_of_species = 2
- adiabatic_electrons = {ae}
  /
  &SPCGENERAL
  adiabatic_electrons = {ae}
@@ -220,3 +219,74 @@ def test_gkw_table_preserves_diagnostic_axes(tmp_path):
 def test_parsed_deck_honors_linear_normalization_override():
     params = gkparams_from_input_and_geometry({}, {}, disable_per_ky_norm=True)
     assert params.integration.disable_per_ky_norm
+
+
+def test_explicit_overrides_take_precedence_over_gkw_controls():
+    overrides = dict(dt=0.004, idisp=1, drive_scale=0.75, mixed_precision=False, use_z2z=True)
+    params = gkparams_from_input_and_geometry({"control": {"dtim": 0.2}}, {}, **overrides)
+    for name, value in overrides.items():
+        assert getattr(params, name) == value
+    with pytest.raises(TypeError, match="typo"):
+        gkparams_from_input_and_geometry({}, {}, typo=1)
+
+
+@pytest.mark.parametrize("adiabatic", [True, False])
+def test_gkw_conversion_preserves_controls_and_species(tmp_path, adiabatic):
+    from gyaradax.core.params import gkparams_from_config, load_config
+    from gyaradax.io.gkw import gkw_to_yaml
+
+    deck = _minimal_species_input(adiabatic).replace(
+        "NAVERAGE = 7", "NAVERAGE = 7, NTIME = 9, METH = 2, COLLISIONS = .true., NON_LINEAR = .true., NL_DTIM_EST = .false."
+    )
+    deck = deck.replace("RLT = 4.0", "RLT = 4.0, UPRIM = 0.3").replace("RLT = 6.0", "RLT = 6.0, UPRIM = -0.5")
+    deck += "&LINEAR_TERM_SWITCHES\n IDISP = 1\n/\n&ROTATION\n VCOR = 0.2\n/\n"
+    (tmp_path / "input.dat").write_text(deck)
+    (tmp_path / "geom.dat").write_text("kthnorm\n2.0\n")
+    (tmp_path / "krho").write_text("0.0\n1.2\n")
+    output = tmp_path / "run.yaml"
+    gkw_to_yaml(tmp_path, output)
+    cfg = load_config(str(output))
+    params = gkparams_from_config(cfg)
+    assert cfg.solver.n_steps == 63
+    assert params.idisp == 1
+    assert params.non_linear and not params.adaptive_dt
+    assert params.kymax == 0.6
+    assert params.vcor == 0.2
+    np.testing.assert_array_equal(params.uprim, 0.3 if adiabatic else [0.3, -0.5])
+    assert params.collisions
+    if adiabatic:
+        from gyaradax.interop import case_from_config
+
+        assert params.tmp_e == 0.5 and params.de_e == 0.75
+        direct = gkparams_from_input_and_geometry(tmp_path / "input.dat", {})
+        for key in ("coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
+            np.testing.assert_array_equal(getattr(params, key), getattr(direct, key))
+        cfg.physics.vcor = cfg.physics.uprim = 0.0
+        with pytest.raises(NotImplementedError, match="collision backgrounds"):
+            case_from_config(cfg)
+        cfg.collisions.background.mas = [1.0]
+        with pytest.raises(ValueError, match="equal length"):
+            gkparams_from_config(cfg)
+    else:
+        assert "background" not in cfg.collisions
+
+
+@pytest.mark.parametrize("kind", ["alpha", "beta_prime"])
+def test_miller_pressure_survives_conversion(tmp_path, kind):
+    from gyaradax.core.params import load_config
+    from gyaradax.geometry import geometry_spec_from_config, geometry_spec_from_input_dat
+    from gyaradax.io.gkw import gkw_to_yaml
+
+    deck = tmp_path / "input.dat"
+    deck.write_text(
+        f"&GEOM\n geom_type='miller', gradp_type='{kind}', gradp=-0.2\n/\n"
+        "&SPCGENERAL\n betaprime_ref=-0.4\n/\n"
+    )
+    (tmp_path / "geom.dat").write_text("kthnorm\n2.0\n")
+    (tmp_path / "krho").write_text("0.0\n1.2\n")
+    output = tmp_path / "run.yaml"
+    gkw_to_yaml(tmp_path, output)
+    cfg = load_config(output)
+    assert cfg.geometry.gradp_type == kind
+    assert geometry_spec_from_input_dat(deck).model_params == geometry_spec_from_config(cfg).model_params
+    assert geometry_spec_from_config(cfg).model_params["gradp"] == (-0.2 if kind == "alpha" else -0.4)

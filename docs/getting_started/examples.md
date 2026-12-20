@@ -32,7 +32,7 @@ gyaradax run configs/kinetic/nonlinear/benchmark.yaml --backend cuda --fused-lin
 
 **Kinetic electrons with collisions.** `configs/kinetic/nonlinear/itg_mid_flux.yaml` adds the linearised Fokker-Planck operator with pitch-angle scattering, energy scattering and friction. The collision frequencies come from Coulomb logarithms at physical reference values: $R_\mathrm{ref} = 6.2$ m, $n_\mathrm{ref} = 10^{20}$ m$^{-3}$, $T_\mathrm{ref} = 12$ keV. The same command as above runs it.
 
-**Electromagnetic turbulence.** `configs/em/nl_em_apar.yaml` is a small Cyclone-like case ($q = 1.4$, $\hat s = 0.78$, $R/L_T = 6.9$) with kinetic electrons and $A_\parallel$ at $\beta = 0.001$, on a 9 by 5 mode box for quick tests. `configs/em/nl_em_waltz_b005.yaml` and `nl_em_waltz_b01.yaml` are Waltz-style cases ($q = 2$, $\hat s = 1$, $R/L_T = 9$) at $\beta = 0.005$ and $0.01$ on a 55 by 8 box. Their `run.data_dir` points to GKW reference runs. Without them the geometry is computed from the config.
+**Electromagnetic turbulence.** `configs/em/nl_em_apar.yaml` is a small Cyclone-like case ($q = 1.4$, $\hat s = 0.78$, $R/L_T = 6.9$) with kinetic electrons and $A_\parallel$ at $\beta = 0.001$, on a 9 by 5 mode box for quick tests. `configs/em/nl_em_waltz_b005.yaml` and `nl_em_waltz_b01.yaml` are Waltz-style cases ($q = 2$, $\hat s = 1$, $R/L_T = 9$) at $\beta = 0.005$ and $0.01$ on a 55 by 8 box. All three compute the circular geometry from the config.
 
 ```bash
 gyaradax run configs/em/nl_em_apar.yaml --backend cuda

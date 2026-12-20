@@ -7,97 +7,46 @@ import jax.numpy as jnp
 from gyaradax.io.gkw import load_gkw_table, run_inputs
 
 
-def _harvest(geometry, df, phi, growth_rate, *, params, apar, bpar, pre):
-    """Compute QL inputs from a linear-sim end-state.
-
-    Handles adiabatic (5D df) and kinetic (6D df) transparently, and adds
-    A_∥ / B_∥ contributions when `apar` / `bpar` are provided.
-
-    Kinetic runs additionally return ``fluxes_kxy_sp`` of shape
-    (nsp, 3, nkx, nky): per-species per-channel flux fields INCLUDING the
-    EM flutter contributions, so the species-summed channels equal
-    ``jnp.sum(fluxes_kxy_sp[:, c], axis=0)`` exactly. Feed it to
-    ``rules.ql_flux_per_species`` for per-species QL fluxes.
-    """
+def _linear_spectra(geom, dg, phi, growth_rate, params, pre, apar, bpar):
+    """Saturation inputs and per-mode fluxes for a solver state or GKW dump."""
     from gyaradax.diagnostics.fluxes import (
         calculate_em_fluxes,
         calculate_fluxes,
         calculate_fluxes_kinetic,
     )
+    from gyaradax.operators.fields import g_to_f
     from gyaradax.operators.prepare.species import species_geometry
 
-    is_kinetic = df.ndim == 6
-
-    if is_kinetic:
-        # calculate_fluxes_kinetic needs raw geometry with per-species arrays
-        geometry_sp = species_geometry(geometry, params)
-        fluxes_sp = calculate_fluxes_kinetic(geometry_sp, df, phi, reduce=False, pre=pre)
-    else:
-        fluxes_sp = None
-        pflux_kxy, eflux_kxy, vflux_kxy = calculate_fluxes(pre.geom_tensors, df, phi, reduce=False)
-
-    # em flutter contributions; kinetic returns a stacked (nsp, 3, nkx, nky) array
-    if (apar is not None) or (bpar is not None):
-        em = calculate_em_fluxes(
-            geometry, df, apar, params=params, bpar=bpar, pre=pre, reduce=False
+    df = g_to_f(dg, apar, params, pre)
+    kinetic = not params.physics.adiabatic_electrons
+    if kinetic:
+        flux = calculate_fluxes_kinetic(
+            species_geometry(geom, params), df, phi, reduce=False, pre=pre
         )
-        if is_kinetic:
-            fluxes_sp = fluxes_sp + em
-            em_pflux_kxy = jnp.sum(em[:, 0], axis=0)
-            em_eflux_kxy = jnp.sum(em[:, 1], axis=0)
-            em_vflux_kxy = jnp.sum(em[:, 2], axis=0)
-        else:
-            em_pflux_kxy, em_eflux_kxy, em_vflux_kxy = em
-            pflux_kxy = pflux_kxy + em_pflux_kxy
-            eflux_kxy = eflux_kxy + em_eflux_kxy
-            vflux_kxy = vflux_kxy + em_vflux_kxy
-    elif is_kinetic:
-        em_pflux_kxy = em_eflux_kxy = em_vflux_kxy = jnp.zeros(df.shape[-2:])
     else:
-        zk = jnp.zeros_like(pflux_kxy)
-        em_pflux_kxy = em_eflux_kxy = em_vflux_kxy = zk
+        flux = calculate_fluxes(pre.geom_tensors, df, phi, reduce=False)
 
-    if is_kinetic:
-        # summed after the EM addition
-        pflux_kxy = jnp.sum(fluxes_sp[:, 0], axis=0)
-        eflux_kxy = jnp.sum(fluxes_sp[:, 1], axis=0)
-        vflux_kxy = jnp.sum(fluxes_sp[:, 2], axis=0)
+    flutter = None
+    if apar is not None or bpar is not None:
+        flutter = calculate_em_fluxes(geom, df, apar, params, bpar, pre, reduce=False)
+        if kinetic:
+            flux = flux + flutter
+        else:
+            flux = tuple(es + em for es, em in zip(flux, flutter, strict=True))
 
-    # FSA |φ|²(kx, ky) using gyaradax integration weights
-    ints = jnp.asarray(geometry["ints"])
-    ds = float(jnp.mean(ints))
+    ints = jnp.asarray(geom["ints"])
     phi2 = jnp.abs(phi) ** 2
-    phi2_kxy = jnp.sum(phi2 * ints[:, None, None], axis=0)
-
-    lg = jnp.asarray(geometry["little_g"])
-    little_g = lg.T if lg.shape[0] != 3 else lg
-    krho = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    kxrh = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
-
-    out = {
-        "growth_rate": growth_rate,
-        "phi": phi,
-        "phi2": phi2,
-        "phi2_kxy": phi2_kxy,
-        "pflux_kxy": pflux_kxy,
-        "eflux_kxy": eflux_kxy,
-        "vflux_kxy": vflux_kxy,
-        "em_pflux_kxy": em_pflux_kxy,
-        "em_eflux_kxy": em_eflux_kxy,
-        "em_vflux_kxy": em_vflux_kxy,
-        "krho": krho,
-        "kxrh": kxrh,
-        "little_g": little_g,
-        "ds": ds,
-        "is_kinetic": is_kinetic,
-    }
-    if fluxes_sp is not None:
-        out["fluxes_kxy_sp"] = fluxes_sp
-    if apar is not None:
-        out["apar"] = apar
-    if bpar is not None:
-        out["bpar"] = bpar
-    return out
+    lg = jnp.asarray(geom["little_g"])
+    spec = dict(
+        growth_rate=growth_rate,
+        phi2=phi2,
+        phi2_kxy=jnp.sum(phi2 * ints[:, None, None], axis=0),
+        krho=jnp.asarray(geom["krho"], dtype=jnp.float64),
+        kxrh=jnp.asarray(geom["kxrh"], dtype=jnp.float64),
+        little_g=lg.T if lg.shape[0] != 3 else lg,
+        ds=jnp.mean(ints),
+    )
+    return spec, flux, flutter
 
 
 def linear_from_fds(gkw_dir, dump="FDS"):
@@ -133,16 +82,20 @@ def linear_from_fds(gkw_dir, dump="FDS"):
         gamma = gamma[1:]
     gamma = jnp.asarray(gamma)
 
-    out = _harvest(
-        geometry,
-        df,
-        phi,
-        gamma,
-        params=params,
-        apar=apar,
-        bpar=bpar,
-        pre=pre,
-    )
-    out["df"] = df
-    out["params"] = params
+    out, flux, flutter = _linear_spectra(geometry, df, phi, gamma, params, pre, apar, bpar)
+    kinetic = not params.physics.adiabatic_electrons
+    if kinetic:
+        out["fluxes_kxy_sp"] = flux
+        flux = jnp.sum(flux, axis=0)
+        if flutter is not None:
+            flutter = jnp.sum(flutter, axis=0)
+    if flutter is None:
+        flutter = (jnp.zeros_like(flux[0]),) * 3
+    out["pflux_kxy"], out["eflux_kxy"], out["vflux_kxy"] = flux
+    out["em_pflux_kxy"], out["em_eflux_kxy"], out["em_vflux_kxy"] = flutter
+    out.update(is_kinetic=kinetic, df=df, params=params, phi=phi)
+    if apar is not None:
+        out["apar"] = apar
+    if bpar is not None:
+        out["bpar"] = bpar
     return out

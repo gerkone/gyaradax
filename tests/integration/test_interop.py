@@ -15,17 +15,16 @@ from gyaradax.interop import (
     GKW,
     Reference,
     case_from_config,
-    cgyro,
     config_from_case,
     convert,
-    gene,
-    gkw,
-    gx,
+    get,
     surface,
 )
 from gyaradax.interop.case import COLLISION_TERM_DEFAULTS, Species
 from gyaradax.interop.quantities import Integrated
 from tests.support.interop import PHYSICS, SHAPED, _cfg, _same
+
+cgyro, gene, gkw, gx = (get(name) for name in ("cgyro", "gene", "gkw", "gx"))
 
 
 def test_config_case_round_trip():
@@ -87,7 +86,7 @@ def test_gene_round_trip(tmp_path, model):
     gene.write_input(c, str(tmp_path / "parameters"))
     _same(
         c,
-        gene.read_parameters(str(tmp_path / "parameters")),
+        gene.read_input(str(tmp_path / "parameters")),
         PHYSICS + ("ns", "nperiod", "nkx", "ikxspace"),
     )
 
@@ -242,7 +241,6 @@ def test_gene_refuses_unmapped_collision_conservation(tmp_path):
 
 def test_gyaradax_runs_imported_deuterium_tritium_deck(tmp_path):
     from gyaradax import gk_from_config
-    from gyaradax.interop import get
 
     case = case_from_config(_cfg(
         adiabatic=False,

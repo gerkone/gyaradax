@@ -1,6 +1,5 @@
 run:
   name: nl_em_waltz_b01_gyaradax
-  data_dir: tests/data/gkw_cases/nl_em_waltz_b01
 solver:
   dt: 0.005
   naverage: 50

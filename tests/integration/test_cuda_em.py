@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from gyaradax.backends import create_ops
-from gyaradax.backends.ops import em_chi_correction
 from gyaradax.backends.planning import BracketStrategy, LinearStrategy, RKStrategy
 from gyaradax.core.params import GKParams
 from gyaradax.operators.fields import _compute_fields, g_to_f
@@ -107,18 +106,9 @@ def _per_backend(pre, mixed_precision, call, *arrays):
         for name in ("kinetic_es", "kinetic_apar_bpar", "kinetic_apar_dpc", "adiabatic_apar")
     ],
 )
-def test_linear_rhs_from_g_matches_jax(name, grid):
+def test_linear_stage_matches_jax(name, grid):
     df, geometry, params, _, pre = _setup(name, grid=grid)
-    phi, apar, bpar = _fields(df, geometry, params, pre)
-    out = _per_backend(
-        pre,
-        False,
-        lambda ops, d, p, a, b: ops.linear_rhs_from_g(d, p, geometry, params, apar=a, bpar=b),
-        df,
-        phi,
-        apar,
-        bpar,
-    )
+    out = _per_backend(pre, False, lambda ops, d: ops.linear_stage(d, geometry, params)[0], df)
     assert rel_l2(out["cuda"], out["jax"]) < 1e-12
 
 
@@ -136,19 +126,8 @@ def test_linear_rhs_optional_term_matches_jax(name, off):
     df, geometry, params, _, pre = _setup(name)
     params_off = replace(params, **off)
     pre_off = linear_precompute(geometry, params_off)
-    phi, apar, bpar = _fields(df, geometry, params, pre)
     rhs = [
-        _per_backend(
-            prc,
-            False,
-            lambda ops, d, p, a, b, prm=prm: ops.linear_rhs_from_g(
-                d, p, geometry, prm, apar=a, bpar=b
-            ),
-            df,
-            phi,
-            apar,
-            bpar,
-        )
+        _per_backend(prc, False, lambda ops, d, prm=prm: ops.linear_stage(d, geometry, prm)[0], df)
         for prm, prc in ((params, pre), (params_off, pre_off))
     ]
     term = {b: rhs[0][b] - rhs[1][b] for b in rhs[0]}
@@ -164,7 +143,7 @@ def test_linear_rhs_physical_f_with_apar_matches_jax(name):
     out = _per_backend(
         pre,
         False,
-        lambda ops, d, p, a, b: ops.linear_rhs(d, p, geometry, params, apar=a, bpar=b),
+        lambda ops, d, p, a, b: ops.linear_rhs(d, p, params, apar=a, bpar=b),
         f,
         phi,
         apar,
@@ -196,7 +175,7 @@ def test_nonlinear_term_matches_jax(name, grid, mixed_precision, tol):
     out = _per_backend(
         pre,
         mixed_precision,
-        lambda ops, d, p, a, b: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b),
+        lambda ops, d, p, a, b: ops.nonlinear_term_iii(d, p, apar=a, bpar=b),
         df,
         phi,
         apar,
@@ -204,45 +183,6 @@ def test_nonlinear_term_matches_jax(name, grid, mixed_precision, tol):
     )
     assert float(jnp.linalg.norm(out["jax"])) > 0.0
     assert rel_l2(out["cuda"], out["jax"]) < tol
-
-
-@pytest.mark.parametrize(
-    "mixed_precision, tol", [(False, 1e-12), (True, 1e-5)], ids=["fp64", "mixed"]
-)
-def test_nonlinear_term_explicit_chi_correction_matches_jax(mixed_precision, tol):
-    df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
-    phi, apar, bpar = _fields(df, geometry, params, pre)
-    chi = (
-        pre.fields.apar_chi_vfac * pre.species.bessel * apar[None, None, None]
-        + pre.fields.bpar_chi_factor * bpar[None, None, None]
-    )
-    out = _per_backend(
-        pre,
-        mixed_precision,
-        lambda ops, d, p, c: ops.nonlinear_term_iii(d, p, geometry, chi_correction=c),
-        df,
-        phi,
-        chi,
-    )
-    assert rel_l2(out["cuda"], out["jax"]) < tol
-
-
-def test_nonlinear_term_keeps_zero_mode_when_not_excluded():
-    df, geometry, params, _, pre = _setup("kinetic_apar")
-    phi, apar, _ = _fields(df, geometry, params, pre)
-    out = _per_backend(
-        pre,
-        False,
-        lambda ops, d, p, a: ops.nonlinear_term_iii(
-            d, p, geometry, apar=a, exclude_zero_mode=False
-        ),
-        df,
-        phi,
-        apar,
-    )
-    zero_mode = out["jax"][..., pre.grid.ixzero, pre.grid.iyzero]
-    assert float(jnp.max(jnp.abs(zero_mode))) > 0.0
-    assert rel_l2(out["cuda"], out["jax"]) < 1e-12
 
 
 @pytest.mark.parametrize("name", ["kinetic_apar", "kinetic_apar_bpar", "adiabatic_apar"])
@@ -271,6 +211,7 @@ def test_bracket_odd_planes_and_padded_rows(mixed, fused):
     phi, _, _ = _fields(df, geometry, params, pre)
     df = df[:3, :1]
     bessel = pre.species.bessel[..., :1, :, :, :]
+    pre = replace(pre, species=replace(pre.species, bessel=bessel))
     assert df.ndim == 5 and np.prod(df.shape[:-2]) == 57
 
     def apply(backend):
@@ -280,7 +221,7 @@ def test_bracket_odd_planes_and_padded_rows(mixed, fused):
                 backend=backend, mixed_precision=mixed and backend == "cuda", fused_bracket=fused
             ),
         )
-        return jax.jit(lambda d, p: ops.nonlinear_term_iii(d, p, geometry, bessel=bessel))(df, phi)
+        return jax.jit(lambda d, p: ops.nonlinear_term_iii(d, p))(df, phi)
 
     assert rel_l2(apply("cuda"), apply("jax")) < (1e-5 if mixed else 1e-12)
 
@@ -306,14 +247,14 @@ def test_bracket_odd_em_planes(mixed, vp, mu):
         pre.fields,
         apar_chi_vfac=pre.fields.apar_chi_vfac[:nv],
     )
-    pre = replace(pre, fields=fields)
+    pre = replace(pre, fields=fields, species=replace(pre.species, bessel=bessel))
     cuda = create_ops(
         pre, GKParams(backend="cuda", mixed_precision=mixed, n_gpus_vp=vp, n_gpus_mu=mu)
     )
     reference = create_ops(pre, GKParams(backend="jax", mixed_precision=False))
 
     def apply(ops, d):
-        return ops.nonlinear_term_iii(d, phi, geometry, bessel=bessel, apar=apar)
+        return ops.nonlinear_term_iii(d, phi, apar=apar)
 
     actual = jax.jit(apply)(cuda, df)
     expected = jax.jit(apply)(reference, df)
@@ -333,21 +274,16 @@ def test_bracket_partial_velocity_tile(mixed, fused):
         apar_chi_vfac=pre.fields.apar_chi_vfac[:, :9],
     )
     pre = replace(pre, fields=fields)
-    chi = em_chi_correction(pre, pre.species.bessel, apar, bpar)
     cuda = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed, fused_bracket=fused))
     reference = create_ops(pre, GKParams(backend="jax", mixed_precision=False))
 
     def apply(ops, d):
-        return ops.nonlinear_term_iii(d, phi, geometry, apar=apar, bpar=bpar)
+        return ops.nonlinear_term_iii(d, phi, apar=apar, bpar=bpar)
 
     expected = jax.jit(apply)(reference, df)
     actual = jax.jit(apply)(cuda, df)
-    explicit = jax.jit(lambda d, c: cuda.nonlinear_term_iii(d, phi, geometry, chi_correction=c))(
-        df, chi
-    )
-    for result in (actual, explicit):
-        assert rel_l2(result, expected) < (1e-5 if mixed else 1e-12)
-        assert rel_l2(result[:, -1], expected[:, -1]) < (1e-5 if mixed else 1e-12)
+    assert rel_l2(actual, expected) < (1e-5 if mixed else 1e-12)
+    assert rel_l2(actual[:, -1], expected[:, -1]) < (1e-5 if mixed else 1e-12)
 
 
 @pytest.mark.parametrize("name", ["kinetic_es", "kinetic_apar"])
@@ -368,7 +304,7 @@ def test_cufftdx_96_point_rows(name, fused):
         ops = create_ops(
             pre, GKParams(backend=backend, mixed_precision=backend == "cuda", fused_bracket=fused)
         )
-        return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, geometry, apar=a))(
+        return jax.jit(lambda d, p, a: ops.nonlinear_term_iii(d, p, apar=a))(
             df, phi, apar
         )
 
@@ -376,7 +312,6 @@ def test_cufftdx_96_point_rows(name, fused):
 
 
 @pytest.mark.parametrize("mixed", [False, True], ids=("fp64", "mixed"))
-@pytest.mark.parametrize("dynamic", [False, True], ids=("fixed", "dynamic"))
 @pytest.mark.parametrize(
     "config,nkx,nky,apar_on,bpar_on",
     [
@@ -388,7 +323,7 @@ def test_cufftdx_96_point_rows(name, fused):
     ],
     ids=["adiabatic-es", "tem-em", "bpar", "apar", "wide-em"],
 )
-def test_cufftdx_matches_jax(monkeypatch, dynamic, mixed, config, nkx, nky, apar_on, bpar_on):
+def test_cufftdx_matches_jax(monkeypatch, mixed, config, nkx, nky, apar_on, bpar_on):
     """Compare both public FFT precisions with full FP64 JAX."""
     monkeypatch.setenv("GYARADAX_BRACKET_MRAD", "auto")
     opts = {"nlapar": apar_on, "nlbpar": bpar_on, "beta": 0.01 if apar_on or bpar_on else 0.0}
@@ -408,18 +343,10 @@ def test_cufftdx_matches_jax(monkeypatch, dynamic, mixed, config, nkx, nky, apar
         )
 
         @jax.jit
-        def apply(d, p, a, b, scale):
-            return ops.nonlinear_term_iii(
-                d,
-                p,
-                geometry,
-                apar=a,
-                bpar=b,
-                fft_prefactor=scale if dynamic else 1.0,
-                exclude_zero_mode=not dynamic,
-            )
+        def apply(d, p, a, b):
+            return ops.nonlinear_term_iii(d, p, apar=a, bpar=b)
 
-        args = (df, phi, apar, bpar, 0.25 + 0.5j)
+        args = (df, phi, apar, bpar)
         if backend == "cuda":
             hlo = apply.lower(*args).as_text()
             precision = "mixed" if mixed else "fp64"
@@ -431,17 +358,12 @@ def test_cufftdx_matches_jax(monkeypatch, dynamic, mixed, config, nkx, nky, apar
     assert actual.dtype == jnp.complex128
     expected = bracket("jax")
     assert rel_l2(actual, expected) < (1e-5 if mixed else 1e-12)
-    if not dynamic:
-        assert np.all(np.asarray(actual[..., pre.grid.ixzero, pre.grid.iyzero]) == 0)
-        if apar_on:
-            ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed))
-            zero = ops.nonlinear_term_iii(df, phi, geometry, apar=jnp.zeros_like(apar), bpar=bpar)
-            single = ops.nonlinear_term_iii(df, phi, geometry, bpar=bpar)
-            np.testing.assert_array_equal(zero, single)
-            if bpar_on:
-                chi = em_chi_correction(pre, pre.species.bessel, apar, bpar)
-                explicit = ops.nonlinear_term_iii(df, phi, geometry, chi_correction=chi)
-                assert rel_l2(explicit, expected) < (1e-5 if mixed else 1e-12)
+    assert np.all(np.asarray(actual[..., pre.grid.ixzero, pre.grid.iyzero]) == 0)
+    if apar_on:
+        ops = create_ops(pre, GKParams(backend="cuda", mixed_precision=mixed))
+        zero = ops.nonlinear_term_iii(df, phi, apar=jnp.zeros_like(apar), bpar=bpar)
+        single = ops.nonlinear_term_iii(df, phi, bpar=bpar)
+        np.testing.assert_array_equal(zero, single)
 
 
 @pytest.mark.parametrize(
@@ -559,7 +481,7 @@ def test_fused_bracket_matches_unfused(monkeypatch, mrad):
         leaves, tree = jax.tree_util.tree_flatten(ops)
         assert jax.tree_util.tree_unflatten(tree, leaves).fused_bracket is fused
         bracket = jax.jit(
-            lambda d, p, a, b, ops=ops: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b)
+            lambda d, p, a, b, ops=ops: ops.nonlinear_term_iii(d, p, apar=a, bpar=b)
         )
         out.append(bracket(df, phi, apar, bpar))
     assert rel_l2(out[1], out[0]) < (1e-6 if mrad == "auto" else 1e-5)
@@ -572,33 +494,14 @@ def test_term_iii_diagnostic_fusion(mixed_precision):
     )
     phi, _, _ = _fields(df, geometry, params, pre)
     ops = create_ops(pre, params)
-    diagnostic = jax.jit(lambda d, p: ops.nonlinear_term_iii(d, p, geometry))
+    diagnostic = jax.jit(lambda d, p: ops.nonlinear_term_iii(d, p))
     hlo = diagnostic.lower(df, phi).as_text()
     precision = "mixed" if mixed_precision else "fp64"
     assert f"@bracket_{precision}_ffi" in hlo
     assert f"fused = {int(mixed_precision)} : i32" in hlo
     reference = create_ops(pre, replace(params, backend="jax", mixed_precision=False))
-    ref = reference.nonlinear_term_iii(df, phi, geometry)
+    ref = reference.nonlinear_term_iii(df, phi)
     assert rel_l2(diagnostic(df, phi), ref) < (1e-5 if mixed_precision else 1e-12)
-
-
-@pytest.mark.parametrize("mixed_precision", [False, True], ids=("fp64", "mixed"))
-def test_bracket_dynamic_scale(mixed_precision):
-    df, geometry, params, _, pre = _setup("kinetic_apar_bpar", mixed_precision=mixed_precision)
-    phi, apar, bpar = _fields(df, geometry, params, pre)
-    ops = create_ops(
-        pre, GKParams(backend="cuda", mixed_precision=mixed_precision, fused_bracket=True)
-    )
-
-    @jax.jit
-    def bracket(d, sign, prefactor):
-        return ops.nonlinear_term_iii(
-            d, phi, geometry, apar=apar, bpar=bpar, efun_sign=sign, fft_prefactor=prefactor
-        )
-
-    ref = ops.nonlinear_term_iii(df, phi, geometry, apar=apar, bpar=bpar)
-    for sign, scale in ((-1.0, 0.25 + 0.5j), (1.0, 2.0 + 0j)):
-        assert rel_l2(bracket(df, sign, scale), sign * scale * ref) < 1e-12
 
 
 @pytest.mark.parametrize(

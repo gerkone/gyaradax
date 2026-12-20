@@ -131,7 +131,7 @@ def test_calibration_from_a_json_file(tmp_path):
         "options": {"kx_width_model": "tglf"},
         "parameters": {"adiabatic": {"cn": 2.0, "flux_exponent": 0.7}},
     }
-    calibration.save(cal, path)
+    path.write_text(json.dumps(cal))
     model = build(rule="sat2", calibration=str(path), rule_options={"gate_sharpness": 50.0})
     assert model.cn == 2.0
     assert dict(model.rule_options) == {
@@ -142,7 +142,7 @@ def test_calibration_from_a_json_file(tmp_path):
     with pytest.raises(ValueError, match="no kinetic fit"):
         build(rule="sat2", calibration=str(path), kinetic=True)
     old = tmp_path / "per_channel.json"
-    calibration.save({**cal, "parameters": {"adiabatic": {"Qi": {"cn": 2.0}}}}, old)
+    old.write_text(json.dumps({**cal, "parameters": {"adiabatic": {"Qi": {"cn": 2.0}}}}))
     with pytest.raises(ValueError, match="per flux channel"):
         build(rule="sat2", calibration=str(old))
 

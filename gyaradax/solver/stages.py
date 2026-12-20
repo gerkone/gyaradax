@@ -55,7 +55,7 @@ class _Stages:
         )
         if self.params.physics.non_linear:
             slope = slope + self.ops.nonlinear_term_iii(
-                dg, phi, self.geometry, apar=apar, bpar=bpar, plan=self.plan.bracket
+                dg, phi, apar=apar, bpar=bpar, plan=self.plan.bracket
             )
         fields = StageFields(phi, apar)
         if prev is None:

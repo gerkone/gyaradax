@@ -99,3 +99,20 @@ def test_multi_gpu_axes_append_existing_xla_flags(monkeypatch) -> None:
     assert "--xla_gpu_enable_pipelined_all_reduce=true" in xla_flags
     assert "--xla_gpu_enable_pipelined_all_gather=true" in xla_flags
     assert "--xla_gpu_enable_while_loop_double_buffering=true" in xla_flags
+
+
+def test_cli_config_mesh_sets_each_xla_flag_once(tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from gyaradax import cli
+
+    path = tmp_path / "mesh.yaml"
+    path.write_text("grid: {nvpar: 8, nmu: 4}\nsharding: {n_gpus_vp: 2}\n")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,2")
+    monkeypatch.setenv("XLA_FLAGS", "--xla_gpu_enable_pipelined_all_reduce=false")
+    args = Namespace(device=None, device_list=None, n_gpus_sp=0, n_gpus_vp=0, n_gpus_mu=0)
+    for _ in range(2):
+        assert cli._configure_env(args, [cli._peek_config(str(path))]) == (1, 2, 1)
+    flags = os.environ["XLA_FLAGS"].split()
+    assert len(flags) == len({flag.split("=")[0] for flag in flags}) == 4
+    assert "--xla_gpu_enable_pipelined_all_reduce=false" in flags

@@ -25,7 +25,7 @@ geometry = compute_geometry(
     q=1.4, shat=0.78, eps=0.19,
     nvpar=24, nmu=8, ns=16, nkx=9, nky=8, krhomax=1.4, kxmax=2 * 9 * 0.78,
 )
-scalars = ("shat", "q", "eps", "kthnorm", "Rref", "d2X", "signB", "dvp", "sgr_dist", "kxmax", "kymax")
+scalars = ("shat", "q", "eps", "signB", "kxmax", "kymax")
 base = GKParams(
     rlt=6.9, rln=2.22, dt=0.01, naverage=40, non_linear=False,
     disp_par=0.1, disp_vp=0.1, disp_x=0.1, disp_y=0.1,

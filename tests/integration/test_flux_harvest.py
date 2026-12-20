@@ -40,7 +40,8 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
 
     from gyaradax.operators.fields import _compute_fields, g_to_f
     from gyaradax.operators.precompute import linear_precompute
-    from gyaradax.quasilinear.linear_pipeline import _harvest
+    from gyaradax.diagnostics.fluxes import calculate_em_fluxes
+    from gyaradax.operators.prepare.species import species_geometry
     from gyaradax.quasilinear.point_eval import _linear_harvest
 
     df, geom, params, _ = noisy_case(
@@ -51,7 +52,7 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
 
     @jax.jit
     def harvest(initial):
-        spec, _, _, gamma, fluxes, final = _linear_harvest(
+        spec, _, _, fluxes, g = _linear_harvest(
             params,
             geom,
             initial.shape[-5:],
@@ -60,15 +61,15 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
             early_stop_opts=None,
             df0=initial,
         )
-        g, phi, _, _, _ = final
-        return spec["flux_kxy"], fluxes, g, phi, gamma
+        return spec["flux_kxy"], fluxes, g
 
-    ion_heat, fluxes, g, phi, gamma = harvest(df)
+    ion_heat, fluxes, g = harvest(df)
     pre = linear_precompute(geom, params)
-    _, apar, bpar = _compute_fields(g, geom, params, pre)
+    phi, apar, bpar = _compute_fields(g, geom, params, pre)
     f = g_to_f(g, apar, params, pre)
-    reference = _harvest(geom, f, phi, gamma, params=params, apar=apar, bpar=bpar, pre=pre)
-    np.testing.assert_allclose(fluxes, reference["fluxes_kxy_sp"], rtol=2e-13, atol=1e-16)
+    es = calculate_fluxes_kinetic(species_geometry(geom, params), f, phi, reduce=False, pre=pre)
+    em = calculate_em_fluxes(geom, f, apar, params, bpar, pre, reduce=False)
+    np.testing.assert_allclose(fluxes, es + em, rtol=2e-13, atol=1e-16)
     np.testing.assert_array_equal(ion_heat, fluxes[0, 1])
 
 
@@ -116,3 +117,24 @@ def test_cli_reference_uses_flux_times_without_growth(tmp_path, capsys, kinetic)
         assert output.count("rel_err=0.00e+00") == 2
     else:
         assert "abs_err=0.00e+00" in output
+
+
+@pytest.mark.parametrize("kinetic", [False, True])
+def test_nonlinear_tail_can_span_the_entire_run(kinetic):
+    from gyaradax.operators.precompute import linear_precompute
+    from gyaradax.quasilinear.point_eval import initial_df, nl_at_point
+    from gyaradax.solver.rk4 import default_state, gksolve
+
+    config = "kinetic/nonlinear/benchmark.yaml" if kinetic else "adiabatic/nonlinear/itg_high_shear.yaml"
+    grid = dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3)
+    _, geom, params, _ = noisy_case(config, grid, backend="jax", adaptive_dt=True)
+    shape = tuple(grid.values())
+    df = initial_df(*shape, nsp=2 if kinetic else 0)
+    _, (_, flux), _ = gksolve(
+        df, geom, params, default_state(nky=grid["nky"]), n_steps=2, pre=linear_precompute(geom, params)
+    )
+    expected = [flux[0, 1], flux[1, 1], flux[1, 0]] if kinetic else [flux[1], flux[1], 0.0]
+    actual = nl_at_point(params, geom, shape, n_steps=2, tail_blocks=1, block=2)
+    np.testing.assert_allclose(actual, np.clip(expected, [0.0, 0.0, -1e5], 1e5), rtol=1e-11, atol=1e-19)
+    with pytest.raises(ValueError, match="averaging window"):
+        nl_at_point(params, geom, shape, n_steps=1, tail_blocks=1, block=2)

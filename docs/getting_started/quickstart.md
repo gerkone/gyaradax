@@ -70,7 +70,7 @@ geometry = compute_geometry(
     q=1.4, shat=0.78, eps=0.19, geom_type="s-alpha",
     nvpar=32, nmu=8, ns=16, nkx=1, nky=8, krhomax=0.8,
 )
-scalars = ("shat", "q", "eps", "kthnorm", "Rref", "d2X", "signB", "dvp", "sgr_dist", "kxmax", "kymax")
+scalars = ("shat", "q", "eps", "signB", "kxmax", "kymax")
 params = GKParams(
     rlt=6.9, rln=2.2, dt=0.01, naverage=100, non_linear=False,
     **{k: float(geometry[k]) for k in scalars},

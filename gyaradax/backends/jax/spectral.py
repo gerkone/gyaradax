@@ -83,9 +83,6 @@ def bracket(
     *,
     use_z2z,
     mixed_precision,
-    efun_sign,
-    fft_prefactor,
-    exclude_zero_mode,
 ):
     """Apply the bracket on a local velocity block, optionally with a species axis."""
     spectral = pre.spectral
@@ -133,13 +130,9 @@ def bracket(
             chi = chi + correction
         fy, fx = gradients(f)
         cy, cx = gradients(chi)
-        real = (efun_sign * dum).astype(real_dtype) * (cy * fx - cx * fy)
+        real = dum.astype(real_dtype) * (cy * fx - cx * fy)
         raw = jnp.fft.rfft2(real, s=(mrad, mphi), norm="backward")
-        half = (
-            jnp.asarray(fft_prefactor, dtype=jnp.complex128)
-            * (mrad * mphi)
-            * raw.astype(jnp.complex128)
-        )
+        half = (mrad * mphi) * raw.astype(jnp.complex128)
         return unpack_half_spectrum(half, jind, nky)
 
     def per_species(f, j0, correction):
@@ -154,20 +147,13 @@ def bracket(
             return chunk(f, j0, correction)
         width = nv // count
 
-        def blocks(x):
-            # keep velocity-independent inputs outside the map
-            if x is None or x.shape[0] == 1:
-                return None
-            return x.reshape(count, width, *x.shape[1:])
-
-        def apply_block(xs):
-            values, weights, corr = xs
-            return chunk(
-                values, j0 if weights is None else weights, correction if corr is None else corr
-            )
-
-        inputs = blocks(f), blocks(j0), blocks(correction)
-        return jax.lax.map(apply_block, inputs).reshape(f.shape)
+        values = f.reshape(count, width, *f.shape[1:])
+        if correction is None or correction.shape[0] == 1:
+            result = jax.lax.map(lambda x: chunk(x, j0, correction), values)
+        else:
+            corr = correction.reshape(count, width, *correction.shape[1:])
+            result = jax.lax.map(lambda xs: chunk(xs[0], j0, xs[1]), (values, corr))
+        return result.reshape(f.shape)
 
     if df.ndim == 5:
         nl = per_species(df, bessel, chi_correction)
@@ -177,6 +163,4 @@ def bracket(
             nl = jax.lax.map(lambda xs: per_species(*xs), args)
         else:
             nl = jax.vmap(per_species)(*args)
-    if exclude_zero_mode:
-        nl = nl.at[..., pre.grid.ixzero, pre.grid.iyzero].set(0.0)
-    return nl
+    return nl.at[..., pre.grid.ixzero, pre.grid.iyzero].set(0.0)

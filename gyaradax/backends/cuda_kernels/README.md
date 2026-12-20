@@ -40,19 +40,19 @@ At plan initialization the backend resolves one C++ specialization for the activ
 
 The CUDA backend requires cuFFTDx. CMake locates the headers in `nvidia-mathdx` or at `CUFFTDX_INCLUDE_DIR`. The default `CUFFTDX_NKY_MAX=192` controls the generated row lengths. For a smaller build through 257 × 65, use `-DCUFFTDX_NKY_MAX=65`. Run `gyaradax info` to see which lengths run without a cuFFTDx workspace on the current GPU in each precision. The planner keeps the native Y size when available, otherwise it selects the smallest compiled length at least `3 * nky - 2`.
 
-The solver retains the parallel velocity factor and the gyroaverage separately. The same gyroaverage applies to both the electrostatic and parallel magnetic potentials, including when a caller overrides it. The bracket reads the one-dimensional wavenumbers from the grid.
+The solver retains the parallel velocity factor and the gyroaverage separately. The same gyroaverage applies to both the electrostatic and parallel magnetic potentials. The bracket reads the one-dimensional wavenumbers from the grid.
 
 Each tile covers one species, one magnetic moment and up to eight parallel velocities at all spatial positions. The final velocity tile is zero-padded and only its live planes are stored.
 
 1. The inverse cuFFT column pass transforms only the signed retained Y bands. Packing combines both derivatives into one complex transform and projects the zero Y mode onto Hermitian symmetry.
 2. cuFFTDx transforms the potential rows once. For separable electromagnetic runs, two batches hold the gradients of `J0 * phi` plus the optional B_parallel correction and of `J0 * A_parallel`. The distribution kernel combines them with the signed velocity factor. It fuses the inverse row transforms, bracket and a paired real forward transform. An odd local batch uses a zero partner for its final plane.
-3. Each row pair writes its result over its own nonnegative Y bands. The forward cuFFT column pass keeps the inverse pitch and transforms only these bands. Its store masks the zero mode when requested and applies any static real outer factor in FP64.
+3. Each row pair writes its result over its own nonnegative Y bands. The forward cuFFT column pass keeps the inverse pitch and transforms only these bands. Its store masks the zero mode and applies FFT normalization in FP64.
 
 FP64 uses cuFFT load and store callbacks. Mixed precision can select them with `fused_bracket`. Explicit packing uses the same device routines and also handles cuFFT plans that skip a callback during the initial probe. `GYARADAX_BRACKET_MRAD=auto` checks the pitch and transform count of each local column pass for single-pass execution. Use `native` to keep the GKW length.
 
 Mixed and FP64 brackets both scale directly into complex128 RK storage. The nonlinear native and SBP stencils overwrite the bracket with the next stage or, on stage four, the final result. Each lane consumes its own bracket value before writing. Never alias the distribution that supplies neighbouring stencil values. When adding a device allocation, report its size and lifetime and check whether an existing buffer can be reused.
 
-Each device keeps one allocation for the largest tile seen, shared by all grids, precisions and streams. A mutex orders submissions and a CUDA event orders reuse on the GPU. Growth frees the old allocation first. The plans have automatic allocation disabled and use the same work area after the tile. The potential and distribution column passes reuse the same storage. Only the real-space potential gradients survive across velocity tiles, with velocity-dependent potentials refreshed for each tile.
+Each device keeps one allocation for the largest tile seen, shared by all grids, precisions and streams. A mutex orders submissions and a CUDA event orders reuse on the GPU. Growth frees the old allocation first. The plans have automatic allocation disabled and use the same work area after the tile. The potential and distribution column passes reuse the same storage. Only the real-space potential gradients survive across velocity tiles.
 
 ## Constrained origin collisions
 

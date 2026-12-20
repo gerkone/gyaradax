@@ -31,7 +31,7 @@ from gyaradax.operators.sbp_origin import (
 from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs, slice_sbp_ky
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.rk4 import gksolve
-from tests.support.origin import _case, _check, _electron_background, _kinetic
+from tests.support.origin import _case, _check, _electron_background, _kinetic, _theta
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -39,11 +39,11 @@ def test_nearly_uniform_production(sign):
     geom, p = _case("sbp_4_2", 9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
     pre = stage_coefficients(geom, p)
     o = pre.sbp.origin
-    assert np.all(o.theta > 0)
-    print(f"near_uniform_cut={float(jnp.max(jnp.abs(o.theta - 1))):.3e}")
+    theta = _theta(geom)
+    assert np.all(theta > 0)
+    print(f"near_uniform_cut={float(np.max(np.abs(theta - 1))):.3e}")
     flat = {**geom, "bn": jnp.ones_like(geom["bn"])}
-    uniform = precompute_sbp_origin(flat, p, _linear_coefficients(flat, p))
-    np.testing.assert_array_equal(uniform.theta, np.ones_like(o.theta))
+    np.testing.assert_array_equal(_theta(flat), np.ones_like(theta))
     rng = np.random.default_rng(12)
     z = rng.normal(size=o.fm.shape)
     f = o.fm * (z - z[::-1])
@@ -91,8 +91,8 @@ def test_steps(nonlinear):
     assert not np.any(rhs[..., ix, 0])
     init_x = initial_df[..., ix, 0] / o.fm
     assert abs(jnp.sum(o.mass * init_x)) < 1e-14
-    assert not np.any(init_x[o.theta == 0])
-    assert not np.any(ops.nonlinear_term_iii(df, phi, geom)[..., ix, 0])
+    assert not np.any(init_x[_theta(geom) == 0])
+    assert not np.any(ops.nonlinear_term_iii(df, phi)[..., ix, 0])
 
     def invariants(dist):
         f = dist[..., ix, 0]
@@ -234,7 +234,7 @@ def test_kinetic_steps(nonlinear, em):
             field = bpar[:, ix, 0]
             h = df[..., ix, 0] / fm + o.zeta * field
             velocity_weight = geom["bn"] * geom["intvp"][:, None, None] * geom["intmu"][:, None]
-            thermal_weight = (p.tmp * p.de)[:, None, None, None] * o.theta * fm
+            thermal_weight = (p.tmp * p.de)[:, None, None, None] * _theta(geom) * fm
             pressure = (geom["mugr"][:, None] * thermal_weight * velocity_weight * h).sum((0, 1, 2))
             _check("reported_pressure", field + p.beta * pressure, field)
     energy = energy_of(x)

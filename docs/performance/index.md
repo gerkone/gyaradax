@@ -266,7 +266,7 @@ Hints:
 
 The CUDA bracket keeps one reusable scratch allocation per device outside XLA's pool. A tile spans one species, one magnetic moment, all $n_s$ positions and at most eight local parallel velocities. The potential gradients are reused across velocities when separable. The forward transform overwrites the nonnegative bands of the inverse transform.
 
-For $D = n_s \min(8,n_{v,\mathrm{local}})$ distribution planes, the potential plane count $P$ is $n_s$ for a shared potential, $2n_s$ with separable $A_\parallel$, and $D$ for a velocity-dependent potential. The tile contains $m_{\mathrm{rad}}[(2n_{k_y}-1)\max(D,P) + m_\phi P]$ complex numbers. Allow for alignment and the largest cuFFT work area among the column passes.
+For $D = n_s \min(8,n_{v,\mathrm{local}})$ distribution planes, the potential plane count $P$ is $n_s$ for a shared potential and $2n_s$ with separable $A_\parallel$. The tile contains $m_{\mathrm{rad}}[(2n_{k_y}-1)\max(D,P) + m_\phi P]$ complex numbers. Allow for alignment and the largest cuFFT work area among the column passes.
 
 At 257 × 65 with $n_s=48$, separable $A_\parallel$, at least eight local velocities and padded lengths 392 × 196, the tile occupies 204.42 MiB in mixed precision or 408.84 MiB in FP64. The device retains the largest allocation it has needed. Streams wait for the previous bracket to finish before reusing it. These figures exclude solver inputs, outputs, callback metadata, cuFFT work space and XLA temporaries. Debug logging reports workspace growth and the per-device sizes of separate solver terms before compiler fusion or reuse.
 
