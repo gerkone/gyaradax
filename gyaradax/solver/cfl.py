@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from gyaradax.solver.stages import StageFields
 
 
-
 def _gradient_maximum(pre: GKPre):
     """Prepare FFT scale factors once for all fields in a CFL estimate."""
     mrad = cast(int, pre.spectral.mrad)

@@ -150,7 +150,6 @@ class Case:
         return out
 
 
-
 def _as_list(v: Any, n: int | None = None) -> list[float]:
     if v is None:
         return []

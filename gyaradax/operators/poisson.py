@@ -267,7 +267,6 @@ def calculate_phi_adiabatic(
     phi_raw = jnp.sum(phi_weight * df, axis=(0, 1), keepdims=True)
     bufphi = jnp.sum(phi_corr_weight * phi_raw, axis=2, keepdims=True)
 
-
     # maty_val correction (ky=0 only)
     maty_sum = jnp.sum(-phi_corr_weight, axis=2, keepdims=True)
     maty = tmp_e / de_e + maty_sum

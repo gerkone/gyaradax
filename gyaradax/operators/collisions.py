@@ -571,4 +571,3 @@ def _apply_stencil(ext, stencil):
         shifted = ext[1 + di : 1 + di + nv, 1 + dj : 1 + dj + nmu]
         out = out + stencil[k][:, :, :, None, None] * shifted
     return out
-
