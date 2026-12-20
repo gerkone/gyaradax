@@ -28,14 +28,14 @@ from _runtime_config_loader import runtime_parser
 _runtime_parser = runtime_parser()
 
 from workflows.comparisons.registry import add_selection, selection
-from workflows.comparisons.rollouts import em_inputs, flux_channels
+from workflows.comparisons.rollouts import flux_channels
 from workflows.core import solver_windows, write_json
 
 from gyaradax.core.jax_config import enable_x64
 
 enable_x64()
 
-from gyaradax.io.gkw import load_gkw_table
+from gyaradax.io.gkw import load_gkw_table, run_inputs
 from gyaradax import prepare_solver
 
 
@@ -61,10 +61,10 @@ def generate_rollout(
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    geometry, params, control = em_inputs(case_dir)
-    window_steps = control["original_naverage"]
+    geometry, params, control = run_inputs(case_dir)
+    window_steps = params.naverage
     gkw_times = _time_rows(case_dir)
-    total_windows = len(gkw_times) if gkw_times is not None else control["ntime"]
+    total_windows = len(gkw_times) if gkw_times is not None else int(control.get("ntime", 1))
     if n_windows is not None:
         total_windows = min(total_windows, n_windows)
     if total_windows < 1:
@@ -111,7 +111,8 @@ def generate_rollout(
         "adiabatic_electrons": bool(params.adiabatic_electrons),
         "nlapar": bool(params.nlapar),
         "nlbpar": bool(params.nlbpar),
-        **control,
+        "ntime": int(control.get("ntime", 1)),
+        "disable_per_ky_norm": params.disable_per_ky_norm,
         "outputs": {f"{k}.npy": list(v.shape) for k, v in arrays.items()},
     }
     write_json(output_dir / "manifest.json", manifest)

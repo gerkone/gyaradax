@@ -138,7 +138,7 @@ JAX reduces real and imaginary parts separately. During a CUDA RK update the ker
 For RMS damping the factor $w_v\exp(v^2)$ in $M$ cancels between the
 weighted curvature and the inverse metric. Consequently the same spatial
 operator acts on $f$ for raw damping and on $q$ for its field correction.
-For `idisp=1` or `-1` the correction uses an additional integral with
+For `idisp=1` the correction uses an additional integral with
 $|v|w_v$. The two-cell halo follows the reciprocal links. At an open end,
 zero the missing difference rows before applying the transpose. The
 endpoint still receives work from its adjacent interior row.

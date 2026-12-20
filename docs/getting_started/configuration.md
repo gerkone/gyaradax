@@ -84,6 +84,7 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 | `dt` | 0.01 | upper bound on the timestep in fixed and adaptive runs |
 | `n_steps` | | total steps of the run |
 | `naverage` | 40 | steps per normalisation and growth-rate window |
+| `disable_per_ky_norm` | false | keep linear amplitudes unscaled while still recording growth rates every `naverage` steps |
 | `dump_interval` | | blocks are `dump_interval * naverage` steps long |
 | `non_linear` | false | include the ExB nonlinearity |
 | `adaptive_dt` | false | adapt dt to the CFL limit every step (nonlinear runs) |
@@ -122,7 +123,7 @@ All SBP closures split incoming and outgoing characteristics using the field res
 | `disp_par` | 1.0 | parallel (s) dissipation |
 | `disp_vp` | 0.2 | parallel-velocity dissipation |
 | `disp_x`, `disp_y` | 0.1 | radial and binormal hyper-dissipation |
-| `idisp` | 2 | velocity scaling of the dissipation, as GKW |
+| `idisp` | 2 | 1 for local speed, 2 for RMS speed. Negative GKW values change the derivative order and are unsupported |
 | `disp_par_conserve` | 0 | conservative parallel dissipation (1, 2 or 3, see {class}`~gyaradax.core.params.GKParams`) |
 | `disp_par_conserve_kycut` | 0 | apply it only up to this $k_\theta\rho$ |
 

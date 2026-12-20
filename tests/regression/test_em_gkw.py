@@ -11,14 +11,14 @@ import pytest
 
 from gyaradax.backends import create_ops
 from gyaradax.diagnostics.fluxes import calculate_em_fluxes
-from gyaradax.io.gkw import dump_scalar, load_gkw_dump, load_gkw_table
+from gyaradax.io.gkw import dump_scalar, load_gkw_dump, load_gkw_table, run_inputs
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
 from tests.support.cases import rel_l2
 from tests.support.em import GKW_CASES_DIR, TEMPLATES, em_case
-from workflows.comparisons.rollouts import checkpoint_row, em_inputs
+from workflows.comparisons.rollouts import checkpoint_row
 from workflows.comparisons.registry import EM_ROOT, structured_paths
 
 pytestmark = pytest.mark.slow
@@ -49,7 +49,7 @@ def _load_generated_em_case(case, step):
 
 def _dump_state(case_dir):
     """Load the matching geometry, coefficients and distribution from a GKW run."""
-    geometry, params, control = em_inputs(case_dir, backend="jax")
+    geometry, params, control = run_inputs(case_dir, backend="jax")
     pre = linear_precompute(geometry, params)
     nsp = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
     shape = (
@@ -60,7 +60,7 @@ def _dump_state(case_dir):
         len(geometry["krho"]),
     )
     dg_gkw, info = load_gkw_dump(os.path.join(case_dir, "FDS"), shape, n_species=nsp)
-    return geometry, params, pre, nsp, dg_gkw, info | control
+    return geometry, params, pre, nsp, dg_gkw, info | {"ntime": int(control.get("ntime", 1))}
 
 
 def _log_abs_correlation(a, b):
@@ -106,11 +106,11 @@ def waltz_correlations(tmp_path_factory):
     template = (TEMPLATES / "waltz_bpar_linear.input.dat").read_text()
     (tmpdir / "input.dat").write_text(template.replace("NTIME = 20", "NTIME = 1"))
     subprocess.run([mpirun, "-np", "16", gkw], cwd=tmpdir, check=True, timeout=120)
-    geom, params, pre, nsp, df_gkw, info = _dump_state(str(tmpdir))
+    geom, params, pre, nsp, df_gkw, _ = _dump_state(str(tmpdir))
     assert nsp == 2
     df = init_f(geom, finit="cosine2", amp_init_real=params.amp_init, n_species=nsp)
     state = default_state(nky=len(geom["krho"]))
-    for _ in range(info["original_naverage"]):
+    for _ in range(params.naverage):
         df, _, state = gkstep_single(df, geom, params, state, create_ops(pre, params))
 
     # Correlation (mode shape match, amplitude-independent)
@@ -143,14 +143,9 @@ class TestTrackedGKWFluxes:
     def test_adiabat_apar_es_fluxes_match_gkw(self):
         """Adiabatic electrons + A_par: ion-flux sign and growth match GKW reference.
 
-        The adiabatic + A_par high-beta (β=0.234) path has a known amplitude
-        gap vs GKW — gyaradax reports ion flux ~O(90×) smaller than GKW at
-        saturation, likely due to a high-β normalization convention and the
-        absence of the adiabatic electron's implied EM flux contribution
-        (gyaradax outputs only kinetic-species fluxes, 3 cols; GKW outputs
-        both species, 6 cols, and derives the adiabatic electron's flux via
-        Boltzmann response). The sign and qualitative growth are correct.
-        See ``docs/em_debug_report.md`` iteration 5.
+        GKW evolves two ions in this high-beta deck. The single-ion
+        approximation in em_case keeps the first ion and the adiabatic
+        electron response. Only test the first ion's sign and growth trend.
         """
         case_dir = GKW_CASES_DIR / "em_adiabat_apar"
         ref_fluxes = load_gkw_table(os.path.join(case_dir, "fluxes.dat"))

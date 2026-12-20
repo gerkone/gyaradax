@@ -94,6 +94,8 @@ def unsupported(case: Case) -> list[str]:
     if case.collisions is not None and not case.collisions.get("freq_override", False):
         bad.append("collisions without freq_override (Coulomb-log references are not mapped)")
     if case.collisions is not None:
+        if "background" in case.collisions:
+            bad.append("explicit collision backgrounds")
         for key, default in COLLISION_TERM_DEFAULTS.items():
             if not case.collisions.get(key, default):
                 bad.append(f"collisions with {key} disabled (GENE interop requires Landau with Xu-Rosenbluth conservation)")

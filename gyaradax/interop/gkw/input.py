@@ -16,7 +16,15 @@ from typing import Any, Mapping
 import numpy as np
 
 from gyaradax.interop.case import ELECTRON_MASS_DEUTERIUM, Case, Species
-from gyaradax.io.gkw import as_bool, as_float, miller_pressure, parse_input_dat, resolve_betaprime, species_blocks
+from gyaradax.io.gkw import (
+    as_bool,
+    as_float,
+    miller_pressure,
+    parse_input_dat,
+    runtime_params,
+    species_arrays,
+    split_species,
+)
 
 GEOM_TYPES = {"circ": "circ", "s-alpha": "s-alpha", "miller": "miller"}
 MILLER_NAMES = {"kappa": "kappa", "delta": "delta", "square": "square", "skappa": "skappa", "sdelta": "sdelta",
@@ -88,6 +96,8 @@ def unsupported(case: Case) -> list[str]:
         bad.append("disp_par_conserve or disp_par_conserve_kycut (no GKW mapping)")
     if case.dissipation.get("idisp", 2) not in (1, 2):
         bad.append("idisp outside 1 and 2 (GKW negative values change the derivative order)")
+    if case.collisions and "background" in case.collisions:
+        bad.append("explicit collision backgrounds")
     if case.collisions and case.collisions.get("freq_override"):
         first_ion = next((sp for sp in case.species if sp.z > 0), None)
         if first_ion is None or first_ion.z != 1.0:
@@ -126,6 +136,7 @@ def deck_text(case: Case, native: Mapping[str, Mapping[str, Any]] | None = None,
         "parallel_boundary_conditions": "open",
         "read_file": False,
         "non_linear": case.non_linear,
+        "nl_dtim_est": case.adaptive_dt,
         "zonal_adiabatic": case.adiabatic,
         "method": "EXP",
         "meth": 2,
@@ -141,10 +152,10 @@ def deck_text(case: Case, native: Mapping[str, Mapping[str, Any]] | None = None,
         "disp_y": diss.get("disp_y", 0.1),
         "io_format": "ascii",
         "io_legacy": True,
-        "normalized": not case.non_linear,
+        "normalized": not case.non_linear and not case.disable_per_ky_norm,
     }
     if not case.non_linear:
-        control["normalize_per_toroidal_mode"] = True
+        control["normalize_per_toroidal_mode"] = not case.disable_per_ky_norm
     gridsize = {
         "nx": nx,
         "n_s_grid": case.ns,
@@ -223,27 +234,23 @@ def read_input(path: str, name: str | None = None) -> Case:
         The case.
     """
     inp = parse_input_dat(path)
-    ctrl, grid, mode, geo, spc = (inp.get(k, {}) for k in ("control", "gridsize", "mode", "geom", "spcgeneral"))
+    ctrl, grid, mode, geo = (inp.get(k, {}) for k in ("control", "gridsize", "mode", "geom"))
     rot = inp.get("rotation", {})
-    linear = inp.get("linear_term_switches", {})
+    runtime = runtime_params(inp)
+    adiabatic = runtime["adiabatic_electrons"]
+    targets, ele, blocks = split_species(inp, adiabatic)
     bad = [f"rotation {k} != 0" for k in ("vcor", "shear_rate") if as_float(rot.get(k), 0.0) != 0.0]
-    bad += [f"species {i + 1} uprim != 0 (toroidal flow gradient)" for i, b in enumerate(species_blocks(inp)) if as_float(b.get("uprim"), 0.0) != 0.0]
+    bad += [f"species {i + 1} uprim != 0 (toroidal flow gradient)" for i, b in enumerate(blocks) if as_float(b.get("uprim"), 0.0) != 0.0]
     if _str(ctrl.get("method"), "exp") != "exp" or int(ctrl.get("meth", 2)) != 2:
         bad.append("time integrator other than EXP with meth = 2 (RK4)")
-    if int(linear.get("idisp", 2)) not in (1, 2):
-        bad.append("idisp outside 1 and 2 (GKW negative values change the derivative order)")
     if bad:
         raise NotImplementedError(f"{path}: not mapped: " + "; ".join(bad))
-    nsp = int(grid.get("number_of_species", 1))
-    adiabatic = as_bool(spc.get("adiabatic_electrons", grid.get("adiabatic_electrons", False)), False)
-    blocks = species_blocks(inp)
     species = tuple(
         Species(*(as_float(b.get(k), d) for k, d in (("z", 1.0), ("mass", 1.0), ("temp", 1.0), ("dens", 1.0), ("rlt", 0.0), ("rln", 0.0))))
-        for b in blocks[:nsp]
+        for b in targets
     )
     te_ad = ne_ad = 1.0
     if adiabatic:
-        ele = blocks[nsp] if len(blocks) > nsp else {}
         te_ad = as_float(ele.get("temp"), species[0].temp)
         ne_ad = as_float(ele.get("dens"), species[0].z * species[0].dens)
     vpmax = as_float(grid.get("vpmax"), 3.0)
@@ -270,20 +277,21 @@ def read_input(path: str, name: str | None = None) -> Case:
         if as_float(mode.get("chin"), 0.0) != 0.0:
             raise NotImplementedError(f"{path}: chin (ballooning angle) has no gyaradax counterpart")
     collisions = None
-    if as_bool(ctrl.get("collisions", False), False):
+    if runtime["collisions"]:
         coll = inp.get("collisions", {})
         names = {v: k for k, v in COLLISION_NAMES.items()}
         collisions = {}
+        if len(blocks) > len(targets):
+            arrays = species_arrays(blocks)
+            collisions["background"] = {
+                k: arrays[k].tolist() for k in ("mas", "signz", "tmp", "de")
+            }
         for gk, ck in names.items():
             if gk in coll:
                 numeric = ck in ("freq", "rref", "nref", "tref")
                 collisions[ck] = float(coll[gk]) if numeric else as_bool(coll[gk], False)
-    ntime = int(ctrl.get("ntime", 100))
-    naverage = int(ctrl.get("naverage", 100))
-    diss = {k: as_float(ctrl.get(k), d) for k, d in (("disp_par", 1.0), ("disp_vp", 0.2), ("disp_x", 0.0), ("disp_y", 0.0))}
-    if "idisp" in linear:
-        diss["idisp"] = int(linear["idisp"])
-    beta = as_float(spc.get("beta_ref", spc.get("beta")), 0.0)
+    naverage = runtime["naverage"]
+    diss = {k: runtime[k] for k in ("disp_par", "disp_vp", "disp_x", "disp_y", "idisp")}
     return Case(
         name=name or os.path.basename(os.path.dirname(os.path.abspath(path))),
         species=species,
@@ -297,13 +305,13 @@ def read_input(path: str, name: str | None = None) -> Case:
         shape=shape,
         signB=as_float(geo.get("signb"), 1.0),
         signJ=as_float(geo.get("signj"), 1.0),
-        beta=beta,
-        betaprime=resolve_betaprime(inp),
+        beta=runtime["beta"],
+        betaprime=runtime["betaprime"],
         gradp_type=gradp_type,
         gradp=gradp,
-        drift_gradp_type=_str(spc.get("drift_gradp_type"), "full_drift"),
-        nlapar=as_bool(ctrl.get("nlapar", True), True),
-        nlbpar=as_bool(ctrl.get("nlbpar", False), False),
+        drift_gradp_type=runtime["drift_gradp_type"],
+        nlapar=runtime["nlapar"],
+        nlbpar=runtime["nlbpar"],
         collisions=collisions,
         ns=int(grid.get("n_s_grid", 16)),
         nperiod=int(grid.get("nperiod", 1)),
@@ -314,9 +322,11 @@ def read_input(path: str, name: str | None = None) -> Case:
         nky=nky,
         krhomax=krhomax,
         ikxspace=ikxspace,
-        dt=as_float(ctrl.get("dtim"), 0.01),
-        n_steps=ntime * naverage,
+        dt=runtime["dtim"],
+        n_steps=int(ctrl["ntime"]) * naverage if "ntime" in ctrl else 400,
         naverage=naverage,
-        non_linear=as_bool(ctrl.get("non_linear", False), False),
+        non_linear=runtime["non_linear"],
+        adaptive_dt=runtime["non_linear"] and runtime["nl_dtim_est"],
+        disable_per_ky_norm=runtime["disable_per_ky_norm"],
         dissipation=diss,
     )

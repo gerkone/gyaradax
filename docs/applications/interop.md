@@ -169,7 +169,11 @@ For CGYRO, `NU_EE` is an electron self-collision rate in CGYRO time units. The c
 
 Only GKW's grid is the same as gyaradax's. The other velocity grids are different discretisations (CGYRO: Legendre in pitch angle and a polynomial basis in energy; GENE: equidistant $v_\parallel$ and Gauss-Laguerre $\mu$; GX: Hermite-Laguerre moments), so the counts are a starting point and each code needs its own convergence check. GKW's $\mu$ grid ends at $v_\perp = \sqrt{2\,\mathrm{mumax}}$ and gyaradax's at `vpar_max`, so the GKW writer sets `mumax = vpar_max^2 / 2`; gyaradax ignores `mumax` when it reads an `input.dat`, so the reader refuses other values.
 
-The GKW interop reader and writer use `&linear_term_switches.idisp` for the dissipation scaling. The separate gyaradax GKW run-directory loader still derives that setting from `&control.meth`, so use the interop reader when translating a deck with `idisp = 1`.
+The run-directory loader, `gyaradax convert` and the GKW adapter all read `&linear_term_switches.idisp`. They take `adiabatic_electrons` from `&spcgeneral`, then `&gridsize`, and default to kinetic electrons. When a deck disables all three normalization switches, gyaradax leaves linear amplitudes unscaled while keeping the growth-rate window. When normalization is active, gyaradax uses its per-ky rule. This can differ from global or single-mode-exclusion normalization in GKW.
+
+The GKW reader keeps all kinetic ions even if the adiabatic electron appears between them. The 5D gyaradax solver accepts only one kinetic ion with adiabatic electrons.
+
+The GKW and gyaradax readers preserve additional collision partners in `Case.collisions["background"]`. The gyaradax writer includes these arrays in YAML. The other writers reject explicit backgrounds to prevent silent changes to collision rates.
 
 ## Coverage
 

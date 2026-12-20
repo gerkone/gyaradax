@@ -20,19 +20,19 @@ from gyaradax.geometry.topology import (
     connection_flip,
 )
 from gyaradax.io.gkw import (
-    as_int,
+    adiabatic_electrons,
     grid_axis,
     load_geom_dat_file,
     load_gkw_table,
     species_arrays,
-    species_blocks,
+    split_species,
 )
 
 
 def _add_loaded_species_metadata(geometry: dict[str, Any], input_data: dict[str, Any]) -> None:
     """Populate loaded/reference species arrays, preserving file-backed defaults."""
-    count = as_int(input_data.get("gridsize", {}).get("number_of_species"), 1)
-    arrays = species_arrays(species_blocks(input_data, limit=count))
+    targets, _, _ = split_species(input_data, adiabatic_electrons(input_data))
+    arrays = species_arrays(targets)
     geometry.update({key: jnp.asarray(value, dtype=jnp.float64) for key, value in arrays.items()})
 
 

@@ -52,26 +52,9 @@ def as_bool(value: Any, default: bool) -> bool:
     return bool(default)
 
 
-def species_section_keys(parsed: ParsedInput, limit: int | None = None) -> tuple[str, ...]:
-    """Keys of the repeated ``&SPECIES`` sections, in file order.
-
-    :func:`parse_input_dat` names repeated sections ``species``, ``species0``,
-    ``species00``, ...
-
-    Args:
-        parsed: Output of :func:`parse_input_dat`.
-        limit: Keep at most this many.
-
-    Returns:
-        The section keys.
-    """
-    keys = tuple(k for k in parsed if re.fullmatch("species0*", k))
-    return keys if limit is None else keys[:limit]
-
-
-def species_blocks(parsed: ParsedInput, limit: int | None = None) -> tuple[Mapping[str, Any], ...]:
-    """Return repeated ``&SPECIES`` blocks in parser insertion order."""
-    return tuple(parsed[key] for key in species_section_keys(parsed, limit=limit))
+def species_blocks(parsed: ParsedInput) -> tuple[Mapping[str, Any], ...]:
+    """Repeated species sections in file order, named species, species0, species00, ..."""
+    return tuple(value for key, value in parsed.items() if re.fullmatch("species0*", key))
 
 
 def dump_scalar(path, field, *, default=None) -> float:
@@ -417,6 +400,33 @@ def miller_pressure(geom):
     return {"gradp_type": kind, "gradp": value}
 
 
+def adiabatic_electrons(inp: ParsedInput) -> bool:
+    """GKW defaults to kinetic electrons. SPCGENERAL takes precedence."""
+    flag = inp.get("spcgeneral", {}).get("adiabatic_electrons")
+    if flag is None:
+        flag = inp.get("gridsize", {}).get("adiabatic_electrons")
+    return as_bool(flag, False)
+
+
+def _normalization_disabled(control: Mapping[str, Any]) -> bool:
+    """GKW defaults to global normalization unless a mode-specific option wins."""
+    return not (
+        as_bool(control.get("normalized"), True)
+        or as_bool(control.get("normalize_per_toroidal_mode"), False)
+        or as_bool(control.get("normalize_except_one_mode"), False)
+    )
+
+
+def _gkw_idisp(inp: ParsedInput) -> int:
+    """Only the positive GKW switches use the implemented fourth derivative."""
+    value = inp.get("linear_term_switches", {}).get("idisp", 2)
+    if value not in (1, 2):
+        raise NotImplementedError(
+            f"idisp={value} is unsupported. Negative GKW values change the derivative order"
+        )
+    return int(value)
+
+
 def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
     """Runtime controls of a GKW ``input.dat`` as typed scalars for :class:`~gyaradax.core.params.GKParams`.
 
@@ -481,10 +491,11 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
         "drift_gradp_type": str(
             inp.get("spcgeneral", {}).get("drift_gradp_type", "full_drift")
         ).strip().strip("'").strip('"').lower(),
-        "idisp": as_int(inp.get("linear_term_switches", {}).get("idisp"), 2),
+        "idisp": _gkw_idisp(inp),
+        "disable_per_ky_norm": _normalization_disabled(control),
         "vcor": as_float(inp.get("rotation", {}).get("vcor"), 0.0),
         "finit": general.get("finit", "cosine2"),
-        "adiabatic_electrons": as_bool(general.get("adiabatic_electrons"), True),
+        "adiabatic_electrons": adiabatic_electrons(inp),
         "amp_init": as_float(general.get("amp_init"), 1.0e-3),
         "collisions": collisions_on,
         "coll_pitch_angle": _coll_bool("pitch_angle", True),
@@ -502,6 +513,21 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
         "coll_tref": float(coll.get("tref", 1.0)),
         "coll_nref": float(coll.get("nref", 1.0)),
     }
+
+
+def split_species(inp, adiabatic):
+    """Select the evolved species and the adiabatic response in deck order."""
+    blocks = species_blocks(inp)
+    count = as_int(inp.get("gridsize", {}).get("number_of_species"), 1)
+    if not adiabatic:
+        return blocks[:count], {}, blocks
+    ions = tuple(b for b in blocks if b.get("z", 1.0) > 0)
+    electrons = [b for b in blocks if b.get("z", 1.0) < 0]
+    if blocks and not ions:
+        raise ValueError("An adiabatic GKW run requires a kinetic ion")
+    if len(electrons) > 1:
+        raise ValueError("Only one adiabatic electron species is supported")
+    return ions[:count], electrons[0] if electrons else {}, blocks
 
 
 def species_arrays(blocks):
@@ -563,7 +589,7 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     solver_keys = (
         "dt", "naverage", "disp_par", "disp_vp", "disp_x", "disp_y", "idisp",
         "non_linear", "adaptive_dt", "fac_dtim_est", "fac_dtim_nl", "finit",
-        "amp_init", "nlapar", "nlbpar",
+        "amp_init", "nlapar", "nlbpar", "disable_per_ky_norm",
     )
     physics_keys = (
         "rlt", "rln", "mas", "tmp", "de", "signz", "vthrat", "vcor", "uprim",

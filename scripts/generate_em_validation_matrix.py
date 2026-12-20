@@ -34,7 +34,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gyaradax.io.gkw import parse_input_dat, species_blocks
+from gyaradax.io.gkw import adiabatic_electrons, parse_input_dat, species_blocks
 from workflows.comparisons.registry import EM_ROOT, structured_paths
 from workflows.core import write_json
 
@@ -174,7 +174,7 @@ def _case_record(input_path: Path, data_root: Path) -> dict[str, Any]:
             "nonlinear": bool(control.get("non_linear", False)),
             "nlapar": bool(control.get("nlapar", False)),
             "nlbpar": bool(control.get("nlbpar", False)),
-            "adiabatic_electrons": bool(spcgeneral.get("adiabatic_electrons", True)),
+            "adiabatic_electrons": adiabatic_electrons(parsed),
             "beta": spcgeneral.get("beta"),
             "collisions": bool(control.get("collisions", False)),
             "rotation_vcor": vcor,

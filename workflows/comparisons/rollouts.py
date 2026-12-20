@@ -1,37 +1,14 @@
 """Common GKW registry, trace loading and EM rollout measurements."""
 
 import math
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from gyaradax.io.gkw import load_gkw_table, run_inputs
+from gyaradax.io.gkw import load_gkw_table
 
 DATASETS = ("fluxes", "fluxes_em", "fluxes_bpar")
-
-
-def em_inputs(case_dir, normalization="auto", **overrides):
-    """Keep the original sampling period when disabling linear-window normalization."""
-    geometry, params, control = run_inputs(case_dir, **overrides)
-    disabled = (
-        control.get("normalized") is False and control.get("normalize_per_toroidal_mode") is False
-    )
-    suppress = normalization == "always" or (normalization == "auto" and disabled)
-    window = int(params.naverage)
-    if suppress:
-        params = replace(params, naverage=10**9)
-    return (
-        geometry,
-        params,
-        dict(
-            ntime=int(control.get("ntime", 1)),
-            original_naverage=window,
-            normalization_disabled_by_gkw=disabled,
-            normalization_disabled_for_gyaradax=suppress,
-        ),
-    )
 
 
 def checkpoint_row(directory, time):

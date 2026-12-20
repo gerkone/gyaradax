@@ -28,12 +28,11 @@ from gyaradax.core.config import (
 )
 from gyaradax.io.gkw import (
     ParsedInput,
-    as_int,
     parse_input_dat,
     runtime_params,
     species_arrays,
-    species_blocks,
     species_scalars,
+    split_species,
 )
 
 
@@ -76,7 +75,7 @@ class GKParams(_ConfigViews):
         disp_vp: Parallel-velocity dissipation coefficient.
         disp_x: Radial (kx) hyper-dissipation coefficient.
         disp_y: Binormal (ky) hyper-dissipation coefficient.
-        idisp: Dissipation scaling, as GKW ``idisp`` (1 / -1: abs(vpar), 2: rms velocity).
+        idisp: Dissipation scaling, 1 for local speed and 2 for RMS speed.
         disp_par_conserve: Conservative parallel dissipation. 0 off, 1 removes
             the Ampere current moment from the dissipated part, 2 also the
             Poisson moment, 3 removes one ``|vpar|``-weighted moment (as CGYRO).
@@ -247,6 +246,8 @@ class GKParams(_ConfigViews):
 
     def __post_init__(self):
         # normalize static controls only
+        if self.idisp not in (1, 2):
+            raise ValueError("idisp must be 1 or 2. Negative GKW values change the derivative order")
         self._set_view(
             "execution",
             Execution,
@@ -430,7 +431,8 @@ def _scalars(source, names, *, prefix=""):
         key = name.removeprefix(prefix)
         if key in source:
             value = source[key]
-            if (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
+            # Keep the dissipation switch exact until GKParams validates it.
+            if name == "idisp" or (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
                 result[name] = value
             else:
                 result[name] = type(getattr(GKParams, name))(value)
@@ -491,24 +493,19 @@ def gkparams_from_input_and_geometry(
     scalars: dict[str, Any] = {
         key: float(np.asarray(geometry[key]).reshape(-1)[0]) for key in _GEOMETRY if key in geometry
     }
-    # the first num_sp blocks are targets and all blocks contribute to collisions
-    num_sp = as_int(inp.get("gridsize", {}).get("number_of_species", 1), 1)
-    blocks = species_blocks(inp)
-    if blocks[:num_sp]:
+    adiabatic = overrides.get("adiabatic_electrons", runtime["adiabatic_electrons"])
+    targets, electron, blocks = split_species(inp, adiabatic)
+    if adiabatic and len(targets) > 1:
+        raise NotImplementedError("The adiabatic solver supports exactly one kinetic ion")
+    if targets:
         arrays = species_arrays(blocks)
         for key in ("mas", "tmp", "de", "signz", "vthrat"):
             scalars["coll_bg_" + key] = arrays[key]
-        targets = {key: values[:num_sp] for key, values in arrays.items()}
-        ions = targets["signz"] > 0
-        if runtime["adiabatic_electrons"] and ions.any():
-            targets = {key: values[ions] for key, values in targets.items()}
-            electrons = np.flatnonzero(arrays["signz"] < 0)
-            if electrons.size == 1:
-                electron = blocks[electrons[0]]
-                for key, source in (("tmp_e", "temp"), ("de_e", "dens")):
-                    if source in electron:
-                        scalars[key] = float(electron[source])
-        scalars.update(species_scalars(targets))
+        for key, source in (("tmp_e", "temp"), ("de_e", "dens")):
+            if source in electron:
+                scalars[key] = float(electron[source])
+        evolved = arrays if len(targets) == len(blocks) else species_arrays(targets)
+        scalars.update(species_scalars(evolved))
     return gkparams_from_runtime(scalars | runtime, **overrides)
 
 

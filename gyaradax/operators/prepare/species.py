@@ -137,8 +137,7 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     # global grid RMS from GKW linear_terms.f90:643,911
     vp_rms = jnp.asarray(geometry["vpgr_rms"], dtype=jnp.float64)
     mu_rms = jnp.asarray(geometry["mugr_rms"], dtype=jnp.float64)
-    idisp = jnp.asarray(params.numerics.idisp, dtype=jnp.int32)
-    use_abs = jnp.logical_or(jnp.equal(idisp, 1), jnp.equal(idisp, -1))
+    use_abs = params.numerics.idisp == 1
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
     abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))
 
