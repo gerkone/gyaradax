@@ -12,6 +12,20 @@
 Both interpolate the fluxes between the radii onto the TORAX grid and convert them from GKW
 gyroBohm units (a factor 2 sqrt 2 from GKW's v_th = sqrt(2T/m)).
 
+### Warm starts for nonlinear point scans
+
+When calling `nl_at_point` directly, pass the final distribution to the next point on the same grid with the same species ordering. A warm start resets the time history. The total step count includes the averaging window, so setting `n_steps = block * tail_blocks` skips burn-in.
+
+```python
+from gyaradax.quasilinear.point_eval import nl_at_point
+
+qi, qe, pfe, df = nl_at_point(params, geom, grid_shape, return_df=True)
+qi, qe, pfe, df = nl_at_point(
+    nearby_params, geom, grid_shape, df_init=df, return_df=True,
+    n_steps=6000, tail_blocks=12, block=500,
+)
+```
+
 ## Install
 
 The models need TORAX 2. They register through its plugin API (`torax.transport.register_transport_model`) and reuse its quasilinear helpers, so the extra pins a minor release.

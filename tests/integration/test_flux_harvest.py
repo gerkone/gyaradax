@@ -130,11 +130,22 @@ def test_nonlinear_tail_can_span_the_entire_run(kinetic):
     _, geom, params, _ = noisy_case(config, grid, backend="jax", adaptive_dt=True)
     shape = tuple(grid.values())
     df = initial_df(*shape, nsp=2 if kinetic else 0)
-    _, (_, flux), _ = gksolve(
-        df, geom, params, default_state(nky=grid["nky"]), n_steps=2, pre=linear_precompute(geom, params)
+    pre = linear_precompute(geom, params)
+    state = default_state(nky=grid["nky"])
+    final, (_, flux), _ = gksolve(
+        df, geom, params, state, n_steps=2, pre=pre
     )
     expected = [flux[0, 1], flux[1, 1], flux[1, 0]] if kinetic else [flux[1], flux[1], 0.0]
-    actual = nl_at_point(params, geom, shape, n_steps=2, tail_blocks=1, block=2)
+    *actual, warm = nl_at_point(params, geom, shape, n_steps=2, tail_blocks=1, block=2, return_df=True)
+    np.testing.assert_allclose(warm, final, rtol=1e-11, atol=1e-19)
     np.testing.assert_allclose(actual, np.clip(expected, [0.0, 0.0, -1e5], 1e5), rtol=1e-11, atol=1e-19)
+    burned, _, history = gksolve(final, geom, params, state, n_steps=1, pre=pre)
+    expected_df, _, _ = gksolve(burned, geom, params, history, n_steps=2, pre=pre)
+    *_, resumed = nl_at_point(
+        params, geom, shape, n_steps=3, tail_blocks=1, block=2, df_init=warm, return_df=True
+    )
+    np.testing.assert_allclose(resumed, expected_df, rtol=1e-11, atol=1e-19)
+    with pytest.raises(ValueError, match="df_init shape"):
+        nl_at_point(params, geom, shape, df_init=warm[0])
     with pytest.raises(ValueError, match="averaging window"):
         nl_at_point(params, geom, shape, n_steps=1, tail_blocks=1, block=2)

@@ -270,6 +270,9 @@ def nl_at_point(
     n_steps=30000,
     tail_blocks=12,
     block=500,
+    df_init=None,
+    return_df=False,
+    qi_clip=1e5,
 ):
     """Nonlinear ground truth at one point: tail-averaged ``(qi, qe, pfe)`` in GKW gyro-Bohm units.
 
@@ -285,24 +288,34 @@ def nl_at_point(
         n_steps: Total steps.
         tail_blocks: Blocks averaged at the end.
         block: Steps per block.
+        df_init: Evolved distribution from a previous point on the same grid.
+            This starts a new time history. Use the mixed variable g with A_parallel.
+        return_df: Append the final distribution for a subsequent warm start.
+        qi_clip: Maximum heat flux and absolute particle flux.
 
     Returns:
-        ``(qi, qe, pfe)``, averaged over the tail blocks.
+        ``(qi, qe, pfe)``, averaged over the tail blocks, and optionally the final distribution.
     """
 
+    burn = int(n_steps) - int(tail_blocks) * int(block)
+    if block <= 0 or tail_blocks <= 0 or burn < 0:
+        raise ValueError("The averaging window must be positive and fit within n_steps")
     params = dataclasses.replace(
         params, non_linear=True, disable_per_ky_norm=False, adaptive_dt=True
     )
     nv, nmu, ns, nkx, nky = grid_shape
     kinetic = not params.physics.adiabatic_electrons
     nsp = jnp.asarray(params.physics.mas).size if kinetic else 0
-    df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
+    if df_init is None:
+        df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
+    else:
+        df = jnp.asarray(df_init, jnp.complex128)
+        expected = (nsp, *grid_shape) if kinetic else tuple(grid_shape)
+        if df.shape != expected:
+            raise ValueError(f"df_init shape {df.shape} does not match {expected}")
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
 
-    burn = int(n_steps) - int(tail_blocks) * int(block)
-    if block <= 0 or tail_blocks <= 0 or burn < 0:
-        raise ValueError("The averaging window must be positive and fit within n_steps")
     if burn:
         df, _, sim_state = gksolve(df, geom, params, sim_state, n_steps=burn, pre=pre)
 
@@ -315,6 +328,7 @@ def nl_at_point(
             channels = (flux[1], flux[1], jnp.zeros_like(flux[1]))
         return (df_n, sim_n), jnp.stack(channels)
 
-    _, blocks = jax.lax.scan(body, (df, sim_state), None, length=int(tail_blocks))
+    (final, _), blocks = jax.lax.scan(body, (df, sim_state), None, length=int(tail_blocks))
     q_i, q_e, pfe = jnp.mean(blocks, axis=0)
-    return jnp.clip(q_i, 0.0, 1e5), jnp.clip(q_e, 0.0, 1e5), jnp.clip(pfe, -1e5, 1e5)
+    fluxes = (jnp.clip(q_i, 0.0, qi_clip), jnp.clip(q_e, 0.0, qi_clip), jnp.clip(pfe, -qi_clip, qi_clip))
+    return (*fluxes, final) if return_df else fluxes
