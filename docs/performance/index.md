@@ -18,6 +18,8 @@ stencil-analysis
 
 Every switch keeps the physics: the kernels are checked against the JAX reference per evaluation, and against previous versions over long runs ({doc}`../validation/development`). `gyaradax info` shows which kernels the installed library provides, and `gyaradax bench CONFIG` measures a config on your GPU.
 
+See the [benchmark commands](../getting_started/running.md#benchmarking) for individual operators, numerical baselines and JSON reports with GKW timings.
+
 ## Throughput
 
 All timings on this page use two configs of the repository, with these grids $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y})$:

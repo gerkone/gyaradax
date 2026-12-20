@@ -180,3 +180,41 @@ def test_config_returns_ready_solver(tiny_config):
     result = solver.run(initial, steps=1)
     assert int(result.state.time_state.step) == 1
     assert result.state.df.shape == solver.shape
+
+
+def test_component_benchmarks_and_baselines(tmp_path, tiny_config):
+    directory = tmp_path / "baselines"
+    report = tmp_path / "measurements.json"
+    common = ["bench", tiny_config, "--backend", "jax", "--blocks", "1", "--dp"]
+    assert main([*common, "--component", "all", "--write-baselines", str(directory),
+                 "--report", str(report)]) == 0
+    data = json.loads(report.read_text())
+    assert data["config"]["solver"]["mixed_precision"] is False
+    assert set(data["components"]) == {
+        "parallel", "parallel_pair", "vpar_d1", "vpar_d4", "vpar_pair", "linear",
+        "nonlinear", "fields", "pack", "unpack", "rk4_linear_1", "rk4_nonlinear_1",
+    }
+    check = [*common, "--component", "fields", "--check-baselines", str(directory)]
+    assert main(check) == 0
+    path = directory / "fields.npz"
+    with np.load(path) as saved:
+        fields = [saved[key] for key in saved.files]
+    fields[0] += 1
+    np.savez(path, *fields)
+    with pytest.raises(ValueError, match="relative L2"):
+        main(check)
+
+
+def test_solver_bench_with_gkw_timings(tmp_path, tiny_config):
+    (tmp_path / "perform.dat").write_text("   explicit RK4  100  0.25000E+01  50.00\n")
+    (tmp_path / "perfloop.dat").write_text("1 2.0\n2 3.0\n")
+    (tmp_path / "slurm-42.out").write_text("numtasks=4 numnodes=2\nRunning on master node: a\n")
+    report = tmp_path / "results.json"
+    assert main(["bench", tiny_config, "--steps", "2", "--blocks", "2", "--backend", "jax",
+                 "--gkw-dir", str(tmp_path), "--report", str(report)]) == 0
+    data = json.loads(report.read_text())
+    assert data["steps_per_s"] == pytest.approx(2 / data["block_s"][1])
+    gkw = data["gkw"]
+    assert gkw["loops"]["total_s"] == 5
+    assert gkw["regions"]["explicit RK4"]["seconds"] == 2.5
+    assert gkw["slurm"]["slurm-42.out"] == dict(numtasks=4, numnodes=2, node="a")
