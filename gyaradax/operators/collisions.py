@@ -361,8 +361,14 @@ def _collision_pairs(params):
     targets, backgrounds, ne19 = species[:5], species[5:10], species[-1]
 
     def screening_density(a):
-        # splitting a Maxwellian between labels leaves its screening unchanged
-        return jnp.sum(jnp.where(_same_maxwellian(a, backgrounds), backgrounds[3], 0))
+        # A complete background already includes the evolved labels. A fixed
+        # bath can omit the target entirely, but it still screens the pair.
+        matches = _same_maxwellian(a, backgrounds)
+        density = jnp.sum(jnp.where(matches, backgrounds[3], 0))
+        if params.physics.coll_bg_signz is None:
+            return density
+        evolved = jnp.sum(jnp.where(_same_maxwellian(a, targets), targets[3], 0))
+        return jnp.where(jnp.any(matches), density, evolved)
 
     bg_density = jax.vmap(screening_density)(backgrounds)
     reference = _reference_log(params, *backgrounds[:3], bg_density, ne19)

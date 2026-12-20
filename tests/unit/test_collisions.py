@@ -375,6 +375,29 @@ def test_split_ion_pair_rates(override):
     np.testing.assert_allclose(split_gamma, gamma[indices][:, indices] * shares, rtol=2e-14)
 
 
+@pytest.mark.parametrize("density", [1.0, 0.25])
+@pytest.mark.parametrize("include_targets", [False, True])
+def test_ion_screening_with_fixed_bath(density, include_targets):
+    """GKW ion-ion log for a split target and a distinct fixed Maxwellian."""
+    shares = density * jnp.array([0.3, 0.7])
+    ones = jnp.ones_like(shares)
+    bath = jnp.array([2.0, 1.0, 0.75, 1.0, np.sqrt(0.75 / 2)])
+    columns = ("mas", "signz", "tmp", "de", "vthrat")
+    targets = dict(zip(columns, (ones, ones, ones, shares, ones), strict=True))
+    background = {
+        f"coll_bg_{key}": jnp.append(targets[key], value) if include_targets else value[None]
+        for key, value in zip(columns, bath, strict=True)
+    }
+    p = replace(_kinetic_params(coll_freq_override=False), **targets, **background)
+    evolved, scatterers, pair = _collision_pairs(p)
+    fixed = tuple(x[-1] for x in scatterers)
+    gamma, logs = jax.vmap(lambda a: pair(a, fixed))(evolved)
+    # collisionop.f90, unit references, both charges +1.
+    expected = 17.3 + np.log(2.75 / 3) - 0.5 * np.log(0.1 * (density + 1 / 0.75))
+    np.testing.assert_allclose(logs, expected, rtol=1e-13)
+    np.testing.assert_allclose(gamma, 6.5141e-5 * expected, rtol=1e-13)
+
+
 def test_yaml_collisions_section_sets_references():
     """The YAML section carries rref/nref/tref and freq_override false."""
     from omegaconf import OmegaConf
