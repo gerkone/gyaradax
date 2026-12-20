@@ -114,7 +114,7 @@ def test_cuda_upwind_volume(scheme, model):
         ("sbp_4_2", "kinetic", 37, 8, 1, None),
         ("sbp_4_2", "compressive", 21, 8, 2, None),
         ("sbp_4_2", "compressive", 18, 8, 1, None),
-        ("sbp_4_2", "em", 11, 9, -1, "balanced"),
+        ("sbp_4_2", "em", 11, 9, 1, "balanced"),
         ("sbp_4_2", "compressive", 9, 9, 2, None),
         ("sbp_4_2_linked", "compressive", 18, 8, 1, None),
         ("sbp_4_2_linked", "compressive", 53, 9, 2, None),

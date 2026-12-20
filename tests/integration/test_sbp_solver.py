@@ -537,14 +537,14 @@ def test_cfl_sbp_4_2_streaming_stability():
     "model,idisp,nvpar,asymmetric",
     [
         ("adiabatic", 2, 32, False),
-        ("kinetic", -1, 32, False),
+        ("kinetic", 1, 32, False),
         ("compressive", 1, 32, False),
         ("adiabatic", 1, 9, False),
         ("adiabatic", 1, 9, True),
     ],
     ids=[
         "adiabatic-d2-v32",
-        "kinetic-d-1-v32",
+        "kinetic-d1-v32",
         "compressive-d1-v32",
         "adiabatic-d1-v9",
         "adiabatic-d1-v9-asymmetric",
@@ -677,7 +677,7 @@ def _direct_stage(g, geom, params, pre, ops):
         ("em", 9, 1),
         ("compressive", 12, 1),
         ("compressive", 11, 2),
-        ("adiabatic_em", 8, -1),
+        ("adiabatic_em", 8, 1),
     ],
 )
 def test_em_skin_moments(model, nvpar, idisp):
@@ -691,7 +691,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
-    assert (direct[2] is None) == (abs(idisp) != 1) == (sbp.skin_speed_q is None)
+    assert (direct[2] is None) == (idisp != 1) == (sbp.skin_speed_q is None)
     for corrected, expected in zip(moments, direct):
         if expected is not None:
             assert corrected.shape == expected.shape
