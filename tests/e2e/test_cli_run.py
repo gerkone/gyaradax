@@ -206,7 +206,11 @@ def test_component_benchmarks_and_baselines(tmp_path, tiny_config):
 
 
 def test_solver_bench_with_gkw_timings(tmp_path, tiny_config):
-    (tmp_path / "perform.dat").write_text("   explicit RK4  100  0.25000E+01  50.00\n")
+    (tmp_path / "perform.dat").write_text(
+        "region calls seconds percent\n-----------------\n"
+        "   explicit RK4  100  0.25000E+01  50.00\n"
+        "incomplete 1\ninvalid 2 NaN 0.0\n"
+    )
     (tmp_path / "perfloop.dat").write_text("1 2.0\n2 3.0\n")
     (tmp_path / "slurm-42.out").write_text("numtasks=4 numnodes=2\nRunning on master node: a\n")
     report = tmp_path / "results.json"
@@ -216,5 +220,5 @@ def test_solver_bench_with_gkw_timings(tmp_path, tiny_config):
     assert data["steps_per_s"] == pytest.approx(2 / data["block_s"][1])
     gkw = data["gkw"]
     assert gkw["loops"]["total_s"] == 5
-    assert gkw["regions"]["explicit RK4"]["seconds"] == 2.5
+    assert gkw["regions"] == {"explicit RK4": {"calls": 100, "seconds": 2.5, "percent": 50.0}}
     assert gkw["slurm"]["slurm-42.out"] == dict(numtasks=4, numnodes=2, node="a")

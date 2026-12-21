@@ -59,6 +59,32 @@ def test_gkw_round_trip_kinetic_em_collisions(tmp_path):
     assert back.collisions == c.collisions
 
 
+def test_adiabatic_collision_background_exports(tmp_path):
+    from gyaradax.interop.cgyro.input import load_deck
+
+    collisions = {
+        "freq_override": True,
+        "freq": 0.01,
+        **dict.fromkeys(COLLISION_TERM_DEFAULTS, True),
+    }
+    path = str(tmp_path / "input.dat")
+    gkw.write_input(case_from_config(_cfg(collisions=collisions)), path)
+    case = gkw.read_input(path)
+    for code in (gkw, cgyro, gene):
+        code.write_input(case)
+        with pytest.raises(NotImplementedError, match="collision background"):
+            code.write_input(replace(case, ne_ad=2.0))
+
+    background = {**case.collisions["background"], "mas": [1.0, 0.25]}
+    heavy = replace(case, collisions={**collisions, "background": background})
+    cgyro.write_input(heavy, str(tmp_path / "input.cgyro"))
+    assert load_deck(str(tmp_path)).electron.mass == 0.25
+    with pytest.raises(NotImplementedError, match="electron collision mass"):
+        gene.write_input(heavy)
+    with pytest.raises(NotImplementedError, match="collision background"):
+        gkw.write_input(replace(case, species=(replace(case.species[0], mass=2.0),)))
+
+
 def test_gkw_collisions_keep_two_mu_points_per_rank(tmp_path):
     from gyaradax.io.gkw import parse_input_dat
 

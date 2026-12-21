@@ -173,7 +173,7 @@ The run-directory loader, `gyaradax convert` and the GKW adapter all read `&line
 
 The GKW reader keeps all kinetic ions even if the adiabatic electron appears between them. The 5D gyaradax solver accepts only one kinetic ion with adiabatic electrons.
 
-The GKW and gyaradax readers preserve additional collision partners in `Case.collisions["background"]`. The gyaradax writer includes these arrays in YAML. The other writers reject explicit backgrounds to prevent silent changes to collision rates.
+The GKW and gyaradax readers preserve additional collision partners in `Case.collisions["background"]`. The gyaradax writer includes these arrays in YAML. GKW and CGYRO can write a list matching the kinetic species plus one adiabatic electron with the configured temperature and density. Both preserve its mass. GENE uses an implicit adiabatic response and accepts only the default electron mass for this mapping. The writers reject additional or mismatched partners.
 
 ## Coverage
 

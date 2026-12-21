@@ -15,7 +15,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from gyaradax.interop.case import ELECTRON_MASS_DEUTERIUM, Case, Species
+from gyaradax.interop.case import Case, Species
 from gyaradax.io.gkw import (
     as_bool,
     as_float,
@@ -96,7 +96,7 @@ def unsupported(case: Case) -> list[str]:
         bad.append("disp_par_conserve or disp_par_conserve_kycut (no GKW mapping)")
     if case.dissipation.get("idisp", 2) not in (1, 2):
         bad.append("idisp outside 1 and 2 (GKW negative values change the derivative order)")
-    if case.collisions and "background" in case.collisions:
+    if case.has_extra_collision_background:
         bad.append("explicit collision backgrounds")
     if case.collisions and case.collisions.get("freq_override"):
         first_ion = next((sp for sp in case.species if sp.z > 0), None)
@@ -200,7 +200,7 @@ def deck_text(case: Case, native: Mapping[str, Mapping[str, Any]] | None = None,
         rln = sum(s.z * s.dens * s.rln for s in case.species) / sum(
             s.z * s.dens for s in case.species
         )
-        species.append({"mass": ELECTRON_MASS_DEUTERIUM, "z": -1.0, "temp": case.te_ad,
+        species.append({"mass": case.electron.mass, "z": -1.0, "temp": case.te_ad,
                         "dens": case.ne_ad, "rlt": ion.rlt, "rln": rln, "uprim": 0.0})
     if case.collisions is not None:
         coll = {COLLISION_NAMES[k]: v for k, v in case.collisions.items() if k in COLLISION_NAMES}

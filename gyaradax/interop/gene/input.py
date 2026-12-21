@@ -23,7 +23,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from gyaradax.interop.case import COLLISION_TERM_DEFAULTS, Case, Species, surface
+from gyaradax.interop.case import COLLISION_TERM_DEFAULTS, ELECTRON_MASS_DEUTERIUM, Case, Species, surface
 from gyaradax.interop.units import SQRT2, Reference
 from gyaradax.io.gkw import as_bool as _gkw_bool
 from gyaradax.io.gkw import as_float, parse_input_dat, species_blocks
@@ -94,8 +94,10 @@ def unsupported(case: Case) -> list[str]:
     if case.collisions is not None and not case.collisions.get("freq_override", False):
         bad.append("collisions without freq_override (Coulomb-log references are not mapped)")
     if case.collisions is not None:
-        if "background" in case.collisions:
+        if case.has_extra_collision_background:
             bad.append("explicit collision backgrounds")
+        elif case.adiabatic and case.electron.mass != ELECTRON_MASS_DEUTERIUM:
+            bad.append("nonstandard adiabatic electron collision mass")
         for key, default in COLLISION_TERM_DEFAULTS.items():
             if not case.collisions.get(key, default):
                 bad.append(f"collisions with {key} disabled (GENE interop requires Landau with Xu-Rosenbluth conservation)")

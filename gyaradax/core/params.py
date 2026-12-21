@@ -431,7 +431,6 @@ def _scalars(source, names, *, prefix=""):
         key = name.removeprefix(prefix)
         if key in source:
             value = source[key]
-            # Keep the dissipation switch exact until GKParams validates it.
             if name == "idisp" or (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
                 result[name] = value
             else:
@@ -462,13 +461,13 @@ def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams
     )
     values = _scalars(runtime, names)
     values["dt"] = float(runtime.get("dtim", GKParams.dt))
-    values["adaptive_dt"] = values.get("non_linear", False) and bool(
-        runtime.get("nl_dtim_est", True)
-    )
     for key in ("tmp_e", "de_e", "coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
         if key in runtime:
             values[key] = runtime[key]
-    return GKParams(**(values | overrides))
+    values.update(overrides)
+    if "adaptive_dt" not in values:
+        values["adaptive_dt"] = values.get("non_linear", False) and bool(runtime.get("nl_dtim_est", True))
+    return GKParams(**values)
 
 
 def gkparams_from_input_and_geometry(

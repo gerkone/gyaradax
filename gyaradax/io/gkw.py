@@ -53,7 +53,6 @@ def as_bool(value: Any, default: bool) -> bool:
 
 
 def species_blocks(parsed: ParsedInput) -> tuple[Mapping[str, Any], ...]:
-    """Repeated species sections in file order, named species, species0, species00, ..."""
     return tuple(value for key, value in parsed.items() if re.fullmatch("species0*", key))
 
 
@@ -401,7 +400,6 @@ def miller_pressure(geom):
 
 
 def adiabatic_electrons(inp: ParsedInput) -> bool:
-    """GKW defaults to kinetic electrons. SPCGENERAL takes precedence."""
     flag = inp.get("spcgeneral", {}).get("adiabatic_electrons")
     if flag is None:
         flag = inp.get("gridsize", {}).get("adiabatic_electrons")
@@ -533,16 +531,17 @@ def split_species(inp, adiabatic):
 def species_arrays(blocks):
     """Species columns in deck order. A deck without species uses the file-backed defaults."""
     columns = dict(mas="mass", tmp="temp", de="dens", signz="z", rlt="rlt", rln="rln", uprim="uprim")
+    if not blocks:
+        blocks = ({"rlt": 1.0, "rln": 1.0},)
     arrays = {}
     for key, source in columns.items():
         default = 0.0 if key in ("rlt", "rln", "uprim") else 1.0
-        arrays[key] = np.array([float(sp.get(source, default)) for sp in blocks] or [default])
+        arrays[key] = np.array([float(sp.get(source, default)) for sp in blocks])
     arrays["vthrat"] = np.sqrt(arrays["tmp"] / arrays["mas"])
     return arrays
 
 
 def species_scalars(arrays):
-    """Collapse single-species columns for GKParams and YAML."""
     return {key: float(values[0]) if len(values) == 1 else values for key, values in arrays.items()}
 
 
@@ -582,7 +581,6 @@ def gkw_to_yaml(gkw_dir, output_yaml):
         **spec.model_params,
     }
     if spec.model == "miller":
-        # Keep the source convention so editing physics.betaprime also updates the equilibrium.
         geometry.pop("gradp", None)
         geometry.update(miller_pressure(deck["geom"]))
     params = gkparams_from_input_and_geometry(deck, geometry)
@@ -622,7 +620,6 @@ def gkw_to_yaml(gkw_dir, output_yaml):
         coll = {"enabled": True, **{k: getattr(params, f"coll_{k}") for k in keys}}
         if params.coll_freq_override:
             coll["freq"] = params.coll_freq
-        # GKW can include collision partners that are absent from the evolved grid.
         if params.coll_bg_mas is not None and len(params.coll_bg_mas) > np.size(params.mas):
             coll["background"] = {
                 name: getattr(params, f"coll_bg_{name}").tolist()

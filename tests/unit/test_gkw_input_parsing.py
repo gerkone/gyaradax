@@ -21,6 +21,7 @@ from gyaradax.io.gkw import (
     gkw_ranks,
     load_gkw_table,
     parse_input_dat,
+    species_arrays,
     species_blocks,
 )
 
@@ -365,15 +366,23 @@ def test_gkw_normalization_survives_conversion(tmp_path, per_mode):
     assert gkw.read_input(str(path)).disable_per_ky_norm == (not per_mode)
 
 
-@pytest.mark.parametrize("adiabatic", [True, False])
-def test_interop_preserves_collision_partners_or_rejects_export(tmp_path, adiabatic):
+def test_missing_species_and_missing_gradients_have_distinct_defaults():
+    for blocks, gradient in (((), 1.0), (({},), 0.0)):
+        arrays = species_arrays(blocks)
+        np.testing.assert_array_equal(arrays["rlt"], [gradient])
+        np.testing.assert_array_equal(arrays["rln"], [gradient])
+        np.testing.assert_array_equal(arrays["uprim"], [0.0])
+
+
+@pytest.mark.parametrize("adiabatic, extra_ion", [(True, False), (True, True), (False, True)])
+def test_interop_preserves_collision_partners_or_rejects_export(tmp_path, adiabatic, extra_ion):
     from gyaradax import gkparams_from_config, load_config
     from gyaradax.interop import get
 
     deck = _minimal_species_input(adiabatic).replace("&CONTROL", "&CONTROL\n collisions=.true.")
     if adiabatic:
         deck = deck.replace("number_of_species = 2", "number_of_species = 1")
-    else:
+    if extra_ion:
         deck += "&SPECIES\n z=2., mass=3., temp=1., dens=0.1\n/\n"
     path = tmp_path / "input.dat"
     path.write_text(deck)
@@ -387,6 +396,12 @@ def test_interop_preserves_collision_partners_or_rejects_export(tmp_path, adiaba
         key = "coll_bg_" + name
         np.testing.assert_array_equal(getattr(params, key), getattr(direct, key))
     case = get("gyaradax").read_input(output)
+    if not extra_ion:
+        get("gkw").write_input(case, str(path))
+        reread = get("gkw").read_input(str(path))
+        assert reread.collisions["background"] == case.collisions["background"]
+        assert reread.adiabatic and reread.species == case.species
+        return
     for name in ("gkw", "cgyro", "gene", "gx"):
         with pytest.raises(NotImplementedError, match="collision"):
             get(name).write_input(case)

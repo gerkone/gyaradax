@@ -3,7 +3,7 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 from gyaradax.core.params import gkparams_from_config, gkparams_from_runtime
-from gyaradax.io.gkw import parse_input_dat, runtime_params
+from gyaradax.io.gkw import parse_input_dat, run_inputs, runtime_params
 
 
 def _write_input(tmp_path: Path, control_body: str) -> Path:
@@ -13,6 +13,15 @@ def _write_input(tmp_path: Path, control_body: str) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def test_gkw_timestep_uses_overridden_linearity():
+    directory = Path(__file__).parents[1] / "data/gkw_cases/geometry_parity/miller"
+    _, params, _ = run_inputs(directory, non_linear=True)
+    assert params.adaptive_dt is True
+    assert not gkparams_from_runtime({"non_linear": True}, non_linear=False).adaptive_dt
+    assert not gkparams_from_runtime({"nl_dtim_est": False}, non_linear=True).adaptive_dt
+    assert not gkparams_from_runtime({}, non_linear=True, adaptive_dt=False).adaptive_dt
 
 
 def test_gkw_runtime_nonlinear_absent_nl_dtim_est_defaults_adaptive_true() -> None:

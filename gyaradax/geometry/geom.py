@@ -437,10 +437,8 @@ def geometry_spec_from_namelist(inp, data_dir, *, reference=False):
     else:
         vpar_max = float(grid_sec.get("vpmax", 3.0)) if reference else 3.0
 
-    # Miller shape parameters (only used when geom_type='miller'); the alias
-    # map handles GKW's case-insensitive namelist vs. the JAX entry-point.
     miller_params: dict[str, Any] = {}
-    if geom_type == "miller":
+    if geom_type == "miller" and not reference:
         alias = {"zmil": "Zmil", "drmil": "dRmil", "dzmil": "dZmil"}
         for k in (
             "kappa",

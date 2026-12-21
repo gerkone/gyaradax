@@ -27,13 +27,13 @@ def gkw_timings(directory):
     if regions.is_file():
         totals = {}
         for line in regions.read_text().splitlines():
-            if line.strip():
-                label, calls, seconds, pct = line.rsplit(None, 3)
-                totals[label.strip()] = {
-                    "calls": int(calls),
-                    "seconds": float(seconds),
-                    "percent": float(pct),
-                }
+            try:
+                label, count, elapsed, share = line.rsplit(None, 3)
+                calls, seconds, pct = int(count), float(elapsed), float(share)
+            except ValueError:
+                continue
+            if np.isfinite(seconds) and np.isfinite(pct):
+                totals[label.strip()] = {"calls": calls, "seconds": seconds, "percent": pct}
         if totals:
             result["regions"] = totals
     loops = load_gkw_table(root / "perfloop.dat", optional=True)
