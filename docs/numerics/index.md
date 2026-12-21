@@ -273,7 +273,9 @@ Other isotropic distributions, including a Maxwellian at a different temperature
 For radial diffusion and drag together, define $L(u)=u\coth u$ with $L(0)=1$. The Cartesian flux uses the fitted face difference
 $[(L(u)+u)f_+-(L(u)-u)f_-]/\Delta x$, where $u=(T_a/T_b)x\Delta x$ for the face coordinate $x$ in target thermal units. This vanishes for the background-temperature Maxwellian ratio $f_+/f_-=\exp(-2u)$. The transverse component averages adjacent face differences before radial projection.
 
-Optional momentum and energy conservation follow GKW's `cons_type = 'Xu'` on the self-collision part. Frequencies come from `coll_freq` or from Coulomb logarithms at the reference values `rref`, `nref`, `tref`.
+The pair frequency scales linearly with the background density. Labels with identical mass, charge, temperature and thermal speed describe one Maxwellian for the Coulomb logarithm. Their density-weighted self-collision moments contribute to a common restoring term. Optional momentum and energy conservation follow GKW's `cons_type = 'Xu'` on the self-collision part. Frequencies come from `coll_freq` or from Coulomb logarithms at the reference values `rref`, `nref`, `tref`.
+
+The four velocity-space weights for the conserving correction are shared across species. A prepared kinetic solver with momentum or energy restoration stores one Boolean per pair of species ($N_s^2$ bytes per device) to combine their reduced moments. The three-species split-ion test uses nine bytes for this lookup.
 
 ## Time integration
 
@@ -309,9 +311,8 @@ Choices that differ:
 | linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |
-| species density normalisation | `dgrid` per species, equal to `de` in local runs, so the Maxwellian carries no density | one scalar `dgrid`; the Maxwellian scales with `de/dgrid`, so only unit kinetic-species densities match GKW |
 
-Limitation: kinetic species with `de` other than `dgrid` (for example impurities) get a Maxwellian scaled by their density at every $k$, in the drive, the field solves and the collision operators. Use unit densities. The interop layer refuses other densities; YAML and GKW input do not check this.
+Velocities use each species' thermal speed and distributions use its local density. The equilibrium Maxwellian is $F_M=\exp[-v_\parallel^2-2\mu B]/\pi^{3/2}$. Each physical field moment carries its species density once. A kinetic D–T mixture with one reference electron density therefore uses `de = [f, 1-f, 1]` in D, T, electron order.
 
 Not implemented: neoclassical corrections (Term VI), centrifugal effects and ExB shear, energetic-particle species, global profiles, Krook sources, the Arakawa form of the parallel terms, and Fourier, MXH and CHEASE geometries. In the collision operator: `zeff` rescaling, `lorentz`, `freq_input`, `cons_type = 'Lin'` and `selfcollcon = .false.` (refused on import).
 

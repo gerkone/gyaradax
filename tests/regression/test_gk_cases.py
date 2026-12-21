@@ -220,8 +220,6 @@ def test_cbc_linear_itg_peak_growth(backend):
         vthrat=1.0,
         rlt=6.9,
         rln=2.2,
-        dgrid=1.0,
-        tgrid=1.0,
         sgr_dist=float(geom["sgr_dist"]),
         dvp=float(geom["dvp"]),
         kxmax=0.5,

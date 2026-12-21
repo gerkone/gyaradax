@@ -53,8 +53,6 @@ def setup(point, grid, damping, strength, substeps):
         rln=rn,
         rlt=rt,
         vthrat=jnp.sqrt(t / m),
-        # Unit-normalized f for each species. Density enters the field weights once.
-        dgrid=n if point.adiabatic else n.reshape(-1, 1, 1, 1, 1, 1),
         adiabatic_electrons=bool(point.adiabatic),
         tmp_e=1 / point.adiabatic if point.adiabatic else None,
         nlapar=bool(point.beta),

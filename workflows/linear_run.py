@@ -57,8 +57,6 @@ def _kinetic(point):
         vthrat=jnp.sqrt(1.0 / mass),
         rlt=jnp.array(gradients[: len(mass)]),
         rln=jnp.full_like(mass, 1.0 if drift else 2.2),
-        dgrid=1.0,
-        tgrid=1.0,
         sgr_dist=float(geometry["sgr_dist"]),
         dvp=float(geometry["dvp"]),
         kxmax=float(np.max(np.abs(geometry["kxrh"]))) or 1.0,

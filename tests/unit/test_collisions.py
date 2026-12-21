@@ -10,11 +10,10 @@ import pytest
 from gyaradax.operators.collisions import (
     _SHIFTS,
     _collision_pairs,
-    collision_rhs,
     collision_term,
     precompute_collisions,
 )
-from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
+from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params, collision_rhs
 
 
 @pytest.mark.parametrize("nv,nmu", [(1, 1), (2, 3), (5, 4)])
@@ -348,6 +347,73 @@ def test_collision_frequencies_match_gkw(case, coulomb_log, freqs):
     np.testing.assert_allclose(np.asarray(gamma), freqs, rtol=1e-13)
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_split_ion_pair_rates(override):
+    """Splitting D leaves every Coulomb log and the total rate against D unchanged."""
+    mass = jnp.array([1.0, 1.5, 2.72e-4])
+    temp = jnp.array([1.0, 1.0, 0.8])
+    p = replace(
+        _kinetic_params(), mas=mass, tmp=temp, de=jnp.array([0.6, 0.4, 1.0]),
+        signz=jnp.array([1.0, 1.0, -1.0]), vthrat=jnp.sqrt(temp / mass),
+        coll_freq_override=override, coll_freq=0.05,
+    )
+
+    def rates(params):
+        targets, backgrounds, pair = _collision_pairs(params)
+        return jax.vmap(jax.vmap(pair, in_axes=(None, 0)), in_axes=(0, None))(targets, backgrounds)
+
+    gamma, logs = rates(p)
+    # Interleave the D labels with T to exercise the mass distinction and ordering.
+    indices = jnp.array([0, 1, 0, 2])
+    shares = jnp.array([0.25, 1.0, 0.75, 1.0])
+    split = replace(
+        p, mas=mass[indices], tmp=temp[indices], de=p.de[indices] * shares,
+        signz=p.signz[indices], vthrat=p.vthrat[indices],
+    )
+    split_gamma, split_logs = rates(split)
+    np.testing.assert_allclose(split_logs, logs[indices][:, indices], rtol=2e-14)
+    np.testing.assert_allclose(split_gamma, gamma[indices][:, indices] * shares, rtol=2e-14)
+
+
+@pytest.mark.parametrize("density", [1.0, 0.25])
+@pytest.mark.parametrize("include_targets", [False, True])
+def test_ion_screening_with_fixed_bath(density, include_targets):
+    """GKW ion-ion log for a split target and a distinct fixed Maxwellian."""
+    shares = density * jnp.array([0.3, 0.7])
+    ones = jnp.ones_like(shares)
+    bath = jnp.array([2.0, 1.0, 0.75, 1.0, np.sqrt(0.75 / 2)])
+    columns = ("mas", "signz", "tmp", "de", "vthrat")
+    targets = dict(zip(columns, (ones, ones, ones, shares, ones), strict=True))
+    background = {
+        f"coll_bg_{key}": jnp.append(targets[key], value) if include_targets else value[None]
+        for key, value in zip(columns, bath, strict=True)
+    }
+    p = replace(_kinetic_params(coll_freq_override=False), **targets, **background)
+    evolved, scatterers, pair = _collision_pairs(p)
+    fixed = tuple(x[-1] for x in scatterers)
+    gamma, logs = jax.vmap(lambda a: pair(a, fixed))(evolved)
+    # collisionop.f90, unit references, both charges +1.
+    expected = 17.3 + np.log(2.75 / 3) - 0.5 * np.log(0.1 * (density + 1 / 0.75))
+    np.testing.assert_allclose(logs, expected, rtol=1e-13)
+    np.testing.assert_allclose(gamma, 6.5141e-5 * expected, rtol=1e-13)
+
+
+@pytest.mark.parametrize("include_targets", [False, True])
+def test_electron_screening_with_fixed_ion_bath(include_targets):
+    """The electron density includes kinetic electrons exactly once."""
+    p = replace(_kinetic_params(coll_freq_override=False), de=jnp.array([1.0, 0.6]))
+    bath = jnp.array([2.0, 1.0, 0.75, 1.0, np.sqrt(0.75 / 2)])
+    background = {
+        f"coll_bg_{key}": jnp.append(getattr(p, key), value) if include_targets else value[None]
+        for key, value in zip(("mas", "signz", "tmp", "de", "vthrat"), bath, strict=True)
+    }
+    evolved, scatterers, pair = _collision_pairs(replace(p, **background))
+    gamma, log = pair(tuple(x[1] for x in evolved), tuple(x[-1] for x in scatterers))
+    expected = 14.8 - 0.5 * np.log(0.1 * 0.6)
+    np.testing.assert_allclose(log, expected, rtol=1e-13)
+    np.testing.assert_allclose(gamma, 6.5141e-5 * expected, rtol=1e-13)
+
+
 def test_yaml_collisions_section_sets_references():
     """The YAML section carries rref/nref/tref and freq_override false."""
     from omegaconf import OmegaConf
@@ -401,13 +467,13 @@ def test_kinetic_conservation_uses_self_collisions():
         self_part = collision_rhs(df[sp], pre.self_stencil[sp])
         conserved = self_part + total[sp] - collision_rhs(df[sp], pre.stencil[sp])
         for key, weight in (("momentum", pre.vpar_weight), ("energy", pre.vsq_weight)):
-            w = weight[sp][..., None, None]
+            w = weight[..., None, None]
             before = float(jnp.abs(jnp.sum(w * self_part)))
             after = float(jnp.abs(jnp.sum(w * conserved)))
             assert before > 1e-8
             assert after < 1e-12 * before, f"species {sp} {key}: {after:.3e} of {before:.3e}"
     # the inter-species momentum exchange (e-i friction) is kept
-    w = pre.vpar_weight[1][..., None, None]
+    w = pre.vpar_weight[..., None, None]
     assert float(jnp.abs(jnp.sum(w * total[1]))) > 1e-6 * float(jnp.sum(jnp.abs(w * total[1])))
 
 
@@ -430,9 +496,8 @@ def test_conservation_maxwellian_is_the_species_own():
     pre = precompute_collisions(geom, p)
     vp = jnp.asarray(geom["vpgr"])[:, None, None]
     expected = vp * _fmax(geom)
-    for sp in range(2):
-        ratio = np.asarray(pre.mom_factor[sp] / expected)
-        np.testing.assert_allclose(ratio, np.broadcast_to(ratio[:1, :1], ratio.shape), rtol=1e-12)
+    ratio = np.asarray(pre.mom_factor / expected)
+    np.testing.assert_allclose(ratio, np.broadcast_to(ratio[:1, :1], ratio.shape), rtol=1e-12)
 
 
 @pytest.mark.parametrize(

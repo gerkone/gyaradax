@@ -183,11 +183,17 @@ def _collision_work(shape, tables, chunk, distribution):
         )
     if correction:
         base = "self_collision" if separate else "collision"
+        weight_bytes = 8 * nv * mu * ns
+        moment_reads = {base: 16 * n, "vpar_weight": weight_bytes, "vsq_weight": weight_bytes}
+        moment_flops = {"momentum and energy": 8 * n}
+        if tables.self_groups is not None:
+            moment_reads["self_groups"] = sp**2
+            moment_flops["combine species moments"] = 4 * sp * (sp - 1) * x
         work.append(
             Work(
                 "JAX conservation moments",
-                {"momentum and energy": 8 * n},
-                {base: 16 * n, "vpar_weight": 8 * rows, "vsq_weight": 8 * rows},
+                moment_flops,
+                moment_reads,
                 {"dp": 16 * sp * x, "de": 16 * sp * x},
             )
         )
@@ -199,8 +205,8 @@ def _collision_work(shape, tables, chunk, distribution):
                     "collision": 16 * n,
                     "dp": 16 * sp * x,
                     "de": 16 * sp * x,
-                    "mom_factor": 8 * rows,
-                    "ene_factor": 8 * rows,
+                    "mom_factor": weight_bytes,
+                    "ene_factor": weight_bytes,
                 },
                 {"corrected_collision": 16 * n},
             )

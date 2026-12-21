@@ -36,8 +36,6 @@ physics:
   signz:
   - 1.0
   - -1.0
-  dgrid: 1.0
-  tgrid: 1.0
 geometry:
   geometry_model: circ
   shat: 3.7411

@@ -48,13 +48,8 @@ def test_impurity_species_decks(tmp_path, code, adiabatic):
     assert len(back.species) == len(c.species) and back.species[1].z == 6.0
 
 
-def test_gyaradax_unit_density_case_round_trip(tmp_path):
-    case = _impurity_case(adiabatic=False)
-    case = replace(case, species=tuple(replace(sp, dens=1.0) for sp in case.species))
+def test_gyaradax_refuses_multiple_ions_with_adiabatic_electrons():
     code = interop.get("gyaradax")
-    path = str(tmp_path / code.input_file)
-    code.write_input(case, path)
-    assert code.read_input(path).species == case.species
     with pytest.raises(NotImplementedError, match="more than one kinetic species"):
         code.write_input(_impurity_case(adiabatic=True))
 

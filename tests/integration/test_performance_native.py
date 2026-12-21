@@ -49,7 +49,7 @@ def _case(shape, *, general=False, conserve=False, linked=True):
         native=native,
         sbp=None,
         fields=NS(phi_weight=1, bpar_weight=1),
-        collisions=NS(mom_factor=1, self_stencil=1),
+        collisions=NS(mom_factor=1, self_stencil=1, self_groups=1),
     )
     return native_plan(shape, params, pre, PEAKS["h100"])
 

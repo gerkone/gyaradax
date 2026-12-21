@@ -87,7 +87,7 @@ def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
     cfg = OmegaConf.create(
         {
             "solver": controls,
-            "physics": {"mas": [1, 0.25], "tmp": [1, 4], "dgrid": [3, 5]},
+            "physics": {"mas": [1, 0.25], "tmp": [1, 4], "de": [0.3, 0.7]},
             "grid": {"ns": 10},
             "collisions": {"freq_override": True, "freq": 0.3},
         }
@@ -98,7 +98,8 @@ def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
     assert yaml.numerics.parallel == runtime.numerics.parallel
     assert yaml.integration.fac_dtim_nl == 0.95 and not yaml.integration.adaptive_dt
     assert runtime.integration.fac_dtim_nl == 1 and runtime.integration.adaptive_dt
-    assert yaml.numerics.dgrid == 3 and yaml.numerics.sgr_dist == 0.1
+    np.testing.assert_array_equal(yaml.physics.de, [0.3, 0.7])
+    assert yaml.numerics.sgr_dist == 0.1
     assert yaml.physics.collisions and yaml.physics.coll_freq == 0.3
     np.testing.assert_array_equal(yaml.physics.vthrat, [1, 4])
 

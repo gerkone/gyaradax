@@ -218,7 +218,7 @@ def print_params(params, grid_shape=None):
         dissipation_keys.insert(0, "sbp_damping")
     species_keys = ["rlt", "rln", "mas", "tmp", "de", "signz", "vthrat"]
     geometry_keys = ["shat", "q", "eps", "kthnorm", "Rref", "d2X", "signB"]
-    grid_keys = ["dvp", "sgr_dist", "kxmax", "kymax", "dgrid", "tgrid"]
+    grid_keys = ["dvp", "sgr_dist", "kxmax", "kymax"]
 
     def _fmt(v):
         if hasattr(v, "shape") and v.shape:

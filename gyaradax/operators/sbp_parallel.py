@@ -1177,12 +1177,11 @@ def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
     vp = face["vpgr"].reshape(-1, 1, 1, 1, 1)
     mu = face["mugr"].reshape(-1, 1, 1, 1)
     bn = face["bn"].reshape(-1, 1, 1)
-    de = face["de"].reshape(-1, 1, 1, 1, 1, 1)
-    fmax = maxwellian(de, params.numerics.dgrid, vp**2, bn, mu)
+    fmax = maxwellian(vp**2, bn, mu)
     # The parallel quadrature (including its field mask) is identical on faces.
     even_face = {**face, "intvp": jnp.ones(1)}
     if params.physics.adiabatic_electrons:
-        bessel, fmax = bessel[0], fmax[0]
+        bessel = bessel[0]
         fields = cell_pre.fields
         kwargs = dict(
             phi_tmp=fields.phi_tmp,

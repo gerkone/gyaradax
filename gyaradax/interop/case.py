@@ -21,7 +21,6 @@ from gyaradax.geometry.spec import MILLER_KEYS, miller_gradp_from_config, sectio
 GEOMETRY_MODELS = ("circ", "s-alpha", "miller", "slab")
 DISSIPATION_KEYS = ("disp_par", "disp_vp", "disp_x", "disp_y", "idisp", "disp_par_conserve", "disp_par_conserve_kycut")
 ELECTRON_MASS_DEUTERIUM = 2.724486e-4
-KINETIC_DENSITY_LIMIT = "gyaradax interop requires unit kinetic-species densities (scalar dgrid = 1)"
 COLLISION_TERM_DEFAULTS = {
     "pitch_angle": True, "en_scatter": True, "friction": True,
     "mass_conserve": False, "mom_conservation": False, "ene_conservation": False,
@@ -190,10 +189,6 @@ def case_from_config(config: Any, name: str | None = None) -> Case:
     nsp = max(len(v) for v in raw.values())
     vals = {k: _as_list(v, nsp) for k, v in raw.items()}
     species = tuple(Species(*(vals[k][i] for k in keys)) for i in range(nsp))
-    if any(s.dens != 1.0 for s in species) or any(
-        density != 1.0 for density in _as_list(section_get(phys, "dgrid", 1.0))
-    ):
-        raise NotImplementedError(KINETIC_DENSITY_LIMIT)
     if adiabatic and nsp != 1:
         raise ValueError("adiabatic electrons take exactly one kinetic species")
     ion = species[0]
@@ -268,13 +263,11 @@ def config_from_case(case: Case) -> dict[str, Any]:
         Config dict for :func:`gyaradax.core.params.gkparams_from_config`.
     """
     sp = case.species
-    if any(s.dens != 1.0 for s in sp):
-        raise NotImplementedError(KINETIC_DENSITY_LIMIT)
     phys: dict[str, Any] = {}
     for key, attr in (("rlt", "rlt"), ("rln", "rln"), ("mas", "mass"), ("tmp", "temp"), ("de", "dens"), ("signz", "z")):
         vals = [float(getattr(s, attr)) for s in sp]
         phys[key] = vals[0] if len(vals) == 1 else vals
-    phys.update(dgrid=1.0, tgrid=1.0, beta=case.beta, betaprime=case.betaprime)
+    phys.update(beta=case.beta, betaprime=case.betaprime)
     if case.drift_gradp_type != "full_drift":
         phys["drift_gradp_type"] = case.drift_gradp_type
     if case.adiabatic:

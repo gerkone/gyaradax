@@ -36,8 +36,6 @@ physics:
   vthrat:
   - 1.0
   - 60.63390625908325
-  dgrid: 1.0
-  tgrid: 1.0
 geometry:
   shat: 2.74913
   q: 3.48731

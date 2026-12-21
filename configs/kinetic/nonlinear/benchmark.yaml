@@ -22,8 +22,6 @@ physics:
   tmp: [1.0, 1.717704747895663]
   de: [1.0, 1.0]
   signz: [1.0, -1.0]
-  dgrid: 1.0
-  tgrid: 1.0
 geometry:
   geometry_model: circ
   shat: 3.8159694683418293

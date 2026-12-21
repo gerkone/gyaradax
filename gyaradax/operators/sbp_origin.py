@@ -176,10 +176,10 @@ def precompute_sbp_origin(geometry, params, coeff):
         "present": True,
     }
     if params.physics.collisions:
-        unit_fm = fm.reshape(-1, nv, len(mu), ns)[0] * params.numerics.dgrid / density.ravel()[0]
+        unit_fm = fm.reshape(-1, nv, len(mu), ns)[0]
         weight = unit_fm * intvp[:, None, None] * intmu[:, None] * bn
         origin["landau"] = landau_blocks(v, mu, bn, weight, theta, measure, params)
-        origin["collision_mass_ratio"] = temperature * density / params.numerics.dgrid
+        origin["collision_mass_ratio"] = temperature
     if not params.physics.adiabatic_electrons:
         current_dual = u * current / np.where(active, mass, 1)
         origin["current_dual"] = current_dual

@@ -3,6 +3,7 @@ from dataclasses import replace
 import jax.numpy as jnp
 
 from gyaradax.core.params import GKParams
+from gyaradax.operators.collisions import _apply_stencil, _pad
 from gyaradax.geometry import compute_geometry
 
 
@@ -75,3 +76,8 @@ def _kinetic_params(te=1.0, mi=1.0, **overrides):
         rln=jnp.array([2.2, 2.2]),
         **overrides,
     )
+
+
+def collision_rhs(df, stencil):
+    """Apply one collision stencil to a 5D distribution, zero outside the grid."""
+    return _apply_stencil(_pad(df), stencil)

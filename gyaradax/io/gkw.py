@@ -569,11 +569,6 @@ def load_scalars(directory: str, input_data: ParsedInput) -> Dict[str, Any]:
     sgrid = grid_axis(os.path.join(directory, "sgrid"))
     scalars["sgr_dist"] = float(np.abs(sgrid[1] - sgrid[0])) if len(sgrid) > 1 else 1.0
 
-    for name in ("dgrid", "tgrid"):
-        path = os.path.join(directory, f"{name}.dat")
-        data = load_gkw_table(path) if os.path.exists(path) else geom.get(name, 1.0)
-        scalars[name] = float(np.asarray(data).flat[0])
-
     scalars.update(runtime)
     return scalars
 
@@ -631,8 +626,6 @@ def gkw_to_yaml(gkw_dir, output_yaml):
             "de": scalars.get("de", 1.0),
             "signz": scalars.get("signz", 1.0),
             "vthrat": scalars.get("vthrat", 1.0),
-            "dgrid": scalars.get("dgrid", 1.0),
-            "tgrid": scalars.get("tgrid", 1.0),
         },
         "geometry": {
             "shat": scalars.get("shat", 0.0),

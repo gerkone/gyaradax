@@ -1,6 +1,6 @@
 """Ampere's law: A_parallel solve and the coupled Poisson-B_parallel solve."""
 
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
 import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
@@ -12,13 +12,13 @@ from gyaradax.operators.bessel import j1_hat
 from gyaradax.operators.poisson import _gamma0_minus_one, _gyroarguments, _species_bessel_and_b
 
 
-def maxwellian(de, dgrid, vp_squared, bn, mu):
-    """Discrete Maxwellian on broadcast species and velocity grids (tmp/tgrid = 1)."""
-    return (de / dgrid) * jnp.exp(-(vp_squared + 2.0 * bn * mu)) / jnp.pi**1.5
+def maxwellian(vp_squared, bn, mu):
+    """Unit-density Maxwellian in each species' own thermal velocity coordinates."""
+    return jnp.exp(-(vp_squared + 2.0 * bn * mu)) / jnp.pi**1.5
 
 
 def ampere_gamma_num(
-    geometry: Dict[str, jnp.ndarray], dgrid: Any = 1.0, bessel: Optional[jnp.ndarray] = None
+    geometry: Dict[str, jnp.ndarray], *, bessel: Optional[jnp.ndarray] = None
 ) -> jnp.ndarray:
     """Velocity-grid moment ``Gamma_num`` of the Ampere diagonal (GKW ``ampere_dia``).
 
@@ -27,9 +27,8 @@ def ampere_gamma_num(
     solve exactly. The analytic ``Gamma_0`` equals it only in the continuum limit.
 
     Args:
-        geometry: Geometry dict with per-species ``mas``, ``signz``, ``de``,
+        geometry: Geometry dict with per-species ``mas``, ``signz``,
             ``vthrat`` (e.g. the one built in :func:`precompute_apar`).
-        dgrid: Grid density normalisation of the Maxwellian.
         bessel: J0 per species, (nsp, nvpar, nmu, ns, nkx, nky); computed when None.
 
     Returns:
@@ -37,17 +36,13 @@ def ampere_gamma_num(
     """
     if bessel is None:
         bessel, _ = _species_bessel_and_b(geometry)
-    de = jnp.atleast_1d(jnp.asarray(geometry["de"], dtype=jnp.float64))
-    nsp = de.shape[0]
-    de_6d = de.reshape(nsp, 1, 1, 1, 1, 1)
     intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     intmu = jnp.asarray(geometry["intmu"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
     vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64).reshape(1, -1, 1, 1, 1, 1)
     mugr = jnp.asarray(geometry["mugr"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1, 1)
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
-    dgrid = jnp.asarray(dgrid, dtype=jnp.float64)
-    # Maxwellian on the actual grid (GKW init.f90:1977-1983, tmp/tgrid = 1).
-    fmaxwl = maxwellian(de_6d, dgrid, vpgr**2, bn, mugr)
+    # unit-density Maxwellian on the actual grid (GKW init.f90:1977-1983)
+    fmaxwl = maxwellian(vpgr**2, bn, mugr)
     gamma_num = jnp.sum(
         2.0 * bn * intmu * intvp * bessel**2 * vpgr**2 * fmaxwl,
         axis=(1, 2),
@@ -64,7 +59,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
 
     Args:
         geometry: Geometry dict.
-        params: Run parameters (``beta``, species, ``dgrid``).
+        params: Run parameters (``beta``, species).
         bessel: Optional precomputed species gyroaverages on these geometry samples.
 
     Returns:
@@ -88,7 +83,6 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
     geom_sp = dict(geometry)
     geom_sp["mas"] = mas
     geom_sp["signz"] = signz
-    geom_sp["de"] = de
     geom_sp["vthrat"] = vthrat
     if bessel is None:
         bessel, _ = _species_bessel_and_b(geom_sp)
@@ -120,7 +114,7 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the
     # diagonal exactly cancels the discrete g2f source.  Both the kinetic cell and face solves
     # use this same discrete moment.
-    gamma_num = ampere_gamma_num(geom_sp, dgrid=params.numerics.dgrid, bessel=bessel)
+    gamma_num = ampere_gamma_num(geom_sp, bessel=bessel)
     diag_per_sp = signz.reshape(nsp, 1, 1, 1) ** 2 * de.reshape(nsp, 1, 1, 1) * gamma_num / mas.reshape(nsp, 1, 1, 1)
     diag_em = beta * jnp.sum(diag_per_sp, axis=0)
     kperp_sq_3d = kperp_sq.reshape(kperp_sq.shape[-3], kperp_sq.shape[-2], kperp_sq.shape[-1])

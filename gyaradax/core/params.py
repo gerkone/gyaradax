@@ -154,8 +154,6 @@ class GKParams(_ConfigViews):
         sgr_dist: Parallel (s) grid spacing.
         kxmax: Largest radial wavenumber (internal units); fallback when the geometry has none.
         kymax: Largest binormal wavenumber (internal units); fallback when the geometry has none.
-        dgrid: Grid density normalisation of the Maxwellian.
-        tgrid: Grid temperature normalisation.
         n_gpus_sp: Devices on the species axis.
         n_gpus_vp: Devices on the vpar axis.
         n_gpus_mu: Devices on the mu axis.
@@ -237,8 +235,6 @@ class GKParams(_ConfigViews):
     sgr_dist: float = 1.0
     kxmax: float = 1.0
     kymax: float = 1.0
-    dgrid: float = 1.0
-    tgrid: float = 1.0
 
     n_gpus_sp: int = 1
     n_gpus_vp: int = 1
@@ -372,8 +368,6 @@ class GKParams(_ConfigViews):
             "de",
             "signz",
             "vthrat",
-            "dgrid",
-            "tgrid",
             "vcor",
             "uprim",
             "betaprime",
@@ -490,8 +484,6 @@ def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams
         *_SPECIES,
         "collisions",
         "adiabatic_electrons",
-        "dgrid",
-        "tgrid",
     )
     values = _scalars(runtime, names)
     values["dt"] = float(runtime.get("dtim", GKParams.dt))
@@ -596,12 +588,13 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
             if any(params_dict.get(k, 1.0) <= 0 for k in ("coll_rref", "coll_nref", "coll_tref")):
                 raise ValueError("collisions: rref, nref and tref must be positive")
 
-    for key in (*_SPECIES, "dgrid", "tgrid", "tmp_e", "de_e"):
+    for key in (*_SPECIES, "tmp_e", "de_e"):
         if key in physics:
             value = physics[key]
             if hasattr(value, "__iter__") and not isinstance(value, str):
-                # dgrid and tgrid are scalar even when given as per-species lists.
-                value = jnp.array([float(x) for x in value]) if key in _SPECIES else float(value[0])
+                if key not in _SPECIES:
+                    raise ValueError(f"physics.{key} takes one value for all species")
+                value = jnp.array([float(x) for x in value])
             else:
                 value = float(value)
             params_dict[key] = value

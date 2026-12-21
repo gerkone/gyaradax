@@ -188,7 +188,6 @@ def _velocity_call(mesh, name, args, axes, attrs, results, with_mu, *, aliases=N
 
 def collision_rhs(mesh, df, params, pre):
     """Collision RHS from the collision_rhs kernel, conservation correction in JAX."""
-    kinetic = df.ndim == 6
     ns, nkx, nky = df.shape[-3:]
 
     def apply(stencil):
@@ -201,7 +200,7 @@ def collision_rhs(mesh, df, params, pre):
             (True,),
             True,
         )
-        return out if kinetic else out[None]
+        return out
 
     term = apply(pre.collisions.stencil)
     if (params.physics.coll_mom_conservation or params.physics.coll_ene_conservation) and (
@@ -211,12 +210,10 @@ def collision_rhs(mesh, df, params, pre):
         base = (
             apply(pre.collisions.self_stencil) if pre.collisions.self_stencil is not None else term
         )
-        weights = pre.collisions.weights
-        if kinetic:
-            term = term + jax.vmap(conservation_correction)(base, *weights)
-        else:
-            term = term + conservation_correction(base[0], *weights)[None]
-    return term if kinetic else term[0]
+        term = term + conservation_correction(
+            base, *pre.collisions.weights, pre.collisions.self_groups
+        )
+    return term
 
 
 def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):

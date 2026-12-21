@@ -160,7 +160,6 @@ Both CUDA precision modes use cuFFTDx rows and cuFFT columns. With `mixed_precis
 | `mas`, `tmp`, `de`, `signz` | mass, temperature, density and charge, relative to the reference |
 | `tmp_e`, `de_e` | temperature and density of the adiabatic electrons; default `tmp` and `signz * de` |
 | `vthrat` | thermal-velocity ratio, default $\sqrt{T/m}$ |
-| `dgrid`, `tgrid` | grid normalisation of the Maxwellian, one scalar for all species; keep kinetic `de` equal to `dgrid` (see the limitation in the numerics differences from GKW) |
 | `beta` | reference plasma $\beta$ (electromagnetic runs) |
 | `betaprime` | pressure-gradient correction of the curvature drift |
 | `drift_gradp_type` | `full_drift` or `curv_only`, as GKW |

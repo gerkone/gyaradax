@@ -127,8 +127,6 @@ class Numerics:
     sgr_dist: float
     kxmax: float
     kymax: float
-    dgrid: float
-    tgrid: float
 
 
 @dataclass(frozen=True, slots=True)

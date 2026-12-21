@@ -240,23 +240,33 @@ def test_gene_refuses_unmapped_collision_conservation(tmp_path):
         gene.read_input(path)
 
 
-def test_gyaradax_refuses_nonunit_kinetic_density(tmp_path):
+def test_gyaradax_runs_imported_deuterium_tritium_deck(tmp_path):
+    from gyaradax import gk_from_config
     from gyaradax.interop import get
 
-    case = case_from_config(_cfg(adiabatic=False))
-    main, electron = case.species
-    main = replace(main, dens=0.8)
-    impurity = Species(2.0, 6.0, 1.0, 0.1, main.rlt, main.rln)
+    case = case_from_config(_cfg(
+        adiabatic=False,
+        physics={"beta": 0.09},
+        solver={"nlapar": True, "nlbpar": True},
+        grid={"ns": 8, "nvpar": 8, "nmu": 4, "nperiod": 1},
+    ))
+    deuterium, electron = case.species
+    tritium = replace(deuterium, mass=1.5, dens=0.4, rln=1.3)
+    case = replace(case, species=(replace(deuterium, dens=0.6), tritium, electron))
     path = str(tmp_path / "input.dat")
-    gkw.write_input(replace(case, species=(main, impurity, electron)), path)
+    gkw.write_input(case, path)
     imported = gkw.read_input(path)
-    assert imported.species[1].dens == 0.1
-    with pytest.raises(NotImplementedError, match="unit kinetic-species densities"):
-        get("gyaradax").write_input(imported)
-    with pytest.raises(NotImplementedError, match="unit kinetic-species densities"):
-        config_from_case(imported)
-    with pytest.raises(NotImplementedError, match="unit kinetic-species densities"):
-        case_from_config(_cfg(adiabatic=False, physics={"de": [0.8, 1.0]}))
+    code = get("gyaradax")
+    path = str(tmp_path / "config.yaml")
+    code.write_input(imported, path)
+    assert code.read_input(path).species == case.species
+    solver, initial = gk_from_config(path, backend="jax", dt=1e-5, mixed_precision=False)
+    for name in ("de", "mas", "rln"):
+        np.testing.assert_array_equal(solver.geometry[name], getattr(solver.params, name))
+    np.testing.assert_allclose(solver.params.de, [0.6, 0.4, 1.0])
+    np.testing.assert_allclose(solver.params.mas, [1.0, 1.5, electron.mass])
+    result = solver.run(initial, steps=1)
+    assert np.isfinite(result.state.df).all()
 
 
 def test_gene_refuses_inconsistent_miller_pressure_gradient(tmp_path):
