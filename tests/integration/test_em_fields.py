@@ -21,7 +21,7 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.sharding import grid_shape_from
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
-from scripts.generate_em_validation_matrix import materialize_sources_from_matrix
+from workflows.em_validation.matrix import materialize_sources_from_matrix
 from tests.support.cases import config_path
 from tests.support.em import TEMPLATES, em_case
 

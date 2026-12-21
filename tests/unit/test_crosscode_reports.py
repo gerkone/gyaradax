@@ -5,8 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from workflows.comparisons.registry import records
-from workflows.comparisons.rollouts import Rollout, checkpoint_row, dataset_metrics
+from workflows.em_validation.registry import records
+from workflows.em_validation.rollouts import Rollout, checkpoint_row, dataset_metrics
 from workflows.comparisons.statistics import (
     compare_config,
     compare_linear,

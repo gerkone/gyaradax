@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Source-case parameter matrix for EM validation. Concrete GKW input.dat files under gkw_ref/em_validation_inputs are generated from these templates by scripts/generate_em_validation_matrix.py.",
+  "description": "Source-case parameter matrix for EM validation. Concrete GKW input.dat files under gkw_ref/em_validation_inputs are generated from these templates by workflows.em_validation.matrix.",
   "families": [
     {
       "template": "fixed_step_apar_only.input.dat",

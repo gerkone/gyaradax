@@ -1,18 +1,13 @@
-#!/usr/bin/env python3
 """Compare the selected EM cases on the physical time grid shared with GKW."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
-from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from workflows.comparisons.registry import add_selection, selection
-from workflows.comparisons.rollouts import DATASETS, Rollout, dataset_metrics, format_metric
+from workflows.em_validation.registry import add_selection, selection
+from workflows.em_validation.rollouts import DATASETS, Rollout, dataset_metrics, format_metric
 from workflows.core import write_json, json_safe
 
 

@@ -78,7 +78,7 @@ def test_rollout_channels_match_physical_distribution():
     from gyaradax.diagnostics.fluxes import calculate_em_fluxes
     from gyaradax.operators.fields import _compute_fields, g_to_f
     from gyaradax.solver.prepare import SolverState
-    from workflows.comparisons.rollouts import flux_channels
+    from workflows.em_validation.rollouts import flux_channels
 
     df, geom, params, history = noisy_case(
         "em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3),

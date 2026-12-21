@@ -12,7 +12,7 @@
 Both interpolate the fluxes between the radii onto the TORAX grid and convert them from GKW
 gyroBohm units (a factor 2 sqrt 2 from GKW's v_th = sqrt(2T/m)).
 
-### Warm starts for nonlinear point scans
+## Warm starts for nonlinear point scans
 
 When calling `nl_at_point` directly, pass the final distribution to the next point on the same grid with the same species ordering. A warm start resets the time history. The total step count includes the averaging window, so setting `n_steps = block * tail_blocks` skips burn-in.
 

@@ -8,7 +8,7 @@ import sys
 import numpy as np
 
 from tests.support.cases import REPO_ROOT
-from workflows.comparisons.registry import records
+from workflows.em_validation.registry import records
 
 
 def test_relocated_rollout_uses_physical_time(tmp_path):
@@ -39,7 +39,8 @@ def test_relocated_rollout_uses_physical_time(tmp_path):
     output = subprocess.check_output(
         [
             sys.executable,
-            "scripts/compare_em_rollouts.py",
+            "-m",
+            "workflows.em_validation.compare",
             "--registry",
             str(registry),
             "--stage",
@@ -59,43 +60,39 @@ def test_relocated_rollout_uses_physical_time(tmp_path):
     assert fluxes["max_rel_diff"] == 0
 
 
-def test_registry_drives_all_three_commands(tmp_path):
-    from scripts.generate_em_validation_matrix import main
-
+def test_matrix_drives_all_three_commands(tmp_path):
     registry = tmp_path / "registry"
     root = tmp_path / "data"
     inputs = tmp_path / "inputs"
-    assert (
-        main(
-            [
-                "--input-dir",
-                str(inputs),
-                "--settings-dir",
-                str(registry),
-                "--data-root",
-                str(root),
-                "--materialize",
-                "--write-settings",
-                "--check",
-            ]
-        )
-        == 0
+    subprocess.run(
+        [
+            sys.executable, "-m", "workflows.em_validation.matrix",
+            "--input-dir", str(inputs),
+            "--settings-dir", str(registry),
+            "--data-root", str(root),
+            "--materialize", "--write-settings", "--check",
+        ],
+        cwd=REPO_ROOT,
+        check=True,
     )
     target = "apar_only_steps_001"
     index = registry / "index.json"
     (case,) = records(index, root, cases=[target])
     paths = case["paths"]
-    for script, extra, keys in (
+    for module, extra, keys in (
         (
-            "generate_em_gkw_validation_data",
+            "run_gkw",
             ["--gkw-exe", sys.executable, "--mpi", "never"],
             ["gkw"],
         ),
-        ("generate_em_gyaradax_rollouts", [], ["gkw", "gyaradax"]),
-        ("compare_em_rollouts", [], ["gkw", "gyaradax"]),
+        ("run_gyaradax", [], ["gkw", "gyaradax"]),
+        ("compare", [], ["gkw", "gyaradax"]),
     ):
         output = subprocess.check_output(
-            [sys.executable, f"scripts/{script}.py", "--dry-run", "--cases", target, *extra],
+            [
+                sys.executable, "-m", f"workflows.em_validation.{module}",
+                "--dry-run", "--cases", target, *extra,
+            ],
             cwd=REPO_ROOT,
             text=True,
             env=dict(os.environ, GYARADAX_EM_ROOT=str(root), GYARADAX_EM_REGISTRY=str(index)),

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate persistent gyaradax EM rollouts for GKW generated cases.
 
 The script consumes existing GKW generated data directories containing
@@ -6,7 +5,7 @@ The script consumes existing GKW generated data directories containing
 condition over GKW diagnostic windows and writes compact NumPy outputs under an
 external root for side-by-side analysis with GKW diagnostics.
 
-Example: python scripts/generate_em_gyaradax_rollouts.py --stage window_001 --device 0
+Example: python -m workflows.em_validation.run_gyaradax --stage window_001 --device 0
 """
 
 from __future__ import annotations
@@ -14,32 +13,20 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import shutil
-import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from _runtime_config_loader import runtime_parser
-
-_runtime_parser = runtime_parser()
-
-from workflows.comparisons.registry import add_selection, selection
-from workflows.comparisons.rollouts import flux_channels
 from workflows.core import solver_windows, write_json
-
-from gyaradax.core.jax_config import enable_x64
-
-enable_x64()
-
-from gyaradax.io.gkw import load_gkw_table, run_inputs
-from gyaradax import prepare_solver
+from workflows.em_validation.registry import add_selection, selection
+from workflows.runtime import configure_runtime_env
 
 
 def _time_rows(case_dir: Path) -> np.ndarray | None:
+    from gyaradax.io.gkw import load_gkw_table
+
     data = load_gkw_table(case_dir / "time.dat", optional=True)
     if data is None or data.size == 0:
         return None
@@ -55,6 +42,10 @@ def generate_rollout(
     disp_par_conserve: int = 0,
     disp_par_conserve_kycut: float = 0.0,
 ) -> dict[str, Any]:
+    from gyaradax import prepare_solver
+    from gyaradax.io.gkw import run_inputs
+    from workflows.em_validation.rollouts import flux_channels
+
     if output_dir.exists():
         if not overwrite:
             raise FileExistsError(f"output directory exists: {output_dir} (use --overwrite)")
@@ -120,7 +111,10 @@ def generate_rollout(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, parents=[_runtime_parser])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--device", type=int, default=-1, help="CUDA index, -1 keeps current visibility")
+    parser.add_argument("--device-list", help="Comma-separated CUDA indices, overrides --device")
+    parser.add_argument("--preallocate", choices=("true", "false"), default="false")
     add_selection(parser)
     parser.add_argument("--n-windows", type=int, default=None)
     parser.add_argument("--overwrite", action="store_true")
@@ -137,6 +131,9 @@ def main() -> None:
         help="project only modes with 0 < kthrho <= kycut",
     )
     args = parser.parse_args()
+    configure_runtime_env(
+        device=args.device, device_list=args.device_list, preallocate=args.preallocate
+    )
     summaries = []
     for record in selection(args):
         paths = record["paths"]

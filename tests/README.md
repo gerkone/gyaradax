@@ -16,6 +16,8 @@ Choose the smallest scope that can expose the fault. Give a reproducible numeric
 
 The evidence matters independently of the directory. Backend parity and GKW agreement can miss shared errors. **Code verification** checks the equations against independent solutions or identities. **Solution verification** estimates numerical error for a particular calculation. **Physical validation** requires independent measurements and quantified experimental and numerical uncertainty. These studies make no experimental validation claim. Keep parameter calibration separate from its evaluation, and put timing measurements in benchmarks.
 
+For electromagnetic comparisons with GKW, the [validation workflow](../workflows/README.md#electromagnetic-validation) generates reference runs and gyaradax rollouts from the [shared test inputs](data/em_validation/).
+
 ## Run a planned selection
 
 From the checkout root, install the test dependencies with `pip install -e ".[test]"`. This example runs without accelerators or downloads.
