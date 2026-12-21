@@ -34,7 +34,7 @@ def test_signed_rotation_and_pressure(model):
     def rhs(q, distribution, potential):
         pre = stage_coefficients(g, q)
         ops = create_ops(pre, q)
-        return np.asarray(ops.linear_rhs(distribution, potential, g, q))
+        return np.asarray(ops.linear_rhs(distribution, potential, q))
 
     def check(name, measured, target):
         rel = np.max(abs(measured - target)) / np.max(abs(target))

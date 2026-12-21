@@ -119,7 +119,7 @@ def check(ns, strength=0.1):
         f = g_to_f(g, apar, p, pre)
 
         def rhs(eps):
-            return ops.linear_rhs(f, phi, geom, replace(p, disp_par=eps), apar=apar)[..., 2, 0]
+            return ops.linear_rhs(f, phi, replace(p, disp_par=eps), apar=apar)[..., 2, 0]
 
         return phi[:, 2, 0], apar[:, 2, 0], rhs(0.0), rhs(strength)
 

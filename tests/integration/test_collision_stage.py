@@ -20,8 +20,6 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     p = replace(
         _kinetic_params(te=0.9, coll_freq=5.0),
         parallel_closure=closure,
-        dvp=float(geom["dvp"]),
-        sgr_dist=float(geom["sgr_dist"]),
     )
     _, geom, _ = gk_init(geom, p)
     pre = linear_precompute(geom, p)
@@ -64,8 +62,8 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
     df = ((_fmax(geom) * vpgr[:, None, None])[:, :, :, None, None] + 0j).astype(jnp.complex128)
     phi, apar, bpar = ops_on.compute_fields(df, geom, p_on)
 
-    rhs_on = ops_on.linear_rhs(df, phi, geom, p_on, apar=apar, bpar=bpar)
-    rhs_off = ops_off.linear_rhs(df, phi, geom, p_off, apar=apar, bpar=bpar)
+    rhs_on = ops_on.linear_rhs(df, phi, p_on, apar=apar, bpar=bpar)
+    rhs_off = ops_off.linear_rhs(df, phi, p_off, apar=apar, bpar=bpar)
     expected = collision_term(df, p_on, pre_on.collisions)
 
     assert float(jnp.max(jnp.abs(expected))) > 0

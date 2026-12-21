@@ -78,6 +78,7 @@ class Case:
         n_steps: Number of steps.
         naverage: Steps per output window.
         non_linear: Nonlinear run.
+        disable_per_ky_norm: Leave linear amplitudes unscaled.
         adaptive_dt: CFL-adaptive time step.
         dissipation: gyaradax dissipation keys present in the config.
     """
@@ -116,6 +117,7 @@ class Case:
     n_steps: int = 1000
     naverage: int = 40
     non_linear: bool = False
+    disable_per_ky_norm: bool = False
     adaptive_dt: bool = False
     dissipation: Mapping[str, float] = field(default_factory=dict)
 
@@ -132,11 +134,41 @@ class Case:
     def t_end(self) -> float:
         return self.dt * self.n_steps
 
+    def _adiabatic_collision_mass(self) -> float | None:
+        """Match the kinetic species and one adiabatic electron in the collision list."""
+        if not self.adiabatic or not self.collisions:
+            return None
+        bg = self.collisions.get("background")
+        keys = ("signz", "mas", "tmp", "de")
+        if not bg or set(bg) != set(keys) or any(len(bg[k]) != self.nsp + 1 for k in keys):
+            return None
+        partners = list(zip(*(bg[k] for k in keys)))
+        for sp in self.species:
+            row = (sp.z, sp.mass, sp.temp, sp.dens)
+            if row not in partners:
+                return None
+            partners.remove(row)
+        z, mass, temp, dens = partners[0]
+        if (z, temp, dens) == (-1.0, self.te_ad, self.ne_ad):
+            return mass
+        return None
+
+    @property
+    def has_extra_collision_background(self) -> bool:
+        return (
+            self.collisions is not None
+            and "background" in self.collisions
+            and self._adiabatic_collision_mass() is None
+        )
+
     @property
     def electron(self) -> Species:
         """The electron species: the adiabatic one, or the first kinetic species with z < 0."""
         if self.adiabatic:
-            return Species(-1.0, ELECTRON_MASS_DEUTERIUM, self.te_ad, self.ne_ad, 0.0, 0.0)
+            mass = self._adiabatic_collision_mass()
+            if mass is None:
+                mass = ELECTRON_MASS_DEUTERIUM
+            return Species(-1.0, mass, self.te_ad, self.ne_ad, 0.0, 0.0)
         for sp in self.species:
             if sp.z < 0:
                 return sp
@@ -148,7 +180,6 @@ class Case:
         out["kappa"] = 1.0
         out.update({k: float(v) for k, v in self.shape.items()})
         return out
-
 
 
 def _as_list(v: Any, n: int | None = None) -> list[float]:
@@ -209,6 +240,9 @@ def case_from_config(config: Any, name: str | None = None) -> Case:
     collisions = None
     if coll is not None and bool(section_get(coll, "enabled", True)):
         collisions = {k: section_get(coll, k) for k in COLLISION_KEYS if section_get(coll, k) is not None}
+        background = section_get(coll, "background")
+        if background is not None:
+            collisions["background"] = {k: list(v) for k, v in background.items()}
     diss = {k: float(section_get(sol, k)) for k in DISSIPATION_KEYS if section_get(sol, k) is not None}
     return Case(
         name=name or str(section_get(run, "name", "case")),
@@ -245,6 +279,7 @@ def case_from_config(config: Any, name: str | None = None) -> Case:
         n_steps=int(section_get(sol, "n_steps", 1000)),
         naverage=int(section_get(sol, "naverage", 40)),
         non_linear=bool(section_get(sol, "non_linear", False)),
+        disable_per_ky_norm=bool(section_get(sol, "disable_per_ky_norm", False)),
         adaptive_dt=bool(section_get(sol, "adaptive_dt", False)),
         dissipation=diss,
     )
@@ -297,6 +332,7 @@ def config_from_case(case: Case) -> dict[str, Any]:
         "n_steps": case.n_steps,
         "naverage": case.naverage,
         "non_linear": case.non_linear,
+        "disable_per_ky_norm": case.disable_per_ky_norm,
         "adaptive_dt": case.adaptive_dt,
         "nlapar": case.nlapar,
         "nlbpar": case.nlbpar,

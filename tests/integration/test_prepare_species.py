@@ -42,7 +42,7 @@ def _kinetic(nsp):
     )
 
 
-@pytest.mark.parametrize("idisp", [-1, 1, 2])
+@pytest.mark.parametrize("idisp", [1, 2])
 def test_one_kinetic_species_retains_leading_axis(geometry, idisp):
     grid = dict(geometry, vpgr_rms=0.73, mugr_rms=1.23)
     settings = dict(idisp=idisp, betaprime=0.15, vcor=0.2, uprim=0.3)

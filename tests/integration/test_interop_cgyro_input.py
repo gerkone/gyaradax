@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from gyaradax.interop import cgyro, config_from_case
+from gyaradax.interop import config_from_case, get
 from gyaradax.interop.case import COLLISION_TERM_DEFAULTS
 from gyaradax.interop.cgyro.input import case_from_deck, load_deck
 
@@ -97,18 +97,18 @@ def test_round_trip_grid_and_pressure(tmp_path):
     case = case_from_deck(deck)
     assert (case.nkx, case.vpar_max) == (5, 2.0)
     path = tmp_path / "input.cgyro"
-    cgyro.write_input(case, str(path))
+    get("cgyro").write_input(case, str(path))
     text = path.read_text()
     assert "N_RADIAL=4\n" in text
     assert "BETA_STAR_SCALE=0.0\n" in text
-    back = cgyro.read_input(str(path))
+    back = get("cgyro").read_input(str(path))
     assert (back.nkx, back.vpar_max, back.betaprime) == (5, 2.0, 0.0)
     assert back.beta == pytest.approx(case.beta)
     assert back.krhomax == pytest.approx(case.krhomax)
     assert back.dt == pytest.approx(case.dt)
     flat_species = tuple(replace(sp, rln=0.0, rlt=0.0) for sp in case.species)
     with pytest.raises(NotImplementedError, match="zero total pressure gradient"):
-        cgyro.write_input(replace(case, betaprime=-0.1, species=flat_species))
+        get("cgyro").write_input(replace(case, betaprime=-0.1, species=flat_species))
 
 
 @pytest.mark.parametrize("electrons_first", [False, True])
@@ -126,7 +126,7 @@ def test_collision_prefactor_uses_electron_normalisation(tmp_path, electrons_fir
     }
     case = replace(case, species=species, collisions=collisions)
     path = tmp_path / "input.cgyro"
-    cgyro.write_input(case, str(path))
+    get("cgyro").write_input(case, str(path))
     deck = load_deck(str(tmp_path))
     expected = (
         frequency
@@ -136,7 +136,7 @@ def test_collision_prefactor_uses_electron_normalisation(tmp_path, electrons_fir
         / (np.sqrt(electron.mass) * electron.temp**1.5)
     )
     assert deck["NU_EE"] == pytest.approx(expected)
-    assert cgyro.read_input(str(path)).collisions["freq"] == pytest.approx(frequency)
+    assert get("cgyro").read_input(str(path)).collisions["freq"] == pytest.approx(frequency)
 
 
 @pytest.mark.parametrize(
@@ -159,7 +159,7 @@ def test_adiabatic_electron_collision_rate_round_trip(tmp_path):
     deck = _deck(tmp_path, ADIABATIC + "AE_FLAG=1\nNU_EE=0.1\n")
     case = case_from_deck(deck)
     path = tmp_path / "input.cgyro"
-    cgyro.write_input(case, str(path))
+    get("cgyro").write_input(case, str(path))
     written = load_deck(str(tmp_path))
     assert written["MASS_AE"] == deck["MASS_AE"]
     assert written["NU_EE"] == pytest.approx(deck["NU_EE"], rel=1e-14)

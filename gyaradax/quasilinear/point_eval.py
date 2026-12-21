@@ -10,11 +10,10 @@ from typing import Any, Dict, Tuple
 import jax
 import jax.numpy as jnp
 
-from gyaradax.diagnostics.fluxes import calculate_fluxes
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.solver.rk4 import default_state, gksolve
 
+from .linear_pipeline import _linear_spectra
 from .rules import (
     RULES,
     RULES_WITH_DLNPDR,
@@ -72,7 +71,6 @@ def linear_early_stop(
     atol=1e-4,
     rtol=1e-3,
     patience=2,
-    return_blocks=False,
 ):
     """Linear ``gksolve`` in blocks, stopped once every ky growth rate has converged.
 
@@ -91,10 +89,9 @@ def linear_early_stop(
         atol: Absolute tolerance on the change of the growth rates between blocks.
         rtol: Tolerance relative to the largest growth rate.
         patience: Consecutive converged blocks needed to stop.
-        return_blocks: Also return the number of blocks run.
 
     Returns:
-        ``(df, phi, state)``, plus the block count with ``return_blocks``.
+        ``(df, phi, state, n_blocks)``.
     """
     block = int(block)
     max_blocks = jnp.maximum(jnp.asarray(max_steps) // block, 1)
@@ -119,9 +116,7 @@ def linear_early_stop(
 
     init = (jnp.asarray(1), df1, phi1, sim1, g0, jnp.asarray(0))
     n_blocks, df_f, phi_f, sim_f, _g, _s = jax.lax.while_loop(cond, body, init)
-    if return_blocks:
-        return df_f, phi_f, sim_f, n_blocks
-    return df_f, phi_f, sim_f
+    return df_f, phi_f, sim_f, n_blocks
 
 
 def ql_at_point(
@@ -172,7 +167,7 @@ def ql_at_point(
     Returns:
         ``(qi, qe, pfe)``, then the diagnostics dict and the final distribution when requested.
     """
-    spec, n_blocks, n_steps, gamma, flux_kxy_sp, final = _linear_harvest(
+    spec, n_blocks, n_steps, flux_kxy_sp, final = _linear_harvest(
         params, geom, grid_shape, n_steps_linear=n_steps_linear,
         early_stop=early_stop, early_stop_opts=early_stop_opts, df0=df0,
     )
@@ -206,9 +201,9 @@ def ql_at_point(
         q_e, pfe = q_i, jnp.asarray(0.0)
     out = (q_i, q_e, pfe)
     if return_diagnostics:
-        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(gamma)},)
+        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(spec["growth_rate"])},)
     if return_df:
-        out += (final[0],)
+        out += (final,)
     return out
 
 
@@ -233,7 +228,7 @@ def _linear_harvest(
     if early_stop:
         df_final, phi, sim_final, n_blocks = linear_early_stop(
             df, geom, params, sim_state, pre,
-            max_steps=n_steps_linear, return_blocks=True, **opts,
+            max_steps=n_steps_linear, **opts,
         )
         n_steps = n_blocks * int(opts.get("block", 100))
     else:
@@ -242,47 +237,16 @@ def _linear_harvest(
         )
         n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
 
-    diag_df = df_final
+    apar = bpar = None
     if params.physics.nlapar or params.physics.nlbpar:
-        from gyaradax.operators.fields import _compute_fields, g_to_f
-        from gyaradax.diagnostics.fluxes import calculate_em_fluxes
+        from gyaradax.operators.fields import _compute_fields
 
         _, apar, bpar = _compute_fields(df_final, geom, params, pre)
-        diag_df = g_to_f(df_final, apar, params, pre)
-    flux_kxy_sp = None
-    if kinetic:
-        from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
-
-        flux_kxy_sp = calculate_fluxes_kinetic(
-            species_geometry(geom, params), diag_df, phi, reduce=False, pre=pre
-        )
-        eflux_kxy = flux_kxy_sp[0, 1]
-    else:
-        _p, eflux_kxy, _v = calculate_fluxes(pre.geom_tensors, diag_df, phi, reduce=False)
-    if params.physics.nlapar or params.physics.nlbpar:
-        flutter = calculate_em_fluxes(
-            geom, diag_df, apar, params=params, bpar=bpar, pre=pre, reduce=False
-        )
-        if kinetic:
-            flux_kxy_sp = flux_kxy_sp + flutter
-            eflux_kxy = flux_kxy_sp[0, 1]
-        else:
-            eflux_kxy = eflux_kxy + flutter[1]
-
-    ints = jnp.asarray(geom["ints"])
-    phi2 = jnp.abs(phi) ** 2
-    lg = jnp.asarray(geom["little_g"])
-    spec = dict(
-        growth_rate=sim_final.last_growth_rate,
-        phi2=phi2,
-        phi2_kxy=jnp.sum(phi2 * ints[:, None, None], axis=0),
-        flux_kxy=eflux_kxy,
-        krho=jnp.asarray(geom["krho"], dtype=jnp.float64),
-        kxrh=jnp.asarray(geom["kxrh"], dtype=jnp.float64),
-        little_g=lg.T if lg.shape[0] != 3 else lg,
-        ds=jnp.mean(ints),
+    spec, flux, _ = _linear_spectra(
+        geom, df_final, phi, sim_final.last_growth_rate, params, pre, apar, bpar
     )
-    return spec, n_blocks, n_steps, sim_final.last_growth_rate, flux_kxy_sp, (df_final, phi, sim_final, pre, params)
+    spec["flux_kxy"] = flux[0, 1] if kinetic else flux[1]
+    return spec, n_blocks, n_steps, flux if kinetic else None, df_final
 
 
 def _dlnpdr_from_params(params):
@@ -306,9 +270,9 @@ def nl_at_point(
     n_steps=30000,
     tail_blocks=12,
     block=500,
-    qi_clip=1e5,
     df_init=None,
     return_df=False,
+    qi_clip=1e5,
 ):
     """Nonlinear ground truth at one point: tail-averaged ``(qi, qe, pfe)`` in GKW gyro-Bohm units.
 
@@ -324,46 +288,47 @@ def nl_at_point(
         n_steps: Total steps.
         tail_blocks: Blocks averaged at the end.
         block: Steps per block.
-        qi_clip: Upper clip of the fluxes.
-        df_init: Saturated state to start from, which skips the linear phase.
-        return_df: Also return the final distribution.
+        df_init: Evolved distribution from a previous point on the same grid.
+            This starts a new time history. Use the mixed variable g with A_parallel.
+        return_df: Append the final distribution for a subsequent warm start.
+        qi_clip: Maximum heat flux and absolute particle flux.
 
     Returns:
-        ``(qi, qe, pfe)``, plus the distribution with ``return_df``.
+        ``(qi, qe, pfe)``, averaged over the tail blocks, and optionally the final distribution.
     """
 
+    burn = int(n_steps) - int(tail_blocks) * int(block)
+    if block <= 0 or tail_blocks <= 0 or burn < 0:
+        raise ValueError("The averaging window must be positive and fit within n_steps")
     params = dataclasses.replace(
         params, non_linear=True, disable_per_ky_norm=False, adaptive_dt=True
     )
     nv, nmu, ns, nkx, nky = grid_shape
     kinetic = not params.physics.adiabatic_electrons
     nsp = jnp.asarray(params.physics.mas).size if kinetic else 0
-    warm = df_init is not None
-    df = jnp.asarray(df_init) if warm else initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
+    if df_init is None:
+        df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp)
+    else:
+        df = jnp.asarray(df_init, jnp.complex128)
+        expected = (nsp, *grid_shape) if kinetic else tuple(grid_shape)
+        if df.shape != expected:
+            raise ValueError(f"df_init shape {df.shape} does not match {expected}")
     sim_state = default_state(nky=nky)
     pre = linear_precompute(geom, params)
-    sp_geom = species_geometry(geom, params) if kinetic else None
 
-    def fluxes(df_n, phi_n):
-        if kinetic:
-            from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
-
-            f = calculate_fluxes_kinetic(sp_geom, df_n, phi_n, pre=pre)
-            return jnp.stack([f[0, 1], f[1, 1], f[1, 0]])
-        _pf, ef, _vf = calculate_fluxes(pre.geom_tensors, df_n, phi_n, reduce=True)
-        return jnp.stack([ef, ef, jnp.zeros_like(ef)])
-
-    burn = int(n_steps) - int(tail_blocks) * int(block)
-    burn = max(burn, 0 if warm else int(block))
-    if burn > 0:
-        df, (phi, _f), sim_state = gksolve(df, geom, params, sim_state, n_steps=burn, pre=pre)
+    if burn:
+        df, _, sim_state = gksolve(df, geom, params, sim_state, n_steps=burn, pre=pre)
 
     def body(carry, _):
         df_c, sim_c = carry
-        df_n, (phi_n, _fl), sim_n = gksolve(df_c, geom, params, sim_c, n_steps=block, pre=pre)
-        return (df_n, sim_n), fluxes(df_n, phi_n)
+        df_n, (_, flux), sim_n = gksolve(df_c, geom, params, sim_c, n_steps=block, pre=pre)
+        if kinetic:
+            channels = (flux[0, 1], flux[1, 1], flux[1, 0])
+        else:
+            channels = (flux[1], flux[1], jnp.zeros_like(flux[1]))
+        return (df_n, sim_n), jnp.stack(channels)
 
-    (df_f, _sim), blocks = jax.lax.scan(body, (df, sim_state), None, length=int(tail_blocks))
+    (final, _), blocks = jax.lax.scan(body, (df, sim_state), None, length=int(tail_blocks))
     q_i, q_e, pfe = jnp.mean(blocks, axis=0)
-    out = (jnp.clip(q_i, 0.0, qi_clip), jnp.clip(q_e, 0.0, qi_clip), jnp.clip(pfe, -qi_clip, qi_clip))
-    return (*out, df_f) if return_df else out
+    fluxes = (jnp.clip(q_i, 0.0, qi_clip), jnp.clip(q_e, 0.0, qi_clip), jnp.clip(pfe, -qi_clip, qi_clip))
+    return (*fluxes, final) if return_df else fluxes

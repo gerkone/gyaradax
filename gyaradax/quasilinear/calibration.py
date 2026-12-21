@@ -53,9 +53,3 @@ def parameters(cal, electrons):
     if any(isinstance(v, dict) for v in kw.values()):
         raise ValueError(f"calibration of {cal['rule']!r} has parameters per flux channel; refit it with one set per electron model")
     return dict(kw)
-
-
-def save(cal, path):
-    with open(path, "w") as f:
-        json.dump(cal, f, indent=1)
-        f.write("\n")

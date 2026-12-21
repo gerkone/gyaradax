@@ -6,8 +6,6 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 
-from gyaradax.core.jax_config import enable_x64
-
 from gyaradax.operators.poisson import (
     calculate_phi,
     calculate_phi_adiabatic,
@@ -15,9 +13,6 @@ from gyaradax.operators.poisson import (
 )
 from gyaradax.operators.sbp_origin import origin_bpar
 from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
-
-
-enable_x64()
 
 
 def g_to_f(dg, apar, params, pre):
@@ -54,7 +49,7 @@ def _compute_phi(df, geometry, params, pre):
     correction is odd in v_parallel while the phi weights are even.  B_parallel
     uses a separate coupled solve and is not covered by that A-only cancellation.
     """
-    if params.physics.adiabatic_electrons and pre.fields.phi_weight is not None and pre.fields.phi_corr_weight is not None:
+    if params.physics.adiabatic_electrons:
         return calculate_phi_adiabatic(
             df,
             phi_weight=pre.fields.phi_weight,
@@ -179,7 +174,7 @@ def _compute_fields(dg, geometry, params, pre):
     phi = _compute_phi(df, geometry, params, pre)
 
     bpar = None
-    if params.physics.nlbpar and pre.fields.bpar_weight is not None:
+    if params.physics.nlbpar:
         bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df_6d)
         bpar = -bpar_num / pre.fields.phi_diag
     return phi, apar, bpar

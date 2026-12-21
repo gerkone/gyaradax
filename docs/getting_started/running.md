@@ -102,7 +102,20 @@ gyaradax run my_case.yaml --debug       # both
 gyaradax bench configs/adiabatic/nonlinear/itg_high_shear.yaml --device 0 --backend cuda --steps 100 --blocks 5
 ```
 
-`bench` always cold-starts, does no I/O and reports the steady-state median steps per second (the first block carries the compilation), plus the peak device memory. `--profile` adds the per-kernel breakdown.
+`bench` starts with a fresh distribution and excludes I/O from the timed blocks. After a separate warmup, it reports median throughput, dropping the first timed block when there are several. `--profile` adds the per-kernel breakdown. `--report results.json` records the effective config, revision, backend, devices, JAX allocator peaks, setup time, warmup and individual block times. With `--gkw-dir PATH` it also records GKW region totals from `perform.dat`, outer-loop timings from `perfloop.dat` and available Slurm job details. Check the number of RK steps per GKW loop before comparing rates.
+
+For individual operators, generate reference outputs once, then check the next revision against the same directory.
+
+```bash
+cfg=configs/adiabatic/nonlinear/itg_high_shear.yaml
+gyaradax bench "$cfg" --backend jax --dp --component all --write-baselines /tmp/gyx-dp
+gyaradax bench "$cfg" --backend jax --dp --component all --check-baselines /tmp/gyx-dp
+gyaradax bench "$cfg" --component rk4 --steps 50 --blocks 15 --report rk4.json
+```
+
+Select `parallel` or `vpar` for single and paired native stencils on unsharded JAX. Other choices are `linear` for the physical RHS, `nonlinear` for the bracket, `fields` for the coupled field solve, `spectrum` for packing and unpacking one parallel slice, and `rk4` for both linear and nonlinear steps. `all` skips isolated stencils on unsupported configurations. RK4 uses a compiled scan for `--steps` above one. Each component starts from the same input for each synchronized trial.
+
+Keep the config, step count, precision (`--mp` or `--dp`) and FFT layout (`--z2z` or `--no-z2z` on JAX) fixed across revisions. Use separate baseline directories for different settings. The command fails if any relative L2 error exceeds `--rtol` (default `1e-10`). A zero reference uses absolute L2 error.
 
 ## Command reference
 

@@ -136,7 +136,6 @@ def assemble_geometry_dict(
         "vthrat": _f64([1.0]),
         "rlt": _f64([1.0]),
         "rln": _f64([1.0]),
-        "d2X": _f64(1.0),
         "signB": _f64(signB),
         "mode_label": _i32(mode_label),
         "ixplus": _i32(ixplus),

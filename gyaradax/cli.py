@@ -29,15 +29,7 @@ if TYPE_CHECKING:
 
 from omegaconf import DictConfig, OmegaConf
 
-from gyaradax.core.runtime_config import append_xla_flags, configure_runtime_env
-
-_MULTI_GPU_XLA_FLAGS = (
-    "--xla_gpu_enable_latency_hiding_scheduler=true",
-    "--xla_gpu_enable_pipelined_all_reduce=true",
-    "--xla_gpu_enable_pipelined_all_gather=true",
-    "--xla_gpu_enable_while_loop_double_buffering=true",
-)
-
+from gyaradax.core.runtime_config import configure_runtime_env
 
 # ---------------------------------------------------------------------------
 # config inspection (must stay JAX-free, runs before backend init)
@@ -185,9 +177,6 @@ def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) 
         n_gpus_vp=mesh[1],
         n_gpus_mu=mesh[2],
     )
-    if n_devices > 1:
-        # also needed when the mesh came from the config rather than the flags
-        append_xla_flags(_MULTI_GPU_XLA_FLAGS)
     return mesh
 
 
@@ -840,36 +829,79 @@ def _run_batched(args: argparse.Namespace, run_dirs: list[str | None]) -> int:
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
-    """Time the solver loop only: same setup as ``run``, no I/O."""
+    """Run a solver or component benchmark from the same prepared configuration."""
+    if len(args.configs) != 1:
+        raise SystemExit("bench requires one config per measurement")
+    if args.steps is None:
+        args.steps = 1 if args.component else 100
+    if args.steps < 1 or args.blocks < 1 or not math.isfinite(args.rtol) or args.rtol < 0:
+        raise SystemExit("steps and blocks must be positive and rtol finite and nonnegative")
+    if (args.write_baselines or args.check_baselines) and not args.component:
+        raise SystemExit("baseline files require --component")
+    if args.component and args.profile:
+        raise SystemExit("--profile requires a solver benchmark")
+    if args.gkw_dir and not args.report:
+        raise SystemExit("--gkw-dir requires --report")
     _resolve_args(args)
-    facts = [_peek_config(args.configs[0])]
-    _configure_env(args, facts)
+    _configure_env(args, [_peek_config(args.configs[0])])
 
+    import jax
+
+    from gyaradax.diagnostics.benchmark import benchmark_components, gkw_timings
+    from gyaradax.diagnostics.telemetry import _git_revision, device_memory
+
+    reference = gkw_timings(args.gkw_dir) if args.gkw_dir else None
+    args.from_scratch = True
+    start = time.perf_counter()
+    setup = _setup_run(args.configs[0], args)
+    solver, state = setup["solver"], setup["initial"]
+    jax.block_until_ready((solver.ops, state))
+    setup_s = time.perf_counter() - start
+    _describe(setup, args.configs[0])
+    mesh = solver.ops.mesh
+    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
+    if args.component:
+        results = {"components": benchmark_components(solver, state, args)}
+    else:
+        results = _bench_solver(args, solver, state)
+
+    memory = device_memory(devices)
+    peak = max(memory["process_peak_gib"])
+    print(f"  VRAM/device : {peak:.2f} GiB peak since start (busiest of {len(devices)} device(s))")
+    if args.report:
+        results.update(
+            revision=_git_revision(), jax=jax.__version__, setup_s=setup_s,
+            backend=type(solver.ops).__name__, devices=[d.device_kind for d in devices],
+            memory=memory, config=OmegaConf.to_container(setup["effective_config"], resolve=True),
+        )
+        if reference:
+            results["gkw"] = reference
+        with open(args.report, "w") as stream:
+            json.dump(results, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+    return 0
+
+
+def _bench_solver(args, solver, state):
     import jax
     import numpy as np
 
-    from gyaradax.diagnostics.telemetry import device_memory, profile_block
-
-    args.from_scratch = True
-    setup = _setup_run(args.configs[0], args)
-    _describe(setup, args.configs[0])
-
-    solver, state = setup["solver"], setup["initial"]
+    from gyaradax.diagnostics.telemetry import profile_block
 
     print(f"\nwarmup (compilation) — {args.steps} steps x {args.blocks} blocks")
-    w0 = time.time()
+    w0 = time.perf_counter()
     warmup = solver.run(state, steps=args.steps)
     jax.block_until_ready(warmup.state.df)
-    print(f"compilation: {time.time() - w0:.2f}s")
+    warmup_s = time.perf_counter() - w0
+    print(f"warmup: {warmup_s:.2f}s")
+    del warmup
 
-    mesh = setup["solver"].ops.mesh
-    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
     times = []
     for i in range(args.blocks):
-        t0 = time.time()
+        t0 = time.perf_counter()
         state = solver.run(state, steps=args.steps).state
         jax.block_until_ready(state.df)
-        dt = time.time() - t0
+        dt = time.perf_counter() - t0
         times.append(dt)
         print(
             f"  block {i + 1}/{args.blocks}: {dt:.3f}s "
@@ -878,10 +910,8 @@ def _cmd_bench(args: argparse.Namespace) -> int:
 
     # first block carries lazy-init overhead; report the steady-state median
     steady = args.steps / float(np.median(times[1:] if len(times) > 1 else times))
-    peak = max(device_memory(devices)["process_peak_gib"])
     print("\n" + "=" * 60)
     print(f"  steady-state: {steady:.2f} steps/s ({1000 / steady:.2f} ms/step)")
-    print(f"  VRAM/device : {peak:.2f} GiB peak since start (busiest of {len(devices)} device(s))")
     print("=" * 60)
     if args.profile:
         import tempfile
@@ -890,7 +920,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         with profile_block(out, args.steps, int(state.time_state.step)):
             state = solver.run(state, steps=args.steps).state
             jax.block_until_ready(state.df)
-    return 0
+    return dict(steps_per_block=args.steps, warmup_s=warmup_s, block_s=times, steps_per_s=steady)
 
 
 def _cmd_convert(args: argparse.Namespace) -> int:
@@ -1094,7 +1124,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench_p = sub.add_parser("bench", help="measure solver throughput")
     _add_common(bench_p)
-    bench_p.add_argument("--steps", type=int, default=100, help="steps per timed block")
+    bench_p.add_argument("--steps", type=int, help="steps per block (100 solver, 1 RK4 component)")
+    bench_p.add_argument("--report", help="write JSON with configuration, timings and device memory")
+    bench_p.add_argument("--gkw-dir", help="include GKW perform.dat and perfloop.dat in the report")
+    bench_p.add_argument(
+        "--component", choices=("all", "parallel", "vpar", "linear", "nonlinear", "fields", "spectrum", "rk4"),
+        help="time individual operators from a common initial state",
+    )
+    baselines = bench_p.add_mutually_exclusive_group()
+    baselines.add_argument("--write-baselines", metavar="DIR", help="save component outputs")
+    baselines.add_argument("--check-baselines", metavar="DIR", help="check saved component outputs")
+    bench_p.add_argument("--rtol", type=float, default=1e-10, help="maximum relative L2 error")
     bench_p.add_argument("--blocks", type=int, default=5, help="number of timed blocks")
     bench_p.add_argument(
         "--profile", action="store_true",

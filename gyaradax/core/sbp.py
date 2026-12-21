@@ -42,7 +42,6 @@ class OriginFactors:
     """Energy metric, field constraints and collision factors of the Fourier origin."""
 
     fm: Array
-    theta: Array
     mass: Array
     current: Array
     velocity_first: Array

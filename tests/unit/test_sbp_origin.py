@@ -25,7 +25,7 @@ from gyaradax.operators.sbp_origin import (
     precompute_sbp_origin,
     project_origin,
 )
-from tests.support.origin import _case, _check, _dense_landau, _kinetic
+from tests.support.origin import _case, _check, _dense_landau, _kinetic, _theta
 
 
 def _primitive(h):
@@ -49,7 +49,7 @@ def _reference(geom, params, o, x):
     error = scale = 0.0
     result = np.zeros_like(x)
     for m in range(nm):
-        a, theta = o.current[:, m].T, o.theta[:, m].T
+        a, theta = o.current[:, m].T, _theta(geom)[:, m].T
         c = np.zeros((ns, nv, nv))
         active = theta > 0
         assert np.all(theta[np.argmin(bn)] == 1)
@@ -146,7 +146,7 @@ def test_identities(case):
         * np.asarray(geom["intvp"])[:, None, None]
         * np.asarray(geom["intmu"])[:, None]
         * geom["bn"]
-        * o.theta
+        * _theta(geom)
         * fm
         * x,
         axis=(0, 1),

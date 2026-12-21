@@ -3,7 +3,7 @@
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
+from typing import Optional, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -22,7 +22,7 @@ from gyaradax.backends.planning import (
 from gyaradax.operators import stencils
 from gyaradax.operators.collisions import collision_term
 from gyaradax.operators.fields import g_to_f, sbp_stage_fields
-from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
+from gyaradax.operators.sbp_parallel import sbp_moments
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +39,7 @@ class CUDAOps(SolverOps):
     """CUDA implementation of the solver operations, with fused FFI kernels.
 
     Custom kernels handle the linear RHS, field moments and nonlinear bracket.
-    The bracket uses cuFFT columns and fused cuFFTDx rows. The JAX
-    ``use_z2z`` option has no effect here. Not differentiable.
+    The bracket uses cuFFT columns and fused cuFFTDx rows. CUDA kernels are not differentiable.
     """
 
     fused_bracket: bool = field(kw_only=True, default=False, metadata={"static": True})
@@ -94,17 +93,7 @@ class CUDAOps(SolverOps):
         phi, apar, bpar = fields
         bracket_rhs = None
         if plan.bracket.strategy is not BracketStrategy.OFF:
-            bracket_rhs = fft.apply(
-                self.pre,
-                dg,
-                phi,
-                mesh=self.mesh,
-                fp64=not self.mixed_precision,
-                fused=self.fused_bracket,
-                plan=plan.bracket,
-                apar=apar,
-                bpar=bpar,
-            )
+            bracket_rhs = self.nonlinear_term_iii(dg, phi, apar=apar, bpar=bpar, plan=plan.bracket)
         match plan.rk:
             case RKStrategy.SBP:
                 return _sbp.volume(
@@ -200,8 +189,9 @@ class CUDAOps(SolverOps):
             strategy = plan.fields if plan is not None else None
             fields = self.compute_fields(dg, geometry, params, strategy=strategy)
             phi, apar, bpar = fields
-            mixed = apar is not None and pre.fields.apar_chi_vfac is not None
-            slope = self._linear_rhs(dg, phi, params, apar, bpar, mixed, plan)
+            slope = self._native_rhs(
+                dg, phi, params, apar, bpar, df_is_g=apar is not None, plan=plan
+            )
             return slope, phi, apar, bpar
         moments, fields = sbp_stage_fields(dg, params, pre, carry)
         collision = plan.collisions if plan is not None else dispatch.sbp_collisions(params, pre)
@@ -210,35 +200,35 @@ class CUDAOps(SolverOps):
         )
         return slope, fields[0], fields[1], fields[2]
 
-    def _linear_rhs(self, df, phi, params, apar, bpar, df_is_g, plan=None):
+    def linear_rhs(self, df, phi, params, apar=None, bpar=None):
         pre = self.pre
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
 
-        if plan is None:
-            has_em = (apar is not None and pre.fields.apar_chi_vfac is not None) or (
-                bpar is not None and pre.fields.bpar_chi_factor is not None
-            )
-            plan = dispatch.resolve(
-                df, params, pre, has_em=has_em, devices=dispatch.device_count(df, self.mesh)
-            )
-        for message in plan.diagnostics:
-            warn_once(log, message)
-        if plan.linear is LinearStrategy.SBP:
+        if pre.sbp is not None:
             moments = sbp_moments(df, pre)
-            if df_is_g:
-                moments = skin_moments(moments, apar, pre.sbp)
             return _sbp.volume(
                 df,
                 (phi, apar, bpar),
                 moments,
                 params,
                 pre,
-                mixed=df_is_g,
-                collision=plan.collisions,
+                mixed=False,
+                collision=dispatch.sbp_collisions(params, pre),
                 mesh=self.mesh,
             )
 
+        return self._native_rhs(df, phi, params, apar, bpar, df_is_g=False, plan=None)
+
+    def _native_rhs(self, df, phi, params, apar, bpar, *, df_is_g, plan):
+        pre = self.pre
+        if plan is None:
+            has_em = apar is not None or bpar is not None
+            plan = dispatch.resolve(
+                df, params, pre, has_em=has_em, devices=dispatch.device_count(df, self.mesh)
+            )
+        for message in plan.diagnostics:
+            warn_once(log, message)
         f_phys = None
 
         def physical_f():
@@ -277,74 +267,16 @@ class CUDAOps(SolverOps):
                 rhs = rhs + collision_term(f_phys, params, pre.collisions, self.mesh)
         return rhs
 
-    def linear_rhs(
-        self,
-        df: jnp.ndarray,
-        phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
-        params,
-        apar: Optional[jnp.ndarray] = None,
-        bpar: Optional[jnp.ndarray] = None,
-    ) -> jnp.ndarray:
-        return self._linear_rhs(df, phi, params, apar, bpar, df_is_g=False)
-
-    def linear_rhs_from_g(
-        self,
-        dg: jnp.ndarray,
-        phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
-        params,
-        apar: Optional[jnp.ndarray] = None,
-        bpar: Optional[jnp.ndarray] = None,
-    ) -> jnp.ndarray:
-        pre = self.pre
-        df_is_g = (
-            apar is not None
-            and bool(params.physics.nlapar)
-            and pre.fields.apar_chi_vfac is not None
-        )
-        return self._linear_rhs(dg, phi, params, apar, bpar, df_is_g=df_is_g)
-
     def nonlinear_term_iii(
         self,
         df: jnp.ndarray,
         phi: jnp.ndarray,
-        geometry: Dict[str, jnp.ndarray],
         *,
-        efun_sign: float = 1.0,
-        fft_prefactor: complex = 1.0 + 0.0j,
-        exclude_zero_mode: bool = True,
-        bessel: Optional[jnp.ndarray] = None,
-        chi_correction: Optional[jnp.ndarray] = None,
         apar: Optional[jnp.ndarray] = None,
         bpar: Optional[jnp.ndarray] = None,
         plan=None,
     ) -> jnp.ndarray:
-        """Nonlinear bracket via the selected CUDA FFT pipeline.
-
-        The gyro-averaged potential has its natural (nsp*nmu*ns) batch size.
-
-        Electromagnetic chi = J0*phi + bpar_chi*bpar + vfac[sp, v]*J0*apar is
-        separable in vpar: the potentials A = J0*phi + bpar_chi*bpar and
-        B = J0*apar are transformed once per (sp, mu, s) and combined in real
-        space. An explicit chi_correction falls back to one potential per df plane.
-
-        Args:
-            df: Distribution function, 5D (nv, nmu, ns, nkx, nky) or
-                6D (nsp, nv, nmu, ns, nkx, nky)
-            phi: Electrostatic potential (ns, nkx, nky)
-            geometry: Geometry dict
-            efun_sign: Sign factor for ExB bracket
-            fft_prefactor: Prefactor for FFT
-            exclude_zero_mode: Zero out (kx=0, ky=0) mode
-            bessel: Optional Bessel function array
-            chi_correction: Optional explicit EM correction (same shape as df)
-            apar: A_par (ns, nkx, nky), or None
-            bpar: B_par (ns, nkx, nky), or None
-
-        Returns:
-            Nonlinear RHS term III
-        """
+        """Transform the electrostatic and magnetic potentials once per species, mu and s."""
         return fft.apply(
             self.pre,
             df,
@@ -353,11 +285,6 @@ class CUDAOps(SolverOps):
             fp64=not self.mixed_precision,
             fused=self.fused_bracket,
             plan=plan,
-            efun_sign=efun_sign,
-            fft_prefactor=fft_prefactor,
-            exclude_zero_mode=exclude_zero_mode,
-            bessel=bessel,
-            chi_correction=chi_correction,
             apar=apar,
             bpar=bpar,
         )

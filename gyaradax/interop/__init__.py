@@ -14,8 +14,6 @@ from gyaradax.interop.quantities import Integrated
 from gyaradax.interop.units import GKW, Reference, convert
 
 CODES = ("gyaradax", "gkw", "gene", "cgyro", "gx")
-# module of each code package that defines its CODE instance
-CODE_MODULE = "code"
 
 
 def codes() -> tuple[str, ...]:
@@ -27,7 +25,7 @@ def get(name: str):
     """The :class:`~gyaradax.interop.base.Code` registered as ``name`` (one of :func:`codes`)."""
     if name not in CODES:
         raise KeyError(f"unknown code {name!r}; registered: {', '.join(CODES)}")
-    return importlib.import_module(f"gyaradax.interop.{name}.{CODE_MODULE}").CODE
+    return importlib.import_module(f"gyaradax.interop.{name}.code").CODE
 
 
 __all__ = [

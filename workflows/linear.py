@@ -1,7 +1,7 @@
 """Diagnostic linear scans in GKW units. Run from the checkout root.
 
 Run a family or any point printed by plan. EM runs require the original
-$GKW_EM_DATA_ROOT/em_apar_waltz/input.dat (default root tests/data/gkw_cases).
+$GKW_EM_DATA_ROOT/em_apar_waltz/input.dat; GKW_EM_DATA_ROOT has no default.
 Each point saves a manifest, raw NPZ and diagnostic JSON. Replay checks the
 source revision and trace checksum. Smoke uses only eight windows and never
 contributes to a scan. No fit uncertainty or convergence is inferred.

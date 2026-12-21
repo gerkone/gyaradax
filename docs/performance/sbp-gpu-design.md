@@ -117,7 +117,7 @@ The Maxwellian is proportional to $\exp(-v^2)\exp(-2B\mu)$.
 At fixed species and magnetic moment, factor
 $W_v=b_v W_0$, $c_v=b_v d_v c_0$, $R_v=w_v R_0$ with
 $b_v=w_v\exp(v^2)$. Subscript zero denotes a factor independent of $v$.
-Use $d_v=1$ for RMS speed and $d_v=|v|$ for `idisp=1,-1`. Then
+Use $d_v=1$ for RMS speed and $d_v=|v|$ for `idisp=1`. Then
 
 $$
  Rd=\sum_{a,m}R_0

@@ -1,6 +1,5 @@
 run:
   name: nl_em_apar_gyaradax
-  data_dir: tests/data/gkw_cases/nl_em_apar
 solver:
   dt: 0.005
   naverage: 100

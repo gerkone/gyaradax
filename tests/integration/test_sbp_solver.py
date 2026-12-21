@@ -265,8 +265,8 @@ def _check_box_work(geom, params, pre, ops):
     nopen = np.sum(np.asarray(geom["ixplus"]) < 0) + np.sum(np.asarray(geom["ixminus"]) < 0)
     assert pre.sbp.mu_basis.shape[0] == nopen
     assert np.any(np.asarray(geom["ixplus"])[:, 1:] >= 0)
-    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
-    nl = ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, params, apar=apar, bpar=bpar)
+    nl = ops.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
 
     # Differentiate W = Re(g* P H g)/2, checking both factors of the quadratic.
@@ -339,7 +339,7 @@ def test_adiabatic_electron_temperature_work():
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
     recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
-    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, params, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * np.where(geom["krho"] == 0, 1, 2)
     work = np.vdot(h, metric * rhs).real
     face, square = _box_losses(f, h, geom, params, pre)
@@ -433,7 +433,7 @@ def test_sampled_geometry_face_work():
     ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    rhs = ops.linear_rhs(f, phi, geom, params, apar=apar, bpar=bpar)
+    rhs = ops.linear_rhs(f, phi, params, apar=apar, bpar=bpar)
     metric = pre.sbp.mass * pre.sbp.norm * geom["parseval"]
     reference = {**geom, **{"face_" + k: v for k, v in exact.items()}}
     face, square = _box_losses(f, h, reference, params, pre)
@@ -512,8 +512,6 @@ def test_cfl_sbp_4_2_streaming_stability():
         q=0.05,
         eps=1e-3,
         shat=0.0,
-        dvp=float(geom["dvp"]),
-        sgr_dist=float(geom["sgr_dist"]),
         kxmax=float(geom["kxmax"]),
         kymax=0.0,
     )
@@ -539,14 +537,14 @@ def test_cfl_sbp_4_2_streaming_stability():
     "model,idisp,nvpar,asymmetric",
     [
         ("adiabatic", 2, 32, False),
-        ("kinetic", -1, 32, False),
+        ("kinetic", 1, 32, False),
         ("compressive", 1, 32, False),
         ("adiabatic", 1, 9, False),
         ("adiabatic", 1, 9, True),
     ],
     ids=[
         "adiabatic-d2-v32",
-        "kinetic-d-1-v32",
+        "kinetic-d1-v32",
         "compressive-d1-v32",
         "adiabatic-d1-v9",
         "adiabatic-d1-v9-asymmetric",
@@ -624,7 +622,7 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
     np.testing.assert_allclose(
         contracted, parallel_moment(raw, pre.fields.field_vp), rtol=2e-12, atol=2e-13
     )
-    standalone = ops.linear_rhs(f, phi, geom, params, apar, bpar)
+    standalone = ops.linear_rhs(f, phi, params, apar, bpar)
     np.testing.assert_allclose(ops.linear_stage(g, geom, params)[0], standalone, rtol=2e-13)
 
 
@@ -666,9 +664,9 @@ def _direct_stage(g, geom, params, pre, ops):
     bpar = None
     if params.nlbpar:
         bpar = -jnp.sum(pre.fields.bpar_mu_weight * q, axis=(0, 1, 2)) / pre.fields.phi_diag
-    rhs = ops.linear_rhs(f, phi, geom, params, apar, bpar)
+    rhs = ops.linear_rhs(f, phi, params, apar, bpar)
     if params.non_linear:
-        rhs = rhs + ops.nonlinear_term_iii(g, phi, geom, apar=apar, bpar=bpar)
+        rhs = rhs + ops.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     return rhs, phi, apar
 
 
@@ -679,7 +677,7 @@ def _direct_stage(g, geom, params, pre, ops):
         ("em", 9, 1),
         ("compressive", 12, 1),
         ("compressive", 11, 2),
-        ("adiabatic_em", 8, -1),
+        ("adiabatic_em", 8, 1),
     ],
 )
 def test_em_skin_moments(model, nvpar, idisp):
@@ -693,7 +691,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
-    assert (direct[2] is None) == (abs(idisp) != 1) == (sbp.skin_speed_q is None)
+    assert (direct[2] is None) == (idisp != 1) == (sbp.skin_speed_q is None)
     for corrected, expected in zip(moments, direct):
         if expected is not None:
             assert corrected.shape == expected.shape
@@ -723,10 +721,11 @@ def test_em_rk_step_on_physical_f(non_linear):
     ops = create_ops(pre, params)
     g = _state(pre)
     dt = jnp.asarray(params.dt)
-    next_g, (phi, _), _ = jax.jit(
+    next_g, (phi, dt_nl), _ = jax.jit(
         lambda x: gkstep_single(x, geom, params, state, ops, dt_override=dt)
     )(g)
 
+    assert dt_nl.shape == () and dt_nl > 0
     k1 = _direct_stage(g, geom, params, pre, ops)[0]
     k2 = _direct_stage(g + 0.5 * dt * k1, geom, params, pre, ops)[0]
     k3 = _direct_stage(g + 0.5 * dt * k2, geom, params, pre, ops)[0]
@@ -831,7 +830,7 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
     assert (sbp.volume_upwind.xee_tab is not None) == (quadrature is not None)
     assert sbp.volume_basis.shape[2] == (2 if params.nlbpar else 1)
     d = _third(_state(pre), sbp)
-    actual = np.asarray(jax.jit(_upwind_flux)(d, sbp))
+    actual = np.asarray(jax.jit(_upwind_flux)(d, sbp, None))
     cells = _mode_response(pre, params, sbp.mass, sbp.maxwell)
     ns, nx, ny = d.shape[-3:]
     nvel = int(np.prod(d.shape[:-3]))

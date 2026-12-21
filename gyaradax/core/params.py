@@ -1,6 +1,5 @@
 """Run parameters: the :class:`GKParams` pytree and its builders from YAML and GKW input."""
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from enum import IntEnum, StrEnum
@@ -27,18 +26,14 @@ from gyaradax.core.config import (
     SBPOrigin,
     parallel_scheme,
 )
-from gyaradax.core.jax_config import enable_x64
 from gyaradax.io.gkw import (
     ParsedInput,
-    as_int,
     parse_input_dat,
     runtime_params,
     species_arrays,
-    species_blocks,
     species_scalars,
+    split_species,
 )
-
-enable_x64()
 
 
 class _ConfigViews:
@@ -65,7 +60,7 @@ class GKParams(_ConfigViews):
     are static (pytree auxiliary data), so changing them retraces. These are the
     flags, strings, timestep, dissipation and scalar species values. The other
     fields are leaves and can be differentiated, e.g. the gradients ``rlt`` and
-    ``rln`` and ``beta``. The geometry scalars (``shat``, ``q``, ``eps``, ...) are
+    ``rln`` and ``beta``. The geometry scalars ``shat``, ``q`` and ``eps`` are
     informational: the solver reads them from the geometry dict, so differentiate
     through :func:`~gyaradax.geometry.geom.compute_geometry` instead.
     Species fields (``rlt``, ``rln``, ``mas``, ``tmp``, ``de``, ``signz``,
@@ -80,7 +75,7 @@ class GKParams(_ConfigViews):
         disp_vp: Parallel-velocity dissipation coefficient.
         disp_x: Radial (kx) hyper-dissipation coefficient.
         disp_y: Binormal (ky) hyper-dissipation coefficient.
-        idisp: Dissipation scaling, as GKW ``idisp`` (1 / -1: abs(vpar), 2: rms velocity).
+        idisp: Dissipation scaling, 1 for local speed and 2 for RMS speed.
         disp_par_conserve: Conservative parallel dissipation. 0 off, 1 removes
             the Ampere current moment from the dissipated part, 2 also the
             Poisson moment, 3 removes one ``|vpar|``-weighted moment (as CGYRO).
@@ -146,14 +141,9 @@ class GKParams(_ConfigViews):
         shat: Magnetic shear.
         q: Safety factor.
         eps: Inverse aspect ratio r/R.
-        kthnorm: Binormal wavenumber normalisation.
-        Rref: Reference major radius (normalised).
-        d2X: Radial derivative normalisation of the geometry.
-        signB: Sign of the magnetic field.
-        dvp: Parallel-velocity grid spacing.
-        sgr_dist: Parallel (s) grid spacing.
-        kxmax: Largest radial wavenumber (internal units); fallback when the geometry has none.
-        kymax: Largest binormal wavenumber (internal units); fallback when the geometry has none.
+        signB: Sign of the magnetic field in the momentum flux.
+        kxmax: Radial wavenumber that sets the nonlinear CFL length of a run with one kx mode.
+        kymax: Binormal wavenumber (internal units) that sets the nonlinear CFL length of a run with one ky mode.
         n_gpus_sp: Devices on the species axis.
         n_gpus_vp: Devices on the vpar axis.
         n_gpus_mu: Devices on the mu axis.
@@ -226,13 +216,8 @@ class GKParams(_ConfigViews):
     shat: float = 0.0
     q: float = 1.0
     eps: float = 0.0
-    kthnorm: float = 1.0
-    Rref: float = 1.0
-    d2X: float = 1.0
     signB: float = 1.0
 
-    dvp: float = 1.0
-    sgr_dist: float = 1.0
     kxmax: float = 1.0
     kymax: float = 1.0
 
@@ -261,6 +246,8 @@ class GKParams(_ConfigViews):
 
     def __post_init__(self):
         # normalize static controls only
+        if self.idisp not in (1, 2):
+            raise ValueError("idisp must be 1 or 2. Negative GKW values change the derivative order")
         self._set_view(
             "execution",
             Execution,
@@ -359,8 +346,6 @@ class GKParams(_ConfigViews):
             "fac_dtim_est",
             "fac_dtim_nl",
             "amp_init",
-            "dvp",
-            "sgr_dist",
             "kxmax",
             "kymax",
             "mas",
@@ -397,20 +382,8 @@ class GKParams(_ConfigViews):
         return cls(**kwargs)
 
 
-_SPECIES = ("rlt", "rln", "mas", "tmp", "de", "signz", "vthrat")
-_GEOMETRY = (
-    "shat",
-    "q",
-    "eps",
-    "kthnorm",
-    "Rref",
-    "d2X",
-    "signB",
-    "dvp",
-    "sgr_dist",
-    "kxmax",
-    "kymax",
-)
+_SPECIES = ("uprim", "rlt", "rln", "mas", "tmp", "de", "signz", "vthrat")
+_GEOMETRY = ("shat", "q", "eps", "signB", "kxmax", "kymax")
 _SHARDING = ("n_gpus_sp", "n_gpus_vp", "n_gpus_mu")
 _COLLISIONS = (
     "coll_pitch_angle",
@@ -426,6 +399,7 @@ _COLLISIONS = (
     "coll_nref",
 )
 _CONTROLS = (
+    "idisp",
     "naverage",
     "disable_per_ky_norm",
     "disp_par",
@@ -447,7 +421,7 @@ _CONTROLS = (
     "nlapar",
     "nlbpar",
 )
-_PHYSICS = ("beta", "betaprime", "drift_gradp_type")
+_PHYSICS = ("vcor", "beta", "betaprime", "drift_gradp_type")
 
 
 def _scalars(source, names, *, prefix=""):
@@ -457,7 +431,7 @@ def _scalars(source, names, *, prefix=""):
         key = name.removeprefix(prefix)
         if key in source:
             value = source[key]
-            if (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
+            if name == "idisp" or (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
                 result[name] = value
             else:
                 result[name] = type(getattr(GKParams, name))(value)
@@ -465,7 +439,7 @@ def _scalars(source, names, *, prefix=""):
 
 
 def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams:
-    """GKParams from a dict of GKW-style runtime controls (as from ``load_scalars``).
+    """GKParams from a dict of GKW-style runtime controls (as from ``runtime_params``).
 
     Args:
         runtime: GKW names (``dtim``, ``naverage``, ``non_linear``, ``nl_dtim_est``, ...)
@@ -487,13 +461,13 @@ def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams
     )
     values = _scalars(runtime, names)
     values["dt"] = float(runtime.get("dtim", GKParams.dt))
-    values["adaptive_dt"] = values.get("non_linear", False) and bool(
-        runtime.get("nl_dtim_est", True)
-    )
-    for key in ("coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
+    for key in ("tmp_e", "de_e", "coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
         if key in runtime:
             values[key] = runtime[key]
-    return GKParams(**(values | overrides))
+    values.update(overrides)
+    if "adaptive_dt" not in values:
+        values["adaptive_dt"] = values.get("non_linear", False) and bool(runtime.get("nl_dtim_est", True))
+    return GKParams(**values)
 
 
 def gkparams_from_input_and_geometry(
@@ -518,19 +492,20 @@ def gkparams_from_input_and_geometry(
     scalars: dict[str, Any] = {
         key: float(np.asarray(geometry[key]).reshape(-1)[0]) for key in _GEOMETRY if key in geometry
     }
-    # the first num_sp blocks are targets and all blocks contribute to collisions
-    num_sp = as_int(inp.get("gridsize", {}).get("number_of_species", 1), 1)
-    blocks = species_blocks(inp)
-    if blocks[:num_sp]:
+    adiabatic = overrides.get("adiabatic_electrons", runtime["adiabatic_electrons"])
+    targets, electron, blocks = split_species(inp, adiabatic)
+    if adiabatic and len(targets) > 1:
+        raise NotImplementedError("The adiabatic solver supports exactly one kinetic ion")
+    if targets:
         arrays = species_arrays(blocks)
         for key in ("mas", "tmp", "de", "signz", "vthrat"):
             scalars["coll_bg_" + key] = arrays[key]
-        targets = {key: values[:num_sp] for key, values in arrays.items()}
-        ions = targets["signz"] > 0
-        if runtime["adiabatic_electrons"] and ions.any():
-            targets = {key: values[ions] for key, values in targets.items()}
-        scalars.update(species_scalars(targets))
-    return gkparams_from_runtime(scalars | runtime | overrides)
+        for key, source in (("tmp_e", "temp"), ("de_e", "dens")):
+            if source in electron:
+                scalars[key] = float(electron[source])
+        evolved = arrays if len(targets) == len(blocks) else species_arrays(targets)
+        scalars.update(species_scalars(evolved))
+    return gkparams_from_runtime(scalars | runtime, **overrides)
 
 
 def load_config(config_path: str) -> Any:
@@ -541,9 +516,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     """Build GKParams from a YAML run configuration.
 
     Reads the ``solver``, ``physics``, ``geometry``, ``grid``, ``sharding`` and
-    ``collisions`` sections. Grid spacings (``sgr_dist``, ``dvp``) and the
-    largest wavenumbers (``kxmax``, ``kymax``) are derived from ``grid`` when the
-    config does not set them.
+    ``collisions`` sections.
 
     Args:
         config: Config from :func:`load_config`.
@@ -555,12 +528,10 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     solver = config.solver
     physics = getattr(config, "physics", {})
     geometry_cfg = getattr(config, "geometry", {})
-    grid_cfg = config.grid
     # separate YAML and GKW defaults for nonlinear CFL and adaptive stepping
     solver_names = (
         *_CONTROLS,
         "dt",
-        "idisp",
         "disp_par_conserve",
         "disp_par_conserve_kycut",
         "drive_scale",
@@ -569,7 +540,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "use_z2z",
     )
     params_dict: dict[str, Any] = {"fac_dtim_nl": 0.95} | _scalars(solver, solver_names)
-    params_dict.update(_scalars(grid_cfg, ("adiabatic_electrons",)))
+    params_dict.update(_scalars(config.grid, ("adiabatic_electrons",)))
     params_dict.update(_scalars(geometry_cfg, _GEOMETRY))
     params_dict.update(_scalars(physics, _PHYSICS))
     params_dict.update(_scalars(getattr(config, "sharding", None) or {}, _SHARDING))
@@ -579,6 +550,20 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         params_dict["collisions"] = bool(collisions.get("enabled", True))
         params_dict.update(_scalars(collisions, _COLLISIONS, prefix="coll_"))
         if params_dict["collisions"]:
+            if "background" in collisions:
+                background = collisions["background"]
+                keys = ("mas", "signz", "tmp", "de")
+                if set(background) != set(keys):
+                    raise ValueError("collisions.background requires mas, signz, tmp and de")
+                columns = {key: np.asarray(background[key], dtype=float) for key in keys}
+                mass, charge, temp, density = columns.values()
+                if not mass.size or any(v.ndim != 1 or v.shape != mass.shape for v in columns.values()):
+                    raise ValueError("collisions.background requires nonempty arrays of equal length")
+                if (not np.isfinite(list(columns.values())).all() or np.any(charge == 0)
+                        or any(np.any(v <= 0) for v in (mass, temp, density))):
+                    raise ValueError("Invalid collision background species")
+                columns["vthrat"] = np.sqrt(temp / mass)
+                params_dict.update({f"coll_bg_{key}": col for key, col in columns.items()})
             override = params_dict.get("coll_freq_override", GKParams.coll_freq_override)
             frequency = params_dict.get("coll_freq", GKParams.coll_freq)
             if override and frequency <= 0.0:
@@ -602,53 +587,5 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         params_dict["vthrat"] = np.sqrt(
             np.asarray(params_dict["tmp"]) / np.asarray(params_dict["mas"])
         )
-
-    # derive sgr_dist/dvp from grid params when missing (matches compute_geometry).
-    # Without these, the parallel stencil divides by sgr_dist=1.0 instead of 1/ns,
-    # making terms I and VII ~ns times too weak. Same applies to dvp/kxmax/kymax.
-    if "sgr_dist" not in params_dict:
-        ns = int(getattr(grid_cfg, "ns", 16))
-        nperiod = int(getattr(grid_cfg, "nperiod", 1))
-        if ns > 1:
-            params_dict["sgr_dist"] = (2.0 * nperiod - 1.0) / ns
-    if "dvp" not in params_dict:
-        nvpar = int(getattr(grid_cfg, "nvpar", 32))
-        vpar_max = float(getattr(grid_cfg, "vpar_max", 3.0))
-        if nvpar > 0:
-            params_dict["dvp"] = 2.0 * vpar_max / nvpar
-
-    # derive kxmax/kymax from grid params (internal units: krho/kthnorm and kxrh).
-    # Fallback is GKParams default 1.0.
-    nkx = int(getattr(grid_cfg, "nkx", 1))
-    nky = int(getattr(grid_cfg, "nky", 1))
-    krhomax = float(getattr(grid_cfg, "krhomax", 0.0))
-    q = float(getattr(geometry_cfg, "q", 1.0))
-    shat = float(getattr(geometry_cfg, "shat", 0.0))
-    eps = float(getattr(geometry_cfg, "eps", 0.1))
-    ikxspace = int(getattr(grid_cfg, "ikxspace", 5))
-    geom_type = str(getattr(geometry_cfg, "geometry_model", "s-alpha"))
-    match geom_type:
-        case "s-alpha":
-            kthnorm = q / (2.0 * math.pi * eps)
-        case "circ":
-            # circular geometry in the Lapillonne normalization
-            kthnorm = (1.0 / (2.0 * math.pi * (1.0 + eps))) * math.sqrt(
-                1.0 + (1.0 - eps**2) * (q / max(eps, 1e-12)) ** 2
-            )
-        case _:
-            kthnorm = 1.0
-    if "kymax" not in params_dict and krhomax > 0 and nky > 1:
-        params_dict["kymax"] = krhomax / kthnorm
-    if (
-        "kxmax" not in params_dict
-        and nkx > 1
-        and krhomax > 0
-        and nky > 1
-        and abs(shat) > 1e-12
-        and abs(eps) > 1e-12
-    ):
-        ky_min_internal = krhomax / max(nky - 1, 1) / kthnorm
-        kxspace = abs(q * shat * ky_min_internal / (eps * max(ikxspace, 1)))
-        params_dict["kxmax"] = (nkx - 1) // 2 * kxspace
 
     return GKParams(**(params_dict | overrides))

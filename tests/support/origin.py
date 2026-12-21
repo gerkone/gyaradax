@@ -7,6 +7,7 @@ from gyaradax.core.params import (
     GKParams,
 )
 from gyaradax.geometry import compute_geometry
+from gyaradax.operators.sbp_origin import _energy_box
 
 
 def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
@@ -35,6 +36,13 @@ def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
         mixed_precision=False,
     )
     return geom, params
+
+
+def _theta(geom):
+    """Cut-cell weights of the origin energy box in (vpar, mu, s) order."""
+    v, mu, bn, intvp = (np.ravel(geom[k]) for k in ("vpgr", "mugr", "bn", "intvp"))
+    dv = float(geom["dvp"])
+    return np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
 
 
 def _check(label, difference, scale, tol=1e-12):

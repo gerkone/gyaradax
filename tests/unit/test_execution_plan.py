@@ -170,7 +170,6 @@ def test_bracket_dealiasing(fp64, nkx, nky, mrad, mphi, expected):
         pre,
         fp64=fp64,
         vp_devices=1,
-        n_pot_v=1,
         apar_batch=False,
     )
     assert (plan.mrad, plan.mphi) == expected
@@ -207,7 +206,7 @@ def test_bracket_rejects_mismatched_spatial_grid():
     )
     df = jnp.zeros((4, 2, 8, 11, 4))
     with pytest.raises(ValueError, match="spatial grid"):
-        CUDAOps(pre).nonlinear_term_iii(df, df[0, 0], {})
+        CUDAOps(pre).nonlinear_term_iii(df, df[0, 0])
 
 
 @pytest.mark.parametrize("choice", ["auto", "native"])
@@ -218,8 +217,8 @@ def test_bracket_rejects_short_padding_on_offset_grid(monkeypatch, choice):
         _plan(GKParams(non_linear=True), (8, 2, 8, 85, 32), **pre)
 
 
-@pytest.mark.parametrize("n_pot_v, apar_batch", [(1, True), (6, False)])
-def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch):
+@pytest.mark.parametrize("apar_batch", [True, False])
+def test_bracket_sharded_em_strides(fft_strides, apar_batch):
     pre = SimpleNamespace(
         grid=SimpleNamespace(ixzero=42), spectral=SimpleNamespace(mphi=96, mrad=144)
     )
@@ -229,12 +228,10 @@ def test_bracket_sharded_em_strides(fft_strides, n_pot_v, apar_batch):
         pre,
         fp64=False,
         vp_devices=2,
-        n_pot_v=n_pot_v,
         apar_batch=apar_batch,
     )
-    expected = [(1512, 1512), (1512, 768)]
-    if apar_batch:
-        expected.insert(0, (1008, 1008))
+    pitch = 1008 if apar_batch else 504
+    expected = [(pitch, pitch), (1512, 1512), (1512, 768)]
     assert fft_strides == expected
 
 
@@ -244,7 +241,7 @@ def test_bracket_workspace_stops_growing_at_eight_velocities(fft_strides, nv, nm
         grid=SimpleNamespace(ixzero=128), spectral=SimpleNamespace(mphi=196, mrad=392)
     )
     bracket.resolve(
-        (nsp, nv, nmu, 48, 257, 65), pre, fp64=False, vp_devices=1, n_pot_v=1, apar_batch=True
+        (nsp, nv, nmu, 48, 257, 65), pre, fp64=False, vp_devices=1, apar_batch=True
     )
     assert fft_strides == [(12384, 12384), (49536, 49536), (49536, 24960)]
 
@@ -262,7 +259,7 @@ def test_native_ffi_trace(arith, target):
 
     def trace(g):
         fields = ops.compute_fields(g, geometry, params)
-        slope = ops.linear_rhs(g, fields[0], geometry, params)
+        slope = ops.linear_rhs(g, fields[0], params)
         acc, stage, _ = ops.rk_stage(g, fields, params, g, g, 0.1, 0.2, None, plan=plan)
         return slope, acc, stage
 

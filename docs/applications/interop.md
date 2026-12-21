@@ -2,16 +2,16 @@
 
 `gyaradax.interop` translates a run between gyaradax and the flux-tube codes GKW, CGYRO, GENE and GX. One gyaradax config can be written as each code's input, each code's input can be read back into a gyaradax config, and the integrated outputs of a run of any of them (time axis, available growth rates and frequencies, and fluxes per species) can be read into one form and converted to gyaradax units.
 
-Every code is an object with the same methods, registered by name: `interop.get("gene")` returns a {class}`~gyaradax.interop.base.Code` with `write_input`, `read_input`, `read_output`, `reference` and `unsupported` (`interop.codes()` lists them: gyaradax, gkw, gene, cgyro, gx). The packages `gyaradax.interop.gene` etc. expose the same methods as functions. Any two codes translate through gyaradax's units.
+Every code is an object with the same methods, registered by name: `interop.get("gene")` returns a {class}`~gyaradax.interop.base.Code` with `write_input`, `read_input`, `read_output`, `reference` and `unsupported` (`interop.codes()` lists them: gyaradax, gkw, gene, cgyro, gx). Any two codes translate through gyaradax's units.
 
 ## Use
 
 ```python
-from dataclasses import replace
-
 from omegaconf import OmegaConf
 from gyaradax import interop
-from gyaradax.interop import case_from_config, config_from_case, gkw
+from gyaradax.interop import case_from_config, config_from_case
+
+gkw = interop.get("gkw")
 
 case = case_from_config(OmegaConf.load("configs/kinetic/linear/itg_mid_flux.yaml"))
 for name in interop.codes():
@@ -29,8 +29,12 @@ This case has circular geometry and collisions with the Coulomb-log references, 
 The nonlinear Cyclone deck of GX's benchmarks, read into a case and written for gyaradax, GKW, GENE and CGYRO:
 
 ```python
+from dataclasses import replace
+
 from omegaconf import OmegaConf
-from gyaradax.interop import cgyro, config_from_case, gene, gkw, gx
+from gyaradax.interop import config_from_case, get
+
+cgyro, gene, gkw, gx = (get(name) for name in ("cgyro", "gene", "gkw", "gx"))
 
 case = gx.read_input("cyclone_miller_adiabatic_electrons.in")
 case = replace(case, nvpar=32, nmu=8, vpar_max=3.0, dt=0.01, n_steps=21000)
@@ -46,7 +50,9 @@ The case keeps the box of the GX deck (127 x 22 modes, `ikxspace = 5`, $k_{\thet
 ### Read another code's output
 
 ```python
-from gyaradax.interop import gx
+from gyaradax.interop import get
+
+gx = get("gx")
 
 run = gx.read_output("gx/cyclone.out.nc")    # GX units
 q = run.to_gkw()                             # gyaradax units
@@ -55,14 +61,16 @@ q.heat_flux[late, 0].mean()                  # ion heat flux over the last 30 %:
 q.final(window=0.3 * q.time[-1])             # the same, with growth rates and the other fluxes
 ```
 
-`gkw.read_output`, `gene.read_output`, `cgyro.read_output` and `gyaradax.interop.gyaradax.read_output` (gyaradax run directories) return the same {class}`~gyaradax.interop.quantities.Integrated`.
+`gkw.read_output`, `gene.read_output`, `cgyro.read_output` and `get("gyaradax").read_output` (gyaradax run directories) return the same {class}`~gyaradax.interop.quantities.Integrated`.
 
 GKW species labels and flux columns follow the exported deck order, including when `read_output` receives the original case used to write the deck.
 
 ### Convert single values
 
 ```python
-from gyaradax.interop import GKW, cgyro, convert, gx
+from gyaradax.interop import GKW, convert, get
+
+cgyro, gx = get("cgyro"), get("gx")
 
 ref_gx, ref_cgyro = gx.reference(case), cgyro.reference(case)
 convert(6.5, ref_gx, GKW, "heat_flux")      # GX Q_i 6.5 -> 17.7 in gyaradax units
@@ -134,10 +142,12 @@ The growth rate of the linear Cyclone case at GX $k_y = 0.3$, as each code print
 The same with the package:
 
 ```python
-from gyaradax.interop import GKW, cgyro, convert, gx
+from gyaradax.interop import GKW, convert, get
+
+cgyro, gx = get("cgyro"), get("gx")
 
 case = gx.read_input("itg_miller_adiabatic_electrons.in")
-ref = cgyro.CODE.reference(case)
+ref = cgyro.reference(case)
 convert(0.12514, ref, GKW, "rate")        # 0.2458
 convert(-0.21668, ref, GKW, "frequency")  # 0.4256
 convert(0.3, ref, GKW, "ky")              # 0.3626
@@ -159,7 +169,11 @@ For CGYRO, `NU_EE` is an electron self-collision rate in CGYRO time units. The c
 
 Only GKW's grid is the same as gyaradax's. The other velocity grids are different discretisations (CGYRO: Legendre in pitch angle and a polynomial basis in energy; GENE: equidistant $v_\parallel$ and Gauss-Laguerre $\mu$; GX: Hermite-Laguerre moments), so the counts are a starting point and each code needs its own convergence check. GKW's $\mu$ grid ends at $v_\perp = \sqrt{2\,\mathrm{mumax}}$ and gyaradax's at `vpar_max`, so the GKW writer sets `mumax = vpar_max^2 / 2`; gyaradax ignores `mumax` when it reads an `input.dat`, so the reader refuses other values.
 
-The GKW interop reader and writer use `&linear_term_switches.idisp` for the dissipation scaling. The separate gyaradax GKW run-directory loader still derives that setting from `&control.meth`, so use the interop reader when translating a deck with `idisp = 1`.
+The run-directory loader, `gyaradax convert` and the GKW adapter all read `&linear_term_switches.idisp`. They take `adiabatic_electrons` from `&spcgeneral`, then `&gridsize`, and default to kinetic electrons. When a deck disables all three normalization switches, gyaradax leaves linear amplitudes unscaled while keeping the growth-rate window. When normalization is active, gyaradax uses its per-ky rule. This can differ from global or single-mode-exclusion normalization in GKW.
+
+The GKW reader keeps all kinetic ions even if the adiabatic electron appears between them. The 5D gyaradax solver accepts only one kinetic ion with adiabatic electrons.
+
+The GKW and gyaradax readers preserve additional collision partners in `Case.collisions["background"]`. The gyaradax writer includes these arrays in YAML. GKW and CGYRO can write a list matching the kinetic species plus one adiabatic electron with the configured temperature and density. Both preserve its mass. GENE uses an implicit adiabatic response and accepts only the default electron mass for this mapping. The writers reject additional or mismatched partners.
 
 ## Coverage
 

@@ -153,14 +153,11 @@ class TestAmpereCandyMoment:
             "naverage": 10,
             "disp_par": 0.1,
             "disp_vp": 0.1,
-            "dvp": float(geometry["dvp"]),
-            "sgr_dist": float(geometry["sgr_dist"]),
             "kxmax": float(geometry["kxmax"]),
             "kymax": float(geometry["kymax"]),
             "shat": 1.07,
             "q": 1.57,
             "eps": 0.177,
-            "kthnorm": 1.0,
             "nlapar": True,
             "beta": 0.234,
         }
@@ -211,7 +208,9 @@ class TestAmpereCandyMoment:
         # discrete g2f source, i.e. apar_diag == kperp^2 - apar_weight.g2f
         # identically on the grid (apar_weight.g2f == -beta*Z^2*de*gamma_num/mas)
         for pre in (pre_5d, pre_6d):
-            corr = np.asarray(pre.fields.apar_g2f_correction).reshape(diag_5d.shape)
+            weight = np.asarray(pre.fields.apar_weight)
+            g2f = np.asarray(pre.fields.g2f_factor).reshape(weight.shape)
+            corr = np.einsum("avmjkl,avmjkl->jkl", weight, g2f).reshape(diag_5d.shape)
             np.testing.assert_allclose(
                 np.asarray(pre.fields.apar_diag), kperp_sq - corr, rtol=1e-12, atol=1e-14
             )

@@ -21,7 +21,7 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.sharding import grid_shape_from
 from gyaradax.solver.initialization import init_f
 from gyaradax.solver.rk4 import default_state, gksolve, gkstep_single
-from scripts.generate_em_validation_matrix import materialize_sources_from_matrix
+from workflows.em_validation.matrix import materialize_sources_from_matrix
 from tests.support.cases import config_path
 from tests.support.em import TEMPLATES, em_case
 
@@ -74,7 +74,6 @@ class TestEMInputs:
         params_from_yaml = gkparams_from_config(config)
 
         assert config.geometry.geometry_model == "circ"
-        assert config.run.data_dir == f"tests/data/gkw_cases/{case_name}"
         assert int(config.solver.n_steps) == n_steps
         assert params_from_yaml.nlapar is True
         assert params_from_input.nlapar is True
@@ -308,7 +307,7 @@ class TestBParallel:
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
 
         ops = create_ops(pre, replace(params, backend="jax"))
-        rhs = ops.linear_rhs(dg, phi, geometry, params, apar=apar, bpar=bpar)
+        rhs = ops.linear_rhs(dg, phi, params, apar=apar, bpar=bpar)
         sp, streaming = jax.tree.map(lambda x: x[0], (pre.species, pre.native.streaming))
         bpar_factor = pre.fields.bpar_chi_factor[0]
         terms = ops._linear_rhs_terms(
@@ -462,8 +461,7 @@ class TestBParallel:
         rfun_b = jnp.asarray(geometry["rfun"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1)
         bt_frac_b = jnp.asarray(geometry["bt_frac"], dtype=jnp.float64).reshape(1, 1, -1, 1, 1)
         signB = jnp.asarray(geometry["signB"], dtype=jnp.float64)
-        d2X = jnp.asarray(geometry.get("d2X", 1.0), dtype=jnp.float64)
-        d3v = d2X * intmu_b * bn_b * intvp_b
+        d3v = intmu_b * bn_b * intvp_b
         dum = parseval_b * ints_b * (efun_b * krho_b) * df
         apar_ga = pre.species.bessel * apar[jnp.newaxis, jnp.newaxis, :, :, :]
         dum_a = -2.0 * float(params.vthrat) * vpgr_b * dum * jnp.conj(apar_ga)

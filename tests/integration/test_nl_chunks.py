@@ -52,23 +52,12 @@ def test_kinetic_fft_batching(mixed):
     phi = jax.ShapeDtypeStruct(shape[-3:], np.complex128)
 
     def apply(f, p, coeff):
-        return create_ops(coeff, params).nonlinear_term_iii(f, p, geom)
+        return create_ops(coeff, params).nonlinear_term_iii(f, p)
 
     code = jax.make_jaxpr(apply)(df, phi, pre)
     # the FP64 batch exceeds the workspace budget and loops over species
     loops = [eq.params["length"] for eq in code.jaxpr.eqns if eq.primitive.name == "scan"]
     assert loops == ([] if mixed else [shape[0]])
-
-
-@pytest.mark.parametrize("override", ["bessel", "chi_correction"])
-@pytest.mark.parametrize("budget", [1, spectral._NL_CHUNK_BYTES], ids=["chunked", "batched"])
-def test_bracket_rejects_mismatched_vpar(monkeypatch, override, budget):
-    df, geometry, params, _, pre = _setup("kinetic_es", mixed_precision=False)
-    ops = create_ops(pre, params)
-    monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
-    bad = df[:, :4].real if override == "bessel" else df[:, :4]
-    with pytest.raises(ValueError, match=rf"{override}.*vpar.*1 or 8.*got 4"):
-        ops.nonlinear_term_iii(df, df[0, 0, 0], geometry, **{override: bad})
 
 
 @pytest.mark.parametrize("use_z2z", [False, True], ids=("r2c", "z2z"))
@@ -89,7 +78,7 @@ def test_chunked_bracket_matches_batched(monkeypatch, name, mixed_precision, use
         monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
         ops = create_ops(pre, replace(params, use_z2z=use_z2z))
         nl = jax.jit(
-            lambda d, p, a, b, ops=ops: ops.nonlinear_term_iii(d, p, geometry, apar=a, bpar=b)
+            lambda d, p, a, b, ops=ops: ops.nonlinear_term_iii(d, p, apar=a, bpar=b)
         )
         out.append(np.asarray(nl(df, phi, apar, bpar)))
     assert np.linalg.norm(out[0]) > 0.0

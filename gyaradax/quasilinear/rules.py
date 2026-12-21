@@ -110,30 +110,15 @@ def ql_flux(
     Returns:
         The flux.
     """
-    if kperp2_eff is None:
-        kperp2_eff = k_perp_eff_squared(
-            phi2, k_perp_squared(krho, kxrh, little_g), ds, kx_chain=kx_chain
-        )
-
-    # geometric floor keeps γ/<k_⊥²> bounded for broad eigenmodes
-    g_zz_min = jnp.min(little_g[0])
-    safe_kperp2 = jnp.maximum(kperp2_eff, jnp.maximum(krho**2 * g_zz_min, eps))
-
-    # smooth stability gate; relu keeps stable modes at exactly zero
-    gate = jax.nn.sigmoid(gate_sharpness * (growth_rate - gate_threshold))
-    sat_amp = gate * jax.nn.relu(growth_rate) / safe_kperp2
-
-    # W(ky) = sum_kx flux / sum_kx |phi|^2; kx_ratio_sum sums per-kx ratios instead
+    safe_kperp2 = _safe_kperp2_eff(
+        phi2, krho, kxrh, little_g, ds, eps, kperp2_eff=kperp2_eff, kx_chain=kx_chain
+    )
+    sat_amp = _gated_gamma(growth_rate, gate_threshold, gate_sharpness) / safe_kperp2
     if kx_ratio_sum:
         w_kxy = flux_kxy / jnp.maximum(phi2_kxy, eps)
     else:
-        w_kxy = (jnp.sum(flux_kxy, axis=0, keepdims=True)
-                 / jnp.maximum(jnp.sum(phi2_kxy, axis=0, keepdims=True), eps))
-
-    # mask the zonal mode by wavenumber, so grids without a ky = 0 column keep every mode
-    ky_mask = (
-        (jnp.abs(krho) > eps).astype(krho.dtype) if mask_zonal else jnp.ones_like(krho)
-    )
+        w_kxy = _w_ky(flux_kxy, phi2_kxy, eps)[None, :]
+    ky_mask = _ky_mask(krho, mask_zonal, eps)
     return cn * jnp.sum(w_kxy * sat_amp[None, :] * ky_mask[None, :])
 
 
@@ -202,15 +187,12 @@ def _ky_mask(krho, mask_zonal, eps):
     return jnp.ones_like(krho)
 
 
-def _safe_kperp2_eff(phi2, krho, kxrh, little_g, ds, eps, kperp2_eff=None):
-    """Eigenmode-weighted ⟨k⊥²⟩(ky) with the canonical geometric floor.
-
-    `kperp2_eff` supplied skips the internal all-chain average, which is
-    contaminated by the chain comb (it scales with ikxspace).
-    """
+def _safe_kperp2_eff(phi2, krho, kxrh, little_g, ds, eps, *, kperp2_eff=None, kx_chain=None):
+    """Floor the eigenmode-weighted perpendicular wavenumber for broad eigenmodes."""
     if kperp2_eff is None:
         kperp2_eff = k_perp_eff_squared(
-            phi2, k_perp_squared(krho, kxrh, little_g), ds)
+            phi2, k_perp_squared(krho, kxrh, little_g), ds, kx_chain=kx_chain
+        )
     g_zz_min = jnp.min(little_g[0])
     return jnp.maximum(kperp2_eff, jnp.maximum(krho**2 * g_zz_min, eps))
 

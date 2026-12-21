@@ -1,10 +1,4 @@
-"""Characterization tests for current geometry construction contracts.
-
-These tests freeze existing behavior before introducing a GeometrySpec /
-GeometryModel abstraction.  They intentionally describe today's public wrapper
-semantics, including historical default differences between direct Python,
-GKW input.dat, YAML config, and loaded GKW reference geometry paths.
-"""
+"""Geometry construction contracts for Python, YAML and GKW input."""
 
 from __future__ import annotations
 
@@ -29,7 +23,6 @@ from gyaradax.geometry import (
     geometry_spec_from_config,
     geometry_spec_from_input_dat,
     get_geometry_model,
-    list_geometry_models,
 )
 from gyaradax.geometry.circular import CircularGeometryModel, SAlphaGeometryModel
 from gyaradax.geometry.miller import MillerGeometryModel
@@ -134,11 +127,6 @@ def test_geometry_spec_from_compute_kwargs_preserves_direct_api_shape() -> None:
     assert spec.model_params["kappa"] == _MILLER_KWARGS["kappa"]
 
 
-def test_geometry_registry_has_current_analytic_models() -> None:
-    """Batch-B registry exposes current models without changing behavior."""
-    assert list_geometry_models() == ("circ", "miller", "s-alpha")
-
-
 def test_geometry_package_exports_current_public_api() -> None:
     """The geometry package re-exports the stable construction API surface."""
     expected_public = {
@@ -148,10 +136,8 @@ def test_geometry_package_exports_current_public_api() -> None:
         "create_geometry",
         "geometry_from_geom_dat_and_input",
         "GeometrySpec",
-        "GeometryModel",
         "ContinuousGeometryModel",
         "get_geometry_model",
-        "list_geometry_models",
     }
     exported = set(geometry_api.__all__)
     assert expected_public <= exported

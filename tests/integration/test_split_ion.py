@@ -32,8 +32,6 @@ def test_split_ion_fields_and_eigenmode(closure, backend, collisions, record_pro
         mixed_precision=False,
         parallel_closure=closure,
         backend="jax",
-        dvp=float(geometry["dvp"]),
-        sgr_dist=float(geometry["sgr_dist"]),
     )
 
     def stage(p):

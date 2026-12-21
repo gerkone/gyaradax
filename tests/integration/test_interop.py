@@ -15,17 +15,16 @@ from gyaradax.interop import (
     GKW,
     Reference,
     case_from_config,
-    cgyro,
     config_from_case,
     convert,
-    gene,
-    gkw,
-    gx,
+    get,
     surface,
 )
 from gyaradax.interop.case import COLLISION_TERM_DEFAULTS, Species
 from gyaradax.interop.quantities import Integrated
 from tests.support.interop import PHYSICS, SHAPED, _cfg, _same
+
+cgyro, gene, gkw, gx = (get(name) for name in ("cgyro", "gene", "gkw", "gx"))
 
 
 def test_config_case_round_trip():
@@ -60,6 +59,32 @@ def test_gkw_round_trip_kinetic_em_collisions(tmp_path):
     assert back.collisions == c.collisions
 
 
+def test_adiabatic_collision_background_exports(tmp_path):
+    from gyaradax.interop.cgyro.input import load_deck
+
+    collisions = {
+        "freq_override": True,
+        "freq": 0.01,
+        **dict.fromkeys(COLLISION_TERM_DEFAULTS, True),
+    }
+    path = str(tmp_path / "input.dat")
+    gkw.write_input(case_from_config(_cfg(collisions=collisions)), path)
+    case = gkw.read_input(path)
+    for code in (gkw, cgyro, gene):
+        code.write_input(case)
+        with pytest.raises(NotImplementedError, match="collision background"):
+            code.write_input(replace(case, ne_ad=2.0))
+
+    background = {**case.collisions["background"], "mas": [1.0, 0.25]}
+    heavy = replace(case, collisions={**collisions, "background": background})
+    cgyro.write_input(heavy, str(tmp_path / "input.cgyro"))
+    assert load_deck(str(tmp_path)).electron.mass == 0.25
+    with pytest.raises(NotImplementedError, match="electron collision mass"):
+        gene.write_input(heavy)
+    with pytest.raises(NotImplementedError, match="collision background"):
+        gkw.write_input(replace(case, species=(replace(case.species[0], mass=2.0),)))
+
+
 def test_gkw_collisions_keep_two_mu_points_per_rank(tmp_path):
     from gyaradax.io.gkw import parse_input_dat
 
@@ -87,7 +112,7 @@ def test_gene_round_trip(tmp_path, model):
     gene.write_input(c, str(tmp_path / "parameters"))
     _same(
         c,
-        gene.read_parameters(str(tmp_path / "parameters")),
+        gene.read_input(str(tmp_path / "parameters")),
         PHYSICS + ("ns", "nperiod", "nkx", "ikxspace"),
     )
 
@@ -242,7 +267,6 @@ def test_gene_refuses_unmapped_collision_conservation(tmp_path):
 
 def test_gyaradax_runs_imported_deuterium_tritium_deck(tmp_path):
     from gyaradax import gk_from_config
-    from gyaradax.interop import get
 
     case = case_from_config(_cfg(
         adiabatic=False,

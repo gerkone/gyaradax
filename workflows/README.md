@@ -31,20 +31,22 @@ The linear smoke point runs eight windows and contributes to no scan. EM linear 
 
 Use `python -m workflows.comparisons.gkw_cases OUT --case geom_circ` to generate geometry and solver traces for a standard GKW input. Omit `--case` to generate all standard cases.
 
-Generate the EM registry and its input decks outside the checkout. The commands below assume `OUT` names a writable directory and `GKW_EXE` points to a GKW executable.
+For a nonlinear reference, use `python -m workflows.comparisons.saturation RUN nonlinear.json --margin M`. Choose an absolute heat-flux margin in physical diagnostic units before viewing results. Each species needs full coverage and sufficient stationary samples. Spectral shape scores are descriptive. See [Production cases](../docs/applications/production.md) for the published comparisons and figures.
+
+### Electromagnetic validation
+
+The [validation workflow](em_validation/) reads the [test matrix and templates](../tests/data/em_validation/). Generate the EM registry and its input decks outside the checkout. The commands below assume `OUT` names a writable directory and `GKW_EXE` points to a GKW executable.
 
 ```sh
 export GYARADAX_EM_ROOT="$OUT/data" GYARADAX_EM_REGISTRY="$OUT/registry/index.json"
-python scripts/generate_em_validation_matrix.py --input-dir "$OUT/inputs" \
+python -m workflows.em_validation.matrix --input-dir "$OUT/inputs" \
     --settings-dir "$OUT/registry" --materialize --write-settings --check
-python scripts/generate_em_gkw_validation_data.py --gkw-exe "$GKW_EXE" --cases apar_only_steps_001
-python scripts/generate_em_gyaradax_rollouts.py --cases apar_only_steps_001
-python scripts/compare_em_rollouts.py --cases apar_only_steps_001 --write-case-json --json
+python -m workflows.em_validation.run_gkw --gkw-exe "$GKW_EXE" --cases apar_only_steps_001
+python -m workflows.em_validation.run_gyaradax --cases apar_only_steps_001
+python -m workflows.em_validation.compare --cases apar_only_steps_001 --write-case-json --json
 ```
 
-The last three commands accept the same `--registry`, `--data-root`, `--regime`, `--stage`, `--setting`, `--cases` and `--dry-run` options. [Registry selection](comparisons/registry.py) resolves each code's directory as `ROOT/REGIME/CODE/STAGE/CASE`. Comparisons interpolate onto observed GKW times within the overlap and record partial datasets. A case with no comparable channels exits unsuccessfully.
-
-For a nonlinear reference, use `python -m workflows.comparisons.saturation RUN nonlinear.json --margin M`. Choose an absolute heat-flux margin in physical diagnostic units before viewing results. Each species needs full coverage and sufficient stationary samples. Spectral shape scores are descriptive. See [Production cases](../docs/applications/production.md) for the published comparisons and figures.
+The last three commands accept the same `--registry`, `--data-root`, `--regime`, `--stage`, `--setting`, `--cases` and `--dry-run` options. [Registry selection](em_validation/registry.py) resolves each code's directory as `ROOT/REGIME/CODE/STAGE/CASE`. Comparisons interpolate onto observed GKW times within the overlap and record partial datasets. A case with no comparable channels exits unsuccessfully.
 
 ## Specialized runs
 

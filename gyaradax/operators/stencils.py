@@ -7,11 +7,8 @@ used in the GKW linear and nonlinear terms.
 
 import numpy as np
 
-from gyaradax.core.jax_config import enable_x64
 
 # enforce 64-bit precision
-enable_x64()
-
 
 def _center_5pt(stencil5):
     """Center a 5-point finite difference stencil into a 9-point zero-padded array."""

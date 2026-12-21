@@ -1500,7 +1500,7 @@ def _volume_factors(geometry, params, pre, sbp, paired):
         return sbp
     speed_v = None
     speed = np.asarray(pre.species.abs_dum2_par)
-    if abs(params.numerics.idisp) == 1:
+    if params.numerics.idisp == 1:
         # Use the largest speed, including on grids with a zero node.
         far = int(np.argmax(abs(v.ravel())))
         speed0 = np.take(speed, [far], axis=-5) / abs(v[far])

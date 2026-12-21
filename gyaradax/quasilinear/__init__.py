@@ -1,10 +1,10 @@
-"""Quasilinear transport: saturation rules, the single-point linear solve and the sat2 fit.
+"""Quasilinear transport: saturation rules, the single-point linear solve and calibrated parameters.
 
   rules            the saturation rules (canonical, sat0, sat2)
   point_eval       linear solve + rule at one operating point, the entry point the TORAX
                    plugin calls; nl_at_point for the nonlinear ground truth
   linear_pipeline  QL inputs from a GKW run directory
-  calibration      bundled calibrations (weights/*.json): load, save, and the sat2 fit
+  calibration      bundled calibration records in weights/*.json
 """
 
 from . import calibration

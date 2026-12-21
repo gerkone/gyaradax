@@ -1,7 +1,5 @@
 """Bind the CUDA bracket to local velocity blocks."""
 
-import logging
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,8 +10,6 @@ from gyaradax import sharding
 from gyaradax.backends.cuda import bracket, dispatch
 from gyaradax.backends.planning import BracketPlan, BracketStrategy
 from gyaradax.operators.precompute import build_jind
-
-log = logging.getLogger(__name__)
 
 
 def _cuda_zero_mode_index(value: int, key: str, size: int) -> np.int32:
@@ -32,11 +28,6 @@ def apply(
     fp64,
     fused,
     plan: BracketPlan | None = None,
-    efun_sign=1.0,
-    fft_prefactor=1.0 + 0.0j,
-    exclude_zero_mode=True,
-    bessel=None,
-    chi_correction=None,
     apar=None,
     bpar=None,
 ) -> jax.Array:
@@ -48,9 +39,6 @@ def apply(
         nsp, nv, nmu, ns, nkx, nky = df.shape
     else:
         raise ValueError(f"nonlinear_term_iii: expected df with ndim 5 or 6, got {df.ndim}")
-    if chi_correction is not None and (apar is not None or bpar is not None):
-        raise ValueError("pass either chi_correction or apar/bpar, not both")
-
     kx_vec = pre.grid.kx_b.reshape(-1)
     ky_vec = pre.grid.ky_b.reshape(-1)
     dum_s = pre.spectral.dum_s
@@ -66,27 +54,12 @@ def apply(
             x = x[None]
         return x
 
-    # gyro-averaged potential per (sp, [v,] mu, s); v axis only when bessel carries it
-    bes = to6(pre.species.bessel if bessel is None else bessel)
+    bes = to6(pre.species.bessel)
     pot = bes * phi
-    if bpar is not None and pre.fields.bpar_chi_factor is not None:
+    if bpar is not None:
         pot = pot + to6(pre.fields.bpar_chi_factor) * bpar
-    # separate potential batch for the separable A_parallel term
-    pot_apar = None
-    if chi_correction is not None:
-        pot = pot + to6(chi_correction)
-    elif apar is not None and pre.fields.apar_chi_vfac is not None:
-        if pot.shape[1] == 1:
-            pot_apar = bes * apar
-        else:
-            pot = pot + to6(pre.fields.apar_chi_vfac) * bes * apar
-    n_pot_v = pot.shape[1]
-    if n_pot_v > 1:
-        size = df.size * 16 // dispatch.device_count(df, mesh)
-        log.debug(
-            f"CUDA bracket uses a separate velocity-dependent potential ({size:,} bytes per device)",
-        )
-    pot = jnp.broadcast_to(pot, (nsp, n_pot_v, nmu, ns, nkx, nky))
+    pot = jnp.broadcast_to(pot, (nsp, 1, nmu, ns, nkx, nky))
+    pot_apar = bes * apar if apar is not None else None
     has_apar_batch = pot_apar is not None
     if has_apar_batch:
         pot_apar = jnp.broadcast_to(pot_apar, pot.shape)
@@ -104,7 +77,6 @@ def apply(
             pre,
             fp64=fp64,
             vp_devices=vp_devices,
-            n_pot_v=n_pot_v,
             apar_batch=has_apar_batch,
         )
     if plan.strategy is not BracketStrategy.CUFFTDX:
@@ -118,11 +90,6 @@ def apply(
     static = (kx_vec, ky_vec, jnp.asarray(jind, dtype=jnp.int32), inverse_jind, dum_s)
 
     kernel_name = "bracket_fp64_ffi" if fp64 else "bracket_mixed_ffi"
-    scale = None
-    if np.isscalar(fft_prefactor) and np.isscalar(efun_sign):
-        factor = complex(fft_prefactor) * (mrad * mphi) * complex(efun_sign)
-        if factor.imag == 0:
-            scale = factor.real
 
     def kernel(d, a_pot, b_pot, vf):
         nsp_l, nv_l, nmu_l = d.shape[:3] if d.ndim == 6 else (1,) + d.shape[:2]
@@ -144,21 +111,16 @@ def apply(
             nsp=np.int32(nsp_l),
             nv=np.int32(nv_l),
             nmu=np.int32(nmu_l),
-            ixzero=ixzero_static if exclude_zero_mode else np.int32(-1),
+            ixzero=ixzero_static,
             iyzero=iyzero_static,
             em=np.int32(has_apar_batch),
-            out_scale=1.0 if scale is None else scale,
             fused=np.int32(fused),
         )
 
     args = (df, pot, pot_apar, vfac)
     if mesh is None:
-        out = kernel(*args)
-    else:
-        pot_ax = ("sp", "vp", "mu")
-        out = sharding.velocity_map(
-            kernel, mesh, args, (vel, pot_ax, pot_ax, ("sp", "vp")), PartitionSpec(*vel)
-        )
-    if scale is None:
-        out = fft_prefactor * jnp.float64(mrad * mphi) * efun_sign * out
-    return out
+        return kernel(*args)
+    pot_ax = ("sp", "vp", "mu")
+    return sharding.velocity_map(
+        kernel, mesh, args, (vel, pot_ax, pot_ax, ("sp", "vp")), PartitionSpec(*vel)
+    )

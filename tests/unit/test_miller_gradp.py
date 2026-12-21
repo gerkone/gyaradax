@@ -1,6 +1,7 @@
 """Miller pressure gradient (gradp, gradp_type) from YAML configs."""
 
 import math
+from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
@@ -9,7 +10,9 @@ import pytest
 from gyaradax.geometry import (
     compute_geometry,
     compute_geometry_from_config,
+    geometry_from_geom_dat_and_input,
     geometry_spec_from_config,
+    geometry_spec_from_input_dat,
     get_geometry_model,
 )
 from tests.support.cases import rel_max
@@ -36,6 +39,21 @@ def _assert_same(a, b, exact=True):
             np.testing.assert_allclose(
                 np.asarray(a[k]), np.asarray(b[k]), rtol=1e-11, atol=1e-13, err_msg=k
             )
+
+
+def test_reference_geometry_ignores_unmapped_miller_pressure(tmp_path):
+    source = Path(__file__).parents[1] / "data/gkw_cases/geometry_parity/miller"
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    (reference / "geom.dat").write_bytes((source / "geom.dat").read_bytes())
+    path = tmp_path / "input.dat"
+    deck = (source / "input.dat").read_text()
+    path.write_text(deck)
+    expected = geometry_from_geom_dat_and_input(path)
+    path.write_text(deck.replace("&geom", "&geom\n    gradp_type = 'unmapped'"))
+    _assert_same(expected, geometry_from_geom_dat_and_input(path))
+    with pytest.raises(NotImplementedError, match="gradp_type"):
+        geometry_spec_from_input_dat(path)
 
 
 def test_absent_or_zero_gradp_keeps_geometry_bitwise():

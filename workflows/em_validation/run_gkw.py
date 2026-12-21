@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate GKW reference outputs for gyaradax EM validation.
 
 This script runs a GKW executable against the small input templates in
@@ -7,7 +6,7 @@ root such as ``em_validation``.
 
 Example:
 
-    python scripts/generate_em_gkw_validation_data.py \
+    python -m workflows.em_validation.run_gkw \
       --gkw-exe /path/to/gkw --cases apar_only_steps_001 apar_bpar_steps_001 bpar_only_steps_001
 
 The generated data is intentionally not written into the repository. Tests read it from ``GYARADAX_EM_ROOT``.
@@ -20,13 +19,10 @@ import datetime as _dt
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from workflows.comparisons.registry import add_selection, selection
+from workflows.em_validation.registry import add_selection, selection
 from gyaradax.io.gkw import gkw_ranks
 from workflows.core import digest, write_json, git_revision
 

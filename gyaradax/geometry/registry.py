@@ -1,33 +1,22 @@
-"""Geometry model registry and protocol types.
+"""Analytic geometry models by name.
 
-The registry mirrors the backend factory shape at a small scale: a geometry
-model is an object with a name and a ``compute(spec)`` method. Analytic models
-may also implement ``ContinuousGeometryModel`` to share grid/topology/tensor
-assembly while owning only model-specific continuous geometry formulas.
+A model supplies only its continuous geometry on the parallel grid. Grids,
+topology, tensors and the final dict are shared, see
+:func:`gyaradax.geometry.geom.create_geometry`.
 """
 
 from __future__ import annotations
 
 from typing import Any, Mapping, Protocol
 
-from gyaradax.geometry.spec import GeometrySpec
+from gyaradax.geometry.circular import CircularGeometryModel, SAlphaGeometryModel
+from gyaradax.geometry.miller import MillerGeometryModel
 
 
-class GeometryModel(Protocol):
-    """Protocol implemented by geometry model builders."""
+class ContinuousGeometryModel(Protocol):
+    """Geometry model that supplies the continuous geometry before shared assembly."""
 
     name: str
-
-    def compute(self, spec: GeometrySpec) -> dict[str, Any]: ...
-
-
-class ContinuousGeometryModel(GeometryModel, Protocol):
-    """Geometry model that supplies continuous geometry before shared assembly.
-
-    Implementations own only model-specific continuous geometry formulas.
-    Shared grids, tensor assembly, topology, and final solver-dict assembly stay
-    outside the model implementation.
-    """
 
     def continuous_geometry(
         self,
@@ -59,20 +48,12 @@ class ContinuousGeometryModel(GeometryModel, Protocol):
         ...
 
 
-_MODELS: dict[str, GeometryModel] = {}
+_MODELS: dict[str, ContinuousGeometryModel] = {
+    model.name: model
+    for model in (CircularGeometryModel(), SAlphaGeometryModel(), MillerGeometryModel())
+}
 
 
-def register_geometry_model(model: GeometryModel) -> GeometryModel:
-    """Register a geometry model by its canonical name."""
-    _MODELS[model.name] = model
-    return model
-
-
-def get_geometry_model(name: str) -> GeometryModel:
-    """Return a registered geometry model."""
+def get_geometry_model(name: str) -> ContinuousGeometryModel:
+    """Return the analytic geometry model of a ``geom_type``."""
     return _MODELS[name]
-
-
-def list_geometry_models() -> tuple[str, ...]:
-    """List registered model names in deterministic order."""
-    return tuple(sorted(_MODELS))

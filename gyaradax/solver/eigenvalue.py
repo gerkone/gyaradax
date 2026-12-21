@@ -58,28 +58,22 @@ import scipy.sparse.linalg as spla
 from gyaradax.backends import create_ops
 from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.sharding import grid_shape_from
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.krylov import arnoldi_factory, restart_basis, slice_ky_geometry
 
 
-def _df_shape(geometry: Dict[str, jnp.ndarray], n_species: int, kinetic: bool) -> Tuple[int, ...]:
-    # match init_f shape: 5D for adiabatic, 6D for kinetic
-    nv = int(geometry["intvp"].shape[0])
-    nmu = int(geometry["intmu"].shape[0])
-    ns = int(geometry["ints"].shape[0])
-    nkx = int(geometry["kxrh"].shape[0])
-    nky = int(geometry["krho"].shape[0])
-    if kinetic:
-        return (n_species, nv, nmu, ns, nkx, nky)
-    return (nv, nmu, ns, nkx, nky)
+def _eigenproblem_grid(geometry, params, ky_select, pre):
+    full_shape = grid_shape_from(params, geometry).distribution_shape(
+        kinetic=not params.physics.adiabatic_electrons
+    )
+    if ky_select is None:
+        return geometry, pre, full_shape, full_shape
+    return slice_ky_geometry(geometry, ky_select), None, full_shape, (*full_shape[:-1], 1)
 
 
-def _resolve_n_species(params: Any, n_species: int) -> int:
-    """For kinetic runs, derive the species count from params.mas."""
-    if bool(params.physics.adiabatic_electrons):
-        return 1
-    mas = np.atleast_1d(np.asarray(params.physics.mas))
-    return max(int(n_species), int(mas.shape[0]))
+def _flat_matvec(matvec, shape):
+    return lambda v: matvec(v.reshape(shape)).reshape(-1)
 
 
 def _check_linear(params: Any) -> None:
@@ -172,7 +166,6 @@ def eigensolve_linear(
     params: Any,
     *,
     pre=None,
-    n_species: int = 1,
     k: int = 10,
     which: Optional[str] = None,
     tol: float = 1e-8,
@@ -197,8 +190,6 @@ def eigensolve_linear(
         geometry: gyaradax geometry dict.
         params: GKParams (non_linear must be False).
         pre: optional precomputed coefficients (else recomputed).
-        n_species: ignored for kinetic runs (derived from params.mas);
-            1 for adiabatic.
         k: number of eigenpairs to return.
         which: ARPACK selector. Defaults to 'LM' for mode='exp' (largest
             ``|mu|`` == largest growth rate) and 'LR' for mode='rhs'.
@@ -232,14 +223,8 @@ def eigensolve_linear(
         raise ValueError(f"mode must be 'rhs' or 'exp', got {mode!r}")
     _check_linear(params)
 
-    kinetic = not bool(params.physics.adiabatic_electrons)
-    n_species = _resolve_n_species(params, n_species)
-    full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
-    if iky is not None:
-        geometry = slice_ky_geometry(geometry, iky)
-        pre = None
-    df_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
+    geometry, pre, full_shape, df_shape = _eigenproblem_grid(geometry, params, iky, pre)
     n = int(np.prod(df_shape))
 
     if pre is None:
@@ -293,7 +278,7 @@ def eigensolve_linear(
         dt_eff = dt_val * n_steps_per_matvec
         if refine:
             eigvals = _rayleigh_refine(
-                lambda v: rhs_matvec(v.reshape(df_shape)).reshape(-1),
+                _flat_matvec(rhs_matvec, df_shape),
                 np.ascontiguousarray(eigvecs.T),
             )
         else:
@@ -319,10 +304,6 @@ def eigensolve_linear(
     if not return_residuals:
         return eigvals, eigvecs_reshaped
     return eigvals, eigvecs_reshaped, res
-
-
-
-
 
 
 def eigensolve(
@@ -410,7 +391,6 @@ def eigensolve_linear_jax(
     params: Any,
     *,
     pre=None,
-    n_species: int = 1,
     k: int = 4,
     ncv: int = 40,
     mode: str = "exp",
@@ -437,8 +417,6 @@ def eigensolve_linear_jax(
         geometry: Geometry dict.
         params: Run parameters (``non_linear`` must be False).
         pre: Precomputed coefficients, or None.
-        n_species: Ignored for adiabatic runs. For kinetic runs the larger of this
-            and ``len(params.mas)``.
         k: Number of eigenpairs.
         ncv: Krylov window size.
         mode: ``"exp"`` (eigenvalues of the RK4 step operator) or ``"rhs"`` (of L).
@@ -463,14 +441,8 @@ def eigensolve_linear_jax(
         raise ValueError(f"mode must be 'rhs' or 'exp', got {mode!r}")
     _check_linear(params)
 
-    kinetic = not bool(params.physics.adiabatic_electrons)
-    n_species = _resolve_n_species(params, n_species)
-    full_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
     iky = None if ky_select is None else int(ky_select)
-    if iky is not None:
-        geometry = slice_ky_geometry(geometry, iky)
-        pre = None
-    df_shape = _df_shape(geometry, n_species=n_species, kinetic=kinetic)
+    geometry, pre, full_shape, df_shape = _eigenproblem_grid(geometry, params, iky, pre)
     n = int(np.prod(df_shape))
 
     if pre is None:
@@ -490,8 +462,7 @@ def eigensolve_linear_jax(
         )
         dt_eff = dt_val * n_steps_per_matvec
 
-    def matvec_flat(v):
-        return _mv(v.reshape(df_shape)).reshape(-1)
+    matvec_flat = _flat_matvec(_mv, df_shape)
 
     if v0 is None:
         key = jax.random.PRNGKey(seed)
@@ -538,7 +509,7 @@ def eigensolve_linear_jax(
     eigvecs_flat = np.asarray(jnp.asarray(Z, dtype=jnp.complex128).T @ V[:k])
     if mode == "exp":
         if refine:
-            eigvals = _rayleigh_refine(matvec_rhs_flat(rhs_mv, df_shape), eigvecs_flat)
+            eigvals = _rayleigh_refine(_flat_matvec(rhs_mv, df_shape), eigvecs_flat)
         else:
             with np.errstate(divide="ignore", invalid="ignore"):
                 eigvals = np.log(theta) / dt_eff
@@ -561,8 +532,3 @@ def eigensolve_linear_jax(
     if not return_residuals:
         return eigvals, out_vecs
     return eigvals, out_vecs, res
-
-
-def matvec_rhs_flat(rhs_mv: Callable, df_shape) -> Callable:
-    """Flat-vector view of the direct operator, for the Rayleigh refinement."""
-    return lambda v: rhs_mv(v.reshape(df_shape)).reshape(-1)

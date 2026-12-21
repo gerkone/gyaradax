@@ -9,7 +9,6 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.core.constants import EPS
-from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.state import GKPre
 from gyaradax.operators.precompute import pack_half_spectrum
 from gyaradax.solver.filtered_probe import block_stability_limit
@@ -18,9 +17,6 @@ from gyaradax.solver.krylov import slice_ky_geometry
 if TYPE_CHECKING:
     from gyaradax.core.params import GKParams
     from gyaradax.solver.stages import StageFields
-
-
-enable_x64()
 
 
 def _gradient_maximum(pre: GKPre):

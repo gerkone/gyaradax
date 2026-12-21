@@ -12,9 +12,6 @@ every ``naverage`` steps and track per-ky growth rates.
 import jax
 import jax.numpy as jnp
 
-from gyaradax.core.jax_config import enable_x64
-
-enable_x64()
 
 import functools
 from typing import Any, Dict, Tuple, Optional
@@ -129,7 +126,7 @@ def advance_state(
     is_window_end: jnp.ndarray,
     per_mode_amp: jnp.ndarray,
     per_mode_norm_fac: jnp.ndarray,
-    dt_used: Optional[jnp.ndarray] = None,
+    dt_used: jnp.ndarray,
 ) -> GKState:
     """Advance time and step and update the per-ky growth rate of the current window.
 
@@ -142,18 +139,17 @@ def advance_state(
         is_window_end: Whether this step ends a ``naverage`` window.
         per_mode_amp: Per-ky amplitude after the step.
         per_mode_norm_fac: Per-ky normalisation factor applied at the window end.
-        dt_used: Timestep of the step; ``params.dt`` when None.
+        dt_used: Timestep used for this step.
 
     Returns:
         The new GKState.
     """
-    dt = dt_used if dt_used is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
-    new_time = state.time + dt
+    new_time = state.time + dt_used
     valid_growth = jnp.logical_and(
         state.window_start_amp > params.integration.norm_eps, per_mode_amp > params.integration.norm_eps
     )
-    growth_dt = state.window_elapsed + dt
+    growth_dt = state.window_elapsed + dt_used
     growth_rate = jnp.where(
         valid_growth,
         jnp.log(per_mode_amp / state.window_start_amp) / growth_dt,
@@ -182,7 +178,7 @@ def gkstep_single(
     dt_override: Optional[jnp.ndarray] = None,
 ) -> Tuple[
     jnp.ndarray,
-    Tuple[jnp.ndarray, Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]],
+    Tuple[jnp.ndarray, jnp.ndarray],
     GKState,
 ]:
     """One RK4 step.
@@ -201,7 +197,7 @@ def gkstep_single(
         dt_override: Timestep to use instead of ``params.dt``.
 
     Returns:
-        ``(next_df, (phi, (0, 0, dt_nl_estimate)), next_state)``.
+        ``(next_df, (phi, dt_nl_estimate), next_state)``.
     """
     dt = dt_override if dt_override is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
 
@@ -256,9 +252,8 @@ def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
         result = jax.lax.cond(is_window_end, normalized, unscaled, next_df_raw)
     next_df, norm_factor, current_amp, phi, next_carry = result
 
-    z = jnp.array(0.0, dtype=jnp.float64)
     next_state = advance_state(state, params, is_window_end, current_amp, norm_factor, dt_used=dt)
-    return next_df, (phi, (z, z, substage_dt_est)), next_state, next_carry
+    return next_df, (phi, substage_dt_est), next_state, next_carry
 
 
 def gksolve(
@@ -338,11 +333,10 @@ def _gksolve(
 
         def _scan_body(carry, _):
             curr_df, curr_state, curr_dt, sums = carry
-            next_df, out, next_state, sums = _rk_step(
+            next_df, (_, substage_dt), next_state, sums = _rk_step(
                 curr_df, geometry, params, curr_state, ops, curr_dt, sums, plan
             )
             # inline substage CFL from gkstep_single + linear CFL
-            substage_dt = out[1][2]
             dt_nl = jnp.minimum(cfl_safety * substage_dt, dt_input)
             dt_cfl = jnp.minimum(dt_nl, dt_lin)
             # Ramp-up rule: dt grows at most by 5% per step

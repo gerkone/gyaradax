@@ -68,10 +68,6 @@ class SBP:
     damping: SBPDamping
     origin: SBPOrigin
 
-    def __post_init__(self):
-        if self.closure == ParallelClosure.NATIVE:
-            raise ValueError("SBP requires an SBP parallel_closure")
-
 
 def parallel_scheme(
     closure: ParallelClosure, damping: SBPDamping, origin: SBPOrigin
@@ -123,14 +119,13 @@ class Numerics:
     idisp: int
     disp_par_conserve: DissipationProjection
     disp_par_conserve_kycut: float
-    dvp: float
-    sgr_dist: float
     kxmax: float
     kymax: float
 
 
 @dataclass(frozen=True, slots=True)
 class Physics:
+    signB: float
     drive_scale: float
     non_linear: bool
     adiabatic_electrons: bool
@@ -167,10 +162,3 @@ class Physics:
     vthrat: "ArrayLike"
     tmp_e: "ArrayLike | None"
     de_e: "ArrayLike | None"
-    shat: "ArrayLike"
-    q: "ArrayLike"
-    eps: "ArrayLike"
-    kthnorm: "ArrayLike"
-    Rref: "ArrayLike"
-    d2X: "ArrayLike"
-    signB: "ArrayLike"

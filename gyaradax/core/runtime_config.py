@@ -61,10 +61,7 @@ def configure_runtime_env(
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", preallocate_value)
 
     if n_gpus_sp * n_gpus_vp * n_gpus_mu > 1:
-        append_xla_flags(_MULTI_GPU_XLA_FLAGS)
-
-
-def append_xla_flags(flags: tuple[str, ...]) -> None:
-    """Append XLA flags to the process environment."""
-    joined = " ".join(flags)
-    os.environ["XLA_FLAGS"] = (os.environ.get("XLA_FLAGS", "") + " " + joined).strip()
+        flags = os.environ.get("XLA_FLAGS", "")
+        existing = {flag.partition("=")[0] for flag in flags.split()}
+        missing = [flag for flag in _MULTI_GPU_XLA_FLAGS if flag.partition("=")[0] not in existing]
+        os.environ["XLA_FLAGS"] = " ".join([flags, *missing]).strip()

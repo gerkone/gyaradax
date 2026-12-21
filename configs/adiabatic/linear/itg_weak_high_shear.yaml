@@ -26,13 +26,9 @@ geometry:
   shat: 1.95431
   q: 6.29957
   eps: 0.19
-  kthnorm: 4.35563
   Rref: 100.0
-  d2X: 1.0
   signB: 1.0
   signJ: 1.0
-  dvp: 0.1875
-  sgr_dist: 0.0625
   kxmax: 5.64345
   kymax: 0.3214230777178043
   geometry_model: circ

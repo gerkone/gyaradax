@@ -53,11 +53,12 @@ def test_compute_continuous_geometry_is_jit_able():
 
 
 @pytest.mark.parametrize("shat", [0.8, -0.8])
-def test_prebuilt_topology_follows_traced_shear(shat):
+@pytest.mark.parametrize("nperiod,signJ", [(1, 1.0), (2, -1.0)])
+def test_prebuilt_topology_follows_traced_shear(shat, nperiod, signJ):
     """Under jit, a both-orientation topology connects kx as the concrete topology=None path does."""
     ns, nkx, nky, ikxspace = 16, 43, 16, 5
-    topo = build_topology(nkx, nky, ikxspace, ns)
-    kw = dict(ns=ns, nkx=nkx, nky=nky, nvpar=16, nmu=4, vpar_max=3.0, nperiod=1, kxmax=1.0,
+    topo = build_topology(nkx, nky, ikxspace, ns, nperiod=nperiod)
+    kw = dict(ns=ns, nkx=nkx, nky=nky, nvpar=16, nmu=4, vpar_max=3.0, nperiod=nperiod, signJ=signJ, kxmax=1.0,
               krhomax=1.4, ikxspace=ikxspace, signB=1.0, Rref=100.0, geom_type="circ")
     ref = compute_continuous_geometry(q=1.4, shat=shat, eps=0.18, **kw)
     got = jax.jit(lambda s: compute_continuous_geometry(q=1.4, shat=s, eps=0.18, topology=topo, **kw))(

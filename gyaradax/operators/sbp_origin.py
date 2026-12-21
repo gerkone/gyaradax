@@ -156,7 +156,6 @@ def precompute_sbp_origin(geometry, params, coeff):
     origin = {
         **field,
         "fm": fm,
-        "theta": theta,
         "mass": mass,
         "current": current,
         "velocity_first": first,

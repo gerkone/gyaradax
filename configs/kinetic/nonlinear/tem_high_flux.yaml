@@ -44,10 +44,7 @@ geometry:
   q: 1.0894
   eps: 0.13679
   Rref: 100.0
-  d2X: 1.0
   signB: 1.0
-  dvp: 0.1875
-  sgr_dist: 0.05555555555555555
 grid:
   nvpar: 32
   nmu: 12

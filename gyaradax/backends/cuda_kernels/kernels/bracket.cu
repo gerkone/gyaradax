@@ -159,7 +159,7 @@ void df_rows_kernel(const RowArgs<T> args)
             C x[Inv::storage_size];
             load_row<Inv, N>(x, row, args.b_df, gb, nky, live);
             Inv().execute(x, fft_smem);
-            const int pidx = em ? gb % args.nspec : gb % args.b_pot;
+            const int pidx = gb % args.nspec;
             const Cplx* pa = args.preal + ((size_t)i * args.b_pot + pidx) * N;
             const T w = em && gb < args.live ? (T)args.vfac[gb / args.nspec] : T(0);
             const T dum = (T)args.dum_s[gb % args.nspec];
@@ -486,7 +486,7 @@ xla_ffi::Error BracketImpl(
     xla_ffi::Result<xla_ffi::Buffer<xla_ffi::DataType::C128>> out,
     int32_t tile_v, int32_t mrad, int32_t mphi, int32_t nkx, int32_t nky, int32_t nspec,
     int32_t ixzero, int32_t iyzero, int32_t nsp, int32_t nv, int32_t nmu, int32_t em,
-    double out_scale, int32_t fused)
+    int32_t fused)
 {
     using Cplx = typename Precision<T>::cplx;
     constexpr bool fp64 = sizeof(T) == 8;
@@ -503,23 +503,22 @@ xla_ffi::Error BracketImpl(
     const size_t plane = (size_t)nkx * nky;
     const int step = nmu * nspec;
     const int field_step = nsp * step;
-    const bool shared = phi.element_count() == plane * field_step * (1 + em);
-    if ((!shared && (em || phi.element_count() != plane * field_step * nv)) ||
+    if (phi.element_count() != plane * field_step * (1 + em) ||
         df.element_count() != plane * field_step * nv || out->element_count() != df.element_count() ||
         (em && vfac.element_count() != (size_t)nsp * nv))
         return xla_ffi::Error::InvalidArgument("bracket: inconsistent distribution or potential planes");
 
     const int b_df = tile_v * nspec;
-    const int b_pot = shared ? (1 + em) * nspec : b_df;
+    const int b_pot = (1 + em) * nspec;
     const PlaneTile dist{b_df, b_df, nspec, step};
-    const PlaneTile field{b_pot, b_pot, nspec, shared ? field_step : step};
+    const PlaneTile field{b_pot, b_pot, nspec, field_step};
     ColumnInput input{(const double2*)df.typed_data(), kx.typed_data(), ky.typed_data(),
                       inverse_jind.typed_data(), mrad, nkx, nky, dist};
     ColumnInput pot = input;
     pot.src = (const double2*)phi.typed_data();
     pot.tile = field;
     ColumnOutput output{(double2*)out->typed_data(), inverse_jind.typed_data(), nkx, nky, ixzero, iyzero,
-                        dist, out_scale};
+                        dist, (double)mrad * mphi};
     const size_t columns = (size_t)mrad * std::max(b_pot, b_df) * (2 * nky - 1);
     const size_t gradients = (size_t)mrad * b_pot * mphi;
     const size_t bytes = ((columns + gradients) * sizeof(Cplx) + 255) / 256 * 256;
@@ -570,10 +569,9 @@ xla_ffi::Error BracketImpl(
                     args.configure = sp == 0 && mu == 0 && v == 0;
                     const int live = std::min(tile_v, nv - v) * nspec;
                     const size_t start = (size_t)(sp * nv + v) * step + mu * nspec;
-                    if (!shared || v == 0) {
-                        const size_t pb = shared ? sp * step + mu * nspec : start;
+                    if (v == 0) {
+                        const size_t pb = (size_t)sp * step + mu * nspec;
                         pot.src = (const double2*)phi.typed_data() + pb * plane;
-                        pot.tile.live = shared ? b_pot : live;
                         status = transform(potential, pot, true);
                         if (status.failure()) return status;
                     }
@@ -615,7 +613,7 @@ xla_ffi::Error BracketImpl(
         .Attr<int32_t>("nkx").Attr<int32_t>("nky").Attr<int32_t>("nspec")        \
         .Attr<int32_t>("ixzero").Attr<int32_t>("iyzero")                         \
         .Attr<int32_t>("nsp").Attr<int32_t>("nv").Attr<int32_t>("nmu").Attr<int32_t>("em")  \
-        .Attr<double>("out_scale").Attr<int32_t>("fused")
+        .Attr<int32_t>("fused")
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(bracket_mixed_ffi, BracketImpl<float>, BRACKET_BIND);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(bracket_fp64_ffi, BracketImpl<double>, BRACKET_BIND);
