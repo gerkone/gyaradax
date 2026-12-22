@@ -76,7 +76,7 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 
 - `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus index width and mode tiling. The standalone RHS can load velocity halos. For A_parallel alone without projection or velocity halos, it targets two blocks per SM with up to 384 threads each and an 80-register floor. It reads the stencil class at every row and the shift map only for taps crossing an end. For `ns >= 5` this schedules six map reads per column instead of `5 * ns`. The single-device RK recipe reconstructs physical samples on load, reuses three velocity taps for collisions and writes the mixed accumulator and optional next stage. The per-species projection emits only partial sums.
 - `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output and velocity schedule.
-- `sbp::VolumeSweep` selects halo depth, upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
+- `sbp::VolumeSweep` uses four halo rows per side and selects upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
 
 ### Shared operators and schedules
 

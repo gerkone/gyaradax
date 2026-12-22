@@ -15,7 +15,6 @@ struct trace_index { int offset; };
 struct core_index { size_t offset; };
 
 struct FacesCfg {
-    int width;
     int rank;
     bool has_skin;
 };
@@ -70,7 +69,7 @@ template <FacesCfg Cfg> __global__ void sbp_trace(Trace<Cfg> p) {
     for (int m = 0; m < p.nm; ++m) {
         Z value{};
 #pragma unroll
-        for (int t = 0; t < Cfg.width; ++t) {
+        for (int t = 0; t < closure_rows; ++t) {
             int s = side ? p.ns - 1 - t : t;
             int c = (av * p.nm + m) * p.ns + s;
             auto point = EmLayout{p.nm, p.ns, p.nk}.at(a, av, m, s, s * p.nk + k);
@@ -183,14 +182,14 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     auto shape = layout.shape(g);
     if (shape.size() != 6 || layout.shape(basis).size() != 4)
         return ffi::Error::InvalidArgument("invalid SBP face dimensions");
-    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], width = layout.size(trace);
+    int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3];
     size_t nk = size_t(shape[4]) * shape[5], av = size_t(na) * nv, cells = av * nm * ns;
     int rank = layout.shape(basis)[3];
     size_t nf = layout.shape(basis)[0];
     bool paired = layout.shape(core).size() == 4;
     size_t dim = size_t(na) * (paired ? nv / 2 : nv) * rank;
     if (av == 0 || av > SmResources::max_grid_yz || nm < 1 || ns < sbp::min_cells ||
-        (width != 3 && width != 4) || nk == 0 || nk > INT_MAX / 2 ||
+        layout.size(trace) != closure_rows || nk == 0 || nk > INT_MAX / 2 ||
         cells > INT_MAX || cells / nv * nk > INT_MAX || rank < 1 || rank > nm || rank > SmResources::max_grid_yz / 2 ||
         nf == 0 || nf > 2 * nk || layout.size(basis) != nf * na * nm * rank ||
         layout.size(core) != nf * (paired ? 2 : 1) * dim * dim ||
@@ -237,19 +236,11 @@ ffi::Error faces(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
         };
         return ffi::Error::Success();
     };
-    auto dispatch_rank = [&]<int Width, int Rank>() {
-        return specialize([&]<bool Skin>() {
-            return run.template operator()<FacesCfg{Width, Rank, Skin}>();
-        }, layout.size(vfac) != 0);
-    };
-    auto dispatch = [&]<int Width>() {
-        if (plan.rank == 1) return dispatch_rank.template operator()<Width, 1>();
-        if (plan.rank == 2) return dispatch_rank.template operator()<Width, 2>();
-        return dispatch_rank.template operator()<Width, 0>();
-    };
-    return specialize([&]<bool Four>() {
-        return dispatch.template operator()<Four ? 4 : 3>();
-    }, width == 4);
+    return specialize([&]<bool Skin>() {
+        if (plan.rank == 1) return run.template operator()<FacesCfg{1, Skin}>();
+        if (plan.rank == 2) return run.template operator()<FacesCfg{2, Skin}>();
+        return run.template operator()<FacesCfg{0, Skin}>();
+    }, layout.size(vfac) != 0);
 }
 } // namespace
 

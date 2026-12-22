@@ -107,7 +107,7 @@ class ReferenceRun(NamedTuple):
 
 def reference_run(directory):
     """Use the solver's GKW loader and check its grid against the dump manifest."""
-    geometry, params, _ = run_inputs(directory)
+    geometry, params, _ = run_inputs(directory, backend="jax", parallel_closure="native")
     grid = grid_shape_from(params, geometry)
     expected = reference_case(directory)["grid"]
     assert grid.nsp == expected["n_species"]

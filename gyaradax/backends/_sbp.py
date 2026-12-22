@@ -24,6 +24,8 @@ from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
 
+CLOSURE_ROWS = 4
+
 
 def check_mesh(data, mesh):
     if mesh.shape["vp"] > 1:
@@ -95,24 +97,19 @@ def _spatial_weights(data, damping):
     def local(column, linked):
         depth = jnp.where(left, column, ns - 1 - column)
         valid = (dist < width) & (depth >= 0) & (depth < width)
-        if linked and change is not None:
+        if linked:
             weight = change[width + dist, width + depth][:, None, None]
             value = -normal * velocity * scale * weight * amplitude[..., column, :, :]
         else:
-            factor = -0.5 * (normal * velocity + (0 if linked else abs(velocity))) * lift
+            factor = -0.5 * (normal * velocity + abs(velocity)) * lift
             value = factor * source[..., column, :, :]
         return jnp.where(valid[:, None, None], value, 0)
 
     def peer_tap(d):
-        if change is not None:
-            weight = jnp.where(dist < width, change[width + dist, width - 1 - d], 0)
-            factor = -normal * velocity * scale * weight[:, None, None]
-            values = amplitude
-        else:
-            factor = 0.5 * normal * velocity * lift
-            values = source
+        weight = jnp.where(dist < width, change[width + dist, width - 1 - d], 0)
+        factor = -normal * velocity * scale * weight[:, None, None]
         return factor * jnp.where(
-            left[:, None, None], values[..., -1 - d, None, :, :], values[..., d, None, :, :]
+            left[:, None, None], amplitude[..., -1 - d, None, :, :], amplitude[..., d, None, :, :]
         )
 
     peer = jnp.stack([peer_tap(d) for d in range(width)], axis=-1)
@@ -139,7 +136,7 @@ def _spatial_weights(data, damping):
             folded.append(tap + w)
             centre += w
         correction_weight = velocity * data.stream_taps[4]
-        if change is not None and linked:
+        if linked:
             w = jnp.where((data.correction_row != i)[:, None, None], local(data.correction_row, True), 0)
             correction_weight += w
             centre += w
@@ -162,13 +159,10 @@ def _streaming_fields(psi, data, damping):
     x = data.sat_source * psi
     left, right = sbp._traces(lambda i: x[..., i, :, :], trace)
     minus, plus = data.minus, data.plus
-    field = sbp._streaming_field(psi, data)
-    if data.link_matrix is not None:
-        field += data.sat_lift * sbp._link_correction(x, data)
-        lo = hi = jnp.zeros_like(left)
-    else:
-        lo = 0.5 * (left - sbp._linked(right, minus))
-        hi = 0.5 * (sbp._linked(left, plus) - right)
+    field = sbp._streaming_field(psi, data) + data.sat_lift * sbp._link_correction(x, data)
+    # Only the incoming characteristic at an open end needs a trace penalty.
+    incoming_left = jnp.where(minus < 0, left, 0)
+    incoming_right = jnp.where(plus < 0, -right, 0)
 
     loss = None
     if data.damping == SBPDamping.UPWIND:
@@ -176,8 +170,8 @@ def _streaming_fields(psi, data, damping):
         loss = damping * data.sat_lift * lap
 
     def signed(negative):
-        l = jnp.where(minus >= 0, lo, left if negative else 0)
-        h = jnp.where(plus >= 0, hi, 0 if negative else -right)
+        l = incoming_left if negative else jnp.zeros_like(incoming_left)
+        h = jnp.zeros_like(incoming_right) if negative else incoming_right
         value = field + data.sat_lift * sbp._lift(l, h, trace, ns)
         if loss is not None:
             value = value + loss if negative else value - loss
@@ -432,8 +426,8 @@ class VolumeTables:
 def prepare_volume(shape, params, pre) -> VolumeTables:
     nx, ny = shape[-2:]
     data = pre.sbp
-    if data.link_matrix is not None:
-        data = replace(data, trace=jnp.pad(data.trace, (0, 1)))
+    # The open trace has three nonzero weights. CUDA shares its width with the linked halo.
+    data = replace(data, trace=jnp.pad(data.trace, (0, CLOSURE_ROWS - len(data.trace))))
     upwind = data.damping == SBPDamping.UPWIND
     damping = params.numerics.disp_par / (64 if upwind else 12)
     # the two incident upwind corrections share the window weight

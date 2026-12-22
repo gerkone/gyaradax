@@ -305,6 +305,13 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     from gyaradax.solver.prepare import SolverState, prepare_solver
 
     cfg = load_config(config_path)
+    resume_snapshot = args.resume_from and args.resume_from.endswith(".npz")
+    if not args.from_scratch and (run_dir is not None or resume_snapshot):
+        if not cfg.solver.get("parallel_closure"):
+            raise SystemExit(
+                f"error: cannot resume without solver.parallel_closure in {config_path}. "
+                "Set it to the stencil used for the original run."
+            )
     facts = _peek_config(config_path)
     # a named-but-missing reference dir should not fail the run
     data_dir = getattr(cfg.run, "data_dir", None)
@@ -340,7 +347,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     snapshot = None
     rolling = False
     if not args.from_scratch:
-        if args.resume_from and args.resume_from.endswith(".npz"):
+        if resume_snapshot:
             snapshot = args.resume_from
         elif run_dir is not None and not args.resume_from:
             steps = _snapshots(run_dir)
@@ -510,6 +517,9 @@ def _effective_config(
     assert isinstance(eff, DictConfig)
     for key, value in (
         ("solver.backend", params.backend),
+        ("solver.parallel_closure", params.parallel_closure),
+        ("solver.sbp_damping", params.sbp_damping),
+        ("solver.sbp_origin", params.sbp_origin),
         ("solver.mixed_precision", bool(params.mixed_precision)),
         ("solver.use_z2z", bool(params.use_z2z)),
         ("solver.fused_linear", bool(params.fused_linear)),
@@ -1023,7 +1033,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--backend", choices=["auto", "jax", "cuda"], default=None,
-        help="nonlinear/linear kernel backend (default: from config, else jax)",
+        help="nonlinear/linear kernel backend (default: from config, else cuda)",
     )
     prec = p.add_mutually_exclusive_group()
     prec.add_argument("--mp", action="store_true", help="mixed precision (FP32 nonlinear FFTs)")
@@ -1038,7 +1048,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--linear-arith", choices=["fp64", "ds"], default=None,
-        help="CUDA linear rhs arithmetic: fp64, or ds (double-single, for weak-FP64 GPUs)",
+        help="CUDA linear rhs arithmetic: fp64, or ds (double-single, requires parallel_closure: native)",
     )
     p.add_argument("--z2z", action="store_true", default=None, help="Z2Z FFT for the JAX nonlinear term")
     p.add_argument("--no-z2z", dest="z2z", action="store_false", help="R2C FFT for the JAX nonlinear term")

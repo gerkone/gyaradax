@@ -192,6 +192,7 @@ def setup(m):
         }
     n = len(species["mas"])
     p = GKParams(
+        backend="jax",
         parallel_closure=m["parallel_closure"],
         sbp_damping=m["sbp_damping"],
         disp_par=m["disp_par"],

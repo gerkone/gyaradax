@@ -18,7 +18,7 @@ struct ElectrostaticTerms {
 };
 
 struct VolumeTerms {
-    int closure, upwind_rank;
+    int upwind_rank;
     bool has_apar, rk, collisions;
 
     consteval bool upwind() const { return upwind_rank != 0; }

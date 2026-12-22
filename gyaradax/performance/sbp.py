@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from gyaradax.backends._sbp import _links
+from gyaradax.backends._sbp import CLOSURE_ROWS, _links
 from gyaradax.backends.cuda.dispatch import sbp_collisions
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
@@ -22,7 +22,6 @@ class _Grid:
     nk: int
     skin: bool
     magnetic: bool
-    width: int
     moments: int
     collision: CollisionStrategy
 
@@ -84,18 +83,18 @@ def _faces(g, data, plan):
         return []
     loops = plan["trace"]["passes"]
     av = g.na * g.nv
-    samples = live * g.width * g.column
+    samples = live * CLOSURE_ROWS * g.column
     table = int(np.any(np.asarray(data.face_slot).reshape(2, -1) >= 0, axis=1).sum())
-    table *= g.width * g.column
+    table *= CLOSURE_ROWS * g.column
     reads = dict(
         g=16 * samples,
         psi=16 * samples // g.nv,
         amplitude=8 * table,
         maxwell=8 * table,
-        trace=8 * g.width,
+        trace=8 * CLOSURE_ROWS,
         face_slot=8 * g.nk,
         face_basis=8 * live * g.na * g.nm * rank,
-        **g.skin_arrays(live * g.width),
+        **g.skin_arrays(live * CLOSURE_ROWS),
     )
     loads = samples * loops
     extra = {
@@ -308,7 +307,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     flops = {
         "folded stream": 26 * n,
         "boundary closure": 6 * v["correction_samples"] * g.column,
-        "linked trace": 4 * v["peer_taps"] * g.column,
+        "peer taps": 4 * v["peer_taps"] * g.column,
         "velocity": 20 * n,
         "field lifts": 15 * n,
         "drift, drive and hyperdiffusion": 16 * n,
@@ -321,7 +320,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         linked_sides = int(np.any(np.asarray(data.minus) >= 0)) + int(
             np.any(np.asarray(data.plus) >= 0)
         )
-        reads["peer"] = 8 * linked_sides * g.column * g.width**2
+        reads["peer"] = 8 * linked_sides * g.column * CLOSURE_ROWS**2
         extra["peer"] = 8 * v["peer_taps"] * g.column - reads["peer"]
     face_rank = data.mu_basis.shape[-1]
     nf = plan["topology"]["synthesis_faces"]
@@ -330,7 +329,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         reads.update(
             face_response=16 * nf * g.na * g.nv * face_rank,
             face_basis=8 * nf * g.na * g.nm * face_rank,
-            trace=8 * g.width,
+            trace=8 * CLOSURE_ROWS,
         )
         extra.update(
             face_response=16 * lifts * face_rank - reads["face_response"],
@@ -416,8 +415,7 @@ def sbp_plan(shape, params, pre, device):
     magnetic = pre.fields.bpar_mu_weight is not None
     rank = data.volume_basis.shape[2] if upwind else 0
     moments = 2 + skin + (data.speed_v is not None)
-    width = len(data.trace) + (data.link_matrix is not None)
-    g = _Grid(na, nv, nm, ns, nx * ny, skin, magnetic, width, moments, sbp_collisions(params, pre))
+    g = _Grid(na, nv, nm, ns, nx * ny, skin, magnetic, moments, sbp_collisions(params, pre))
     links = np.asarray(_links(data)).reshape(2, -1)
     if links.shape[1] != g.nk or len(data.norm) != ns:
         raise ValueError("SBP topology and distribution disagree")
@@ -437,7 +435,6 @@ def sbp_plan(shape, params, pre, device):
         na=na,
         nv=nv,
         nm=nm,
-        trace=width,
         upwind=upwind,
         collisions=g.collision is CollisionStrategy.FUSED,
         moments=moments,
@@ -457,7 +454,6 @@ def sbp_plan(shape, params, pre, device):
         face_paired=data.face_even_odd is not None,
         **factors,
         face_rank=data.mu_basis.shape[-1],
-        trace_width=width,
         moments=moments,
         collisions="separate" if g.collision is CollisionStrategy.JAX else g.collision.name.lower(),
     )

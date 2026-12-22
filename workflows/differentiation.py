@@ -32,6 +32,8 @@ def forward(geometry, rlt, rln=2.22, disp_par=0.1):
         "kymax",
     )
     params = GKParams(
+        backend="jax",
+        parallel_closure="native",
         dt=0.01,
         naverage=40,
         rlt=rlt,

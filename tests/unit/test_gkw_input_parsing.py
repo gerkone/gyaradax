@@ -245,6 +245,7 @@ def test_gkw_conversion_preserves_controls_and_species(tmp_path, adiabatic):
     gkw_to_yaml(tmp_path, output)
     cfg = load_config(str(output))
     params = gkparams_from_config(cfg)
+    assert cfg.solver.parallel_closure == params.parallel_closure == "native"
     assert cfg.solver.n_steps == 63
     assert params.idisp == 1
     assert params.non_linear and not params.adaptive_dt

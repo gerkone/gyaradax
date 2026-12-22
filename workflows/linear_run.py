@@ -1,7 +1,6 @@
 """Produce kinetic and electromagnetic linear scan traces."""
 
 import os
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +66,7 @@ def _kinetic(point):
         fac_dtim_nl=0.9,
         mixed_precision=False,
         backend="jax",
+        parallel_closure="native",
     )
     return geometry, params
 
@@ -77,8 +77,11 @@ def _waltz(point, path):
 
     sections = parse_input_dat(path)
     geometry = compute_geometry_from_input(str(path))
-    params = replace(
-        gkparams_from_input_and_geometry(sections, geometry),
+    params = gkparams_from_input_and_geometry(
+        sections,
+        geometry,
+        backend="jax",
+        parallel_closure="native",
         beta=point.coordinate,
         non_linear=False,
         adaptive_dt=False,

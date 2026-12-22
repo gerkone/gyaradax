@@ -33,7 +33,8 @@ gyaradax run a.yaml b.yaml --output-dir scan                   # batched, same g
 gyaradax info                                                  # devices, backends, built kernels
 ```
 
-- Pick a GPU nobody else uses. Add `--linear-arith ds` only on weak-FP64 GPUs (B300).
+- Pick a GPU nobody else uses. The default is CUDA with linked SBP and curvature damping. Double-single arithmetic (`--linear-arith ds`) requires CUDA and `solver.parallel_closure: native`. Use it for native runs on weak-FP64 GPUs such as B300.
+- To resume an older run, verify the original stencil and record it as `solver.parallel_closure` in the saved config. Resume stops if this key is missing.
 - Start long runs detached (`nohup setsid ... &`); SIGTERM stops after the running block with a snapshot.
 - A directory holding another run is refused without `--overwrite`; `--from-scratch` ignores snapshots and K-files.
 - Many independent runs or several machines: the `datagen` skill.

@@ -45,6 +45,7 @@ def _run(name, fused, grid):
         grid,
         {**overrides, "fused_linear": fused, "backend": "cuda"},
         seed=7,
+        parallel_closure="native",
         mixed_precision=False,
     )
     if grid["ns"] > GRID["ns"]:
@@ -97,6 +98,7 @@ def test_vmap_matches_single_calls(fused, record_property):
         GRID,
         {**CASES["kinetic"][1], "fused_linear": fused, "backend": "cuda"},
         seed=7,
+        parallel_closure="native",
         mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)

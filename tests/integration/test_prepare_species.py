@@ -31,6 +31,7 @@ def geometry():
 
 def _kinetic(nsp):
     return GKParams(
+        parallel_closure="native",
         adiabatic_electrons=False,
         mas=jnp.array([1.0, 0.04])[:nsp],
         signz=jnp.array([1.0, -1.0])[:nsp],
@@ -46,7 +47,7 @@ def _kinetic(nsp):
 def test_one_kinetic_species_retains_leading_axis(geometry, idisp):
     grid = dict(geometry, vpgr_rms=0.73, mugr_rms=1.23)
     settings = dict(idisp=idisp, betaprime=0.15, vcor=0.2, uprim=0.3)
-    ion = _linear_coefficients(grid, GKParams(**settings))
+    ion = _linear_coefficients(grid, GKParams(parallel_closure="native", **settings))
     kinetic = _linear_coefficients(grid, replace(_kinetic(1), **settings))
 
     def mapped(pre):
@@ -74,7 +75,7 @@ def test_one_kinetic_species_retains_leading_axis(geometry, idisp):
 @pytest.mark.parametrize("mode", [1, 2, 3])
 def test_projection_normalization_and_ky_cut(geometry, kinetic, mode):
     params = replace(
-        _kinetic(2) if kinetic else GKParams(),
+        _kinetic(2) if kinetic else GKParams(parallel_closure="native"),
         disp_par_conserve=mode,
         disp_par_conserve_kycut=float(geometry["krho"][1] * geometry.get("kthnorm", 1.0)),
     )
@@ -113,7 +114,7 @@ def test_traced_ky_slice_and_rms_gradient(geometry):
 @pytest.mark.parametrize("kinetic,bpar", [(False, False), (True, False), (True, True)])
 def test_sbp_separates_velocity_weights_and_preserves_collisions(geometry, kinetic, bpar):
     params = replace(
-        _kinetic(2) if kinetic else GKParams(),
+        _kinetic(2) if kinetic else GKParams(parallel_closure="native"),
         nlbpar=bpar,
         beta=0.01,
         collisions=True,
@@ -121,7 +122,7 @@ def test_sbp_separates_velocity_weights_and_preserves_collisions(geometry, kinet
         coll_freq=0.1,
     )
     native = _linear_coefficients(geometry, params)
-    sbp = _linear_coefficients(geometry, replace(params, parallel_closure="sbp_4_2"))
+    sbp = _linear_coefficients(geometry, replace(params, parallel_closure="sbp_4_2_linked"))
     np.testing.assert_array_equal(native.collisions.stencil, sbp.collisions.stencil)
     assert np.any(native.collisions.stencil)
     for field in ("phi", "bpar") if bpar else ("phi",):

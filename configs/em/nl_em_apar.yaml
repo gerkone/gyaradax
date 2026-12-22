@@ -16,7 +16,6 @@ solver:
   amp_init: 0.005
   nlapar: true
   nlbpar: false
-  backend: jax
 physics:
   rlt: [6.9, 6.9]
   rln: [2.2, 2.2]

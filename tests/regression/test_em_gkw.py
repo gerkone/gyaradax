@@ -49,7 +49,7 @@ def _load_generated_em_case(case, step):
 
 def _dump_state(case_dir):
     """Load the matching geometry, coefficients and distribution from a GKW run."""
-    geometry, params, control = run_inputs(case_dir, backend="jax")
+    geometry, params, control = run_inputs(case_dir, backend="jax", parallel_closure="native")
     pre = linear_precompute(geometry, params)
     nsp = 1 if params.adiabatic_electrons else int(jnp.asarray(params.mas).shape[0])
     shape = (

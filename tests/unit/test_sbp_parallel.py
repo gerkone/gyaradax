@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from gyaradax.core.config import ParallelClosure
 from gyaradax.core.params import GKParams
 from gyaradax.operators.sbp_parallel import (
     _characteristic_form,
@@ -100,7 +99,7 @@ def test_linked_polynomials_and_open_work(ns):
     minus = np.array([[2], [0], [-1]])
     plus = np.array([[1], [-1], [0]])
     weights = block_weights(ns)
-    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, minus, plus)
+    sbp = _parallel_stencil(weights, minus, plus)
     n = len(order) * ns
     eye = np.eye(n).reshape(n, len(order), ns)
     probes = eye[:, np.argsort(order)].transpose(0, 2, 1)[..., None]
@@ -143,7 +142,7 @@ def test_periodic_link_spectrum():
     ns = 128
     weights = block_weights(ns)
     link = np.zeros((1, 1), dtype=int)
-    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights, link, link)
+    sbp = _parallel_stencil(weights, link, link)
     eye = jnp.eye(ns)[:, :, None, None]
     d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
     skew = np.sqrt(weights[:, None] / weights) * d
@@ -167,7 +166,6 @@ def test_zolotarev_inv_sqrt_accuracy(kappa):
 def test_third_transpose_across_links(ns):
     """Include a closed chain, open ends and a twisted link with arbitrary flux."""
     sbp = _parallel_stencil(
-        ParallelClosure.SBP_4_2,
         block_weights(ns),
         jnp.array([[0, -1], [1, 0], [2, 1]]),
         jnp.array([[0, 1], [1, 2], [2, -1]]),
@@ -185,7 +183,7 @@ def test_upwind_pair():
     weights = block_weights(ns)
     norm = np.diag(weights / ns)
     link = jnp.zeros((1, 1), dtype=int)
-    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, weights / ns, link, link)
+    sbp = _parallel_stencil(weights / ns, link, link)
     eye = jnp.eye(ns)[:, :, None, None]
     d = np.asarray(_derivative(eye, sbp))[:, :, 0, 0].T
     l3 = np.asarray(_third(eye, sbp))[:, :, 0, 0].T
@@ -203,6 +201,6 @@ def test_upwind_pair():
 
 def test_upwind_guards():
     with pytest.raises(ValueError, match="sbp_damping"):
-        GKParams(sbp_damping="upwind")
+        GKParams(parallel_closure="native", sbp_damping="upwind")
     with pytest.raises(ValueError, match="sbp_damping"):
-        GKParams(parallel_closure="sbp_4_2", sbp_damping="unknown")
+        GKParams(parallel_closure="sbp_4_2_linked", sbp_damping="unknown")

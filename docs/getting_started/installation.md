@@ -14,7 +14,7 @@ The install provides the `gyaradax` command. `gyaradax info` lists the devices J
 
 ## CUDA backend
 
-The CUDA backend is optional. It replaces the linear RHS, the field moments and the nonlinear bracket with fused kernels called through the [XLA FFI](https://docs.jax.dev/en/latest/ffi.html). It needs the CUDA toolkit 13.1 or newer and a GPU of compute capability 8.0 or newer (A100, H100, B200 / B300, ...). Build it once from `gyaradax/backends/cuda_kernels/`:
+The default solver uses CUDA. It replaces the linear RHS, the field moments and the nonlinear bracket with fused kernels called through the [XLA FFI](https://docs.jax.dev/en/latest/ffi.html). It needs the CUDA toolkit 13.1 or newer and a GPU of compute capability 8.0 or newer (A100, H100, B200 / B300, ...). Build it once from `gyaradax/backends/cuda_kernels/`:
 
 ```bash
 cd gyaradax/backends/cuda_kernels
@@ -26,7 +26,7 @@ cmake --install _build
 
 A fresh build defaults to Release and installs the shared library in `gyaradax/backends/cuda_kernels/`. Use `cmake --install _build --prefix /path/to/staging` to stage a separate copy. To run just the stencil contract checks on a CPU host with NVCC, configure with `-DBUILD_CUDA_BACKEND=OFF` and skip the install step.
 
-The default backend stays `jax`. Select the kernels with `--backend cuda`, or with `backend: auto` (in the config or on the command line), which picks CUDA whenever the library and a GPU are present and warns when it falls back to JAX on a GPU. The build prints compiler warnings from the jaxlib headers
+For CPU runs or an installation without compiled kernels, use `--backend jax`. Use `--backend auto` to select CUDA when the library and a GPU are both available and JAX otherwise. The build prints compiler warnings from the jaxlib headers
 (`-Wreturn-type`); they are expected.
 
 Build options:

@@ -139,6 +139,7 @@ def test_adiabatic_stage_from_solver():
         "adiabatic/linear/itg_high_q.yaml",
         {"nvpar": 8, "nmu": 4, "ns": 8, "nkx": 1, "nky": 1},
         {"fused_linear": True, "disp_par_conserve": 0},
+        parallel_closure="native",
     )
     pre = stage_coefficients(geometry, params)
     manifest, work, _ = native_plan(g.shape, params, pre, PEAKS["h100"])
@@ -160,6 +161,7 @@ def test_electromagnetic_solver_stage_and_scope():
             "disp_par_conserve": 2,
         },
         backend="cuda",
+        parallel_closure="native",
         mixed_precision=False,
     )
     pre = stage_coefficients(geometry, params)

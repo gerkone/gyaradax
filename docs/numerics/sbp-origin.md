@@ -1,4 +1,4 @@
-# Constrained origin for the SBP closures
+# Constrained origin for linked SBP
 
 **Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`. The default is `frozen`. Origin collisions use the full linearized multispecies Landau operator. The electromagnetic origin supports kinetic electrons with optional parallel magnetic compression. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)).
 
@@ -188,7 +188,7 @@ Scripts and results are local tooling and are not part of the repository. Each v
 | Dissipation charge rate | $\le 1.1\times10^{-15}$ | not run |
 | RK4 plus projection: constraint drift, energy increase | $\le 3\times10^{-15}$, 0 | not run |
 
-Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$ ratio 5) with three $\mu$; both closures; $n_s$ 16 and 17; $B_\parallel$ off and on with $\kappa s$ up to 0.75. Benchmark grid: `configs/kinetic/nonlinear/benchmark.yaml` geometry (circular, $q$ 3.16, $\hat s$ 3.82, $\epsilon$ 0.19), $32 \times 12$ velocity grid, mass ratio 0.000272, $n_s$ 19 (electrostatic) and 18 (electromagnetic), fourth-order velocity stencil, about 14,600 unknowns.
+Dense models: one species with $\mu$ from 0.6 to 6, or ions and electrons ($v_R$ ratio 5) with three $\mu$; $n_s$ 16 and 17; $B_\parallel$ off and on with $\kappa s$ up to 0.75. Benchmark grid: `configs/kinetic/nonlinear/benchmark.yaml` geometry (circular, $q$ 3.16, $\hat s$ 3.82, $\epsilon$ 0.19), $32 \times 12$ velocity grid, mass ratio 0.000272, $n_s$ 19 (electrostatic) and 18 (electromagnetic), fourth-order velocity stencil, about 14,600 unknowns.
 
 For $m_e/m_i=0.000272$, unit densities, $T_i=1$ and collision-frequency override 0.002, the table gives the initial fractional electron momentum losses on uniform-field grids.
 

@@ -82,9 +82,9 @@ class SBPStencil[T: (np.ndarray, Array)]:
     trace: T  # boundary nodes, inwards from either end
     columns: T  # (tap, s)
     weights: T  # (tap, s, 1, 1)
-    link_matrix: T | None = None  # (two-sided row, two-sided column)
-    link_pairs: T | None = None  # (3, link) for receiving kx, previous kx, ky
-    link_slot: T | None = None  # (side, kx, ky)
+    link_matrix: T  # (two-sided row, two-sided column)
+    link_pairs: T  # (3, link) for receiving kx, previous kx, ky
+    link_slot: T  # (side, kx, ky)
 
 
 @jax.tree_util.register_dataclass

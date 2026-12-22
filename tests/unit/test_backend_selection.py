@@ -132,9 +132,8 @@ def test_forced_cuda_with_import_failure_raises_clear_error(
         backends.create_ops(SimpleNamespace(sbp=None, native=None), GKParams(backend="cuda"))
 
 
-@pytest.mark.parametrize("key", ["link_matrix", "volume_basis"])
 @pytest.mark.parametrize("backend", ["cuda", "auto"])
-def test_sbp_cuda_selection(monkeypatch, key, backend):
+def test_sbp_cuda_selection(monkeypatch, backend):
     from gyaradax import backends
     from gyaradax.backends.cuda import library
 
@@ -143,8 +142,8 @@ def test_sbp_cuda_selection(monkeypatch, key, backend):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     from gyaradax.backends._cuda import CUDAOps
 
-    pre = SimpleNamespace(sbp=SimpleNamespace(**{key: object()}), native=None)
-    ops = backends.create_ops(pre, GKParams(backend=backend))
+    pre = SimpleNamespace(sbp=object(), native=None)
+    ops = backends.create_ops(pre, GKParams(backend=backend, parallel_closure="sbp_4_2_linked"))
     assert isinstance(ops, CUDAOps)
     assert ops.pre is pre
 

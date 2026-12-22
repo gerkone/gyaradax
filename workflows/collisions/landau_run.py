@@ -9,7 +9,6 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.linalg import block_diag, eigh, expm, null_space
 
-from gyaradax.core.config import ParallelClosure
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.operators.precompute import stage_coefficients
 from gyaradax.operators.sbp_origin import origin_rate, project_origin
@@ -272,7 +271,7 @@ def parallel_mode(ns):
 
     norm = block_weights(ns) / ns
     link = np.zeros((1, 1), dtype=np.int32)
-    sbp = _parallel_stencil(ParallelClosure.SBP_4_2_LINKED, norm, link, link)
+    sbp = _parallel_stencil(norm, link, link)
     d = _derivative(np.eye(ns)[:, :, None, None], sbp)[:, :, 0, 0].T
     values, vec = eigh(-1j * np.sqrt(norm[:, None] / norm) * d / (2 * np.pi))
     i = abs(values - 1).argmin()

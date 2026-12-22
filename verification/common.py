@@ -261,6 +261,7 @@ def gyaradax_setup(case, **overrides):
     cfg = OmegaConf.create(config)
     options = dict(
         backend="jax",
+        parallel_closure="native",
         mixed_precision=False,
         fused_linear=False,
         linear_arith="fp64",

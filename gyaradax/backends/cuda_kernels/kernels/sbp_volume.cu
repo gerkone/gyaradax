@@ -38,10 +38,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     auto shape = layout.shape(g);
     if (shape.size() != 6) return ffi::Error::InvalidArgument("invalid SBP volume dimensions");
     int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], nx = shape[4], ny = shape[5];
-    int width = layout.size(trace);
     size_t nk = size_t(nx) * ny, cells = size_t(na) * nm * ns;
     size_t count = cells * nv, n = count * nk, reduced = cells * nk;
-    if ((width != 3 && width != 4) || ns < min_cells || nv < 1 ||
+    if (layout.size(trace) != closure_rows || ns < min_cells || nv < 1 ||
         nk == 0 || na * nm < 1 || na * nm > SmResources::max_grid_yz || reduced > INT_MAX || count > INT_MAX / 16)
         return ffi::Error::InvalidArgument("unsupported SBP volume extent");
 
@@ -109,7 +108,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(links, 2 * nk);
         check(active, nk);
         check(correction_rows, ns);
-        check(peer, count * width);
+        check(peer, count * closure_rows);
         const bool has_origin = check(origin, count, true);
         check(slots, 2 * nk);
         size_t corrections = size_t(na) * nv * upwind_rank * ns * nk;
@@ -183,14 +182,13 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             return v;
         };
         using Family = VolumeFamily<N>;
-        static_assert(Family::Compact::tile_type::min_extent <= min_cells);
         SharedMemory shared{};
         auto status = device_memory(shared);
         if (status != cudaSuccess) return launch_status(status);
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
-            using Recipe = VolumeSweep<N.closure, N.upwind_rank, N.has_apar, rk, N.collisions, wide>;
+            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, wide>;
             static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
             dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
             size_t bytes = Schedule::bytes(plan, moments);
@@ -199,7 +197,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         };
         return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
     };
-    return dispatch_volume(width, upwind_rank, bool(layout.size(apar)), is_rk, fused, run);
+    return dispatch_volume(upwind_rank, bool(layout.size(apar)), is_rk, fused, run);
 }
 } // namespace
 

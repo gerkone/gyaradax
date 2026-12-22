@@ -81,16 +81,16 @@ const char* variant_name(SolveVariant variant) {
 } // namespace
 
 int main() try {
-    int ns, nk, na, nv, nm, rank, trace, moments, ke, ko, poles, sm;
+    int ns, nk, na, nv, nm, rank, moments, ke, ko, poles, sm;
     bool upwind, collisions, paired, face_paired;
     int nf, face_rank;
     SharedMemory shared;
-    require(bool(std::cin >> ns >> nk >> na >> nv >> nm >> rank >> trace >> upwind
+    require(bool(std::cin >> ns >> nk >> na >> nv >> nm >> rank >> upwind
                  >> collisions >> moments >> paired >> ke >> ko >> poles >> sm
                  >> shared.per_sm >> shared.per_block >> shared.reserved
                  >> nf >> face_rank >> face_paired), "Invalid SBP parameters");
-    require((trace == 3 || trace == 4) && ns >= sbp::min_cells &&
-            nk > 0 && na > 0 && nv > 0 && nm > 0 && moments >= 0 && moments <= 4 &&
+    require(ns >= sbp::min_cells && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
+            moments >= 0 && moments <= 4 &&
             int64_t(na) * nm <= SmResources::max_grid_yz &&
             int64_t(ns) * nk <= INT_MAX / (na * nm) &&
             int64_t(ns) * nv <= INT_MAX / (upwind ? 20 : 16) / (na * nm),
@@ -157,7 +157,7 @@ int main() try {
                 bool right = row >= Tile::halo_rows;
                 int depth = row % Tile::halo_rows;
                 int s = right ? strip.stop + depth : strip.start - 1 - depth;
-                int width = s >= 0 && s < ns ? Tile::Stream::upper : trace;
+                int width = s >= 0 && s < ns ? Tile::Stream::upper : Tile::halo_rows;
                 int correction = right ? Tile::Correction::upper : -Tile::Correction::lower;
                 if (depth < width) sweep.halo(s, k, upwind && depth < correction);
             }
@@ -167,7 +167,7 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        dispatch_volume(trace, rank, upwind && rk && moments == 3, rk, coll, visit);
+        dispatch_volume(rank, upwind && rk && moments == 3, rk, coll, visit);
     };
     with_terms(collisions, moments > 0, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;
@@ -178,9 +178,10 @@ int main() try {
         }, Family::Plans::select(ns, moments, shared));
     });
     cout << R"(,"correction_samples":)" << correction_samples << R"(,"active_samples":)" << active_samples
-         << R"(,"closure_samples":)" << int64_t(2) * nk * trace
-         << R"(,"peer_samples":)" << linked * trace << R"(,"peer_taps":)" << linked * trace * trace
-         << R"(,"synthesis_samples":)" << synthesis * trace << '}';
+         << R"(,"closure_samples":)" << int64_t(2) * nk * closure_rows
+         << R"(,"peer_samples":)" << linked * closure_rows
+         << R"(,"peer_taps":)" << linked * closure_rows * closure_rows
+         << R"(,"synthesis_samples":)" << synthesis * closure_rows << '}';
     cout << R"(,"volume_choices":[)";
     bool comma = false;
     auto choice = [&]<VolumeTerms N, class S>(int placement, bool large) {

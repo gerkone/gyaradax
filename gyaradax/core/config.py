@@ -43,7 +43,6 @@ class DriftGradPType(StrEnum):
 
 class ParallelClosure(StrEnum):
     NATIVE = "native"
-    SBP_4_2 = "sbp_4_2"
     SBP_4_2_LINKED = "sbp_4_2_linked"
 
 
@@ -64,7 +63,7 @@ class Native:
 
 @dataclass(frozen=True, slots=True)
 class SBP:
-    closure: ParallelClosure
+    closure: ClassVar[ParallelClosure] = ParallelClosure.SBP_4_2_LINKED
     damping: SBPDamping
     origin: SBPOrigin
 
@@ -79,8 +78,8 @@ def parallel_scheme(
             if origin != SBPOrigin.FROZEN:
                 raise ValueError("sbp_origin='constrained' requires an SBP closure")
             return Native()
-        case ParallelClosure.SBP_4_2 | ParallelClosure.SBP_4_2_LINKED:
-            return SBP(closure, damping, origin)
+        case ParallelClosure.SBP_4_2_LINKED:
+            return SBP(damping, origin)
 
 
 @dataclass(frozen=True, slots=True)

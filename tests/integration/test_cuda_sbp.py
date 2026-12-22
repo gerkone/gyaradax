@@ -12,7 +12,7 @@ from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends.cuda import dispatch
 from gyaradax.backends.cuda.library import register_ffi
 from gyaradax.backends.planning import CollisionStrategy, RKStrategy
-from gyaradax.core.config import ParallelClosure, SBPDamping
+from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_stage_fields
@@ -24,8 +24,8 @@ from gyaradax.operators.sbp_parallel import (
     _face_correction,
     _face_values,
     _parallel_stencil,
-    _streaming_traces,
     _third,
+    _traces,
     block_weights,
     slice_sbp_ky,
 )
@@ -48,7 +48,7 @@ pytestmark = pytest.mark.cuda
 def test_cuda_upwind_factors(model, nv, quadrature):
     """Check both incident projections and both masked pole sums on full and sliced grids."""
     register_ffi()
-    _, params, pre, _ = _grid_case("sbp_4_2_linked", model, nv, quadrature, nmu=3, damping="upwind")
+    _, params, pre, _ = _grid_case(model, nv, quadrature, nmu=3, damping="upwind")
     g = _state(pre)
     _, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
     psi = sbp._gyro_field(phi, bpar, pre)
@@ -84,14 +84,13 @@ def test_cuda_upwind_factors(model, nv, quadrature):
             _assert_close(actual, ref[..., ky], 5e-14)
 
 
-@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
 @pytest.mark.parametrize(
     "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
 )
-def test_cuda_upwind_volume(scheme, model):
+def test_cuda_upwind_volume(model):
     """Check mixed and physical inputs with partial Fourier tiles."""
     geom, params, _, _ = _case(
-        scheme, model, ns=19, nvpar=9, damping="upwind", compute=stage_coefficients
+        model, ns=19, nvpar=9, damping="upwind", compute=stage_coefficients
     )
     params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
     pre = stage_coefficients(geom, params)
@@ -105,26 +104,24 @@ def test_cuda_upwind_volume(scheme, model):
 
 
 @pytest.mark.parametrize(
-    "scheme,model,ns,nv,idisp,quadrature",
+    "model,ns,nv,idisp,quadrature",
     [
-        ("sbp_4_2", "adiabatic", 8, 8, 2, None),
-        ("sbp_4_2", "kinetic", 18, 12, 1, None),
-        ("sbp_4_2", "kinetic", 19, 9, 2, None),
-        ("sbp_4_2", "adiabatic", 24, 8, 2, None),
-        ("sbp_4_2", "kinetic", 37, 8, 1, None),
-        ("sbp_4_2", "compressive", 21, 8, 2, None),
-        ("sbp_4_2", "compressive", 18, 8, 1, None),
-        ("sbp_4_2", "em", 11, 9, 1, "balanced"),
-        ("sbp_4_2", "compressive", 9, 9, 2, None),
-        ("sbp_4_2_linked", "compressive", 18, 8, 1, None),
-        ("sbp_4_2_linked", "compressive", 53, 9, 2, None),
-        ("sbp_4_2_linked", "adiabatic", 8, 8, 2, None),
+        ("adiabatic", 8, 8, 2, None),
+        ("kinetic", 18, 12, 1, None),
+        ("kinetic", 19, 9, 2, None),
+        ("adiabatic", 24, 8, 2, None),
+        ("kinetic", 37, 8, 1, None),
+        ("compressive", 21, 8, 2, None),
+        ("compressive", 18, 8, 1, None),
+        ("em", 11, 9, 1, "balanced"),
+        ("compressive", 9, 9, 2, None),
+        ("compressive", 53, 9, 2, None),
     ],
     ids=quadrature_id,
 )
-def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
+def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature):
     """Check physical and mixed inputs, both RK outputs and every carried contraction."""
-    geom, params, _, _ = _grid_case(scheme, model, nv, quadrature, ns=ns)
+    geom, params, _, _ = _grid_case(model, nv, quadrature, ns=ns)
     params = replace(params, backend="cuda", disp_vp=0.1, drive_scale=1.0, idisp=idisp)
     pre = stage_coefficients(geom, params)
     g = _state(pre)
@@ -172,19 +169,19 @@ def test_cuda_sbp_volume(scheme, model, ns, nv, idisp, quadrature):
 
 
 @pytest.mark.parametrize(
-    "scheme,model,ns,nv,damping,collisions",
+    "model,ns,nv,damping,collisions",
     [
-        ("sbp_4_2", "em", 11, 9, "curvature", False),
-        ("sbp_4_2", "compressive", 19, 9, "curvature", False),
-        ("sbp_4_2", "kinetic", 37, 8, "curvature", True),
-        ("sbp_4_2_linked", "compressive", 19, 9, "upwind", True),
-        ("sbp_4_2_linked", "adiabatic", 53, 8, "upwind", False),
+        ("em", 11, 9, "curvature", False),
+        ("compressive", 19, 9, "curvature", False),
+        ("kinetic", 37, 8, "curvature", True),
+        ("compressive", 19, 9, "upwind", True),
+        ("adiabatic", 53, 8, "upwind", False),
     ],
 )
-def test_cuda_sbp_volume_layouts(scheme, model, ns, nv, damping, collisions):
+def test_cuda_sbp_volume_layouts(model, ns, nv, damping, collisions):
     """Require identical RHS and RK outputs from the compact, wide and dispatched layouts."""
     geom, params, _, _ = _case(
-        scheme, model, ns=ns, nvpar=nv, damping=damping, compute=stage_coefficients
+        model, ns=ns, nvpar=nv, damping=damping, compute=stage_coefficients
     )
     params = replace(
         params, backend="cuda", drive_scale=1.0, disp_vp=0.1,
@@ -230,7 +227,7 @@ def test_cuda_sbp_face_tiles(paired):
     dim = 2 * (nv // 2 if paired else nv) * nm
     core = rng.normal(size=((4, 2) if paired else (4,)) + (dim, dim))
     correction = jnp.asarray(core + core.mT)
-    stencil = _parallel_stencil(ParallelClosure.SBP_4_2, block_weights(ns), minus, plus)
+    stencil = _parallel_stencil(block_weights(ns), minus, plus)
     unit = jnp.ones_like(g[..., :1, :].real)
     data = SBPCoefficients(
         **vars(stencil),
@@ -246,12 +243,14 @@ def test_cuda_sbp_face_tiles(paired):
         face_even_odd=correction if paired else None,
         face_correction=None if paired else correction,
     )
-    traces = _streaming_traces(g, psi, data)
+    x = data.amplitude * (g + data.maxwell * psi)
+    traces = _traces(lambda i: x[..., i, :, :], data.trace)
     expected = _face_correction(_face_values(*traces, data), data)
     # A single-ky slice can have fewer open faces than its padded core.
     padded = jnp.concatenate((correction, correction[:1]))
     data = replace(
         data,
+        trace=jnp.pad(data.trace, (0, 1)),
         mu_basis=jnp.concatenate((data.mu_basis, data.mu_basis[:1])),
         face_even_odd=padded if paired else None,
         face_correction=None if paired else padded,
@@ -261,14 +260,11 @@ def test_cuda_sbp_face_tiles(paired):
     np.testing.assert_array_equal(actual[-1], 0)
 
 
-@pytest.mark.parametrize(
-    "scheme,damping",
-    [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "curvature"), ("sbp_4_2_linked", "upwind")],
-)
-def test_cuda_sbp_periodic_volume(scheme, damping):
-    """Linked jumps still contribute with no characteristic solve and uneven strips."""
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_cuda_sbp_periodic_volume(damping):
+    """Linked corrections still contribute with no characteristic solve and uneven strips."""
     geom, params, _, _ = _case(
-        scheme, "adiabatic_em", ns=37, nvpar=11, damping=damping, compute=stage_coefficients
+        "adiabatic_em", ns=37, nvpar=11, damping=damping, compute=stage_coefficients
     )
     nx, ny = geom["ixminus"].shape
     geom["ixminus"] = geom["ixplus"] = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
@@ -283,18 +279,18 @@ def test_cuda_sbp_periodic_volume(scheme, damping):
 
 @pytest.mark.parametrize("nonlinear", [False, True], ids=("linear", "nonlinear"))
 @pytest.mark.parametrize(
-    "scheme,damping,ns",
+    "damping,ns",
     [
-        ("sbp_4_2", "curvature", 8),
-        ("sbp_4_2_linked", "curvature", 17),
-        ("sbp_4_2_linked", "upwind", 8),
-        ("sbp_4_2_linked", "upwind", 17),  # wide strip above the compact register limit
-        ("sbp_4_2_linked", "upwind", 47),  # short last strip and partial mode tile
+        ("curvature", 8),
+        ("curvature", 17),
+        ("upwind", 8),
+        ("upwind", 17),  # wide strip above the compact register limit
+        ("upwind", 47),  # short last strip and partial mode tile
     ],
 )
-def test_cuda_sbp_scan(nonlinear, scheme, damping, ns):
+def test_cuda_sbp_scan(nonlinear, damping, ns):
     """Exercise the one-ky CFL path, normalized restart and adaptive nonlinear scan."""
-    geom, params, _, _ = _case(scheme, "em", ns=ns, compute=stage_coefficients, damping=damping)
+    geom, params, _, _ = _case("em", ns=ns, compute=stage_coefficients, damping=damping)
     params = replace(
         params,
         backend="cuda",
@@ -326,7 +322,7 @@ def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
         "kinetic/nonlinear/benchmark.yaml",
         {"nvpar": 12, "nmu": 4, "ns": 13, "nkx": 7, "nky": 5},
         {
-            "parallel_closure": "sbp_4_2",
+            "parallel_closure": "sbp_4_2_linked",
             "sbp_damping": damping,
             "fused_linear": fused,
             "collisions": True,
@@ -380,12 +376,12 @@ def test_cuda_landau(nv, nmu, ns, paired):
 
 @pytest.mark.parametrize("collisions", [False, True], ids=("collisionless", "collisions"))
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
-@pytest.mark.parametrize("scheme,damping", [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind")])
-def test_cuda_constrained_origin(model, collisions, scheme, damping):
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_cuda_constrained_origin(model, collisions, damping):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
     ns = 19 if model == "kinetic" else 9
     geom, params, _, _ = _case(
-        scheme, model, ns=ns, nvpar=8, compute=stage_coefficients, damping=damping
+        model, ns=ns, nvpar=8, compute=stage_coefficients, damping=damping
     )
     params = replace(
         params,
@@ -417,7 +413,5 @@ def test_cuda_constrained_origin(model, collisions, scheme, damping):
 
 
 def test_auto_selects_cuda_for_upwind():
-    _, params, pre, _ = _case(
-        "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients
-    )
+    _, params, pre, _ = _case("adiabatic", damping="upwind", compute=stage_coefficients)
     assert isinstance(create_ops(pre, replace(params, backend="auto")), CUDAOps)

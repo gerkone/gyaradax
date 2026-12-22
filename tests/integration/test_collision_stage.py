@@ -9,7 +9,7 @@ from gyaradax.operators.collisions import collision_term
 from tests.support.collisions import _base_params, _fmax, _geom, _kinetic_params
 
 
-@pytest.mark.parametrize("closure", ("native", "sbp_4_2"))
+@pytest.mark.parametrize("closure", ("native", "sbp_4_2_linked"))
 def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     """Electron collisions shorten the timestep of the coupled stage."""
     from gyaradax.operators.precompute import linear_precompute
@@ -19,6 +19,7 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     geom = _geom(nvpar=16, nmu=8, ns=8)
     p = replace(
         _kinetic_params(te=0.9, coll_freq=5.0),
+        backend="jax",
         parallel_closure=closure,
     )
     _, geom, _ = gk_init(geom, p)
@@ -31,7 +32,7 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     assert 0 < dt < float(free_dt)
 
 
-@pytest.mark.parametrize("closure", ("native", "sbp_4_2"))
+@pytest.mark.parametrize("closure", ("native", "sbp_4_2_linked"))
 @pytest.mark.parametrize("krhomax", (0.0, 0.5), ids=("origin", "finite_ky"))
 def test_stage_rhs_applies_collisions(closure, krhomax):
     """Assembled linear_rhs includes the collision operator for every parallel closure."""
@@ -51,7 +52,9 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
         kxmax=0.0,
         krhomax=krhomax,
     )
-    p_on = _base_params(geom, parallel_closure=closure, collisions=True, coll_freq=0.5)
+    p_on = _base_params(
+        geom, backend="jax", parallel_closure=closure, collisions=True, coll_freq=0.5
+    )
     p_off = replace(p_on, collisions=False)
     pre_on = linear_precompute(geom, p_on)
     pre_off = linear_precompute(geom, p_off)

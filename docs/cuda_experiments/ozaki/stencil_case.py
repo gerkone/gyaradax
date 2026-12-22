@@ -12,7 +12,9 @@ def stencil_case():
     config = Path(__file__).resolve().parents[3] / "configs/kinetic/nonlinear/benchmark.yaml"
     cfg = load_config(str(config))
     cfg.grid.update(dict(nvpar=16, nmu=4, ns=16, nkx=15, nky=5))
-    params = gkparams_from_config(cfg, backend="jax", finit="gnoise", amp_init=1e-3)
+    params = gkparams_from_config(
+        cfg, backend="jax", parallel_closure="native", finit="gnoise", amp_init=1e-3
+    )
     solver = prepare_solver(compute_geometry_from_config(cfg), params)
     start = solver.initialize(seed=0)
     evolved = solver.run(start, steps=300).state.df

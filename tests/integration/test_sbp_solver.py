@@ -41,7 +41,7 @@ from gyaradax.operators.sbp_parallel import (
     sbp_moments,
     slice_sbp_ky,
 )
-from gyaradax.solver.cfl import estimate_linear_timestep, estimate_timestep
+from gyaradax.solver.cfl import estimate_timestep
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve, gkstep_single
@@ -142,7 +142,7 @@ def test_face_reduction(model, geom_type, nvpar, quadrature):
     """Compare every factored face with the full characteristic eigensolve."""
     shape = {"kappa": 1.45, "delta": 0.22} if geom_type == "miller" else {}
     geom, params, pre, _ = _grid_case(
-        "sbp_4_2", model, nvpar, quadrature, nmu=4, geom_type=geom_type, **shape
+        model, nvpar, quadrature, nmu=4, geom_type=geom_type, **shape
     )
     sbp = pre.sbp
     nsp, _, rank = sbp.mu_basis.shape[1:]
@@ -183,10 +183,9 @@ def test_face_reduction(model, geom_type, nvpar, quadrature):
     ],
     ids=quadrature_id,
 )
-@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
-def test_ky_slice_streaming(scheme, model, nvpar, quadrature):
+def test_ky_slice_streaming(model, nvpar, quadrature):
     """Each per-ky slice applies the same streaming and SATs as the full operator."""
-    _, _, pre, _ = _grid_case(scheme, model, nvpar, quadrature, nmu=4)
+    _, _, pre, _ = _grid_case(model, nvpar, quadrature, nmu=4)
     sbp = pre.sbp
     counts = np.bincount(np.asarray(sbp.faces)[:, 2], minlength=sbp.plus.shape[1])
     assert counts.min() < counts.max()
@@ -199,13 +198,10 @@ def test_ky_slice_streaming(scheme, model, nvpar, quadrature):
         np.testing.assert_array_equal(part, full[..., col])
 
 
-@pytest.mark.parametrize(
-    "scheme,model,ns",
-    [("sbp_4_2", "adiabatic", 16), ("sbp_4_2", "kinetic", 18), ("sbp_4_2_linked", "kinetic", 18)],
-)
-def test_direct_stencil_and_stage_transpose(scheme, model, ns):
+@pytest.mark.parametrize("model,ns", [("adiabatic", 16), ("kinetic", 18)])
+def test_direct_stencil_and_stage_transpose(model, ns):
     """Check interior taps and the reverse derivative of the complete linear stage."""
-    geom, params, pre, ops = _case(scheme, model, ns=ns, compute=stage_coefficients)
+    geom, params, pre, ops = _case(model, ns=ns, compute=stage_coefficients)
     g = _state(pre)
     sbp = pre.sbp
     interior = slice(4, -4)
@@ -233,7 +229,7 @@ def test_direct_stencil_and_stage_transpose(scheme, model, ns):
     "model", ["kinetic", "em", "bpar_only", "compressive", "adiabatic", "adiabatic_em"]
 )
 def test_full_box_work(model):
-    _check_box_work(*_case("sbp_4_2", model))
+    _check_box_work(*_case(model))
 
 
 @pytest.mark.verification
@@ -249,7 +245,7 @@ def test_full_box_work(model):
 )
 def test_box_work_velocity_grids(model, nvpar, quadrature):
     """Energy balance with even/odd faces on odd grids and general faces on unpaired grids."""
-    _check_box_work(*_grid_case("sbp_4_2", model, nvpar, quadrature))
+    _check_box_work(*_grid_case(model, nvpar, quadrature))
 
 
 def _check_box_work(geom, params, pre, ops):
@@ -289,7 +285,7 @@ def _check_box_work(geom, params, pre, ops):
 def test_sbp_identity_and_cycle_skewness():
     """Verify exact SBP identity, boundary polynomial accuracy, and linked-cycle skewness."""
     ns, order = 8, 2
-    _, _, pre, _ = _case("sbp_4_2", "adiabatic", ns=ns, signB=-1.0)
+    _, _, pre, _ = _case("adiabatic", ns=ns, signB=-1.0)
     sbp = pre.sbp
     norm = np.asarray(sbp.norm).ravel()
     ds = float(pre.grid.sgr_dist)
@@ -313,7 +309,7 @@ def test_sbp_identity_and_cycle_skewness():
         np.asarray(_curvature_rate(jnp.asarray(ones), sbp))[0, 0, :, 1, 0], 0.0, atol=1e-13
     )
     # Open-chain polynomial exactness up to boundary order on a single open block
-    _, _, pre_open, _ = _case("sbp_4_2", "compressive", box=False, ns=10)
+    _, _, pre_open, _ = _case("compressive", box=False, ns=10)
     sbp_o = pre_open.sbp
     nso = len(sbp_o.norm.ravel())
     s_grid = (np.arange(nso) + 0.5) * float(pre_open.grid.sgr_dist)
@@ -331,7 +327,7 @@ def test_sbp_identity_and_cycle_skewness():
 @pytest.mark.verification
 def test_adiabatic_electron_temperature_work():
     """Exact K^-1 and free-energy balance hold when adiabatic electrons have tmp_e != tmp."""
-    geom, params, _, _ = _case("sbp_4_2", "adiabatic")
+    geom, params, _, _ = _case("adiabatic")
     params = replace(params, tmp_e=2.5, de_e=1.0)
     pre = linear_precompute(geom, params)
     ops = create_ops(pre, params)
@@ -350,12 +346,12 @@ def test_guards():
     with pytest.raises(ValueError, match="parallel_closure"):
         GKParams(parallel_closure="unknown")
     with pytest.raises(ValueError, match="ns >="):
-        _case("sbp_4_2", "adiabatic", ns=7, signB=-1.0)
+        _case("adiabatic", ns=7, signB=-1.0)
 
 
 @pytest.mark.parametrize("defect", ["reciprocity", "cell"])
 def test_metric_validation(defect):
-    geom, params, pre, _ = _case("sbp_4_2", "kinetic", box=False)
+    geom, params, pre, _ = _case("kinetic", box=False)
     weights = pre.fields.phi_mu_weight
     if defect == "reciprocity":
         weights = weights.at[0, 0].multiply(2)
@@ -384,7 +380,8 @@ def test_high_shear_open_block_rollout(shat, ix, em, cell_only):
     kx = (ix - 32) * 1.5 * shat * dky / (0.18 * 5 * geom["kthnorm"])
     geom.update(kxrh=jnp.array([kx]), kxmax=abs(kx))
     p = GKParams(
-        parallel_closure="sbp_4_2",
+        backend="jax",
+        parallel_closure="sbp_4_2_linked",
         adiabatic_electrons=False,
         nlapar=em,
         beta=0.005 if em else 0.0,
@@ -410,7 +407,7 @@ def test_high_shear_open_block_rollout(shat, ix, em, cell_only):
 @pytest.mark.verification
 def test_sampled_geometry_face_work():
     """Manufacture exact face primitives, then probe the stage field solve there."""
-    geom, params, _, _ = _case("sbp_4_2", "compressive")
+    geom, params, _, _ = _case("compressive")
     geom = {k: v for k, v in geom.items() if not k.startswith("face_")}
 
     def profile(s):
@@ -444,7 +441,9 @@ def test_sampled_geometry_face_work():
 def test_geom_dat_slab_open_faces():
     path = Path(__file__).resolve().parents[1] / "data/gkw_cases/slab_itg/input.dat"
     geom = geometry_from_geom_dat_and_input(str(path))
-    params = GKParams(parallel_closure="sbp_4_2", dt=1e-4, mixed_precision=False)
+    params = GKParams(
+        backend="jax", parallel_closure="sbp_4_2_linked", dt=1e-4, mixed_precision=False
+    )
     g, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
     sbp = pre.sbp
@@ -460,7 +459,7 @@ def test_geom_dat_slab_open_faces():
 
 
 def test_zonal_inverse_with_guarded_surface_diagonal():
-    geom, params, _, _ = _case("sbp_4_2", "adiabatic")
+    geom, params, _, _ = _case("adiabatic")
     # a huge density engages the stage's absolute surface floor on an
     # otherwise well-conditioned active radial harmonic
     params = replace(params, de=1e16)
@@ -474,12 +473,9 @@ def test_zonal_inverse_with_guarded_surface_diagonal():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "scheme,damping",
-    [("sbp_4_2", "curvature"), ("sbp_4_2_linked", "upwind"), ("sbp_4_2_linked", "curvature")],
-)
-def test_gksolve_rollout(scheme, damping):
-    geom, params, pre, ops = _case(scheme, "compressive", damping=damping)
+@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+def test_gksolve_rollout(damping):
+    geom, params, pre, ops = _case("compressive", damping=damping)
     _, geom, state = gk_init(geom, params)
     g = _state(pre)
     out, (phi, _), final = gksolve(g, geom, params, state, n_steps=3, pre=pre)
@@ -491,45 +487,6 @@ def test_gksolve_rollout(scheme, damping):
         return np.vdot(x, metric * _stage(x, geom, params, pre, ops)[1]).real / 2
 
     assert 0 < energy(out) < energy(g)
-
-
-@pytest.mark.slow
-@pytest.mark.verification
-def test_cfl_sbp_4_2_streaming_stability():
-    """sbp_4_2 periodic/linked cycles need a tighter streaming CFL than native."""
-    geom = compute_geometry(
-        q=0.05, shat=0.0, eps=1e-3, ns=16, nkx=3, nky=1, nvpar=16, nmu=4, kxmax=0.1, krhomax=0.0
-    )
-    base = GKParams(
-        adiabatic_electrons=True,
-        non_linear=False,
-        disp_par=1.0,
-        disp_vp=0.0,
-        disp_x=0.0,
-        disp_y=0.0,
-        drive_scale=0,
-        mixed_precision=False,
-        q=0.05,
-        eps=1e-3,
-        shat=0.0,
-        kxmax=float(geom["kxmax"]),
-        kymax=0.0,
-    )
-    dts = {}
-    for closure in ("native", "sbp_4_2"):
-        p = replace(base, parallel_closure=closure)
-        pre = linear_precompute(geom, p)
-        dts[closure] = float(estimate_linear_timestep(pre, params=p))
-    assert 0 < dts["sbp_4_2"] < dts["native"]
-
-    # Periodic streaming-limited rollout must stay bounded at sbp_4_2's CFL step
-    p42 = replace(base, parallel_closure="sbp_4_2", dt=dts["sbp_4_2"], naverage=10**8)
-    pre42 = linear_precompute(geom, p42)
-    _, geom_init, state = gk_init(geom, p42)
-    g = _state(pre42)
-    out, _, _ = gksolve(g, geom_init, p42, state, n_steps=80, pre=pre42)
-    assert np.isfinite(out).all()
-    assert float(np.linalg.norm(out)) <= float(np.linalg.norm(g)) * 1.05
 
 
 @pytest.mark.verification
@@ -553,7 +510,6 @@ def test_cfl_sbp_4_2_streaming_stability():
 def test_compact_moments(model, idisp, nvpar, asymmetric):
     """Check both contractions before any cancellation in the free-energy balance."""
     geom, params, _, _ = _case(
-        "sbp_4_2",
         model,
         compute=stage_coefficients,
         signB=-1.0,
@@ -627,11 +583,10 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
 
 
 @pytest.mark.verification
-@pytest.mark.parametrize("scheme", ("sbp_4_2", "sbp_4_2_linked"))
 @pytest.mark.parametrize("idisp", [1, 2])
-def test_combined_spatial_rate(scheme, idisp):
+def test_combined_spatial_rate(idisp):
     """Compare every row with independent streaming, face and damping applications."""
-    geom, params, _, _ = _case(scheme, "kinetic", ns=13, compute=stage_coefficients)
+    geom, params, _, _ = _case("kinetic", ns=13, compute=stage_coefficients)
     pre = stage_coefficients(geom, replace(params, idisp=idisp))
     sbp = pre.sbp
     f = _state(pre)
@@ -682,7 +637,7 @@ def _direct_stage(g, geom, params, pre, ops):
 )
 def test_em_skin_moments(model, nvpar, idisp):
     """Correct the contractions of g by M(K) A_parallel and compare with f directly."""
-    geom, params, _, _ = _case("sbp_4_2", model, nvpar=nvpar, nmu=3, compute=stage_coefficients)
+    geom, params, _, _ = _case(model, nvpar=nvpar, nmu=3, compute=stage_coefficients)
     params = replace(params, idisp=idisp, non_linear=False)
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, params)
@@ -714,7 +669,7 @@ def test_em_skin_moments(model, nvpar, idisp):
 @pytest.mark.parametrize("non_linear", [False, True], ids=("linear", "nonlinear"))
 def test_em_rk_step_on_physical_f(non_linear):
     """One carried RK4 step against stages contracted on physical f."""
-    geom, params, _, _ = _case("sbp_4_2", "compressive", compute=stage_coefficients)
+    geom, params, _, _ = _case("compressive", compute=stage_coefficients)
     params = replace(params, non_linear=non_linear, naverage=10**8)
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
@@ -740,7 +695,7 @@ def test_em_rk_step_on_physical_f(non_linear):
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
 def test_em_ky_slice_stage(model, damping):
     """The per-ky CFL blocks slice the precomputed skin moments with the operator."""
-    geom, params, pre, ops = _case("sbp_4_2", model, compute=stage_coefficients, damping=damping)
+    geom, params, pre, ops = _case(model, compute=stage_coefficients, damping=damping)
     g = _state(pre)
     full = ops.linear_stage(g, geom, params)[0]
     assert pre.sbp.damping is SBPDamping(damping)
@@ -763,7 +718,7 @@ def test_em_ky_slice_stage(model, damping):
 @pytest.mark.parametrize("nonlinear", [False, True], ids=("linear", "nonlinear"))
 def test_sbp_scan_moments(model, nonlinear):
     """Restart from the stored distribution after every step, including normalization."""
-    geom, params, _, _ = _case("sbp_4_2", model, compute=stage_coefficients)
+    geom, params, _, _ = _case(model, compute=stage_coefficients)
     params = replace(params, non_linear=nonlinear, adaptive_dt=nonlinear, naverage=2)
     _, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
@@ -787,7 +742,7 @@ def test_sbp_scan_moments(model, nonlinear):
 @pytest.mark.parametrize("model,idisp", [("kinetic", 2), ("compressive", 1)])
 def test_sbp_projected_carry(model, idisp):
     """Projecting the origin changes just one column of the carried contractions."""
-    geom, params, _, _ = _case("sbp_4_2", model, ns=9, nvpar=8, compute=stage_coefficients)
+    geom, params, _, _ = _case(model, ns=9, nvpar=8, compute=stage_coefficients)
     params = replace(params, sbp_origin="constrained", idisp=idisp)
     pre = stage_coefficients(geom, params)
     origin = pre.sbp.origin
@@ -823,9 +778,7 @@ def test_sbp_projected_carry(model, idisp):
 )
 def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
     """Compare matrix-free Zolotarev-Woodbury upwinding with dense cell characteristics."""
-    geom, params, pre, ops = _grid_case(
-        "sbp_4_2_linked", model, nvpar, quadrature, nmu=4, damping="upwind"
-    )
+    geom, params, pre, ops = _grid_case(model, nvpar, quadrature, nmu=4, damping="upwind")
     sbp = pre.sbp
     assert (sbp.volume_upwind.xee_tab is not None) == (quadrature is not None)
     assert sbp.volume_basis.shape[2] == (2 if params.nlbpar else 1)
@@ -876,10 +829,9 @@ def test_upwind_flux_matches_dense_characteristics(model, nvpar, quadrature):
 
 @pytest.mark.verification
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
-@pytest.mark.parametrize("scheme", ["sbp_4_2", "sbp_4_2_linked"])
-def test_upwind_dense_work(model, scheme):
+def test_upwind_dense_work(model):
     """Probe the actual cell field maps and enumerate complete windows independently."""
-    geo, p, base, ops = _case(scheme, model, signB=-1.0, compute=stage_coefficients)
+    geo, p, _, ops = _case(model, signB=-1.0, compute=stage_coefficients)
     p = replace(p, sbp_damping="upwind")
     pre = stage_coefficients(geo, p)
     s = pre.sbp
@@ -933,15 +885,13 @@ def test_upwind_selection(tmp_path, monkeypatch):
         )
     )
     assert gkparams_from_config(load_config(path), backend="jax").sbp_damping == "upwind"
-    p = gkparams_from_runtime({"parallel_closure": "sbp_4_2", "sbp_damping": "upwind"})
+    p = gkparams_from_runtime({"parallel_closure": "sbp_4_2_linked", "sbp_damping": "upwind"})
     assert p.sbp_damping == "upwind"
     for backend in ("auto", "cuda"):
         assert replace(p, backend=backend).backend == backend
         assert gkparams_from_config(load_config(path), backend=backend).backend == backend
     assert GKParams().sbp_damping == "curvature"
-    _, params, pre, _ = _case(
-        "sbp_4_2_linked", "adiabatic", damping="upwind", compute=stage_coefficients
-    )
+    _, params, pre, _ = _case("adiabatic", damping="upwind", compute=stage_coefficients)
     assert isinstance(pre.sbp, SBPCoefficients)
     assert pre.sbp.damping is SBPDamping.UPWIND
     assert pre.sbp.curvature_rows is None
@@ -952,7 +902,7 @@ def test_upwind_selection(tmp_path, monkeypatch):
 @pytest.mark.parametrize("model", ["kinetic", "compressive"])
 def test_upwind_constrained_landau(model):
     """Changing the volume stabilizer leaves the projected collisional origin unchanged."""
-    geom, params, _, _ = _case("sbp_4_2_linked", model, ns=9, nvpar=8, compute=stage_coefficients)
+    geom, params, _, _ = _case(model, ns=9, nvpar=8, compute=stage_coefficients)
     params = replace(
         params, sbp_origin="constrained", collisions=True, coll_freq_override=True, coll_freq=0.002
     )

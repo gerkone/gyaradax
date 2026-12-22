@@ -89,7 +89,9 @@ def test_converted_config_geometry_matches_gkw(case, tmp_path):
 def test_linear_growth_matches_gkw(case, backend):
     from gyaradax.solver.driver import gk_from_gkw_dir
 
-    solver, state = gk_from_gkw_dir(os.path.join(ROOT, case), backend=backend)
+    solver, state = gk_from_gkw_dir(
+        os.path.join(ROOT, case), backend=backend, parallel_closure="native"
+    )
     text = open(os.path.join(ROOT, case, "input.dat")).read()
     ntime = int(text.split("ntime = ")[1].split()[0])
     for _ in range(ntime):

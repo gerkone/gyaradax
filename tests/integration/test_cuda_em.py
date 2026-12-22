@@ -71,7 +71,8 @@ CASES = {
 def _setup(name, mixed_precision=False, grid="small", **extra):
     cfg_name, overrides = CASES[name]
     df, geometry, params, state = noisy_case(
-        cfg_name, GRIDS[grid], {**overrides, **extra}, seed=3, mixed_precision=mixed_precision
+        cfg_name, GRIDS[grid], {**overrides, **extra}, seed=3,
+        parallel_closure="native", mixed_precision=mixed_precision
     )
     return df, geometry, params, state, linear_precompute(geometry, params)
 
@@ -399,9 +400,15 @@ def test_cufftdx_matches_jax(monkeypatch, mixed, config, nkx, nky, apar_on, bpar
             "native",
         ),
         ("kinetic/nonlinear/benchmark.yaml", {}, "ds", {}, "native"),
-        ("adiabatic/nonlinear/itg_high_shear.yaml", {}, "fp64", {}, "sbp_4_2"),
-        ("kinetic/nonlinear/benchmark.yaml", {}, "fp64", {}, "sbp_4_2"),
+        ("adiabatic/nonlinear/itg_high_shear.yaml", {}, "fp64", {}, "sbp_4_2_linked"),
         ("kinetic/nonlinear/benchmark.yaml", {}, "fp64", {}, "sbp_4_2_linked"),
+        (
+            "kinetic/nonlinear/benchmark.yaml",
+            {},
+            "fp64",
+            dict(sbp_damping="upwind", nlapar=True, beta=0.01),
+            "sbp_4_2_linked",
+        ),
     ],
     ids=[
         "adiabatic-native",
@@ -409,9 +416,9 @@ def test_cufftdx_matches_jax(monkeypatch, mixed, config, nkx, nky, apar_on, bpar
         "kinetic-em",
         "kinetic-wide-em",
         "kinetic-ds",
-        "adiabatic-sbp42",
-        "kinetic-sbp42",
-        "kinetic-linked",
+        "adiabatic-linked-curvature",
+        "kinetic-linked-curvature",
+        "kinetic-linked-upwind",
     ],
 )
 @pytest.mark.parametrize("mixed", [False, True], ids=("fp64", "mixed"))
@@ -423,13 +430,11 @@ def test_bracket_rk_stage_matches_jax_update(
     opts = {
         "parallel_closure": closure,
         "fused_linear": closure == "native",
-        "fused_bracket": physics.get("nlapar", False) or closure == "sbp_4_2_linked",
+        "fused_bracket": physics.get("nlapar", False),
         "linear_arith": arith,
         "non_linear": True,
         **physics,
     }
-    if closure == "sbp_4_2_linked":
-        opts.update(sbp_damping="upwind", nlapar=True, beta=0.01)
     df, geometry, params, state = noisy_case(
         config, {"nvpar": 8, "nmu": 2, **grid}, opts, seed=3, backend="cuda", mixed_precision=mixed
     )
@@ -440,9 +445,11 @@ def test_bracket_rk_stage_matches_jax_update(
     record_property("resolved_plan", str(plan))
     assert plan.bracket.strategy is BracketStrategy.CUFFTDX
     assert plan.rk is (RKStrategy.NATIVE if closure == "native" else RKStrategy.SBP)
-    if physics.get("nlapar"):
+    if closure == "sbp_4_2_linked":
+        assert plan.linear is LinearStrategy.SBP
+    elif physics.get("nlapar"):
         assert plan.linear is LinearStrategy.GENERAL
-    elif closure == "native":
+    else:
         assert plan.linear is (LinearStrategy.DS if arith == "ds" else LinearStrategy.ES)
 
     def step(d, backend):
@@ -464,10 +471,10 @@ def test_bracket_rk_stage_matches_jax_update(
     assert all(f"tensor<{shape}xcomplex<f32>>" not in line for line in stages)
     assert all("output_operand_aliases" in line for line in stages)
     actual = fused.compile()(df, ops)
-    linked = closure == "sbp_4_2_linked"
+    upwind = physics.get("sbp_damping") == "upwind"
     monkeypatch.setattr(ops, "plan", lambda *args: replace(plan, rk=RKStrategy.EXPLICIT))
     reference = jax.jit(lambda d: step(d, ops))(df)
-    assert rel_l2(actual, reference) < (1e-10 if linked and mixed else 1e-13)
+    assert rel_l2(actual, reference) < (1e-10 if upwind and mixed else 1e-13)
 
 
 @pytest.mark.parametrize("mrad", ["auto", "294"])

@@ -33,17 +33,30 @@ def test_views_partition_inputs_without_duplicating_serialized_state():
     ]
     names.extend(("parallel_closure", "sbp_origin", "sbp_damping", "q", "eps", "shat"))
     assert sorted(names) == sorted(vars(p)) == sorted(asdict(p))
-    assert p.numerics.parallel == Native()
+    assert p.numerics.parallel == SBP(SBPDamping.CURVATURE, SBPOrigin.FROZEN)
     assert p.integration.finit is InitialCondition.COSINE2
     assert p.physics.drift_gradp_type is DriftGradPType.FULL_DRIFT
-    assert p.execution.backend is Backend.JAX
+    assert p.execution.backend is Backend.CUDA
     with pytest.raises(FrozenInstanceError):
         p.execution.backend = Backend.AUTO
 
 
+def test_solver_defaults_and_explicit_overrides():
+    config = OmegaConf.create({"solver": {}, "grid": {}})
+    for params in (gkparams_from_config(config), gkparams_from_runtime({})):
+        assert params.execution.backend is Backend.CUDA
+        assert params.numerics.parallel.closure is ParallelClosure.SBP_4_2_LINKED
+        assert params.numerics.parallel.damping is SBPDamping.CURVATURE
+
+    config.solver.update(backend="jax", parallel_closure="native")
+    params = gkparams_from_config(config)
+    assert params.execution.backend is Backend.JAX
+    assert params.numerics.parallel == Native()
+
+
 def test_replace_rebuilds_views_and_keeps_external_spelling():
     p = replace(
-        GKParams(),
+        GKParams(backend="jax", parallel_closure="native"),
         backend=Backend.CUDA,
         linear_arith="ds",
         parallel_closure="sbp_4_2_linked",
@@ -83,7 +96,7 @@ def test_unknown_choices_fail_at_construction(key):
 
 
 def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
-    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_2"}
+    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_2_linked"}
     cfg = OmegaConf.create(
         {
             "solver": controls,
@@ -120,7 +133,9 @@ def test_traced_views_share_leaves_and_rebuild_after_transform():
 
 
 def test_constrained_origin_checks_use_replaced_physics_and_grid():
-    p = GKParams(parallel_closure="sbp_4_2", sbp_origin="constrained", adiabatic_electrons=False)
+    p = GKParams(
+        parallel_closure="sbp_4_2_linked", sbp_origin="constrained", adiabatic_electrons=False
+    )
     p.validate_origin_grid(7)
     with pytest.raises(ValueError, match="odd ns"):
         p.validate_origin_grid(8)

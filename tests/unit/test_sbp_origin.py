@@ -110,7 +110,7 @@ def _reference(geom, params, o, x):
     ],
 )
 def test_identities(case):
-    geom, params = _case("sbp_4_2", *case)
+    geom, params = _case(*case)
     params = replace(
         params,
         de=1.3,
@@ -190,7 +190,7 @@ def test_identities(case):
 
 
 def test_defaults_and_guards(tmp_path):
-    p = GKParams(parallel_closure="sbp_4_2")
+    p = GKParams(parallel_closure="sbp_4_2_linked")
     assert p.sbp_origin == "frozen"
     for kw in (
         dict(parallel_closure="native"),
@@ -203,7 +203,7 @@ def test_defaults_and_guards(tmp_path):
         replace(p, sbp_origin="unknown")
     config = Path(__file__).resolve().parents[2] / "configs/adiabatic/linear/itg_flat_density.yaml"
     text = config.read_text().replace(
-        "solver:\n", "solver:\n  parallel_closure: sbp_4_2\n  sbp_origin: constrained\n", 1
+        "solver:\n", "solver:\n  parallel_closure: sbp_4_2_linked\n  sbp_origin: constrained\n", 1
     )
     path = tmp_path / "origin.yaml"
     path.write_text(text)
@@ -211,7 +211,7 @@ def test_defaults_and_guards(tmp_path):
 
 
 def test_nonuniform_collision_grid():
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", 1, 1.0, 0)
+    geom, p = _case(9, 16, 4, "circ", 1, 1.0, 0)
     coeff = _linear_coefficients(geom, p)
     geom = {**geom, "mugr": geom["mugr"].at[2].multiply(1.01)}
     with pytest.raises(ValueError, match="sbp_origin.*vperp"):
@@ -232,7 +232,7 @@ def test_nonuniform_collision_grid():
     ],
 )
 def test_kinetic_constraints(ns, nv, nmu, model, sign, ratio, te, disp, collision, em):
-    geom, p = _case("sbp_4_2", ns, nv, nmu, model, sign, te, disp)
+    geom, p = _case(ns, nv, nmu, model, sign, te, disp)
     p = replace(
         _kinetic(p, ratio, te),
         collisions=collision != "off",

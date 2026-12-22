@@ -12,7 +12,7 @@ stencil-analysis
 | Use | Settings |
 |---|---|
 | production nonlinear runs | `--backend cuda`, mixed precision (the default), `--fused-linear` |
-| on B300 (weak FP64) | additionally `--linear-arith ds --fused-bracket` |
+| native stencil on B300 (weak FP64) | set `parallel_closure: native` before using `--linear-arith ds --fused-bracket` |
 | gradients, bitwise references | `backend: jax` (the CUDA kernels are not differentiable) |
 | grids that do not fit one GPU | `--n-gpus N`; close to the limit, `--mem-fraction 0.95` |
 
@@ -22,7 +22,9 @@ See the [benchmark commands](../getting_started/running.md#benchmarking) for ind
 
 ## Throughput
 
-All timings on this page use two configs of the repository, with these grids $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y})$:
+The throughput tables below use the native parallel stencil. Set `parallel_closure: native` under `solver` in a copy of each benchmark config to reproduce those measurements. The current default uses linked SBP with curvature damping. The linked SBP scaling results later on this page specify their own settings.
+
+The two throughput grids are $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y})$:
 
 - adiabatic: `configs/adiabatic/nonlinear/itg_high_shear.yaml`, grid 32, 8, 16, 85, 32;
 - kinetic: `configs/kinetic/nonlinear/benchmark.yaml`, grid 2, 32, 12, 18, 192, 32.
@@ -32,7 +34,7 @@ The columns are the backends and kernel options of the `solver` section:
 - **JAX**: `backend: jax`, the pure JAX solver.
 - **CUDA** uses cuFFTDx for rows and cuFFT for columns. These measurements cover the versions and grids listed in the benchmark data.
 - **fused_lin**: `fused_linear: true`. One CUDA kernel per RK4 stage for the electrostatic linear RHS, with the collision stencil and the RK update.
-- **ds**: `linear_arith: ds`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
+- **ds** uses `linear_arith: ds` with `parallel_closure: native`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
 - **fused_nl**: `fused_bracket: true`. The mixed-precision bracket packs and unpacks its data inside the cuFFT callbacks. Bitwise identical results on B300, also with collisions.
 
 Steps per second in mixed precision, from `gyaradax bench` (median of four timed blocks of 30 steps, after compilation). The peak device memory during the run, from `nvidia-smi`, is in brackets in GB.
@@ -165,25 +167,25 @@ The general native RHS selects the offset width from the operand sizes. It uses 
 
 ### SBP volume update
 
-The CUDA backend uses specialized FP64 volume kernels for both SBP closures, for adiabatic and kinetic electrons, and for electrostatic and electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution.
+The CUDA backend uses specialized FP64 volume kernels for linked SBP with adiabatic or kinetic electrons and electrostatic or electromagnetic fields. The standalone RHS uses the same stencil as the integrated RK4 update. The bracket runs separately on the mixed distribution.
 
 JAX supplies the SBP collision contribution by default. With `fused_linear: true` and a local magnetic moment axis, the volume sweep evaluates the local nine-point collision stencil on the physical distribution before the linear mask. It reuses the central velocity column and advances two private windows for the neighbouring magnetic moments, reading at most two new samples per velocity step. This avoids writing and rereading a full distribution of collision rates. When $\mu$ is split, the standalone CUDA collision kernel exchanges one plane with each neighbour and writes a local collision rate for the sweep. Momentum or energy conservation requires reductions across velocity space, so JAX supplies the corrected contribution separately. The constrained origin still uses its own Landau solve.
 
-Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses three peer cells for SBP 4-2 and four for the optimized 4-2 closure.
+Each block covers one species, one magnetic moment and 16 adjacent Fourier points. The binormal index remains contiguous. The launch divides the spatial grid into balanced strips. Internal cuts load two halo rows for curvature and three for upwinding. A link uses four cells from the neighbouring block.
 
 Each thread sweeps parallel velocity with five velocity planes per spatial row. The standalone RHS needs no moment storage. RK stages accumulate charge and the adjoint moment, plus speed-weighted charge and current when required. The electromagnetic upwind RK sweep finishes the private velocity contraction before it opens the upwind flux window.
 
-For a strip height $h$, $m$ outgoing moments, halo depth $b$ and $p$ halo planes, the launch requests $16[(5+m)h+2bp]$ complex FP64 values in shared memory. The halo depth is four for the optimized links and three otherwise. Upwinding adds $2 \times 16(h+3)$ values for two correction buffers.
+For a strip height $h$, $m$ outgoing moments and $p$ halo planes, the launch requests $16[(5+m)h+8p]$ complex FP64 values in shared memory. Upwinding adds $2 \times 16(h+3)$ values for two correction buffers.
 
-The compact schedule uses a uniform stride ($p=5$). The wide schedule also uses a uniform stride for upwinding with fused collisions. This reduces register pressure enough to keep 18 spatial rows in one strip on H200. Other wide schedules use two alternating halo planes ($p=2$), saving 4.5 KiB or 6 KiB per block. A single halo plane would need another barrier before reuse. Both schedules derive row capacity from the register budget, the actual outgoing moments and the device shared memory limits. Each balances the rows across its strips. For different strip counts the dispatcher estimates resident warps per row of work, including partial warps and internal halo reads. Equal strip counts favor the uniform stride. This estimate guides selection and does not guarantee peak throughput. The `layout` argument of `gyaradax.backends._sbp.volume` takes `VolumeLayout.AUTOMATIC` (the default), `COMPACT` or `WIDE`. The forced layouts let the tests run both sweeps on any GPU and require identical outputs.
+The compact schedule uses a uniform stride ($p=5$). The wide schedule also uses a uniform stride for upwinding with fused collisions. This reduces register pressure enough to keep 18 spatial rows in one strip on H200. Other wide schedules use two alternating halo planes ($p=2$), saving 6 KiB per block. A single halo plane would need another barrier before reuse. Both schedules derive row capacity from the register budget, the actual outgoing moments and the device shared memory limits. Each balances the rows across its strips. For different strip counts the dispatcher estimates resident warps per row of work, including partial warps and internal halo reads. Equal strip counts favor the uniform stride. This estimate guides selection and does not guarantee peak throughput. The `layout` argument of `gyaradax.backends._sbp.volume` takes `VolumeLayout.AUTOMATIC` (the default), `COMPACT` or `WIDE`. The forced layouts let the tests run both sweeps on any GPU and require identical outputs.
 
-Each strip needs at least $2b$ rows, one thread row per halo slot. The eight cells that every SBP block needs cover both halo depths, which the volume checks at compile time.
+Each strip needs at least eight rows, one thread row per halo slot. A compile-time check verifies that the minimum SBP block size covers both four-row halos.
 
 JAX solves for the stage fields from the carried moments. The CUDA field kernel contracts the adjoint response over species and magnetic moment at each spatial and Fourier point. With curvature damping it also applies the curvature stencil to the charge or speed-weighted charge and contracts the projected response. JAX then applies the surface maps and lifts. [Characteristic upwinding](../numerics/sbp-upwind.md) uses separate projection and pole kernels before the volume sweep. With two species and 32 paired velocity nodes, the rank-two FP64 tensor core solve assigns the two incident directions to separate warps. Each warp stages just its even and odd channels and accumulates its own output across pole batches. The generic solve handles other sizes, including an unpaired center node.
 
 The face kernel projects the physical trace onto the magnetic moment basis at each active open end. The characteristic kernel applies the symmetric core in mirrored sums and differences on paired grids and in the full reduced basis on asymmetric grids. Only the reduced response $y=C B^T x$ passes to the volume kernel, which evaluates $-B y$ on the receiving rows. A fully linked grid skips both kernels.
 
-The local SAT cancels the signed endpoint term of the streaming operator. With outward normal $n$ and signed velocity $V$, this leaves $-|V|/2$ on the local trace at open ends and $nV/2$ on the peer trace at links. The packed difference stencil includes the modified row sum. The field contribution uses two velocity signs and the source gyroaverage at links. The lift and outgoing adjoint weights share the same two link classes. The drive is stored per unit $k_y$, so the velocity-dependent tables omit both Fourier axes. Electromagnetic volume, face and upwind projection kernels reconstruct the skin correction and $A_\parallel$ drive from the 4D Bessel table and a velocity factor rather than reading 6D coefficient arrays. The current weight is the product of a velocity factor and a 4D gyro factor, which carries the constrained-origin mask.
+At open ends the local SAT cancels the signed endpoint term of the streaming operator, leaving $-|V|/2$ on the local trace. At a reciprocal link the packed difference stencil includes the local part of the link correction and the modified row sum. Each of the four receiving rows also reads four samples from the neighbouring block. The field contribution applies the same link correction to the scaled gyroaveraged field. The drive is stored per unit $k_y$, so the velocity-dependent tables omit both Fourier axes. Electromagnetic volume, face and upwind projection kernels reconstruct the skin correction and $A_\parallel$ drive from the 4D Bessel table and a velocity factor rather than reading 6D coefficient arrays. The current weight is the product of a velocity factor and a 4D gyro factor, which carries the constrained-origin mask.
 
 The volume kernel adds the scaled bracket after the linear mask. Stage one writes the half-step $g_2$ and its moments. Stage two reconstructs the running sum as $g_0+(g_2-g_0)/3$ before adding the second increment. This changes FP64 rounding. The subtraction uses the evolved distribution even in electromagnetic runs. Stage three overwrites the running sum. In nonlinear runs stage four overwrites the bracket with the RK result. The scan seeds the moments at entry and refreshes them after normalization.
 
@@ -282,7 +284,7 @@ The distribution function is sharded over species, $v_\parallel$ and $\mu$ (`jax
 
 On two B300 a 2, 64, 16, 32, 85, 64 grid with $A_\parallel + B_\parallel$ goes from 593 to 292 ms per step (CUDA, `mu = 2`). Small grids gain less: the per-step reductions and kernel launches weigh more. Sharded runs match a single device at round-off, not bitwise, because the field moments are summed per shard. Shard over GPUs that are connected by NVLink. On machines whose GPUs only connect through the host, check that NCCL collectives between the GPUs give correct sums before trusting a sharded run.
 
-Both SBP closures support species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
+Linked SBP supports species, $v_\parallel$ and $\mu$ splits with `backend: jax`. The open-face solve projects the traces onto the coupled $\mu$ basis before combining them across devices. The constrained origin gathers the $k_x=k_y=0$ plane for the projection, rate and reported potential. Each device holds the face corrections and origin factors, including the Landau matrices, for the lifetime of the prepared solver. The distribution stays sharded.
 
 On CUDA, split SBP over species and $\mu$. The sweep keeps $v_\parallel$ local. Each $\mu$ block must accommodate the open-face rank. Use fewer $\mu$ partitions or select `backend: jax` if the block is too small. The CUDA field contractions sum the local contributions before lifting the fields.
 
@@ -304,68 +306,19 @@ Set $t_h=0$ when all parallel velocities are local. This estimate omits overlap,
 
 On a single node with eight NVLink-connected H200s and JAX 0.12.1, the field and face reductions together took 0.097, 0.125 and 0.149 ms per stage on 2, 4 and 8 GPUs. The bidirectional halo on two GPUs took 0.355 ms. These timings use the median of seven runs of 40 consecutive operations on device.
 
-The kinetic benchmark uses `configs/kinetic/nonlinear/benchmark.yaml` with `backend: jax`, `parallel_closure: sbp_4_2`, curvature damping, frozen origin and mixed precision (FP32 FFTs, FP64 linear terms). The grid is $2 \times 32 \times 12 \times 18 \times 191 \times 32$. After a 100-step warmup, time five 100-step blocks, synchronizing the distribution after each block. Use the median of the last four. The model uses the measured single-GPU time. Peak memory is the largest JAX allocator peak across devices, including setup.
+### Linked SBP with upwind damping on H200
 
-| GPUs | Species × $v_\parallel$ × $\mu$ | Model (ms/step) | Measured (ms/step) | Steps/s | Efficiency | Peak GiB/GPU |
-| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 × 1 × 1 | 130.24 | 130.24 | 7.68 | 100.0% | 15.235 |
-| 2 | 2 × 1 × 1 | 65.51 | 66.14 | 15.12 | 98.5% | 8.545 |
-| 2 | 1 × 2 × 1 | 66.93 | 73.98 | 13.52 | 88.0% | 8.481 |
-| 4 | 2 × 1 × 2 | 33.06 | 33.96 | 29.45 | 95.9% | 4.448 |
-| 8 | 2 × 1 × 4 | 16.87 | 17.87 | 55.97 | 91.1% | 2.493 |
-| 8 | 2 × 2 × 2 | n/a | 20.90 | 47.85 | 77.9% | 2.514 |
+The kinetic benchmark uses `configs/kinetic/nonlinear/benchmark.yaml` with `parallel_closure: sbp_4_2_linked`, `sbp_damping: upwind` and mixed precision (FP32 FFTs, FP64 linear terms). The grid is $2 \times 32 \times 12 \times 18 \times 191 \times 32$. After a 100-step warmup, time five 100-step blocks, synchronizing the distribution after each block. Use the median of the last four.
 
-Efficiency is the measured single-GPU step time divided by the product of device count and mesh step time. Keep the physics, grid and precision fixed. The bracket budgets 2 GiB for one real-space FFT intermediate. Both species together need 1.45 GiB on one GPU in mixed precision. They run in a single batch, as they do on the smaller local grids. FP64 needs 2.91 GiB and runs one species at a time. Larger grids can also split the parallel velocities into chunks.
+For strong scaling the grid stays fixed. Meshes are in species, $v_\parallel$ and $\mu$ order. Both backends ran on a single NVLink-connected H200 node with JAX 0.12.1. The CUDA runs used `linear_arith: fp64` and `fused_linear: true` with a $288 \times 96$ cuFFTDx transform.
 
-On this grid, split species first and then $\mu$ to keep parallel velocities local. A pure $v_\parallel$ split reduces the even and odd velocity moments before contracting species and $\mu$. The compiled step contains four 20.14 MiB reductions per stage on two GPUs. The three-field proxy underestimates that cost. The two-device halo measurement does not cover simultaneous exchanges on the 2 × 2 × 2 mesh.
-
-### Other JAX SBP workloads
-
-The following rates use the same timing protocol. Kinetic cases use meshes of 1 × 1 × 1, 2 × 1 × 1, 2 × 1 × 2 and 2 × 1 × 4. The adiabatic case uses `configs/adiabatic/nonlinear/itg_high_shear.yaml` and splits only $\mu$.
-
-| Workload | 1 GPU (steps/s) | 2 GPUs | 4 GPUs | 8 GPUs | 8-GPU speedup |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Kinetic electromagnetic with collisions | 3.56 | 7.04 | 13.27 | 23.25 | 6.53× |
-| Kinetic linked upwind | 6.52 | 12.14 | 22.53 | 38.75 | 5.94× |
-| Adiabatic electrostatic | 68.36 | 120.97 | 226.55 | 373.14 | 5.46× |
-
-The electromagnetic run uses $A_\parallel$, $\beta=0.005$, a constrained origin and collision frequency 0.1 with energy scattering, friction and both conservation corrections. The total and self-collision stencils share a velocity block with one exterior plane per side. Physical boundaries use zero padding and adjacent shards exchange neighbouring planes. The block is temporary. On one GPU the logical padded block is 1.56 GiB and the measured allocator peak for the full run is 20.31 GiB.
+| Mesh | JAX (steps/s) | CUDA (steps/s) |
+| :--- | ---: | ---: |
+| 1 × 1 × 1 | 6.52 | 15.90 |
+| 2 × 1 × 1 | 12.14 | 27.62 |
+| 2 × 1 × 2 | 22.53 | 45.92 |
+| 2 × 1 × 4 | 38.75 | — |
 
 For linked SBP with upwind damping, the volume solve couples all species and parallel velocities independently at each $k_y$. When $\mu$ is split, all parallel velocities are local and $P$ divides the number of $k_y$ modes, each device solves a subset of modes after projecting onto the $\mu$ basis. This moves the smaller projections before expanding them over the rational approximation's poles. The largest collective array is 134.30 MiB on the two-device species split and 26.86 MiB on the four- and eight-device meshes. Include the projection and return exchanges when estimating upwind scaling.
 
-### Weak scaling along the magnetic moment axis
-
-Keep the work per GPU fixed by setting the mesh to $1 \times 1 \times P$ and multiplying the number of magnetic moment points by $P$. The kinetic runs use $12P$ points and the adiabatic runs use $8P$. The velocity domain remains fixed, so the perpendicular velocity spacing decreases by a factor of $P$. Each GPU retains the single-device distribution shape and FFT batch size.
-
-The table reports ms per step on one NVLink-connected H200 node with JAX 0.12.1. The workloads and timing protocol are the same as above, with fresh single-device measurements. Weak-scaling efficiency is $T(1)/T(P)$. Aggregate grid throughput grows by $P T(1)/T(P)$.
-
-| Workload | 1 GPU | 2 GPUs | 4 GPUs | 8 GPUs | 8-GPU efficiency | 8-GPU throughput gain |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Kinetic electrostatic | 131.27 | 133.44 | 134.68 | 136.34 | 96.3% | 7.70× |
-| Kinetic electromagnetic with collisions | 281.01 | 288.17 | 290.69 | 293.54 | 95.7% | 7.66× |
-| Kinetic linked upwind | 153.75 | 161.94 | 161.96 | 163.45 | 94.1% | 7.53× |
-| Adiabatic electrostatic | 14.60 | 15.04 | 15.15 | 15.22 | 95.9% | 7.67× |
-
-Grid throughput and simulated time per wall second can diverge. In the collisional run the mean timestep fell from 0.004 at 12 points to 0.00009746 at 96 points. The latter matched the coupled solver's linear stability limit with its safety factor. At eight GPUs the run advanced 2.33% as much simulated time per wall second as the single-device run. The finer velocity grid makes the explicit collision operator stiffer.
-
-Setup and initialization also grew from 73 to 322 seconds for this case. Peak JAX memory per GPU rose from 20.31 to 25.25 GiB. For kinetic electrostatics the corresponding peaks were 15.24 and 16.67 GiB. These measurements cover a single node and refinement along $\mu$ only.
-
-### CUDA SBP scaling on H200
-
-The CUDA runs use the kinetic cases and timing protocol above on a single NVLink-connected H200 node with JAX 0.12.1. Set `backend: cuda`, `linear_arith: fp64`, `mixed_precision: true` and `fused_linear: true`. The cuFFTDx bracket uses a $288 \times 96$ transform. The electromagnetic case uses JAX for the conservation-corrected collision rate.
-
-For strong scaling the grid stays fixed and the meshes are 1 × 1 × 1, 2 × 1 × 1 and 2 × 1 × 2 in species, $v_\parallel$ and $\mu$ order. The table gives steps per second and the four-GPU speedup and efficiency relative to one GPU.
-
-| Workload | 1 GPU | 2 GPUs | 4 GPUs | Speedup | Efficiency |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Electrostatic | 18.05 | 32.85 | 63.18 | 3.50× | 87.5% |
-| Electromagnetic with collisions | 10.80 | 19.69 | 32.65 | 3.02× | 75.6% |
-| Linked upwind | 15.90 | 27.62 | 45.92 | 2.89× | 72.2% |
-
-For electrostatic weak scaling, keep 12 magnetic moment points per device and split only $\mu$. The global grid has 12, 24 and 48 points on one, two and four GPUs. The table gives the median step time, $T(1)/T(P)$ and the largest JAX allocator peak across GPUs including setup. The allocator peak excludes memory retained by external CUDA libraries.
-
-| GPUs | ms/step | Efficiency | Peak GiB/GPU |
-| ---: | ---: | ---: | ---: |
-| 1 | 55.40 | 100.0% | 8.169 |
-| 2 | 59.57 | 93.0% | 8.397 |
-| 4 | 59.18 | 93.6% | 8.397 |
+For weak scaling on JAX, the mesh is $1 \times 1 \times P$ with $12P$ magnetic moment points over the same velocity domain. Each GPU retains the single-device distribution shape and FFT batch size. A separate set of runs measured 153.75, 161.94, 161.96 and 163.45 ms per step on 1, 2, 4 and 8 GPUs, respectively. The eight-device weak-scaling efficiency $T(1)/T(8)$ was 94.1%.

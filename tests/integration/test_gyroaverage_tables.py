@@ -46,7 +46,7 @@ def test_high_shear_precompute_tables(kinetic):
 
 def test_fixed_topology_precompute_shear_gradient():
     topo = build_topology(9, 4, 2, 8)
-    params = GKParams(adiabatic_electrons=True)
+    params = GKParams(backend="jax", parallel_closure="native", adiabatic_electrons=True)
 
     def edge_weight(shear):
         geom = compute_continuous_geometry(

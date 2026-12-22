@@ -11,13 +11,12 @@ namespace sbp {
 using stencil::VolumeTerms;
 
 template <class Run>
-auto dispatch_volume(int width, int rank, bool apar, bool rk, bool collisions, Run run) {
-    return stencil::specialize([&]<bool FourRowClosure, bool Apar, bool RK, bool Coll>() {
-        constexpr int closure = FourRowClosure ? 4 : 3;
-        if (rank == 2) return run.template operator()<VolumeTerms{closure, 2, Apar, RK, Coll}>();
-        if (rank == 1) return run.template operator()<VolumeTerms{closure, 1, Apar, RK, Coll}>();
-        return run.template operator()<VolumeTerms{closure, 0, Apar, RK, Coll}>();
-    }, width == 4, apar, rk, collisions);
+auto dispatch_volume(int rank, bool apar, bool rk, bool collisions, Run run) {
+    return stencil::specialize([&]<bool Apar, bool RK, bool Coll>() {
+        if (rank == 2) return run.template operator()<VolumeTerms{2, Apar, RK, Coll}>();
+        if (rank == 1) return run.template operator()<VolumeTerms{1, Apar, RK, Coll}>();
+        return run.template operator()<VolumeTerms{0, Apar, RK, Coll}>();
+    }, apar, rk, collisions);
 }
 
 // A strip owns the physical velocity ring, private outgoing moments, then
@@ -25,8 +24,8 @@ auto dispatch_volume(int width, int rank, bool apar, bool rk, bool collisions, R
 template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
-    static constexpr int modes = strip_modes, halo_rows = N.closure;
-    static constexpr int min_rows = 2 * halo_rows, min_extent = min_rows;
+    static constexpr int modes = strip_modes, halo_rows = closure_rows;
+    static constexpr int min_rows = 2 * halo_rows, min_extent = min_cells;
     static_assert(HaloPlanes >= 2);
     using Ring = stencil::row_ring<Z, stencil::Velocity5, modes, halo_rows, HaloPlanes>;
     static constexpr int internal_halos = Stream::upper - Stream::lower;
@@ -82,7 +81,7 @@ struct VolumePolicy {
 
     __host__ __device__ static constexpr bool defer(int sm) {
         constexpr bool compact = std::is_same_v<Schedule, typename VolumeFamily<N>::Compact>;
-        return sm != 103 && (sm == 90 || compact) && !N.upwind() && N.closure == 4 &&
+        return sm != 103 && (sm == 90 || compact) && !N.upwind() &&
                N.rk && N.has_apar && !N.collisions;
     }
 };

@@ -26,6 +26,7 @@ def tiny_config(tmp_path):
     cfg = OmegaConf.load(config_path("em/nl_em_waltz_b01.yaml"))
     for key, value in dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5).items():
         cfg.grid[key] = value
+    cfg.solver.backend = "jax"
     path = tmp_path / "tiny.yaml"
     OmegaConf.save(cfg, path)
     return str(path)
@@ -42,9 +43,6 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     a, b = str(tmp_path / "a"), str(tmp_path / "b")
     common = ["--from-scratch", "--block-size", "2", "--backend", "jax"]
     if sharded:
-        cfg = OmegaConf.load(tiny_config)
-        cfg.solver.parallel_closure = "sbp_4_2"
-        OmegaConf.save(cfg, tiny_config)
         common.extend(["--n-gpus-sp", "2"])
     _run(tiny_config, *common, "--n-steps", "4", "--output-dir", a)
     _run(tiny_config, *common, "--n-steps", "2", "--output-dir", b)
@@ -70,6 +68,8 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
         ]
     eff = OmegaConf.load(os.path.join(b, "config.yaml"))
     assert eff.solver.n_steps == 4 and eff.run.block_size == 2 and eff.solver.backend == "jax"
+    assert eff.solver.parallel_closure == "sbp_4_2_linked"
+    assert eff.solver.sbp_damping == "curvature"
     assert os.path.exists(os.path.join(b, "geometry.pkl"))
     with open(os.path.join(b, "run_info.jsonl")) as fh:
         assert [json.loads(line)["start_step"] for line in fh] == [0, 2]
@@ -77,6 +77,23 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     # the run directory already reached solver.n_steps
     assert main(["run", b]) == 0
     assert not os.path.exists(os.path.join(b, "step_000006.npz"))
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["directory", "snapshot"])
+def test_resume_rejects_unknown_stencil_before_writing(tmp_path, tiny_config, explicit):
+    run = tmp_path / "legacy"
+    run.mkdir()
+    config = run / "config.yaml"
+    original = OmegaConf.load(tiny_config)
+    assert "parallel_closure" not in original.solver
+    OmegaConf.save(original, config)
+    snapshot = run / "step_000002.npz"
+    snapshot.touch()
+    args = [str(config), "--resume-from", str(snapshot)] if explicit else [str(run)]
+    with pytest.raises(SystemExit, match=r"cannot resume without solver\.parallel_closure"):
+        _run(*args, "--n-steps", "2")
+    assert OmegaConf.load(config) == original
+    assert set(run.iterdir()) == {config, snapshot}
 
 
 def test_resume_rejects_missing_growth_window_time(tmp_path, tiny_config):
@@ -183,6 +200,9 @@ def test_config_returns_ready_solver(tiny_config):
 
 
 def test_component_benchmarks_and_baselines(tmp_path, tiny_config):
+    cfg = OmegaConf.load(tiny_config)
+    cfg.solver.parallel_closure = "native"
+    OmegaConf.save(cfg, tiny_config)
     directory = tmp_path / "baselines"
     report = tmp_path / "measurements.json"
     common = ["bench", tiny_config, "--backend", "jax", "--blocks", "1", "--dp"]
