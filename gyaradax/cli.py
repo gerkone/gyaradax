@@ -1034,7 +1034,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         help="nonlinear/linear kernel backend (default: from config, else cuda)",
     )
     prec = p.add_mutually_exclusive_group()
-    prec.add_argument("--mp", action="store_true", help="mixed precision (FP32 nonlinear FFTs)")
+    prec.add_argument("--mp", action="store_true", help="mixed precision (default, FP32 nonlinear FFTs)")
     prec.add_argument("--dp", action="store_true", help="full FP64")
     p.add_argument(
         "--fused-linear", action="store_true",
@@ -1042,7 +1042,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--fused-bracket", action="store_true",
-        help="CUDA: pack and unpack the mixed-precision bracket inside the cuFFT column passes",
+        help="CUDA: use cuFFT callbacks for mixed precision (default: explicit packing)",
     )
     p.add_argument(
         "--linear-arith", choices=["fp64", "ds"], default=None,

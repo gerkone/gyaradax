@@ -177,12 +177,21 @@ def test_bracket_dealiasing(fp64, nkx, nky, mrad, mphi, expected):
     assert plan.strategy is BracketStrategy.CUFFTDX
 
 
-def test_default_cuda_solver_plan(monkeypatch):
+@pytest.mark.parametrize(
+    "options, target, fused",
+    [
+        pytest.param({}, "bracket_mixed_ffi", 0, id="default-explicit-packing"),
+        pytest.param({"fused_bracket": True}, "bracket_mixed_ffi", 1, id="mixed-callbacks"),
+        pytest.param({"mixed_precision": False}, "bracket_fp64_ffi", 0, id="fp64"),
+    ],
+)
+def test_cuda_solver_bracket_plan(monkeypatch, options, target, fused):
     monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
     monkeypatch.setattr(library, "is_available", lambda: True)
     df, geometry, params, _ = noisy_case(
         "adiabatic/nonlinear/itg_high_shear.yaml",
         dict(nvpar=8, nmu=4, ns=16, nkx=7, nky=4),
+        **options,
     )
     pre = stage_coefficients(geometry, params)
     ops = backends.create_ops(pre, params)
@@ -191,6 +200,15 @@ def test_default_cuda_solver_plan(monkeypatch):
     assert params.parallel_closure == "sbp_4_2_linked"
     assert params.sbp_damping == "curvature"
     assert plan.linear is LinearStrategy.SBP and plan.rk is RKStrategy.SBP
+    assert plan.bracket.strategy is BracketStrategy.CUFFTDX
+
+    def bracket_call(g, phi):
+        return ops.nonlinear_term_iii(g, phi, plan=plan.bracket)
+
+    graph = jax.make_jaxpr(bracket_call)(df, df[0, 0])
+    call, = (eq for eq in graph.jaxpr.eqns if eq.primitive.name == "ffi_call")
+    assert call.params["target_name"] == target
+    assert dict(call.params["attributes"])["fused"] == fused
 
 
 def test_bracket_build_limits(monkeypatch):

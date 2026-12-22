@@ -99,8 +99,8 @@ class GKParams(_ConfigViews):
         backend: ``"cuda"`` (default), ``"jax"`` or ``"auto"``.
         fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
             with the SBP volume sweep.
-        fused_bracket: CUDA: pack and unpack the mixed-precision bracket
-            inside the cuFFT callbacks.
+        fused_bracket: Use cuFFT callbacks for the mixed-precision CUDA bracket.
+            The default packs and unpacks explicitly. FP64 always uses callbacks.
         linear_arith: ``"fp64"`` or ``"ds"`` (double-single electrostatic linear RHS, CUDA).
         vcor: Rigid toroidal rotation ``Rref * Omega / vthref`` (Coriolis drift).
         uprim: Toroidal velocity gradient per species.

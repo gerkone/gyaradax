@@ -27,6 +27,7 @@ solver:
   nlbpar: false
   backend: cuda            # backend and kernels
   mixed_precision: true
+  fused_bracket: false     # explicit packing for the CUDA bracket
 physics:
   rlt: 10.17               # one value per species for kinetic runs
   rln: 2.61
@@ -151,7 +152,9 @@ See {doc}`../performance/index` for when to use them.
 
 The JAX bracket packs each field’s two derivatives into one complex inverse FFT (Z2Z). A real forward FFT returns the product to spectral space. The `mixed_precision` setting selects FP32 or FP64 for both transforms.
 
-Both CUDA precision modes use cuFFTDx rows and cuFFT columns. With `mixed_precision: true`, the transforms and real-space product use FP32. With `mixed_precision: false`, both use FP64. The state and RK accumulation remain FP64 in either case. In mixed precision, compare both settings of `fused_bracket` on your grid and GPU. The benefit depends on the cuFFT plan.
+The default CUDA bracket uses cuFFT for columns and cuFFTDx for rows, with explicit packing and unpacking (`mixed_precision: true`, `fused_bracket: false`). The transforms and real-space product use FP32. The state and RK accumulation stay in FP64.
+
+Use `--fused-bracket` to move packing and unpacking into cuFFT callbacks in mixed precision. Its speed depends on the grid and GPU. With `--dp`, the bracket uses FP64 and always uses callbacks.
 
 `GYARADAX_BRACKET_MRAD` selects the padded X length. The default `auto` searches for an alias-free single-pass cuFFT length. Use `native` for the GKW length or a positive integer to benchmark a specific size. Check row coverage for both precisions with `gyaradax info`.
 
