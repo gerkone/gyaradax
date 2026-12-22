@@ -15,7 +15,6 @@ solver:
   finit: noise
   backend: cuda
   mixed_precision: true
-  use_z2z: false
   n_steps: 170702
 physics:
   rlt:

@@ -52,14 +52,14 @@ def test_term_iii_fft_roundtrip(nonlin_run):
     np.testing.assert_allclose(np.asarray(repacked), np.asarray(spec_kxky), rtol=1e-10, atol=1e-10)
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_term_iii_rhs_shapes(nonlin_run, backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_term_iii_rhs_shapes(nonlin_run, backend, mixed_precision):
     """verify nonlinear term iii output shape."""
     from gyaradax.core.params import GKParams
 
     df = jnp.zeros(nonlin_run.shape, dtype=jnp.complex128)
     params = GKParams(
-        non_linear=True, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        non_linear=True, backend=backend, mixed_precision=mixed_precision
     )
     pre = stage_coefficients(nonlin_run.geometry, params)
     phi = calculate_phi(nonlin_run.geometry, df, params=params, pre=pre)

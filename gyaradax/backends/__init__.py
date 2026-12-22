@@ -60,11 +60,7 @@ def create_ops(pre: GKPre, params: GKParams) -> SolverOps:
     mesh = build_mesh(settings)
     log.info("Backend: %s", implementation.__name__)
     if issubclass(implementation, JAXOps):
-        return JAXOps(
-            pre, mixed_precision=settings.mixed_precision, mesh=mesh, use_z2z=settings.use_z2z
-        )
-    if settings.use_z2z:
-        warn_once(log, "CUDA backend: use_z2z=True ignored (JAX option)")
+        return JAXOps(pre, mixed_precision=settings.mixed_precision, mesh=mesh)
     return implementation(
         pre, mixed_precision=settings.mixed_precision, mesh=mesh, fused_bracket=settings.fused_bracket
     )

@@ -31,7 +31,7 @@ The two throughput grids are $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{
 
 The columns are the backends and kernel options of the `solver` section:
 
-- **JAX**: `backend: jax`, the pure JAX solver.
+- **JAX** uses `backend: jax`. The JAX measurements in these two tables predate the switch to packed Z2Z gradients.
 - **CUDA** uses cuFFTDx for rows and cuFFT for columns. These measurements cover the versions and grids listed in the benchmark data.
 - **fused_lin**: `fused_linear: true`. One CUDA kernel per RK4 stage for the electrostatic linear RHS, with the collision stencil and the RK update.
 - **ds** uses `linear_arith: ds` with `parallel_closure: native`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
@@ -104,7 +104,7 @@ Each RK4 stage solves the fields (velocity moments of the distribution), applies
 
 ## Optimisations
 
-The speed of `gyaradax` comes from a stack of changes, each building on the previous one. The stages below were measured one at a time on one B300 with `gyaradax bench` (median of four timed blocks of 30 steps, after compilation), with the two configs above. Every stage keeps all the changes above it and adds one. The total is about 13x on the adiabatic grid and 17x on the kinetic grid.
+The speed of `gyaradax` comes from a stack of changes, each building on the previous one. The first two stages are historical baselines using separate inverse transforms for each derivative. JAX now always uses the packed gradients introduced in stage 3. The stages below were measured one at a time on one B300 with `gyaradax bench` (median of four timed blocks of 30 steps, after compilation), with the two configs above. Every stage keeps all the changes above it and adds one. The total is about 13x on the adiabatic grid and 17x on the kinetic grid.
 
 ```{figure} ../_static/figs/perf/stages.png
 :width: 100%
@@ -117,7 +117,7 @@ Speed-up over JAX in FP64. Each label gives the gain over the preceding stage. G
 |---|---|---|---|---|
 | 1 | JAX, FP64 | `mixed_precision: false` | 10.3 steps/s | 1.18 steps/s |
 | 2 | + mixed precision | `mixed_precision: true` | 31.2 steps/s | 4.22 steps/s |
-| 3 | + Z2Z packing | `use_z2z: true` | 47.1 steps/s | 5.24 steps/s |
+| 3 | + Z2Z packing | Current JAX mixed precision | 47.1 steps/s | 5.24 steps/s |
 | 4 | + CUDA | 2D cuFFT reference | 71.3 steps/s | 7.98 steps/s |
 | 5 | + cuFFTDx rows | `GYARADAX_BRACKET_MRAD=native` | 81.4 steps/s | 5.50 steps/s |
 | 6 | + kx padding | automatic X padding | 85.6 steps/s | 9.35 steps/s |
@@ -133,7 +133,7 @@ The nonlinear bracket runs its FFTs in FP32. The linear terms, the field solve a
 
 ### Z2Z packing
 
-The bracket needs the x and y derivatives of the potential and of the distribution. The two derivatives of one field are real in real space, so they fit in the real and imaginary parts of one complex inverse FFT. A stage then needs two inverse transforms instead of four. The gyro-averaged potential is not exactly Hermitian at $k_y = 0$, so that column is symmetrised first, otherwise the two channels leak into each other.
+The bracket needs the x and y derivatives of the potential and of the distribution. The two derivatives of one field are real in real space, so they fit in the real and imaginary parts of one complex inverse FFT. Each stage uses two complex inverse transforms and one real forward transform of the bracket product. The gyro-averaged potential is not exactly Hermitian at $k_y = 0$, so that column is symmetrised first, otherwise the two channels leak into each other.
 
 ### CUDA kernels
 

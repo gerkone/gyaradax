@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import jax
 import numpy as np
 
 from gyaradax.backends._jax import JAXOps
+from gyaradax.backends.jax.spectral import _pack_full_z2z, _z2z_inputs
 from gyaradax.backends.jax.stencils import StencilTable
 from gyaradax.io.gkw import load_gkw_table
 from gyaradax.operators import stencils
@@ -120,14 +122,21 @@ def _cases(solver, state, component, steps):
         grid = solver.pre.spectral
         modes = df[..., 0, :, :]
 
-        def pack(x, indices):
-            return pack_half_spectrum(x, indices, grid.mrad, grid.mphiw3)
+        nky = modes.shape[-1]
+        pack = partial(
+            _pack_full_z2z,
+            mrad=grid.mrad,
+            mphi=grid.mphi,
+            mphiw3=grid.mphiw3,
+            nky=nky,
+            dtype=np.complex64 if params.mixed_precision else np.complex128,
+        )
+        yield "pack", pack, (modes, *_z2z_inputs(solver.pre))
 
-        def unpack(x, indices):
-            return unpack_half_spectrum(x, indices, df.shape[-1])
-
-        yield "pack", pack, (modes, grid.jind)
-        yield "unpack", unpack, (pack(modes, grid.jind), grid.jind)
+        # Unpack consumes the real forward FFT's half spectrum. Prepare its input outside timing.
+        half = pack_half_spectrum(modes, grid.jind, grid.mrad, grid.mphiw3)
+        yield "unpack", partial(unpack_half_spectrum, nky=nky), (half, grid.jind)
+        del half
 
     if component in ("all", "rk4"):
 

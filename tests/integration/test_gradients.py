@@ -41,11 +41,10 @@ def test_gkstep_gradient_validity(lin_run):
 
 @pytest.mark.reference
 @pytest.mark.slow
-@pytest.mark.parametrize("use_z2z", [False, True], ids=["jax-r2c-fp64", "jax-z2z-fp64"])
-def test_nonlinear_gradient_validity(nonlin_run, use_z2z):
+def test_nonlinear_gradient_validity(nonlin_run):
     # Reverse-mode through the bracket requires JAX. Use FP64 for finite differences.
     params = GKParams(
-        dt=0.01, naverage=40, non_linear=True, mixed_precision=False, backend="jax", use_z2z=use_z2z
+        dt=0.01, naverage=40, non_linear=True, mixed_precision=False, backend="jax"
     )
     _check_step_gradient(nonlin_run.geometry, nonlin_run.shape, params)
 

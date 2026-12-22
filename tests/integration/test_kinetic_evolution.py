@@ -13,8 +13,8 @@ from tests.support.references import reference_pair
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_kinetic_initialization_and_evolution(kinetic_run, backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_kinetic_initialization_and_evolution(kinetic_run, backend, mixed_precision):
     """
     Verify kinetic gk_init: correct amp_init, species-array injection, and
     short forward integration with flux diagnostics.
@@ -46,7 +46,6 @@ def test_kinetic_initialization_and_evolution(kinetic_run, backend, use_z2z, mix
         dt=0.002,
         adaptive_dt=False,
         backend=backend,
-        use_z2z=use_z2z,
         mixed_precision=mixed_precision,
     )
     pre = linear_precompute(geom_out, safe_params)
@@ -63,8 +62,8 @@ def test_kinetic_initialization_and_evolution(kinetic_run, backend, use_z2z, mix
     assert jnp.all(jnp.isfinite(fluxes_arr)), "fluxes should be finite"
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_adaptive_dt_kinetic_no_nan(kinetic_dir, kinetic_run, backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_adaptive_dt_kinetic_no_nan(kinetic_dir, kinetic_run, backend, mixed_precision):
     """Adaptive CFL must prevent NaN divergence for kinetic electron runs.
 
     Without CFL adaptation, dt=0.004 causes NaN within ~15 steps.
@@ -82,7 +81,6 @@ def test_adaptive_dt_kinetic_no_nan(kinetic_dir, kinetic_run, backend, use_z2z, 
         kinetic_run.params,
         adaptive_dt=True,
         backend=backend,
-        use_z2z=use_z2z,
         mixed_precision=mixed_precision,
     )
     nky = len(kinetic_run.geometry["krho"])

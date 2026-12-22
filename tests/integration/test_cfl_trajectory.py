@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 
 import gyaradax.solver.cfl as cfl
-from gyaradax.backends.jax import spectral
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import noisy_case
@@ -74,7 +73,6 @@ def test_adaptive_trajectory_matches_scatter(monkeypatch):
 
     new = run()
     monkeypatch.setattr(cfl, "pack_half_spectrum", _reference_pack)
-    monkeypatch.setattr(spectral, "pack_half_spectrum", _reference_pack)
     old = run()
     for a, b in zip(new, old):
         np.testing.assert_array_equal(_bits(a), _bits(b))

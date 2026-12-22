@@ -87,7 +87,6 @@ class Execution:
     backend: Backend
     linear_arith: LinearArithmetic
     mixed_precision: bool
-    use_z2z: bool
     fused_linear: bool
     fused_bracket: bool
     n_gpus_sp: int

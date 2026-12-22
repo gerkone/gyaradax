@@ -64,15 +64,13 @@ def feasible_cases():
         yield case
 
 
-FFT_CASES = tuple(
-    PlanCase(
-        "jax", electrons, "native", "fp64", "es", "collisionless", "plain", "single", "nonlinear"
-    )
-    for electrons in ("adiabatic", "kinetic")
-)
-
 MANDATORY = (
-    *FFT_CASES,
+    PlanCase(
+        "jax", "adiabatic", "native", "fp64", "es", "collisionless", "plain", "single", "nonlinear"
+    ),
+    PlanCase(
+        "jax", "kinetic", "native", "fp64", "es", "collisionless", "plain", "single", "nonlinear"
+    ),
     PlanCase(
         "jax", "adiabatic", "native", "fp64", "apar", "collisionless", "plain", "single", "linear"
     ),

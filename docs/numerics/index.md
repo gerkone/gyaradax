@@ -304,7 +304,7 @@ Choices that differ:
 |---|---|---|
 | time integration | explicit RK4, implicit and semi-implicit schemes, RK-Chebyshev | explicit RK4 only |
 | data layout | sparse matrix of the linear operator, MPI decomposition over species, $s$ and velocity space | dense arrays, operator applied as stencils, sharding over species, $v_\parallel$, $\mu$ |
-| nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed inverse transforms on CUDA |
+| nonlinear FFTs | FP64, four inverse transforms | FP32 by default, two packed complex inverse transforms on JAX and CUDA |
 | linear normalisation | one global factor by default | every connected kx chain of every $k_y$ separately |
 | parallel dissipation | plain upwind | linked SBP with curvature damping (default) or characteristic upwinding. The native stencil uses plain upwind with optional conservative projection (`disp_par_conserve`) |
 | collision discretization | face differences | Maxwellian-weighted pitch scattering and fitted radial fluxes |
