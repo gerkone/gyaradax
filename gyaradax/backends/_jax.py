@@ -1,6 +1,6 @@
 """Differentiable JAX implementation of the solver operations."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import reduce
 from operator import add
 
@@ -36,12 +36,9 @@ from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
 class JAXOps(LinearStencils, SolverOps):
     """Pure JAX implementation of the solver operations; differentiable.
 
-    The bracket uses R2C FFTs, or Z2Z with ``use_z2z``, in FP32 with
-    ``mixed_precision``. Kinetic runs vmap the linear RHS and the bracket over
-    species; large grids loop over species and vpar chunks in the bracket.
+    The bracket packs both gradients into a complex inverse FFT per field.
+    Mixed precision uses FP32 FFTs. Large grids loop over species and vpar chunks.
     """
-
-    use_z2z: bool = field(kw_only=True, default=False, metadata={"static": True})
 
     def plan(self, dg, params: GKParams) -> ExecutionPlan:
         pre = self.pre
@@ -90,7 +87,6 @@ class JAXOps(LinearStencils, SolverOps):
                 b,
                 correction,
                 self.pre,
-                use_z2z=self.use_z2z,
                 mixed_precision=self.mixed_precision,
             )
 

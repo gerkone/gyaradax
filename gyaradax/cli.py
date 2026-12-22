@@ -328,7 +328,6 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     overrides = {
         key: value for key, value in {
             "mixed_precision": (not args.dp) if args.mp or args.dp else None,
-            "use_z2z": args.z2z,
             "backend": args.backend,
             "fused_linear": args.fused_linear or None,
             "fused_bracket": args.fused_bracket or None,
@@ -521,7 +520,6 @@ def _effective_config(
         ("solver.sbp_damping", params.sbp_damping),
         ("solver.sbp_origin", params.sbp_origin),
         ("solver.mixed_precision", bool(params.mixed_precision)),
-        ("solver.use_z2z", bool(params.use_z2z)),
         ("solver.fused_linear", bool(params.fused_linear)),
         ("solver.fused_bracket", bool(params.fused_bracket)),
         ("solver.linear_arith", params.linear_arith),
@@ -1050,8 +1048,6 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         "--linear-arith", choices=["fp64", "ds"], default=None,
         help="CUDA linear rhs arithmetic: fp64, or ds (double-single, requires parallel_closure: native)",
     )
-    p.add_argument("--z2z", action="store_true", default=None, help="Z2Z FFT for the JAX nonlinear term")
-    p.add_argument("--no-z2z", dest="z2z", action="store_false", help="R2C FFT for the JAX nonlinear term")
     p.add_argument("--device", type=int, default=None, help="pin to a single GPU index")
     p.add_argument("--device-list", type=str, default=None, help="comma-separated GPU indices")
     p.add_argument(

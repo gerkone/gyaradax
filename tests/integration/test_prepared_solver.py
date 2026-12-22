@@ -10,8 +10,7 @@ from gyaradax import GKPre, gk_init, gkparams_from_config, gksolve, load_config,
 from gyaradax.backends.planning import BracketStrategy, LinearStrategy, RKStrategy
 from gyaradax.geometry import compute_geometry_from_config
 from gyaradax.solver.rk4 import mode_amplitude
-from tests.support.cases import config_path, rel_l2
-from tests.support.matrix import FFT_CASES
+from tests.support.cases import config_path
 
 
 def _case(config, *, nonlinear):
@@ -143,31 +142,3 @@ def test_prepared_cuda_matches_standalone(options, strategy, record_property):
     expected = gksolve(start.df, solver.geometry, params, start.time_state, 2, pre=solver.pre)
     result = solver.run(start, steps=2)
     np.testing.assert_array_equal(result.state.df, expected[0])
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("case", FFT_CASES, ids=lambda case: case.id)
-def test_nonlinear_fft_equivalence(case, record_property):
-    config = {
-        "adiabatic": "adiabatic/nonlinear/itg_high_shear.yaml",
-        "kinetic": "kinetic/nonlinear/benchmark.yaml",
-    }[case.electrons]
-    geometry, base = _case(config, nonlinear=True)
-    params = replace(base, **case.options, use_z2z=False, mixed_precision=False)
-    real = prepare_solver(geometry, params)
-    complex_fft = prepare_solver(geometry, replace(params, use_z2z=True))
-    record_property("requested_plan", case.id)
-    record_property("resolved_plan", {"r2c": str(real.plan), "z2z": str(complex_fft.plan)})
-    for solver, z2z in ((real, False), (complex_fft, True)):
-        assert solver.plan.bracket.strategy is BracketStrategy.JAX
-        assert solver.ops.use_z2z is z2z
-        assert not solver.ops.mixed_precision
-        assert not solver.plan.diagnostics
-    start = real.initialize(seed=19)
-    reference = real.run(start, steps=1)
-    result = complex_fft.run(start, steps=1)
-    # Compare increments so the common initial distribution cannot hide an error.
-    delta = reference.state.df - start.df
-    assert np.linalg.norm(delta) > 0
-    assert rel_l2(result.state.df - start.df, delta) < 1e-11
-    assert rel_l2(result.phi, reference.phi) < 1e-12

@@ -117,7 +117,7 @@ gyaradax bench "$cfg" --component rk4 --steps 50 --blocks 15 --report rk4.json
 
 Select `parallel` or `vpar` for single and paired native stencils on unsharded JAX. Other choices are `linear` for the physical RHS, `nonlinear` for the bracket, `fields` for the coupled field solve, `spectrum` for packing and unpacking one parallel slice, and `rk4` for both linear and nonlinear steps. `all` skips isolated stencils on unsupported configurations. RK4 uses a compiled scan for `--steps` above one. Each component starts from the same input for each synchronized trial.
 
-Keep the config, step count, precision (`--mp` or `--dp`) and FFT layout (`--z2z` or `--no-z2z` on JAX) fixed across revisions. Use separate baseline directories for different settings. The command fails if any relative L2 error exceeds `--rtol` (default `1e-10`). A zero reference uses absolute L2 error.
+Keep the config, step count and precision (`--mp` or `--dp`) fixed across revisions. Use separate baseline directories for different settings. The command fails if any relative L2 error exceeds `--rtol` (default `1e-10`). A zero reference uses absolute L2 error.
 
 ## Command reference
 

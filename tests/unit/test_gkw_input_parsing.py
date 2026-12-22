@@ -220,7 +220,7 @@ def test_parsed_deck_honors_linear_normalization_override():
 
 
 def test_explicit_overrides_take_precedence_over_gkw_controls():
-    overrides = dict(dt=0.004, idisp=1, drive_scale=0.75, mixed_precision=False, use_z2z=True)
+    overrides = dict(dt=0.004, idisp=1, drive_scale=0.75, mixed_precision=False)
     params = gkparams_from_input_and_geometry({"control": {"dtim": 0.2}}, {}, **overrides)
     for name, value in overrides.items():
         assert getattr(params, name) == value

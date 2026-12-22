@@ -13,8 +13,8 @@ from tests.support.references import reference_pair
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_init_f_trajectory_parity(nonlin_dir, nonlin_run, backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_init_f_trajectory_parity(nonlin_dir, nonlin_run, backend, mixed_precision):
     """
     Check initialization and evolution together against the first GKW dump.
     GKW does not output the initial distribution at t=0.
@@ -31,7 +31,7 @@ def test_init_f_trajectory_parity(nonlin_dir, nonlin_run, backend, use_z2z, mixe
         normalize_per_toroidal_mode=False,
     )
 
-    params = replace(params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
+    params = replace(params, backend=backend, mixed_precision=mixed_precision)
     nky = len(nonlin_run.geometry["krho"])
 
     first, _ = reference_pair(nonlin_dir, "early")

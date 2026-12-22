@@ -10,14 +10,14 @@ from tests.support.backends import JAX_BRACKETS, NONLINEAR_SOLVERS
 from tests.support.cases import noisy_case
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", JAX_BRACKETS)
-def test_adiabatic_bracket_vanishes_for_zero_bessel(backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", JAX_BRACKETS)
+def test_adiabatic_bracket_vanishes_for_zero_bessel(backend, mixed_precision):
     """Compare zero and unit gyroaveraging weights on the same distribution."""
 
     df, geometry, params, _ = noisy_case(
         "adiabatic/nonlinear/itg_high_shear.yaml",
         dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
-        dict(non_linear=True), seed=7, backend=backend, use_z2z=use_z2z,
+        dict(non_linear=True), seed=7, backend=backend,
         mixed_precision=mixed_precision,
     )
     pre = stage_coefficients(geometry, params)
@@ -33,13 +33,13 @@ def test_adiabatic_bracket_vanishes_for_zero_bessel(backend, use_z2z, mixed_prec
     assert jnp.allclose(nl_sp1, 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_kinetic_bracket_matches_single_species(backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_kinetic_bracket_matches_single_species(backend, mixed_precision):
     """A single species agrees with its slice of a batched stage."""
     df, geometry, params, _ = noisy_case(
         "em/nl_em_waltz_b01.yaml",
         dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
-        dict(nlapar=False, beta=0.0), seed=7, backend=backend, use_z2z=use_z2z,
+        dict(nlapar=False, beta=0.0), seed=7, backend=backend,
         mixed_precision=mixed_precision,
     )
     pre = stage_coefficients(geometry, params)
@@ -52,13 +52,13 @@ def test_kinetic_bracket_matches_single_species(backend, use_z2z, mixed_precisio
     np.testing.assert_allclose(nl, batched[0], rtol=1e-5 if mixed_precision else 1e-12, atol=1e-14)
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_apar_uses_prepared_gyroaverage(backend, use_z2z, mixed_precision):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_apar_uses_prepared_gyroaverage(backend, mixed_precision):
     """The prepared gyroaverage also acts on A_parallel."""
     df, geometry, params, _ = noisy_case(
         "em/nl_em_waltz_b01.yaml",
         dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
-        dict(nlapar=True, nlbpar=False), seed=7, backend=backend, use_z2z=use_z2z,
+        dict(nlapar=True, nlbpar=False), seed=7, backend=backend,
         mixed_precision=mixed_precision,
     )
     pre = stage_coefficients(geometry, params)

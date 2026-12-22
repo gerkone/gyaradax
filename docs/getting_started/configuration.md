@@ -145,10 +145,11 @@ See {doc}`../performance/index` for when to use them.
 |---|---|---|
 | `backend` | `cuda` | Requires a GPU and compiled kernels. Choose `jax` for CPU runs or `auto` to use CUDA when available |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
-| `use_z2z` | false | Z2Z FFTs in the JAX bracket |
 | `fused_linear` | false | Fuse the native CUDA stencil with RK4. Electromagnetic and projected updates require one device. On CUDA SBP, fuse local collisions into the volume sweep when the magnetic moment axis is local and momentum and energy corrections are off |
 | `linear_arith` | `fp64` | CUDA double-single arithmetic (`ds`) requires `parallel_closure: native` |
 | `fused_bracket` | false | CUDA mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
+
+The JAX bracket packs each field’s two derivatives into one complex inverse FFT (Z2Z). A real forward FFT returns the product to spectral space. The `mixed_precision` setting selects FP32 or FP64 for both transforms.
 
 Both CUDA precision modes use cuFFTDx rows and cuFFT columns. With `mixed_precision: true`, the transforms and real-space product use FP32. With `mixed_precision: false`, both use FP64. The state and RK accumulation remain FP64 in either case. In mixed precision, compare both settings of `fused_bracket` on your grid and GPU. The benefit depends on the cuFFT plan.
 

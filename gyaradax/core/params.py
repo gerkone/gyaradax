@@ -97,7 +97,6 @@ class GKParams(_ConfigViews):
         sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by disp_par.
         sbp_origin: Fourier origin evolution ("frozen" or "constrained").
         backend: ``"cuda"`` (default), ``"jax"`` or ``"auto"``.
-        use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (ignored by CUDA).
         fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
             with the SBP volume sweep.
         fused_bracket: CUDA: pack and unpack the mixed-precision bracket
@@ -170,7 +169,6 @@ class GKParams(_ConfigViews):
     fac_dtim_nl: float = 1.0
     mixed_precision: bool = True
     backend: str = "cuda"
-    use_z2z: bool = False
     fused_linear: bool = False
     fused_bracket: bool = False
     linear_arith: str = "fp64"
@@ -306,7 +304,6 @@ class GKParams(_ConfigViews):
             "parallel_closure",
             "sbp_damping",
             "sbp_origin",
-            "use_z2z",
             "fused_linear",
             "fused_bracket",
             "linear_arith",
@@ -537,7 +534,6 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "drive_scale",
         "adaptive_dt",
         "mixed_precision",
-        "use_z2z",
     )
     params_dict: dict[str, Any] = {"fac_dtim_nl": 0.95} | _scalars(solver, solver_names)
     params_dict.update(_scalars(config.grid, ("adiabatic_electrons",)))

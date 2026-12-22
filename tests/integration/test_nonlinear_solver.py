@@ -21,18 +21,18 @@ pytestmark = pytest.mark.reference
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
-def test_nonlinear_scaling(backend, use_z2z, mixed_precision, nonlin_run):
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
+def test_nonlinear_scaling(backend, mixed_precision, nonlin_run):
     """verify quadratic scaling of the nonlinear term iii."""
 
     key = jax.random.PRNGKey(42)
     df_rand = jax.random.normal(key, nonlin_run.shape, dtype=jnp.float64) + 0j
 
     params_nl = GKParams(
-        dt=0.01, non_linear=True, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        dt=0.01, non_linear=True, backend=backend, mixed_precision=mixed_precision
     )
     params_lin = GKParams(
-        dt=0.01, non_linear=False, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        dt=0.01, non_linear=False, backend=backend, mixed_precision=mixed_precision
     )
     state = default_state(nky=len(nonlin_run.geometry["krho"]))
 
@@ -51,10 +51,10 @@ def test_nonlinear_scaling(backend, use_z2z, mixed_precision, nonlin_run):
     assert 3.9 <= ratio <= 4.1
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", CUDA_BRACKETS)
-def test_cuda_bracket_padded_size(backend, use_z2z, mixed_precision, nonlin_run, monkeypatch):
+@pytest.mark.parametrize("backend, mixed_precision", CUDA_BRACKETS)
+def test_cuda_bracket_padded_size(backend, mixed_precision, nonlin_run, monkeypatch):
     """any kx FFT size from the alias-free minimum up gives the native bracket; one below aliases"""
-    params = GKParams(dt=0.01, non_linear=True, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision)
+    params = GKParams(dt=0.01, non_linear=True, backend=backend, mixed_precision=mixed_precision)
     pre = linear_precompute(nonlin_run.geometry, params)
     ops = create_ops(pre, params)
     nkx, ixzero = nonlin_run.shape[3], int(pre.grid.ixzero)

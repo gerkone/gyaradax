@@ -60,7 +60,6 @@ def test_kinetic_fft_batching(mixed):
     assert loops == ([] if mixed else [shape[0]])
 
 
-@pytest.mark.parametrize("use_z2z", [False, True], ids=("r2c", "z2z"))
 @pytest.mark.parametrize(
     "mixed_precision,bitwise",
     [
@@ -70,13 +69,13 @@ def test_kinetic_fft_batching(mixed):
     ],
 )
 @pytest.mark.parametrize("name", list(CASES))
-def test_chunked_bracket_matches_batched(monkeypatch, name, mixed_precision, use_z2z, bitwise):
+def test_chunked_bracket_matches_batched(monkeypatch, name, mixed_precision, bitwise):
     df, geometry, params, _, pre = _setup(name, mixed_precision)
     phi, apar, bpar = _compute_fields(df, geometry, params, pre)
     out = []
     for budget in (spectral._NL_CHUNK_BYTES, 1):
         monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", budget)
-        ops = create_ops(pre, replace(params, use_z2z=use_z2z))
+        ops = create_ops(pre, params)
         nl = jax.jit(
             lambda d, p, a, b, ops=ops: ops.nonlinear_term_iii(d, p, apar=a, bpar=b)
         )

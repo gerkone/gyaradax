@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.core.state import GKPre
-from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
+from gyaradax.operators.precompute import unpack_half_spectrum
 
 # budget for one full-batch real-space bracket intermediate before the bracket is looped
 _NL_CHUNK_BYTES = 2 << 30
@@ -21,13 +21,13 @@ def _nl_v_chunks(nv: int, planes_per_v: int, plane_bytes: int) -> int:
 
 
 def _pack_full_z2z(field, kx_vec, ky_vec, jind, rev_jind, mrad, mphi, mphiw3, nky, dtype):
-    """Scatter from packed [nkx, nky] directly to full z2z workspace [mrad, mphi].
+    """Pack both derivatives into one complex spectrum of shape [mrad, mphi].
 
     Gathers field values at each output position via rev_jind: no intermediate
     [mrad, mphiw3] buffer, no scatter ops.
 
     Packing convention: ws = (i·ky − kx)·F, so Re(IFFT(ws)) = ∂y·F, Im(IFFT(ws)) = ∂x·F.
-    Bracket = ∂yϕ · ∂xf − ∂xϕ · ∂yf  (matches R2C path).
+    Bracket = ∂yϕ · ∂xf − ∂xϕ · ∂yf.
     """
     real_dtype = jnp.float32 if dtype == jnp.complex64 else jnp.float64
     one_j = jnp.array(1j, dtype=dtype)
@@ -81,7 +81,6 @@ def bracket(
     chi_correction,
     pre: GKPre,
     *,
-    use_z2z,
     mixed_precision,
 ):
     """Apply the bracket on a local velocity block, optionally with a species axis."""
@@ -93,36 +92,25 @@ def bracket(
     real_dtype = jnp.float32 if mixed_precision else jnp.float64
     plane_bytes = mrad * mphi * (4 if mixed_precision else 8)
 
-    if use_z2z:
-        rev_jind = (
-            jnp.full(mrad, -1, dtype=jnp.int32).at[jind].set(jnp.arange(len(jind), dtype=jnp.int32))
+    rev_jind = (
+        jnp.full(mrad, -1, dtype=jnp.int32).at[jind].set(jnp.arange(len(jind), dtype=jnp.int32))
+    )
+
+    def gradients(field):
+        packed = _pack_full_z2z(
+            field,
+            kx,
+            ky,
+            jind,
+            rev_jind,
+            mrad,
+            mphi,
+            mphiw3,
+            nky,
+            fft_dtype,
         )
-
-        def gradients(field):
-            packed = _pack_full_z2z(
-                field,
-                kx,
-                ky,
-                jind,
-                rev_jind,
-                mrad,
-                mphi,
-                mphiw3,
-                nky,
-                fft_dtype,
-            )
-            pair = jnp.fft.ifft2(packed, axes=(-2, -1), norm="backward")
-            return pair.real, pair.imag
-    else:
-        ikx = jnp.zeros((mrad, 1), dtype=fft_dtype).at[jind, 0].set((1j * kx).astype(fft_dtype))
-        iky = jnp.pad((1j * ky).astype(fft_dtype), (0, mphiw3 - nky))
-
-        def gradients(field):
-            packed = pack_half_spectrum(field, jind, mrad, mphiw3).astype(fft_dtype)
-            return (
-                jnp.fft.irfft2(iky * packed, s=(mrad, mphi), norm="backward"),
-                jnp.fft.irfft2(ikx * packed, s=(mrad, mphi), norm="backward"),
-            )
+        pair = jnp.fft.ifft2(packed, axes=(-2, -1), norm="backward")
+        return pair.real, pair.imag
 
     def per_s(f, potential, j0, dum, correction):
         chi = j0 * potential[None, None, :, :]

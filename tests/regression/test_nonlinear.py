@@ -15,9 +15,9 @@ from tests.support.references import PHASES, reference_pair
 pytestmark = [pytest.mark.reference, pytest.mark.slow]
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
 @pytest.mark.parametrize("phase", PHASES)
-def test_iteration_parity(backend, use_z2z, mixed_precision, nonlin_dir, nonlin_run, phase):
+def test_iteration_parity(backend, mixed_precision, nonlin_dir, nonlin_run, phase):
     """verify trajectory parity against GKW reference dumps."""
 
     start_name, end_name = reference_pair(nonlin_dir, phase)
@@ -25,7 +25,7 @@ def test_iteration_parity(backend, use_z2z, mixed_precision, nonlin_dir, nonlin_
     end_df_ref, _ = load_gkw_dump(f"{nonlin_dir}/{end_name}", nonlin_run.shape)
 
     params = replace(
-        nonlin_run.params, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        nonlin_run.params, backend=backend, mixed_precision=mixed_precision
     )
     t_start = dump_scalar(f"{nonlin_dir}/{start_name}.dat", "TIME")
     steps = int(round((dump_scalar(f"{nonlin_dir}/{end_name}.dat", "TIME") - t_start) / params.dt))
@@ -46,9 +46,9 @@ def test_iteration_parity(backend, use_z2z, mixed_precision, nonlin_dir, nonlin_
     assert rel_l2(np.asarray(pred_df)[..., mask], np.asarray(end_df_ref)[..., mask]) <= 1.0e-3
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", CUDA_BRACKETS)
+@pytest.mark.parametrize("backend, mixed_precision", CUDA_BRACKETS)
 def test_kinetic_adaptive_dt_consistency(
-    backend, use_z2z, mixed_precision, kinetic_dir, kinetic_run
+    backend, mixed_precision, kinetic_dir, kinetic_run
 ):
     """Test kinetic simulation with adaptive_dt=True (CFL control) for CUDA vs JAX consistency.
 
@@ -65,7 +65,7 @@ def test_kinetic_adaptive_dt_consistency(
     dt = dump_scalar(os.path.join(kinetic_dir, f"{start_name}.dat"), "DTIM")
     params_jax = replace(params, dt=dt, adaptive_dt=True, backend="jax")
     params_cuda = replace(
-        params_jax, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        params_jax, backend=backend, mixed_precision=mixed_precision
     )
 
     # Load initial condition
@@ -110,10 +110,10 @@ def test_kinetic_adaptive_dt_consistency(
         assert err <= 5.0e-2, f"{sp_name} JAX vs CUDA consistency error {err:.4e} > 5e-2"
 
 
-@pytest.mark.parametrize("backend, use_z2z, mixed_precision", NONLINEAR_SOLVERS)
+@pytest.mark.parametrize("backend, mixed_precision", NONLINEAR_SOLVERS)
 @pytest.mark.parametrize("phase", PHASES)
 def test_kinetic_iteration_parity(
-    backend, use_z2z, mixed_precision, kinetic_dir, kinetic_run, phase
+    backend, mixed_precision, kinetic_dir, kinetic_run, phase
 ):
     """Verify multi-species kinetic trajectory parity against GKW reference dumps.
 
@@ -141,7 +141,7 @@ def test_kinetic_iteration_parity(
     params = kinetic_run.params
     dt = dump_scalar(os.path.join(kinetic_dir, f"{start_name}.dat"), "DTIM")
     params = replace(
-        params, dt=dt, backend=backend, use_z2z=use_z2z, mixed_precision=mixed_precision
+        params, dt=dt, backend=backend, mixed_precision=mixed_precision
     )
 
     # Compute exact step count from time difference and actual dtim

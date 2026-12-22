@@ -18,11 +18,10 @@ from verification.sbp_slab import evolve, slab
 pytestmark = pytest.mark.verification
 
 
-@pytest.mark.parametrize("use_z2z", [False, True])
-def test_n2_signed_interactions(use_z2z):
+def test_n2_signed_interactions():
     g, p = kinetic_slab(6, 3)
     pre = stage_coefficients(g, p)
-    ops = create_ops(pre, replace(p, use_z2z=use_z2z))
+    ops = create_ops(pre, p)
     # A real zonal pump at ±p and a complex carrier at q generate q±p.
     f = np.zeros((2, 6, 3, 8, 3, 3), complex)
     fp = (0.7 - 0.2j) * np.asarray(pre.species.fmaxwl)[..., 0, 0]
