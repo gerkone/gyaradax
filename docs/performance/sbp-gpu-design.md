@@ -107,7 +107,7 @@ the actual linked or open rows before multiplying by the local $J$.
 ### Move damping through the velocity sum
 
 Let $\Delta$ be the undivided chain curvature, with its missing rows zeroed,
-and $c=\mathrm{disp\_par}\, M |U|_{diss}/12$. The raw rate and final rate are
+and $c=\mathrm{sbp\_disp}\, M |U|_{diss}/12$. The raw rate and final rate are
 
 $$
  d=-W^{-1}\Delta^* c\Delta f,\qquad d_{final}=d-XURd .

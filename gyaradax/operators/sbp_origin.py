@@ -167,7 +167,7 @@ def precompute_sbp_origin(geometry, params, coeff):
         "charge_direction": charge_direction,
         "charge_norm": charge_norm,
         "charge_inverse": 1 / charge_gram,
-        "parallel_weight": params.numerics.disp_par / 12 * kinetic_mass * abs_par * active,
+        "parallel_weight": params.numerics.parallel_disp / 12 * kinetic_mass * abs_par * active,
         "velocity_weight": velocity_weight[..., 1:-1, :, :] * active[:-2] * active[2:],
         "ix": ix,
         "iy": iy,

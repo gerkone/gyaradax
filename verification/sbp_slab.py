@@ -74,8 +74,9 @@ def slab(ns, *, kx, mass_ratio, sidebands=None):
     p = GKParams(
         backend="jax",
         parallel_closure="sbp_4_2_linked",
+        sbp_origin="frozen",
         sbp_damping="upwind",
-        disp_par=0.0,
+        sbp_disp=0.0,
         adiabatic_electrons=False,
         nlapar=True,
         nlbpar=False,
@@ -120,7 +121,7 @@ def check(ns, strength=0.1):
         f = g_to_f(g, apar, p, pre)
 
         def rhs(eps):
-            return ops.linear_rhs(f, phi, replace(p, disp_par=eps), apar=apar)[..., 2, 0]
+            return ops.linear_rhs(f, phi, replace(p, sbp_disp=eps), apar=apar)[..., 2, 0]
 
         return phi[:, 2, 0], apar[:, 2, 0], rhs(0.0), rhs(strength)
 
@@ -221,7 +222,7 @@ def recurrence(ns, strengths=(0.0, 0.1, 0.2), *, sidebands=10, steps=128):
         return pair.mean(axis=0)
 
     for strength in strengths:
-        q = replace(p, disp_par=jnp.asarray(float(strength)))
+        q = replace(p, sbp_disp=jnp.asarray(float(strength)))
         dt = period / (2 * steps)
         mid = evolve(jnp.asarray(initial), geom, q, pre, dt, steps)
         end = evolve(mid, geom, q, pre, dt, steps)

@@ -25,6 +25,7 @@ def kinetic_params(electromagnetic):
     return GKParams(
         backend="jax",
         parallel_closure="sbp_4_2_linked",
+        sbp_origin="frozen",
         adiabatic_electrons=False,
         beta=0.01,
         mas=m,
@@ -34,7 +35,7 @@ def kinetic_params(electromagnetic):
         rlt=jnp.zeros(2),
         disp_x=0.0,
         disp_y=0.0,
-        disp_par=0.0,
+        sbp_disp=0.0,
         disp_vp=0.0,
         mixed_precision=False,
         tmp=t,

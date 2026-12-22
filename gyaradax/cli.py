@@ -312,6 +312,15 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
                 f"error: cannot resume without solver.parallel_closure in {config_path}. "
                 "Set it to the stencil used for the original run."
             )
+        for key, hint in (
+            ("sbp_disp", "Older runs used disp_par with the same scaling (1.0 if unset). Remove disp_par."),
+            ("sbp_origin", "Older runs used frozen if unset."),
+        ):
+            if cfg.solver.parallel_closure != "native" and cfg.solver.get(key) is None:
+                raise SystemExit(
+                    f"error: cannot resume an SBP run without solver.{key} in {config_path}. "
+                    f"Set it to the value of the original run. {hint}"
+                )
     facts = _peek_config(config_path)
     # a named-but-missing reference dir should not fail the run
     data_dir = getattr(cfg.run, "data_dir", None)
@@ -514,11 +523,12 @@ def _effective_config(
     """The config with the command-line choices folded in, so the run directory reproduces it."""
     eff = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
     assert isinstance(eff, DictConfig)
+    strength = "disp_par" if params.parallel_closure == "native" else "sbp_disp"
     for key, value in (
         ("solver.backend", params.backend),
         ("solver.parallel_closure", params.parallel_closure),
         ("solver.sbp_damping", params.sbp_damping),
-        ("solver.sbp_origin", params.sbp_origin),
+        (f"solver.{strength}", float(params.numerics.parallel_disp)),
         ("solver.mixed_precision", bool(params.mixed_precision)),
         ("solver.fused_linear", bool(params.fused_linear)),
         ("solver.fused_bracket", bool(params.fused_bracket)),
@@ -530,6 +540,8 @@ def _effective_config(
         ("run.save_dumps", bool(save_dumps)),
     ):
         OmegaConf.update(eff, key, value, force_add=True)
+    if params.parallel_closure != "native":
+        eff.solver.sbp_origin = params.numerics.parallel.origin.value
     mesh = (params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu)
     if "sharding" in eff or math.prod(mesh) > 1:
         eff.sharding = {"n_gpus_sp": mesh[0], "n_gpus_vp": mesh[1], "n_gpus_mu": mesh[2]}

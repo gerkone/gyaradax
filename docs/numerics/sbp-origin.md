@@ -1,6 +1,6 @@
 # Constrained origin for linked SBP
 
-**Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`. The default is `frozen`. Origin collisions use the full linearized multispecies Landau operator. The electromagnetic origin supports kinetic electrons with optional parallel magnetic compression. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)).
+**Status.** The electrostatic origin supports adiabatic and kinetic electrons with `sbp_origin: constrained`, the default for SBP closures. `frozen` leaves the origin unevolved. Origin collisions use the full linearized multispecies Landau operator. The electromagnetic origin supports kinetic electrons with optional parallel magnetic compression. The orbit and field identities were checked to roundoff on dense models and on the benchmark grid (see [Verification](#verification)).
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
@@ -20,7 +20,7 @@ With kinetic electrons and `nlapar: true`, the origin field solve returns $A_\pa
 
 With `nlbpar: true`, the field solve reports the pressure-balance value below. Without magnetic compression $H=I$. With compression its inverse is a local rank-one update, $H^{-1}y=y+\lambda_i\zeta\sum\mathsf M\zeta y$. Velocity parity leaves the current direction unchanged under this update.
 
-## Why the default origin is frozen
+## Why the ordinary stage cannot evolve the origin
 
 At $k_\perp = 0$ the polarization vanishes. With kinetic electrons, quasineutrality becomes the constraint $\rho(s) = 0$ at every $s$, and $E_\parallel$ is the multiplier that maintains it. The current stage instead uses the regularized fields of GKW (Poisson diagonal set to one, an extra constant in the adiabatic surface average), which have no consistent inverse in the SBP energy metric. The output mask avoids that, at the cost of removing collisions at the origin.
 

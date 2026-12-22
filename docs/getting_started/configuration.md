@@ -18,8 +18,8 @@ solver:
   amp_init: 1.0e-4
   parallel_closure: sbp_4_2_linked
   sbp_damping: curvature   # volume damping on nonzero SBP modes
-  sbp_origin: frozen       # Fourier origin evolution
-  disp_par: 1.0            # dissipation
+  sbp_origin: constrained  # Fourier origin evolution
+  sbp_disp: 0.1            # dissipation
   disp_vp: 0.2
   disp_x: 0.1
   disp_y: 0.1
@@ -61,7 +61,7 @@ grid:
 #   telemetry: true
 ```
 
-`solver.sbp_origin` accepts `frozen` (default) and `constrained`. The constrained origin requires an SBP closure. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
+`solver.sbp_origin` accepts `constrained` (default with SBP) and `frozen`. The constrained origin requires an SBP closure. Unsupported combinations stop with an error. Set `frozen` explicitly to run them without evolving the origin. Electrostatic kinetic runs require odd `grid.ns` when the grid contains the Fourier origin. The reported kinetic electrostatic potential has zero flux-surface average. Electromagnetic runs require kinetic electrons and `nlapar: true`, allow either parity, and support optional `nlbpar: true` for local pressure balance. Adiabatic electrons support electrostatic fields and either parity. It evolves the charge-neutral Fourier origin on a symmetric, cell-centred parallel velocity grid. Origin collisions require a uniform cell-centred perpendicular speed grid and use the full linearized Landau operator with closed velocity boundaries.
 
 The Landau operator matches evolved species to collision backgrounds by mass, charge, temperature and density. Additional backgrounds have fixed Maxwellians with zero perturbation. Fixed-only backgrounds act on each target independently. A list that includes evolved backgrounds must include all evolved species for reciprocal pair collisions.
 
@@ -104,10 +104,10 @@ solver:
   backend: auto
   parallel_closure: sbp_4_2_linked
   sbp_damping: upwind
-  disp_par: 0.1
+  sbp_disp: 0.1
 ```
 
-The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. JAX and CUDA support both damping forms. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
+The default `sbp_damping: curvature` and `upwind` are mutually exclusive. `sbp_disp` scales either one. Its default of 0.1 is provisional and the same number gives different spectral damping in the two forms. JAX and CUDA support both damping forms. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
 
 Linked SBP splits incoming and outgoing characteristics using the field response at the open block endpoint. Analytic geometries supply endpoint values directly. For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the magnetic field and perpendicular metric before evaluating the endpoint field response. The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
 
@@ -122,7 +122,8 @@ Linked SBP splits incoming and outgoing characteristics using the field response
 
 | Key | Default | Meaning |
 |---|---|---|
-| `disp_par` | 1.0 | parallel (s) dissipation |
+| `sbp_disp` | 0.1 | parallel (s) damping strength of the SBP closure. An error with `native` |
+| `disp_par` | 1.0 | parallel (s) dissipation of the `native` stencil, as in GKW. An error with SBP |
 | `disp_vp` | 0.2 | parallel-velocity dissipation |
 | `disp_x`, `disp_y` | 0.1 | radial and binormal hyper-dissipation |
 | `idisp` | 2 | 1 for local speed, 2 for RMS speed. Negative GKW values change the derivative order and are unsupported |

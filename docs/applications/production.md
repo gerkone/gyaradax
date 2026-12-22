@@ -2,7 +2,7 @@
 
 Long nonlinear runs and converged linear runs of the reference dataset ([gerkone/gyaradax-tests](https://huggingface.co/datasets/gerkone/gyaradax-tests)): adiabatic-electron cases rerun from scratch against GKW, and kinetic-electron `gyaradax` runs as stored in the dataset. Every case has a config in [`configs/`](https://github.com/gerkone/gyaradax/tree/master/configs), under `adiabatic/` or `kinetic/` and `nonlinear/` or `linear/`, with the name used on this page.
 
-The published runs used the native parallel stencil. To reproduce them, copy the corresponding YAML and set `parallel_closure: native` under `solver`. Omitting the key now selects linked SBP with curvature damping, which changes the dissipation even at the same `disp_par`. For example, to reproduce the adiabatic high-shear case on JAX, create a local copy with the original settings.
+The published runs used the native parallel stencil. To reproduce them, copy the corresponding YAML and set `parallel_closure: native` under `solver`. For kinetic cases also set `grid.ns` to the published 18. The YAML files use odd `ns`, which the constrained SBP origin requires. Omitting the key now selects linked SBP with curvature damping, which changes the dissipation operator and its strength (`sbp_disp` instead of `disp_par`). For example, to reproduce the adiabatic high-shear case on JAX, create a local copy with the original settings.
 
 ```bash
 python - <<'PY'

@@ -19,6 +19,7 @@ from gyaradax.core.config import (
     InitialCondition,
     Integration,
     LinearArithmetic,
+    Native,
     Numerics,
     ParallelClosure,
     Physics,
@@ -34,6 +35,10 @@ from gyaradax.io.gkw import (
     species_scalars,
     split_species,
 )
+
+
+NATIVE_DISP = 1.0
+SBP_DISP = 0.1
 
 
 class _ConfigViews:
@@ -71,7 +76,8 @@ class GKParams(_ConfigViews):
     Attributes:
         dt: Time step (``dtim``); with ``adaptive_dt`` the starting value and the upper bound.
         naverage: Steps per normalisation / growth-rate window.
-        disp_par: Parallel (s) hyper-dissipation coefficient.
+        disp_par: Parallel (s) hyper-dissipation of the native stencil, 1.0 if unset. An error with SBP.
+        sbp_disp: Parallel (s) damping strength of the SBP closure, 0.1 if unset. An error with native.
         disp_vp: Parallel-velocity dissipation coefficient.
         disp_x: Radial (kx) hyper-dissipation coefficient.
         disp_y: Binormal (ky) hyper-dissipation coefficient.
@@ -94,8 +100,8 @@ class GKParams(_ConfigViews):
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
         parallel_closure: Parallel orbit and damping ("sbp_4_2_linked" by default, or "native").
-        sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by disp_par.
-        sbp_origin: Fourier origin evolution ("frozen" or "constrained").
+        sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by sbp_disp.
+        sbp_origin: Fourier origin evolution of the SBP closure ("constrained" if unset, or "frozen").
         backend: ``"cuda"`` (default), ``"jax"`` or ``"auto"``.
         fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
             with the SBP volume sweep.
@@ -150,7 +156,8 @@ class GKParams(_ConfigViews):
 
     dt: float = 0.01
     naverage: int = 40
-    disp_par: float = 1.0
+    disp_par: float | None = None
+    sbp_disp: float | None = None
     disp_vp: float = 0.2
     disp_x: float = 0.1
     disp_y: float = 0.1
@@ -225,7 +232,7 @@ class GKParams(_ConfigViews):
 
     parallel_closure: str = "sbp_4_2_linked"
     sbp_damping: str = "curvature"
-    sbp_origin: str = "frozen"
+    sbp_origin: str | None = None
 
     def _choice[E: StrEnum | IntEnum](self, enum: type[E], name: str) -> E:
         value = getattr(self, name)
@@ -258,24 +265,40 @@ class GKParams(_ConfigViews):
             Physics,
             drift_gradp_type=self._choice(DriftGradPType, "drift_gradp_type"),
         )
-        scheme = parallel_scheme(
-            self._choice(ParallelClosure, "parallel_closure"),
-            self._choice(SBPDamping, "sbp_damping"),
-            self._choice(SBPOrigin, "sbp_origin"),
-        )
+        closure = self._choice(ParallelClosure, "parallel_closure")
+        if self.sbp_origin is not None:
+            origin = self._choice(SBPOrigin, "sbp_origin")
+        else:
+            native = closure is ParallelClosure.NATIVE
+            origin = SBPOrigin.FROZEN if native else SBPOrigin.CONSTRAINED
+        scheme = parallel_scheme(closure, self._choice(SBPDamping, "sbp_damping"), origin)
         self._set_view(
             "numerics",
             Numerics,
             parallel=scheme,
+            parallel_disp=self._parallel_disp(scheme),
             disp_par_conserve=self._choice(DissipationProjection, "disp_par_conserve"),
         )
 
         physics = self.physics
         if self.constrained_origin:
             if physics.nlbpar and not physics.nlapar:
-                raise ValueError("sbp_origin with nlbpar requires nlapar")
+                raise ValueError("sbp_origin='constrained' with nlbpar requires nlapar. Set nlapar or sbp_origin='frozen'")
             if physics.nlapar and physics.adiabatic_electrons:
-                raise ValueError("sbp_origin with nlapar requires kinetic electrons")
+                raise ValueError("sbp_origin='constrained' with nlapar requires kinetic electrons. Set sbp_origin='frozen'")
+
+    def _parallel_disp(self, scheme: Native | SBP) -> float:
+        """Damping strength of the closure. The native and SBP operators scale it differently."""
+        if isinstance(scheme, SBP):
+            if self.disp_par is not None:
+                raise ValueError(
+                    "disp_par sets the native stencil only. Set sbp_disp for an SBP closure, "
+                    "or parallel_closure='native'"
+                )
+            return SBP_DISP if self.sbp_disp is None else self.sbp_disp
+        if self.sbp_disp is not None:
+            raise ValueError("sbp_disp requires an SBP closure. Set disp_par for the native stencil")
+        return NATIVE_DISP if self.disp_par is None else self.disp_par
 
     @property
     def constrained_origin(self) -> bool:
@@ -289,7 +312,7 @@ class GKParams(_ConfigViews):
             and not self.nlapar
             and ns % 2 == 0
         ):
-            raise ValueError("kinetic sbp_origin='constrained' requires odd ns")
+            raise ValueError(f"kinetic sbp_origin='constrained' requires odd ns, got {ns}. Use {ns + 1}")
 
     # stored as pytree auxiliary data, not leaves
     _STATIC_FIELDS = frozenset(
@@ -332,6 +355,7 @@ class GKParams(_ConfigViews):
             "dt",
             "naverage",
             "disp_par",
+            "sbp_disp",
             "disp_vp",
             "disp_x",
             "disp_y",
@@ -400,6 +424,7 @@ _CONTROLS = (
     "naverage",
     "disable_per_ky_norm",
     "disp_par",
+    "sbp_disp",
     "disp_vp",
     "disp_x",
     "disp_y",
@@ -430,6 +455,10 @@ def _scalars(source, names, *, prefix=""):
             value = source[key]
             if name == "idisp" or (name in _SPECIES and hasattr(value, "__len__")) or isinstance(value, jax.Array):
                 result[name] = value
+            elif name in ("disp_par", "sbp_disp"):
+                result[name] = float(value)
+            elif name == "sbp_origin":
+                result[name] = str(value)
             else:
                 result[name] = type(getattr(GKParams, name))(value)
     return result
@@ -437,6 +466,9 @@ def _scalars(source, names, *, prefix=""):
 
 def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams:
     """GKParams from a dict of GKW-style runtime controls (as from ``runtime_params``).
+
+    GKW's ``disp_par`` belongs to its own stencil and is read only with
+    ``parallel_closure="native"``. SBP runs take ``sbp_disp`` or its default.
 
     Args:
         runtime: GKW names (``dtim``, ``naverage``, ``non_linear``, ``nl_dtim_est``, ...)
@@ -457,6 +489,9 @@ def gkparams_from_runtime(runtime: dict[str, Any], **overrides: Any) -> GKParams
         "adiabatic_electrons",
     )
     values = _scalars(runtime, names)
+    closure = overrides.get("parallel_closure", values.get("parallel_closure", GKParams.parallel_closure))
+    if closure != ParallelClosure.NATIVE:
+        values.pop("disp_par", None)
     values["dt"] = float(runtime.get("dtim", GKParams.dt))
     for key in ("tmp_e", "de_e", "coll_bg_mas", "coll_bg_signz", "coll_bg_tmp", "coll_bg_de", "coll_bg_vthrat"):
         if key in runtime:

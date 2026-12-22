@@ -24,7 +24,7 @@ gyaradax run configs/adiabatic/linear/itg_high_shear.yaml --backend cuda --n-ste
 
 **Kinetic electrons.** `configs/kinetic/nonlinear/benchmark.yaml`, the kinetic case of the performance benchmarks, evolves ions and electrons
 ($m_e/m_i = 2.72 \times 10^{-4}$, $T_e/T_i = 1.72$) on the larger grid
-$(2, 32, 12, 18, 192, 32)$ that kinetic runs need. The timestep adapts to the CFL limit (`adaptive_dt: true`), which the fast electrons set near $2 \times 10^{-3}$. The 94 000 steps reach about t = 180. On a B300 this takes about 3.5 hours with the default kernels and 1.5 hours with the fused ones:
+$(2, 32, 12, 18, 192, 32)$ that kinetic runs need. It keeps the published even `ns` and therefore a frozen origin. The timestep adapts to the CFL limit (`adaptive_dt: true`), which the fast electrons set near $2 \times 10^{-3}$. The 94 000 steps reach about t = 180. On a B300 this takes about 3.5 hours with the default kernels and 1.5 hours with the fused ones:
 
 ```bash
 gyaradax run configs/kinetic/nonlinear/benchmark.yaml --backend cuda --fused-linear --linear-arith ds --fused-bracket

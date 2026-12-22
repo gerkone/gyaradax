@@ -191,11 +191,12 @@ def setup(m):
             "vthrat": jnp.ones(3),
         }
     n = len(species["mas"])
+    strength = "disp_par" if m["parallel_closure"] == "native" else "sbp_disp"
     p = GKParams(
         backend="jax",
         parallel_closure=m["parallel_closure"],
         sbp_damping=m["sbp_damping"],
-        disp_par=m["disp_par"],
+        sbp_origin="frozen",
         disp_x=0.0,
         disp_y=0.0,
         disp_vp=0.0,
@@ -206,6 +207,7 @@ def setup(m):
         betaprime=beta_prime,
         disable_per_ky_norm=True,
         mixed_precision=False,
+        **{strength: m["disp_par"]},
         **species,
     )
     # Construct the expected chain directly from the prescribed shear and Fourier indices.

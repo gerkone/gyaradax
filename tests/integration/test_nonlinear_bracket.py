@@ -39,7 +39,7 @@ def test_kinetic_bracket_matches_single_species(backend, mixed_precision):
     df, geometry, params, _ = noisy_case(
         "em/nl_em_waltz_b01.yaml",
         dict(nvpar=8, nmu=2, ns=8, nkx=11, nky=5),
-        dict(nlapar=False, beta=0.0), seed=7, backend=backend,
+        dict(nlapar=False, beta=0.0, sbp_origin="frozen"), seed=7, backend=backend,
         mixed_precision=mixed_precision,
     )
     pre = stage_coefficients(geometry, params)

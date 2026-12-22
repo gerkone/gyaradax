@@ -21,7 +21,7 @@ def test_high_shear_precompute_tables(kinetic):
         else "adiabatic/nonlinear/itg_high_shear.yaml"
     )
     cfg = load_config(config_path(config))
-    params = gkparams_from_config(cfg, nlbpar=kinetic, beta=0.01 if kinetic else 0.0)
+    params = gkparams_from_config(cfg, sbp_origin="frozen", nlbpar=kinetic, beta=0.01 if kinetic else 0.0)
     geom = compute_geometry_from_config(cfg)
     pre = stage_coefficients(geom, params)
 

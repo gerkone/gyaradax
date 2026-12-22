@@ -56,7 +56,7 @@ def run(nv, nr, box, closed, output):
         coll_freq=1.0,
         coll_mass_conserve=closed,
         parallel_closure="sbp_4_2_linked",
-        disp_par=0.0,
+        sbp_disp=0.0,
         disp_vp=0.0,
         disp_x=0.0,
         disp_y=0.0,

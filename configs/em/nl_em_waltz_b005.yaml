@@ -5,7 +5,6 @@ solver:
   naverage: 50
   n_steps: 24000
   dump_interval: 20
-  disp_par: 1.0
   disp_vp: 0.2
   disp_x: 0.1
   disp_y: 0.1

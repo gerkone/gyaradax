@@ -583,7 +583,7 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     if spec.model == "miller":
         geometry.pop("gradp", None)
         geometry.update(miller_pressure(deck["geom"]))
-    params = gkparams_from_input_and_geometry(deck, geometry)
+    params = gkparams_from_input_and_geometry(deck, geometry, parallel_closure="native")
     solver_keys = (
         "dt", "naverage", "disp_par", "disp_vp", "disp_x", "disp_y", "idisp",
         "non_linear", "adaptive_dt", "fac_dtim_est", "fac_dtim_nl", "finit",

@@ -1286,8 +1286,8 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     velocity = speed[..., :1, :, :] / scale[..., :1, :, :]
     if not np.allclose(speed, scale * velocity, rtol=2e-13, atol=0):
         raise ValueError("SBP requires a separable streaming speed of fixed orientation")
-    if not np.isfinite(params.numerics.disp_par) or params.numerics.disp_par < 0:
-        raise ValueError("SBP damping requires nonnegative disp_par")
+    if not np.isfinite(params.numerics.parallel_disp) or params.numerics.parallel_disp < 0:
+        raise ValueError("SBP damping requires finite nonnegative sbp_disp")
 
     stencil = _parallel_stencil(norm, minus, plus)
     sbp: SBPCoefficients[np.ndarray] = SBPCoefficients(
@@ -1717,9 +1717,9 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
         orbit = sbp.face_scale * (
             sbp.velocity * _derivative_numerator(x, sbp) - _open_penalty(x, sbp)
         )
-        orbit += params.numerics.disp_par * _upwind_rate(x, sbp, mesh)
+        orbit += params.numerics.parallel_disp * _upwind_rate(x, sbp, mesh)
     else:
-        orbit = _spatial_rate(df, psi, sbp, params.numerics.disp_par / 12)
+        orbit = _spatial_rate(df, psi, sbp, params.numerics.parallel_disp / 12)
 
     # Apply the skew stencil to f, folding its action on F psi into the lift.
     # D4 acts on f alone and uses the same five samples.
@@ -1729,7 +1729,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     adjoint = pre.fields.field_vp * _adjoint_response(t, psi, pre)
     result = orbit + local + lift * psi - 0.5 * adjoint * sbp.inv_metric
     if sbp.damping is SBPDamping.UPWIND or (
-        isinstance(params.numerics.disp_par, (int, float)) and params.numerics.disp_par == 0
+        isinstance(params.numerics.parallel_disp, (int, float)) and params.numerics.parallel_disp == 0
     ):
         return result
 
@@ -1738,4 +1738,4 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     if sbp.speed_v is not None:
         q = speed_q
     projected = _project(_curvature_rate(q, sbp), pre)
-    return result - (params.numerics.disp_par / 12) * sbp.maxwell * projected
+    return result - (params.numerics.parallel_disp / 12) * sbp.maxwell * projected

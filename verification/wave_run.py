@@ -39,8 +39,9 @@ def setup(point, grid, damping, strength, substeps):
     p = GKParams(
         backend="jax",
         parallel_closure="sbp_4_2_linked",
+        sbp_origin="frozen",
         sbp_damping=damping,
-        disp_par=strength,
+        sbp_disp=strength,
         disp_vp=0.0,
         disp_x=0.0,
         disp_y=0.0,

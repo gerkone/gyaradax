@@ -19,7 +19,7 @@ def _close(actual, desired):
 @pytest.fixture(scope="module")
 def case():
     df, geometry, params, _ = noisy_case(
-        "em/nl_em_waltz_b01.yaml", GRID, dict(nlapar=False), seed=3
+        "em/nl_em_waltz_b01.yaml", GRID, dict(nlapar=False, sbp_origin="frozen"), seed=3
     )
     geom = species_geometry(geometry, params)
     weight, diag = precompute_phi_kinetic(geom)

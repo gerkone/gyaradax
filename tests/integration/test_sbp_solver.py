@@ -86,7 +86,7 @@ def _box_losses(f, h, geom, params, pre):
     ends = jnp.array([0, ns - 1])
     for key in ("bn", "little_g", "ffun"):
         sample[key] = geom[key].at[ends].set(geom["face_" + key])
-    p_sample = replace(params, parallel_closure="native")
+    p_sample = replace(params, parallel_closure="native", sbp_disp=None)
     pre_sample = linear_precompute(sample, p_sample)
     ops_sample = create_ops(pre_sample, p_sample)
     m_sample = m * np.asarray(pre.species.fmaxwl / pre_sample.species.fmaxwl)
@@ -104,7 +104,7 @@ def _box_losses(f, h, geom, params, pre):
     x = (np.sqrt(scale * m) * h).reshape(nvel, ns, nx, ny)
     trace = np.array([15, -10, 3]) / 8
     face_power = curvature_power = 0.0
-    kappa_ds = np.asarray(m * params.disp_par * pre.species.abs_dum2_par / 12)
+    kappa_ds = np.asarray(m * params.numerics.parallel_disp * pre.species.abs_dum2_par / 12)
     for ix, iy in np.ndindex(nx, ny):
         for normal, neighbor in ((-1, minus[ix, iy]), (1, plus[ix, iy])):
             if neighbor >= 0:
@@ -598,7 +598,7 @@ def test_combined_spatial_rate(idisp):
     penalties = _lift(*_face_penalties(left, right, sbp), trace, x.shape[-3])
     stream = sbp.velocity * _derivative(x, sbp) - penalties / sbp.norm
     expected = sbp.amplitude / sbp.mass * stream
-    for damping in (0.0, params.disp_par / 12):
+    for damping in (0.0, params.numerics.parallel_disp / 12):
         raw = damping * (sbp.speed_v if sbp.speed_v is not None else 1.0) * _curvature_rate(f, sbp)
         np.testing.assert_allclose(
             _spatial_rate(f, psi, sbp, damping), expected + raw, rtol=2e-12, atol=2e-13
@@ -870,10 +870,10 @@ def test_upwind_dense_work(model):
     assert loss > 0
     up = create_ops(pre, p)
     rhs = up.linear_stage(g, geo, p)[0]
-    zero = replace(p, sbp_damping="curvature", disp_par=0.0)
+    zero = replace(p, sbp_damping="curvature", sbp_disp=0.0)
     undamped = ops.linear_stage(g, geo, zero)[0]
     work = np.vdot(h * s.mass * s.norm, rhs - undamped).real
-    np.testing.assert_allclose(work, -p.disp_par * loss, rtol=2e-12)
+    np.testing.assert_allclose(work, -p.sbp_disp * loss, rtol=2e-12)
 
 
 def test_upwind_selection(tmp_path, monkeypatch):

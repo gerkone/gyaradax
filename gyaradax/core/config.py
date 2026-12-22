@@ -110,7 +110,7 @@ class Integration:
 @dataclass(frozen=True, slots=True)
 class Numerics:
     parallel: Native | SBP
-    disp_par: float
+    parallel_disp: float  # disp_par or sbp_disp, whichever belongs to the closure
     disp_vp: float
     disp_x: float
     disp_y: float

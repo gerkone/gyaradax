@@ -159,7 +159,7 @@ def test_parallel_damping_matches_production():
     f = o.fm * x
     df = jnp.zeros(f.shape + geom["ixplus"].shape, dtype=complex).at[..., 0, 0].set(f)
     zero = jnp.zeros(df.shape[2:])
-    p0 = replace(p, disp_par=0.0)
+    p0 = replace(p, sbp_disp=0.0)
     pre0 = stage_coefficients(geom, p0)
     damped = origin_rate(df, p, o) - origin_rate(df, p0, pre0.sbp.origin)
     stage = (

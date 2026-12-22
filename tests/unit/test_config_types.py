@@ -20,7 +20,12 @@ from gyaradax.core.config import (
     SBPDamping,
     SBPOrigin,
 )
-from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime
+from gyaradax.core.params import (
+    GKParams,
+    gkparams_from_config,
+    gkparams_from_input_and_geometry,
+    gkparams_from_runtime,
+)
 
 
 def test_views_partition_inputs_without_duplicating_serialized_state():
@@ -29,11 +34,11 @@ def test_views_partition_inputs_without_duplicating_serialized_state():
         f.name
         for group in (p.physics, p.numerics, p.integration, p.execution)
         for f in fields(group)
-        if f.name != "parallel"
+        if f.name not in ("parallel", "parallel_disp")
     ]
-    names.extend(("parallel_closure", "sbp_origin", "sbp_damping", "q", "eps", "shat"))
+    names.extend(("parallel_closure", "sbp_origin", "sbp_damping", "disp_par", "sbp_disp", "q", "eps", "shat"))
     assert sorted(names) == sorted(vars(p)) == sorted(asdict(p))
-    assert p.numerics.parallel == SBP(SBPDamping.CURVATURE, SBPOrigin.FROZEN)
+    assert p.numerics.parallel == SBP(SBPDamping.CURVATURE, SBPOrigin.CONSTRAINED)
     assert p.integration.finit is InitialCondition.COSINE2
     assert p.physics.drift_gradp_type is DriftGradPType.FULL_DRIFT
     assert p.execution.backend is Backend.CUDA
@@ -52,6 +57,30 @@ def test_solver_defaults_and_explicit_overrides():
     params = gkparams_from_config(config)
     assert params.execution.backend is Backend.JAX
     assert params.numerics.parallel == Native()
+
+
+def test_parallel_strength_belongs_to_one_closure():
+    sbp = GKParams()
+    assert sbp.numerics.parallel_disp == 0.1
+    assert replace(sbp, parallel_closure="native").numerics.parallel_disp == 1.0
+    assert replace(sbp, sbp_disp=0.3).numerics.parallel_disp == 0.3
+    assert GKParams(parallel_closure="native", disp_par=0.0).numerics.parallel_disp == 0.0
+
+    config = OmegaConf.create({"solver": {"disp_par": 1}, "grid": {}})
+    with pytest.raises(ValueError, match="Set sbp_disp"):
+        gkparams_from_config(config)
+    assert gkparams_from_config(config, parallel_closure="native").disp_par == 1.0
+    with pytest.raises(ValueError, match="Set disp_par"):
+        GKParams(parallel_closure="native", sbp_disp=0.1)
+
+
+def test_gkw_deck_strength_applies_to_native_only():
+    deck = {"control": {"disp_par": 0.4}}
+    native = gkparams_from_input_and_geometry(deck, {}, parallel_closure="native")
+    assert native.numerics.parallel_disp == 0.4
+    assert gkparams_from_input_and_geometry(deck, {}).numerics.parallel_disp == 0.1
+    sbp = gkparams_from_input_and_geometry(deck, {}, sbp_disp=0.2)
+    assert sbp.numerics.parallel_disp == 0.2
 
 
 def test_replace_rebuilds_views_and_keeps_external_spelling():

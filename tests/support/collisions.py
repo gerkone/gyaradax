@@ -11,7 +11,6 @@ def _base_params(geom, **overrides):
     p = GKParams(
         dt=0.012,
         naverage=50,
-        disp_par=1.0,
         disp_vp=0.0,
         kxmax=float(geom["kxmax"]),
         kymax=float(geom["kymax"]),

@@ -26,6 +26,7 @@ class PlanCase:
             backend=self.backend,
             adiabatic_electrons=self.electrons == "adiabatic",
             parallel_closure=self.closure,
+            sbp_origin="frozen",
             linear_arith=self.arithmetic,
             nlapar=self.fields in ("apar", "full-em"),
             nlbpar=self.fields in ("bpar", "full-em"),

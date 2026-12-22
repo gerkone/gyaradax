@@ -30,7 +30,7 @@ def _case(ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
         backend="jax",
         tmp_e=te,
         disp_vp=disp / 3,
-        disp_par=disp,
+        sbp_disp=disp,
         dt=1e-4,
         naverage=10,
         mixed_precision=False,
