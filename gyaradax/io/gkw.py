@@ -600,6 +600,7 @@ def gkw_to_yaml(gkw_dir, output_yaml):
             "data_dir": os.path.abspath(gkw_dir),
         },
         "solver": {
+            "parallel_closure": "native",
             **{k: getattr(params, k) for k in solver_keys},
             "n_steps": int(control["ntime"]) * params.naverage if "ntime" in control else 400,
             "dump_interval": as_int(control.get("ndump_ts"), 3),

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import cast
 
 import jax
@@ -50,7 +51,7 @@ def test_phi_adiabatic_no_zonal_bug():
 
     geometry = _small_adiabatic_geometry()
 
-    params = GKParams(adiabatic_electrons=True)
+    params = GKParams(adiabatic_electrons=True, parallel_closure="native")
     typed_geometry = cast(dict[str, jnp.ndarray], geometry)
     gt = geom_tensors(typed_geometry, params=params)
 
@@ -75,11 +76,12 @@ def test_phi_adiabatic_electron_temperature():
     geometry = cast(dict[str, jnp.ndarray], _small_adiabatic_geometry())
     df = jax.random.normal(jax.random.PRNGKey(0), (4, 3, 4, 1, 1)).astype(jnp.complex128)
 
-    phi_default = _phi_adiabatic(geom_tensors(geometry, GKParams(adiabatic_electrons=True)), df)
-    explicit = GKParams(adiabatic_electrons=True, tmp_e=1.0, de_e=1.0)
+    base = GKParams(adiabatic_electrons=True, parallel_closure="native")
+    phi_default = _phi_adiabatic(geom_tensors(geometry, base), df)
+    explicit = replace(base, tmp_e=1.0, de_e=1.0)
     assert jnp.array_equal(_phi_adiabatic(geom_tensors(geometry, explicit), df), phi_default)
 
-    params = GKParams(adiabatic_electrons=True, tmp_e=2.0, de_e=1.0)
+    params = replace(base, tmp_e=2.0, de_e=1.0)
     gt = jax.tree.map(
         lambda v: jnp.squeeze(v, axis=0) if v.ndim == 6 else v, geom_tensors(geometry, params)
     )

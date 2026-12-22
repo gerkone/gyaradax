@@ -79,6 +79,23 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     assert not os.path.exists(os.path.join(b, "step_000006.npz"))
 
 
+@pytest.mark.parametrize("explicit", [False, True], ids=["directory", "snapshot"])
+def test_resume_rejects_unknown_stencil_before_writing(tmp_path, tiny_config, explicit):
+    run = tmp_path / "legacy"
+    run.mkdir()
+    config = run / "config.yaml"
+    original = OmegaConf.load(tiny_config)
+    assert "parallel_closure" not in original.solver
+    OmegaConf.save(original, config)
+    snapshot = run / "step_000002.npz"
+    snapshot.touch()
+    args = [str(config), "--resume-from", str(snapshot)] if explicit else [str(run)]
+    with pytest.raises(SystemExit, match=r"cannot resume without solver\.parallel_closure"):
+        _run(*args, "--n-steps", "2")
+    assert OmegaConf.load(config) == original
+    assert set(run.iterdir()) == {config, snapshot}
+
+
 def test_resume_rejects_missing_growth_window_time(tmp_path, tiny_config):
     out = tmp_path / "incomplete"
     _run(tiny_config, "--from-scratch", "--n-steps", "2", "--output-dir", str(out))

@@ -50,6 +50,8 @@ gyaradax run my_case.yaml --resume-from outputs_kinetic_my_case/step_004000.npz
 gyaradax run my_case.yaml --resume-from K03           # from a GKW K-file in run.data_dir
 ```
 
+Resuming a run directory or a `.npz` snapshot requires an explicit `solver.parallel_closure` in the config being used. If an older config omits it, verify which stencil produced the snapshot and record that choice before resuming. The previous default was `native`. A fresh run can omit the key and uses `sbp_4_2_linked`. The `convert` command writes `native` for GKW inputs.
+
 A resumed run continues the solver state bitwise as if it had not stopped, appends to the histories and rewrites `config.yaml` with the new total. Flags still override the stored config, e.g. `--n-gpus 8` on the next leg. A run never mixes its outputs with another run's: starting a new trajectory in a directory that holds run outputs, or resuming an older snapshot while later ones exist, stops with an error unless `--overwrite` is given. `--from-scratch` cold-starts and ignores K-files and snapshots.
 
 ## Batched runs

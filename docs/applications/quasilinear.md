@@ -36,6 +36,10 @@ qi, qe, pfe = ql_at_point(base, geometry, (24, 8, 16, 9, 8), rule="sat2", cn=cn,
 
 The heat fluxes are clipped to [0, 1000], the particle flux to [-1000, 1000], and fluxes below $10^{-8}$ are set to zero.
 
+## Compiling a point evaluation
+
+For linked SBP, call `pre = linear_precompute(geometry, params)` outside `jax.jit` or `jax.vmap` and pass `pre=pre` to `ql_at_point`. Import `linear_precompute` from `gyaradax.operators.precompute`. You can reuse the coefficients across initial distributions for the same geometry and parameters. Rebuild them when those inputs change. To trace coefficient preparation itself, use `backend="jax"` and `parallel_closure="native"`, as in the examples on this page.
+
 ## Saturation rules
 
 | rule | flux | idea |

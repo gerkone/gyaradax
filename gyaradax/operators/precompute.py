@@ -253,6 +253,11 @@ def stage_coefficients(geometry, params) -> GKPre:
         return _linear_coefficients(geometry, params)
     # the SBP tables are assembled on the host from concrete coefficients
     pre = _linear_coefficients(geometry, params)
+    if any(isinstance(x, jax.core.Tracer) for x in jax.tree.leaves(pre)):
+        raise ValueError(
+            "Linked SBP requires concrete coefficients. Call linear_precompute outside jit or "
+            "vmap and pass the result as pre, or set parallel_closure='native'."
+        )
     sbp = precompute_sbp_parallel(geometry, params, pre)
     if scheme.origin == SBPOrigin.CONSTRAINED:
         sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))

@@ -27,7 +27,9 @@ def build_case(name):
     analytic = kind in {"circ", "s-alpha", ""}
     geometry = (compute_geometry_from_input if analytic else geometry_from_geom_dat_and_input)(path)
     overrides = {"dt": 0.01} if name == "slab_itg" else {}
-    params = gkparams_from_input_and_geometry(deck, geometry, **overrides)
+    params = gkparams_from_input_and_geometry(
+        deck, geometry, backend="jax", parallel_closure="native", **overrides
+    )
     return geometry, params, kind
 
 

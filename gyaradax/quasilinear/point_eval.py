@@ -1,7 +1,7 @@
 """Evaluate the QL model at one operating point (params + geometry).
 
-jit/vmap-safe, the path the TORAX ql-gyx model takes: `initial_df`, `linear_early_stop`,
-`ql_at_point`; `nl_at_point` for the nonlinear ground truth.
+For jit/vmap, use JAX with the native stencil as TORAX does, or supply
+precomputed linked SBP coefficients to `ql_at_point`.
 """
 
 import dataclasses
@@ -127,6 +127,7 @@ def ql_at_point(
     cn=1.0,
     rule="canonical",
     rule_options=None,
+    pre=None,
     n_steps_linear=2000,
     early_stop=True,
     early_stop_opts: Dict[str, Any] | None = None,
@@ -153,6 +154,8 @@ def ql_at_point(
         rule: Name of an entry of ``quasilinear.rules.RULES``.
         rule_options: Keyword arguments passed to the rule, the same for every channel, e.g. ``flux_exponent``
             from :func:`~gyaradax.quasilinear.calibration.parameters`.
+        pre: Coefficients from ``linear_precompute(geom, params)``. For linked SBP,
+            prepare these outside ``jit`` or ``vmap`` for the same geometry and parameters.
         n_steps_linear: Most linear steps.
         early_stop: Stop when the growth rates have converged (:func:`linear_early_stop`).
         early_stop_opts: Options of :func:`linear_early_stop`.
@@ -168,7 +171,7 @@ def ql_at_point(
         ``(qi, qe, pfe)``, then the diagnostics dict and the final distribution when requested.
     """
     spec, n_blocks, n_steps, flux_kxy_sp, final = _linear_harvest(
-        params, geom, grid_shape, n_steps_linear=n_steps_linear,
+        params, geom, grid_shape, pre=pre, n_steps_linear=n_steps_linear,
         early_stop=early_stop, early_stop_opts=early_stop_opts, df0=df0,
     )
     extra = ({"dlnpdr": _dlnpdr_from_params(params)}
@@ -215,6 +218,7 @@ def _linear_harvest(
     n_steps_linear,
     early_stop,
     early_stop_opts,
+    pre=None,
     df0=None,
 ):
     """Linear solve -> the (gamma, spectra, geometry) kwargs every rule consumes."""
@@ -223,7 +227,8 @@ def _linear_harvest(
     nsp = jnp.asarray(params.physics.mas).size if kinetic else 0
     df = initial_df(nv, nmu, ns, nkx, nky, nsp=nsp) if df0 is None else jnp.asarray(df0, jnp.complex128)
     sim_state = default_state(nky=nky)
-    pre = linear_precompute(geom, params)
+    if pre is None:
+        pre = linear_precompute(geom, params)
     opts = dict(early_stop_opts or {})
     if early_stop:
         df_final, phi, sim_final, n_blocks = linear_early_stop(
@@ -278,7 +283,7 @@ def nl_at_point(
 
     With adiabatic electrons ``qe = qi`` and ``pfe = 0``. A burn-in to
     saturation, then ``tail_blocks`` blocks whose fluxes are averaged. Use
-    ``backend='jax'`` in ``params`` to ``jit`` or ``vmap`` it. Much slower than
+    ``backend="jax"`` and ``parallel_closure="native"`` for ``jit`` or ``vmap``. Much slower than
     :func:`ql_at_point`, meant for validation and ground-truth data.
 
     Args:

@@ -305,6 +305,13 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     from gyaradax.solver.prepare import SolverState, prepare_solver
 
     cfg = load_config(config_path)
+    resume_snapshot = args.resume_from and args.resume_from.endswith(".npz")
+    if not args.from_scratch and (run_dir is not None or resume_snapshot):
+        if not cfg.solver.get("parallel_closure"):
+            raise SystemExit(
+                f"error: cannot resume without solver.parallel_closure in {config_path}. "
+                "Set it to the stencil used for the original run."
+            )
     facts = _peek_config(config_path)
     # a named-but-missing reference dir should not fail the run
     data_dir = getattr(cfg.run, "data_dir", None)
@@ -340,7 +347,7 @@ def _setup_run(config_path: str, args: argparse.Namespace, run_dir: str | None =
     snapshot = None
     rolling = False
     if not args.from_scratch:
-        if args.resume_from and args.resume_from.endswith(".npz"):
+        if resume_snapshot:
             snapshot = args.resume_from
         elif run_dir is not None and not args.resume_from:
             steps = _snapshots(run_dir)

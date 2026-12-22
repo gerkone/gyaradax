@@ -22,7 +22,9 @@ See the [benchmark commands](../getting_started/running.md#benchmarking) for ind
 
 ## Throughput
 
-All timings on this page use two configs of the repository, with these grids $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y})$:
+The throughput tables below use the native parallel stencil. Set `parallel_closure: native` under `solver` in a copy of each benchmark config to reproduce those measurements. The current default uses linked SBP with curvature damping. The linked SBP scaling results later on this page specify their own settings.
+
+The two throughput grids are $(n_{sp}, n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y})$:
 
 - adiabatic: `configs/adiabatic/nonlinear/itg_high_shear.yaml`, grid 32, 8, 16, 85, 32;
 - kinetic: `configs/kinetic/nonlinear/benchmark.yaml`, grid 2, 32, 12, 18, 192, 32.

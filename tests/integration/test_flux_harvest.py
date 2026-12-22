@@ -50,6 +50,8 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
     )
     params = replace(params, non_linear=False, nlapar=apar_on, nlbpar=bpar_on)
 
+    pre = linear_precompute(geom, params)
+
     @jax.jit
     def harvest(initial):
         spec, _, _, fluxes, g = _linear_harvest(
@@ -60,17 +62,42 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
             early_stop=False,
             early_stop_opts=None,
             df0=initial,
+            pre=pre,
         )
         return spec["flux_kxy"], fluxes, g
 
     ion_heat, fluxes, g = harvest(df)
-    pre = linear_precompute(geom, params)
     phi, apar, bpar = _compute_fields(g, geom, params, pre)
     f = g_to_f(g, apar, params, pre)
     es = calculate_fluxes_kinetic(species_geometry(geom, params), f, phi, reduce=False, pre=pre)
     em = calculate_em_fluxes(geom, f, apar, params, bpar, pre, reduce=False)
     np.testing.assert_allclose(fluxes, es + em, rtol=2e-13, atol=1e-16)
     np.testing.assert_array_equal(ion_heat, fluxes[0, 1])
+
+
+def test_ql_point_accepts_prepared_sbp_under_jit_and_vmap():
+    import jax
+
+    from gyaradax.operators.precompute import linear_precompute
+    from gyaradax.quasilinear import ql_at_point
+
+    df, geom, params, _ = noisy_case(
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        dict(nvpar=8, nmu=2, ns=8, nkx=5, nky=3),
+        backend="jax", non_linear=False,
+    )
+
+    def evaluate(initial, pre=None):
+        return ql_at_point(
+            params, geom, initial.shape, df0=initial, pre=pre, n_steps_linear=1, early_stop=False
+        )
+
+    with pytest.raises(ValueError, match="linear_precompute outside jit"):
+        jax.eval_shape(evaluate, df)
+    pre = linear_precompute(geom, params)
+    batched = jax.jit(jax.vmap(evaluate, in_axes=(0, None)))
+    fluxes = batched(df[None], pre)
+    assert all(f.shape == (1,) and np.isfinite(f).all() for f in fluxes)
 
 
 def test_rollout_channels_match_physical_distribution():
