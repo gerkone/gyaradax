@@ -23,14 +23,17 @@ The external dump regressions compare against GKW reference runs on Hugging Face
 
 CUDA tests need the compiled kernels, sharding tests multiple JAX devices, and generated electromagnetic cases the archive described in `workflows/README.md` at `$GYARADAX_EM_ROOT`.
 
-## Showing parity
+## Showing that a change is correct
 
-Turbulence is chaotic: two codes that differ by rounding separate after a few tens of $R/v_{th}$. A change to the nonlinear or linear solver therefore shows one of:
+The evidence depends on what the change does to the discrete equations.
 
-- **Bitwise identical results**, for refactors and optimisations: restart a saturated adiabatic and a kinetic run from a snapshot, step both codes for thousands of steps and compare the distribution functions.
-- **The same statistics**, for everything else: time-averaged fluxes per species over a saturated window, with an autocorrelation-corrected error, the time-averaged $k_y$ and $k_x$ spectra, and the converged linear growth rates, for adiabatic and kinetic cases, against the old code.
+- **Refactors that keep the arithmetic:** the affected tests, and a bitwise comparison of a short restarted trajectory where it is cheap.
+- **Optimisations that reorder the arithmetic:** the changed kernel against the JAX reference within rounding, on more than one grid. Rounding differences are expected and acceptable.
+- **Changes to the numerical scheme** (stencil, damping, origin, collisions, timestep): the mathematical formulation, the matching [analytic cases](https://github.com/gerkone/gyaradax/blob/master/verification/README.md), convergence over at least two resolutions, and saturated nonlinear statistics for adiabatic and kinetic electrons. Agreement with GKW or the native stencil is supporting evidence, since both have known instabilities.
 
-The dataset holds references for the second kind as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. Use the [comparison workflows](https://github.com/gerkone/gyaradax/blob/master/workflows/README.md#external-comparisons) to check agreement over the reference averaging window. A rerun should reproduce the averages within their errors.
+Turbulence is chaotic: two codes that differ by rounding separate after a few tens of $R/v_{th}$. Nonlinear runs are therefore compared through their statistics: time-averaged fluxes per species over a saturated window, with an autocorrelation-corrected error, the time-averaged $k_y$ and $k_x$ spectra, and the converged linear growth rates, for adiabatic and kinetic cases.
+
+The dataset holds references for these statistics as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. Use the [comparison workflows](https://github.com/gerkone/gyaradax/blob/master/workflows/README.md#external-comparisons) to check agreement over the reference averaging window. A rerun should reproduce the averages within their errors.
 
 ## Documentation
 
