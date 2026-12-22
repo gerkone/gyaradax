@@ -191,7 +191,8 @@ def test_identities(case):
 
 def test_defaults_and_guards(tmp_path):
     p = GKParams(parallel_closure="sbp_4_2_linked")
-    assert p.sbp_origin == "frozen"
+    assert p.constrained_origin
+    assert not GKParams(parallel_closure="native").constrained_origin
     for kw in (
         dict(parallel_closure="native"),
         dict(nlapar=True),

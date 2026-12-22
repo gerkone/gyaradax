@@ -39,14 +39,13 @@ def test_rosenbluth_hinton_residual(backend):
         pytest.skip("GKW zonal_flow benchmark not available")
 
     geometry = compute_geometry_from_input(zonal01)
-    params = gkparams_from_input_and_geometry(zonal01, geometry)
+    params = gkparams_from_input_and_geometry(zonal01, geometry, parallel_closure="native")
     # non_linear=False + large naverage → linear mode, no per-ky normalization
     params = replace(
         params,
         non_linear=False,
         naverage=100000,
         backend=backend,
-        parallel_closure="native",
     )
 
     pre = linear_precompute(geometry, params)

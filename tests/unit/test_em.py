@@ -26,14 +26,14 @@ class TestEMParams:
 
     def test_em_params_creation(self):
         """Can create GKParams with EM fields."""
-        p = GKParams(nlapar=True, nlbpar=False, beta=0.001)
+        p = GKParams(adiabatic_electrons=False, nlapar=True, nlbpar=False, beta=0.001)
         assert p.nlapar is True
         assert p.nlbpar is False
         assert p.beta == 0.001
 
     def test_em_params_static_fields(self):
         """nlapar and nlbpar are static (control flow) fields."""
-        p = GKParams(nlapar=True, nlbpar=True, beta=0.01)
+        p = GKParams(adiabatic_electrons=False, nlapar=True, nlbpar=True, beta=0.01)
         _, aux = p.tree_flatten()
         assert "nlapar" in aux
         assert "nlbpar" in aux

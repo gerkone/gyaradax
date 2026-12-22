@@ -17,7 +17,7 @@ def params(me):
         parallel_closure="sbp_4_2_linked",
         sbp_origin="constrained",
         sbp_damping="upwind",
-        disp_par=0.0,
+        sbp_disp=0.0,
         disp_vp=0.0,
         disp_x=0.0,
         disp_y=0.0,

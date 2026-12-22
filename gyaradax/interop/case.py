@@ -19,7 +19,9 @@ import numpy as np
 from gyaradax.geometry.spec import MILLER_KEYS, miller_gradp_from_config, section_get
 
 GEOMETRY_MODELS = ("circ", "s-alpha", "miller", "slab")
-DISSIPATION_KEYS = ("disp_par", "disp_vp", "disp_x", "disp_y", "idisp", "disp_par_conserve", "disp_par_conserve_kycut")
+DISSIPATION_KEYS = (
+    "disp_par", "sbp_disp", "disp_vp", "disp_x", "disp_y", "idisp", "disp_par_conserve", "disp_par_conserve_kycut",
+)
 ELECTRON_MASS_DEUTERIUM = 2.724486e-4
 COLLISION_TERM_DEFAULTS = {
     "pitch_angle": True, "en_scatter": True, "friction": True,
@@ -338,6 +340,8 @@ def config_from_case(case: Case) -> dict[str, Any]:
         "nlbpar": case.nlbpar,
         **dict(case.dissipation),
     }
+    if "disp_par" in case.dissipation:
+        solver["parallel_closure"] = "native"  # the only stencil disp_par applies to
     grid = {
         "nvpar": case.nvpar,
         "nmu": case.nmu,

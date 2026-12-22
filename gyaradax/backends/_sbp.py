@@ -429,7 +429,7 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
     # The open trace has three nonzero weights. CUDA shares its width with the linked halo.
     data = replace(data, trace=jnp.pad(data.trace, (0, CLOSURE_ROWS - len(data.trace))))
     upwind = data.damping == SBPDamping.UPWIND
-    damping = params.numerics.disp_par / (64 if upwind else 12)
+    damping = params.numerics.parallel_disp / (64 if upwind else 12)
     # the two incident upwind corrections share the window weight
     volume_damping = damping / 2 if upwind else damping
 

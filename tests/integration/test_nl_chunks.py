@@ -33,7 +33,8 @@ CASES = {
 def _setup(name, mixed_precision):
     cfg_name, overrides = CASES[name]
     df, geometry, params, state = noisy_case(
-        cfg_name, GRID, overrides, seed=5, backend="jax", mixed_precision=mixed_precision
+        cfg_name, GRID, overrides, seed=5, backend="jax", sbp_origin="frozen",
+        mixed_precision=mixed_precision,
     )
     return df, geometry, params, state, linear_precompute(geometry, params)
 

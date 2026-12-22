@@ -157,7 +157,7 @@ $(S^*-2I+S)(S^*-I)P$. With $y$ the masked flux, its four taps give
 $y_{i-2}-y_{i+1}+3(y_i-y_{i-1})$. Gathering them directly avoids storing
 an intermediate first difference. Missing neighbours contribute zero.
 
-Set $\epsilon=$ `disp_par` explicitly for comparisons. It must be finite
+Set $\epsilon=$ `sbp_disp` explicitly for comparisons. It must be finite
 and nonnegative. At zero the volume contribution vanishes. The open-face
 work remains. For nonnormal driven systems the instantaneous power on an
 old eigenvector cannot bound the change in the eigenvalue. Check residuals,

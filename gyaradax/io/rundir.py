@@ -212,10 +212,17 @@ def print_params(params, grid_shape=None):
         "mixed_precision",
         "parallel_closure",
     ]
-    dissipation_keys = ["disp_par", "disp_vp", "disp_x", "disp_y", "idisp"]
-    if d.get("parallel_closure") != "native":
+    dissipation_keys = ["disp_vp", "disp_x", "disp_y", "idisp"]
+    if params.parallel_closure == "native":
+        d = d | {"disp_par": params.numerics.parallel_disp}
+        dissipation_keys.insert(0, "disp_par")
+    else:
+        d = d | {
+            "sbp_disp": params.numerics.parallel_disp,
+            "sbp_origin": params.numerics.parallel.origin.value,
+        }
         solver_keys.append("sbp_origin")
-        dissipation_keys.insert(0, "sbp_damping")
+        dissipation_keys[:0] = ["sbp_damping", "sbp_disp"]
     species_keys = ["rlt", "rln", "mas", "tmp", "de", "signz", "vthrat"]
     geometry_keys = ["shat", "q", "eps", "signB"]
     grid_keys = ["kxmax", "kymax"]

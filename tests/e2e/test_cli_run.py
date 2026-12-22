@@ -70,6 +70,7 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     assert eff.solver.n_steps == 4 and eff.run.block_size == 2 and eff.solver.backend == "jax"
     assert eff.solver.parallel_closure == "sbp_4_2_linked"
     assert eff.solver.sbp_damping == "curvature"
+    assert eff.solver.sbp_disp == 0.1 and eff.solver.sbp_origin == "constrained" and "disp_par" not in eff.solver
     assert os.path.exists(os.path.join(b, "geometry.pkl"))
     with open(os.path.join(b, "run_info.jsonl")) as fh:
         assert [json.loads(line)["start_step"] for line in fh] == [0, 2]
@@ -77,6 +78,19 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     # the run directory already reached solver.n_steps
     assert main(["run", b]) == 0
     assert not os.path.exists(os.path.join(b, "step_000006.npz"))
+
+
+@pytest.mark.parametrize("missing", ["sbp_disp", "sbp_origin"])
+def test_resume_rejects_unknown_sbp_setup(tmp_path, tiny_config, missing):
+    run = tmp_path / "legacy"
+    run.mkdir()
+    config = OmegaConf.load(tiny_config)
+    config.solver.update(parallel_closure="sbp_4_2_linked", sbp_disp=1.0, sbp_origin="frozen")
+    del config.solver[missing]
+    OmegaConf.save(config, run / "config.yaml")
+    (run / "step_000002.npz").touch()
+    with pytest.raises(SystemExit, match=rf"without solver\.{missing}"):
+        _run(str(run), "--n-steps", "2")
 
 
 @pytest.mark.parametrize("explicit", [False, True], ids=["directory", "snapshot"])

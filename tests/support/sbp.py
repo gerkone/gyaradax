@@ -29,6 +29,7 @@ def _case(
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
         parallel_closure="sbp_4_2_linked",
+        sbp_origin="frozen",
         backend="jax",
         sbp_damping=damping,
         adiabatic_electrons=adiabatic,
@@ -39,7 +40,7 @@ def _case(
         disp_vp=0,
         disp_x=0,
         disp_y=0,
-        disp_par=0.38,
+        sbp_disp=0.38,
         disp_par_conserve=2,
         mixed_precision=False,
         dt=1e-4,

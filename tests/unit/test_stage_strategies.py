@@ -132,5 +132,5 @@ def test_cfl_includes_intermediate_electromagnetic_peak():
     mode = jnp.array([[[0.0, 1.0]]])
     fields = tuple(StageFields(mode * p, mode * a) for p, a in [(1, 0), (3, 0), (2, 2), (1, 1)])
     assert estimate_stage_timestep(fields, pre, GKParams(non_linear=True)) == 1 / 3
-    em = GKParams(non_linear=True, nlapar=True)
+    em = GKParams(non_linear=True, nlapar=True, sbp_origin="frozen")
     assert estimate_stage_timestep(fields, pre, em) == 1 / 24

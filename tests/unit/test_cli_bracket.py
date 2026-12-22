@@ -26,7 +26,7 @@ def cuda_device(monkeypatch, fft_strides):
     [
         ({}, "auto", "cufftdx (128 x 96)"),
         ({"mixed_precision": False}, "auto", "cufftdx (128 x 128)"),
-        ({"nlapar": True}, "288", "cufftdx (288 x 96)"),
+        ({"nlapar": True, "sbp_origin": "frozen"}, "288", "cufftdx (288 x 96)"),
     ],
 )
 def test_bracket_telemetry(monkeypatch, options, mrad, expected):

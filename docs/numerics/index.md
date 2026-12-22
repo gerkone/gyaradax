@@ -87,6 +87,8 @@ classes at the two open ends.
 
 The default is curvature damping. JAX and CUDA also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
 
+`sbp_disp` sets the strength of both forms, 0.1 by default: $\lambda=$ `sbp_disp`$/12$ for curvature and $\epsilon=$ `sbp_disp` for upwinding. The two operators respond differently to the same number, and neither matches `disp_par` of the native stencil.
+
 Both damping forms use the same SBP moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
 Maxwellian multiplier, $h=f+FJe$, and $W=NM$ the block norm times the
@@ -152,7 +154,7 @@ $$
 +2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
 $$
 
-The distribution stencil combines these differences with streaming. Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms. Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$. Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$. The block streaming and raw linked damping terms are
+The distribution stencil combines these differences with streaming. Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms. Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$. Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{sbp\_disp}/12$. The block streaming and raw linked damping terms are
 
 $$
 V b_i f_{iv} + \sum_{j\ne i}(V S_{ij}+\lambda d_v D_{ij})(f_{jv}-f_{iv})

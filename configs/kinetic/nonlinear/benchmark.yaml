@@ -2,12 +2,12 @@
 run:
   name: kinetic_benchmark
 solver:
+  sbp_origin: frozen  # the published benchmark grid has even ns
   dt: 0.004
   naverage: 40
   # ~t 180 (dt ~ 1.9e-3)
   n_steps: 94000
   dump_interval: 23
-  disp_par: 1.0
   disp_vp: 0.2
   disp_x: 0.1
   disp_y: 0.1

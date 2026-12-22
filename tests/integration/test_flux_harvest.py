@@ -48,7 +48,7 @@ def test_kinetic_ql_harvest_keeps_each_species_flutter_flux(apar_on, bpar_on):
         "em/nl_em_waltz_b01.yaml", dict(nvpar=8, nmu=4, ns=16, nkx=5, nky=3),
         backend="jax", mixed_precision=False,
     )
-    params = replace(params, non_linear=False, nlapar=apar_on, nlbpar=bpar_on)
+    params = replace(params, non_linear=False, nlapar=apar_on, nlbpar=bpar_on, sbp_origin="frozen")
 
     pre = linear_precompute(geom, params)
 

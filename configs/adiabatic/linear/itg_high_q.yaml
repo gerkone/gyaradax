@@ -6,7 +6,6 @@ solver:
   dt: 0.01
   naverage: 40
   n_steps: 32000
-  disp_par: 1.0
   disp_vp: 0.2
   disp_x: 0.1
   disp_y: 0.1

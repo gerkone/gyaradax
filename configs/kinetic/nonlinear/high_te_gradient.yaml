@@ -6,7 +6,6 @@ solver:
   naverage: 100
   n_steps: 80000
   dump_interval: 3
-  disp_par: 1.0
   disp_vp: 0.2
   disp_x: 0.1
   disp_y: 0.1
@@ -49,7 +48,7 @@ geometry:
 grid:
   nvpar: 32
   nmu: 8
-  ns: 16
+  ns: 17
   nkx: 85
   nky: 32
   adiabatic_electrons: false
