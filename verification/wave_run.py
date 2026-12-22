@@ -37,6 +37,7 @@ def setup(point, grid, damping, strength, substeps):
     species = jnp.asarray(point.species)
     m, z, t, n, rn, rt = species[0] if point.adiabatic else species.T
     p = GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         sbp_damping=damping,
         disp_par=strength,

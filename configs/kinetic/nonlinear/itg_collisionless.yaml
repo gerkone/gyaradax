@@ -17,6 +17,7 @@ solver:
   mixed_precision: true
   use_z2z: false
   fused_linear: true
+  parallel_closure: native
   linear_arith: ds
   n_steps: 464892
 physics:

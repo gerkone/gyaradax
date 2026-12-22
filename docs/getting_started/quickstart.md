@@ -5,15 +5,15 @@
 Every run is described by a YAML config. Command-line flags only override it. `configs/adiabatic/nonlinear/itg_high_shear.yaml` is a nonlinear adiabatic ITG case on the standard grid ($n_{v_\parallel}, n_\mu, n_s, n_{k_x}, n_{k_y}$) = (32, 8, 16, 85, 32):
 
 ```bash
-gyaradax run configs/adiabatic/nonlinear/itg_high_shear.yaml --device 0 --backend cuda --n-steps 400
+gyaradax run configs/adiabatic/nonlinear/itg_high_shear.yaml --device 0 --n-steps 400
 ```
 
-`--device 0` sets `CUDA_VISIBLE_DEVICES=0`. On a shared machine pick a free GPU, or leave the flag out and set `CUDA_VISIBLE_DEVICES` yourself. `XLA_PYTHON_CLIENT_PREALLOCATE=false` stops JAX from taking 75 % of the GPU memory at start. The backend defaults to `jax`. `--backend cuda` uses the CUDA kernels once they are built (2.6x faster on an A100 here), and `backend: auto` in the config picks them when they are available.
+`--device 0` sets `CUDA_VISIBLE_DEVICES=0`. On a shared machine pick a free GPU, or leave the flag out and set `CUDA_VISIBLE_DEVICES` yourself. `XLA_PYTHON_CLIENT_PREALLOCATE=false` stops JAX from taking 75 % of the GPU memory at start. The solver defaults to CUDA with linked SBP and curvature damping. [Build the CUDA kernels](installation.md#cuda-backend) first, or pass `--backend jax` for a CPU run. Use `--backend auto` to select CUDA when available.
 
 The config holds the whole GKW run it reproduces (32 000 steps, t = 320); `--n-steps 400` stops at t = 4, still in the linear phase. The run writes `outputs_adiabatic_itg_high_shear/`: the effective config (`config.yaml`), the geometry, the diagnostic histories (`fluxes.npz`, `fluxes_em.npz`, `kyspec.npz`, `kxspec.npz`, `growth.npz`, `dt_history.npz`), `run_info.jsonl` and a restart snapshot `step_NNNNNN.npz`. Only the latest snapshot is kept (about 180 MB on this grid). Pass the directory instead of the config to continue it. On a resume `--n-steps` adds steps:
 
 ```bash
-gyaradax run outputs_adiabatic_itg_high_shear --n-steps 12000 --backend cuda   # to t = 124, saturated
+gyaradax run outputs_adiabatic_itg_high_shear --n-steps 12000   # to t = 124, saturated
 ```
 
 The heat flux of the run:
@@ -80,7 +80,7 @@ df, (phi, fluxes), state = gksolve(df, geometry, params, state, 2000)
 gamma = state.last_growth_rate          # per-ky growth rate
 ```
 
-Pass `backend="cuda"` to `GKParams` for the CUDA kernels. Eigenmodes, quasilinear fluxes and gradients through a run are in {doc}`../applications/index`.
+Pass `backend="jax"` to `GKParams` for CPU execution. Eigenmodes, quasilinear fluxes and gradients through a run are in {doc}`../applications/index`.
 
 ## From a GKW run
 
@@ -91,5 +91,5 @@ gyaradax convert /path/to/gkw_run configs/my_case.yaml
 ```
 
 ```python
-solver, state = gyx.gk_from_gkw_dir("/path/to/gkw_run")
+solver, state = gyx.gk_from_gkw_dir("/path/to/gkw_run", parallel_closure="native")
 ```

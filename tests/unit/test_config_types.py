@@ -33,17 +33,30 @@ def test_views_partition_inputs_without_duplicating_serialized_state():
     ]
     names.extend(("parallel_closure", "sbp_origin", "sbp_damping", "q", "eps", "shat"))
     assert sorted(names) == sorted(vars(p)) == sorted(asdict(p))
-    assert p.numerics.parallel == Native()
+    assert p.numerics.parallel == SBP(SBPDamping.CURVATURE, SBPOrigin.FROZEN)
     assert p.integration.finit is InitialCondition.COSINE2
     assert p.physics.drift_gradp_type is DriftGradPType.FULL_DRIFT
-    assert p.execution.backend is Backend.JAX
+    assert p.execution.backend is Backend.CUDA
     with pytest.raises(FrozenInstanceError):
         p.execution.backend = Backend.AUTO
 
 
+def test_solver_defaults_and_explicit_overrides():
+    config = OmegaConf.create({"solver": {}, "grid": {}})
+    for params in (gkparams_from_config(config), gkparams_from_runtime({})):
+        assert params.execution.backend is Backend.CUDA
+        assert params.numerics.parallel.closure is ParallelClosure.SBP_4_2_LINKED
+        assert params.numerics.parallel.damping is SBPDamping.CURVATURE
+
+    config.solver.update(backend="jax", parallel_closure="native")
+    params = gkparams_from_config(config)
+    assert params.execution.backend is Backend.JAX
+    assert params.numerics.parallel == Native()
+
+
 def test_replace_rebuilds_views_and_keeps_external_spelling():
     p = replace(
-        GKParams(),
+        GKParams(backend="jax", parallel_closure="native"),
         backend=Backend.CUDA,
         linear_arith="ds",
         parallel_closure="sbp_4_2_linked",

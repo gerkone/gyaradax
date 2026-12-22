@@ -27,13 +27,14 @@ geometry = compute_geometry(
 )
 scalars = ("shat", "q", "eps", "signB", "kxmax", "kymax")
 base = GKParams(
+    backend="jax", parallel_closure="native",
     rlt=6.9, rln=2.22, dt=0.01, naverage=40, non_linear=False,
     disp_par=0.1, disp_vp=0.1, disp_x=0.1, disp_y=0.1,
     **{k: float(geometry[k]) for k in scalars},
 )
 ```
 
-`import gyaradax` switches JAX to FP64. All three tools run on the JAX backend, which is the default of `GKParams`.
+`import gyaradax` switches JAX to FP64. These examples select JAX and the native stencil so that coefficient preparation and time stepping can run inside JAX transformations.
 
 ```{toctree}
 :hidden:

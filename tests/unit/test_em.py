@@ -149,6 +149,8 @@ class TestAmpereCandyMoment:
 
         geometry, geom_sp = _candy_geometry(nvpar=16, nmu=8, vpar_max=3.0)
         common: dict[str, Any] = {
+            "backend": "jax",
+            "parallel_closure": "native",
             "dt": 0.002,
             "naverage": 10,
             "disp_par": 0.1,

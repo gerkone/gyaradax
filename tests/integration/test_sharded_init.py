@@ -24,7 +24,9 @@ def _case(kinetic):
     )
     cfg = load_config(config_path(path))
     cfg.grid.update({"nvpar": 8, "nmu": 4, "ns": 8, "nkx": 9, "nky": 3})
-    return compute_geometry_from_config(cfg), gkparams_from_config(cfg, backend="jax")
+    return compute_geometry_from_config(cfg), gkparams_from_config(
+        cfg, backend="jax", parallel_closure="native"
+    )
 
 
 @pytest.mark.parametrize("kinetic", [False, True], ids=("adiabatic", "kinetic"))

@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from gyaradax import backends
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.cuda import bracket, library
@@ -62,7 +63,7 @@ def _plan(
 
 @pytest.mark.parametrize("arith", ["fp64", "ds"])
 def test_stencil_limits_are_local_and_shared(arith):
-    params = GKParams(fused_linear=True, linear_arith=arith)
+    params = GKParams(parallel_closure="native", fused_linear=True, linear_arith=arith)
     features = {"ds": True}
     strategy = LinearStrategy.DS if arith == "ds" else LinearStrategy.ES
     shape = (128, 16, 512, 64, 32)
@@ -95,7 +96,7 @@ def test_stencil_limits_are_local_and_shared(arith):
 
 
 def test_ds_missing_tables_and_explicit_ds(record_property):
-    params = GKParams(linear_arith="ds", fused_linear=True)
+    params = GKParams(parallel_closure="native", linear_arith="ds", fused_linear=True)
     missing = _plan(params)
     record_property("requested_plan", "cuda-native-ds-fused-missing-tables")
     record_property("resolved_plan", str(missing))
@@ -176,6 +177,22 @@ def test_bracket_dealiasing(fp64, nkx, nky, mrad, mphi, expected):
     assert plan.strategy is BracketStrategy.CUFFTDX
 
 
+def test_default_cuda_solver_plan(monkeypatch):
+    monkeypatch.setattr(backends, "devices", lambda: [SimpleNamespace(platform="gpu")])
+    monkeypatch.setattr(library, "is_available", lambda: True)
+    df, geometry, params, _ = noisy_case(
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        dict(nvpar=8, nmu=4, ns=16, nkx=7, nky=4),
+    )
+    pre = stage_coefficients(geometry, params)
+    ops = backends.create_ops(pre, params)
+    plan = ops.plan(df, params)
+    assert isinstance(ops, CUDAOps)
+    assert params.parallel_closure == "sbp_4_2_linked"
+    assert params.sbp_damping == "curvature"
+    assert plan.linear is LinearStrategy.SBP and plan.rk is RKStrategy.SBP
+
+
 def test_bracket_build_limits(monkeypatch):
     with pytest.raises(ValueError, match="CUFFTDX_NKY_MAX=67"):
         bracket.row_size(False, 200, 67)
@@ -251,7 +268,13 @@ def test_native_ffi_trace(arith, target):
     df, geometry, params, _ = noisy_case(
         "kinetic/nonlinear/benchmark.yaml",
         dict(nvpar=8, nmu=4, ns=8, nkx=7, nky=4),
-        dict(backend="cuda", fused_linear=True, linear_arith=arith, non_linear=False),
+        dict(
+            backend="cuda",
+            parallel_closure="native",
+            fused_linear=True,
+            linear_arith=arith,
+            non_linear=False,
+        ),
     )
     pre = stage_coefficients(geometry, params)
     ops = CUDAOps(pre)
@@ -287,6 +310,7 @@ def test_native_stage_reuses_bracket(arith, em, mixed):
         dict(nvpar=8, nmu=4, ns=8, nkx=7, nky=4),
         dict(
             backend="cuda",
+            parallel_closure="native",
             fused_linear=True,
             linear_arith=arith,
             non_linear=True,

@@ -93,10 +93,10 @@ class GKParams(_ConfigViews):
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
         fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
-        parallel_closure: Parallel orbit and damping ("native" or "sbp_4_2_linked").
-        sbp_damping: SBP volume form ("curvature" or "upwind"), scaled by disp_par.
+        parallel_closure: Parallel orbit and damping ("sbp_4_2_linked" by default, or "native").
+        sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by disp_par.
         sbp_origin: Fourier origin evolution ("frozen" or "constrained").
-        backend: ``"jax"``, ``"cuda"`` or ``"auto"``.
+        backend: ``"cuda"`` (default), ``"jax"`` or ``"auto"``.
         use_z2z: Z2Z instead of R2C FFTs in the JAX bracket (ignored by CUDA).
         fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
             with the SBP volume sweep.
@@ -169,7 +169,7 @@ class GKParams(_ConfigViews):
     fac_dtim_est: float = 0.95
     fac_dtim_nl: float = 1.0
     mixed_precision: bool = True
-    backend: str = "jax"
+    backend: str = "cuda"
     use_z2z: bool = False
     fused_linear: bool = False
     fused_bracket: bool = False
@@ -225,7 +225,7 @@ class GKParams(_ConfigViews):
     n_gpus_vp: int = 1
     n_gpus_mu: int = 1
 
-    parallel_closure: str = "native"
+    parallel_closure: str = "sbp_4_2_linked"
     sbp_damping: str = "curvature"
     sbp_origin: str = "frozen"
 

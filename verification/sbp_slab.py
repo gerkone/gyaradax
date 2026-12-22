@@ -72,6 +72,7 @@ def slab(ns, *, kx, mass_ratio, sidebands=None):
     geom = periodic_geometry(ns, nx, ny, kx * width, float(nonlinear), 2, 4, 2.0, 1.0)
     mass = jnp.array([1.0, mass_ratio])
     p = GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         sbp_damping="upwind",
         disp_par=0.0,

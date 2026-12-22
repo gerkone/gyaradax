@@ -13,6 +13,7 @@ from verification import landau_reference as ref
 def params(me):
     mass = jnp.array([1.0, me])
     return GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         sbp_origin="constrained",
         sbp_damping="upwind",

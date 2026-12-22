@@ -16,6 +16,7 @@ solver:
   n_steps: 69240
   backend: cuda
   fused_linear: true
+  parallel_closure: native
   linear_arith: ds
 physics:
   rlt:

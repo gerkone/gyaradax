@@ -52,7 +52,7 @@ def generate_rollout(
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    geometry, params, control = run_inputs(case_dir)
+    geometry, params, control = run_inputs(case_dir, backend="jax", parallel_closure="native")
     window_steps = params.naverage
     gkw_times = _time_rows(case_dir)
     total_windows = len(gkw_times) if gkw_times is not None else int(control.get("ntime", 1))

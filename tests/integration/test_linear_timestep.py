@@ -90,6 +90,7 @@ def test_filtered_cap_against_the_full_operator(model, collisions):
     )
     p = GKParams(
         backend="jax",
+        parallel_closure="native",
         collisions=collisions,
         coll_freq=0.2 if collisions else 0.0,
         coll_freq_override=collisions,
@@ -156,7 +157,13 @@ def test_filtered_cap_on_origin_only_collisional_grid():
     geo = compute_geometry(
         q=1.5, shat=0.8, eps=0.15, ns=8, nkx=1, nky=1, nvpar=8, nmu=4, kxmax=0.0, krhomax=0.0
     )
-    p = GKParams(backend="jax", collisions=True, coll_freq=0.5, coll_freq_override=True)
+    p = GKParams(
+        backend="jax",
+        parallel_closure="native",
+        collisions=True,
+        coll_freq=0.5,
+        coll_freq_override=True,
+    )
     pre = linear_precompute(geo, p)
     ops = create_ops(pre, p)
     shape = jnp.broadcast_shapes(pre.species.bessel.shape, pre.species.fmaxwl.shape)

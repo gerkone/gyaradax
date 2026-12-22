@@ -201,6 +201,6 @@ def test_upwind_pair():
 
 def test_upwind_guards():
     with pytest.raises(ValueError, match="sbp_damping"):
-        GKParams(sbp_damping="upwind")
+        GKParams(parallel_closure="native", sbp_damping="upwind")
     with pytest.raises(ValueError, match="sbp_damping"):
         GKParams(parallel_closure="sbp_4_2_linked", sbp_damping="unknown")

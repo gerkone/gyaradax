@@ -46,6 +46,7 @@ def test_rosenbluth_hinton_residual(backend):
         non_linear=False,
         naverage=100000,
         backend=backend,
+        parallel_closure="native",
     )
 
     pre = linear_precompute(geometry, params)
@@ -113,7 +114,9 @@ def test_adiabat_collisions_weak_1step_parity():
         krhomax=0.5,
         geom_type="s-alpha",
     )
-    params = gkparams_from_input_and_geometry(input_dat, geom)
+    params = gkparams_from_input_and_geometry(
+        input_dat, geom, backend="jax", parallel_closure="native"
+    )
     params = replace(params, non_linear=False, naverage=10**7)
 
     pre = linear_precompute(geom, params)
@@ -149,7 +152,9 @@ def test_kinetic_collisions_1step_particle_balance(case):
     for name in ("nocoll", case):
         input_dat = os.path.join(root, name, "input.dat")
         geom = compute_geometry_from_input(input_dat)
-        params = gkparams_from_input_and_geometry(input_dat, geom)
+        params = gkparams_from_input_and_geometry(
+            input_dat, geom, backend="jax", parallel_closure="native"
+        )
         params = replace(params, non_linear=False, naverage=10**7, mixed_precision=False)
         df0, geom, state = gk_init(geom, params)
         pre = linear_precompute(geom, params)
@@ -227,6 +232,7 @@ def test_cbc_linear_itg_peak_growth(backend):
         idisp=2,
         fac_dtim_nl=0.95,
         backend=backend,
+        parallel_closure="native",
     )
 
     df = init_f(geom, finit="cosine2", amp_init_real=1e-4)

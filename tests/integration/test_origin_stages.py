@@ -265,7 +265,7 @@ def test_kinetic_config_grid(tmp_path):
     cfg.solver.sbp_origin = "constrained"
     path = tmp_path / "kinetic.yaml"
     OmegaConf.save(cfg, path)
-    p = gkparams_from_config(load_config(path))
+    p = gkparams_from_config(load_config(path), backend="jax")
     assert p.sbp_origin == "constrained" and not p.adiabatic_electrons
     geom, _ = _case(10, 8, 2, "circ", 1, 1.0, 0.6)
     with pytest.raises(ValueError, match="odd ns"):

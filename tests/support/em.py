@@ -25,4 +25,6 @@ def em_case(name):
         # The tracked reference evolves two ions. The 5D field and flux
         # checks use its main ion and the same adiabatic electron response.
         deck["gridsize"]["number_of_species"] = 1
-    return geometry, gkparams_from_input_and_geometry(deck, geometry, backend="jax")
+    return geometry, gkparams_from_input_and_geometry(
+        deck, geometry, backend="jax", parallel_closure="native"
+    )

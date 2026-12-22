@@ -23,6 +23,7 @@ def kinetic_params(electromagnetic):
     """Undriven two-species plasma with all numerical dissipation disabled."""
     m, z, t = jnp.array(SPECIES).T
     return GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         adiabatic_electrons=False,
         beta=0.01,

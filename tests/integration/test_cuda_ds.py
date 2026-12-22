@@ -31,6 +31,7 @@ def _rhs(name, linear_arith, grid):
         grid,
         {**overrides, "linear_arith": linear_arith, "backend": "cuda", "fused_linear": False},
         seed=5,
+        parallel_closure="native",
         mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)
@@ -73,6 +74,7 @@ def test_ds_vmap_matches_single_calls(fused, record_property):
             "backend": "cuda",
         },
         seed=5,
+        parallel_closure="native",
         mixed_precision=False,
     )
     pre = linear_precompute(geometry, params)

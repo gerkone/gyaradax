@@ -380,6 +380,7 @@ def test_high_shear_open_block_rollout(shat, ix, em, cell_only):
     kx = (ix - 32) * 1.5 * shat * dky / (0.18 * 5 * geom["kthnorm"])
     geom.update(kxrh=jnp.array([kx]), kxmax=abs(kx))
     p = GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         adiabatic_electrons=False,
         nlapar=em,
@@ -440,7 +441,9 @@ def test_sampled_geometry_face_work():
 def test_geom_dat_slab_open_faces():
     path = Path(__file__).resolve().parents[1] / "data/gkw_cases/slab_itg/input.dat"
     geom = geometry_from_geom_dat_and_input(str(path))
-    params = GKParams(parallel_closure="sbp_4_2_linked", dt=1e-4, mixed_precision=False)
+    params = GKParams(
+        backend="jax", parallel_closure="sbp_4_2_linked", dt=1e-4, mixed_precision=False
+    )
     g, geom, state = gk_init(geom, params)
     pre = linear_precompute(geom, params)
     sbp = pre.sbp

@@ -19,6 +19,7 @@ def test_kinetic_timestep_bound_includes_electron_collisions(closure):
     geom = _geom(nvpar=16, nmu=8, ns=8)
     p = replace(
         _kinetic_params(te=0.9, coll_freq=5.0),
+        backend="jax",
         parallel_closure=closure,
     )
     _, geom, _ = gk_init(geom, p)
@@ -51,7 +52,9 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
         kxmax=0.0,
         krhomax=krhomax,
     )
-    p_on = _base_params(geom, parallel_closure=closure, collisions=True, coll_freq=0.5)
+    p_on = _base_params(
+        geom, backend="jax", parallel_closure=closure, collisions=True, coll_freq=0.5
+    )
     p_off = replace(p_on, collisions=False)
     pre_on = linear_precompute(geom, p_on)
     pre_off = linear_precompute(geom, p_off)

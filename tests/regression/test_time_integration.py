@@ -26,6 +26,7 @@ def _drift_pair(direction):
         dfun=g["dfun"].at[:, 1].set(float(direction)),
     )
     p = GKParams(
+        backend="jax",
         parallel_closure="sbp_4_2_linked",
         sbp_damping="upwind",
         disp_par=0.0,

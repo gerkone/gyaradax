@@ -28,6 +28,7 @@ def _build(kinetic=False, backend="jax", **overrides):
         non_linear=True,
         adaptive_dt=False,
         dt=0.002 if kinetic else 0.005,
+        parallel_closure="native",
         mixed_precision=False,
         **overrides,
     )
@@ -142,6 +143,7 @@ def test_em_sharded_matches_single_device(backend, axis):
         {"nlbpar": True, "adaptive_dt": False},
         seed=7,
         backend=backend,
+        parallel_closure="native",
         mixed_precision=False,
     )
     _assert_sharded_matches_single(df, geometry, params, state, replace(params, **{axis: 2}))
@@ -186,6 +188,7 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
         dict(non_linear=False, adaptive_dt=False, fused_linear=True, linear_arith=arith, **coll),
         seed=7,
         backend="cuda",
+        parallel_closure="native",
         mixed_precision=False,
     )
     sharded = replace(params, **{axis: 2})

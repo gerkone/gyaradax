@@ -12,7 +12,7 @@ stencil-analysis
 | Use | Settings |
 |---|---|
 | production nonlinear runs | `--backend cuda`, mixed precision (the default), `--fused-linear` |
-| on B300 (weak FP64) | additionally `--linear-arith ds --fused-bracket` |
+| native stencil on B300 (weak FP64) | set `parallel_closure: native` before using `--linear-arith ds --fused-bracket` |
 | gradients, bitwise references | `backend: jax` (the CUDA kernels are not differentiable) |
 | grids that do not fit one GPU | `--n-gpus N`; close to the limit, `--mem-fraction 0.95` |
 
@@ -32,7 +32,7 @@ The columns are the backends and kernel options of the `solver` section:
 - **JAX**: `backend: jax`, the pure JAX solver.
 - **CUDA** uses cuFFTDx for rows and cuFFT for columns. These measurements cover the versions and grids listed in the benchmark data.
 - **fused_lin**: `fused_linear: true`. One CUDA kernel per RK4 stage for the electrostatic linear RHS, with the collision stencil and the RK update.
-- **ds**: `linear_arith: ds`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
+- **ds** uses `linear_arith: ds` with `parallel_closure: native`. The linear RHS in double-single arithmetic, pairs of FP32 numbers with about 48 bits, for GPUs with weak FP64.
 - **fused_nl**: `fused_bracket: true`. The mixed-precision bracket packs and unpacks its data inside the cuFFT callbacks. Bitwise identical results on B300, also with collisions.
 
 Steps per second in mixed precision, from `gyaradax bench` (median of four timed blocks of 30 steps, after compilation). The peak device memory during the run, from `nvidia-smi`, is in brackets in GB.

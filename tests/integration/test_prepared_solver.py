@@ -18,7 +18,8 @@ def _case(config, *, nonlinear):
     cfg = load_config(config_path(config))
     cfg.grid.update(dict(nvpar=8, nmu=2, ns=8, nkx=7, nky=3))
     params = gkparams_from_config(
-        cfg, backend="jax", non_linear=nonlinear, adaptive_dt=False, finit="noise", dt=1e-4
+        cfg, backend="jax", parallel_closure="native", non_linear=nonlinear,
+        adaptive_dt=False, finit="noise", dt=1e-4,
     )
     return compute_geometry_from_config(cfg), params
 
@@ -131,7 +132,8 @@ def test_prepared_cuda_matches_standalone(options, strategy, record_property):
     cfg = load_config(config_path("kinetic/nonlinear/benchmark.yaml"))
     cfg.grid.update(dict(nvpar=8, nmu=2, ns=16, nkx=7, nky=3))
     params = gkparams_from_config(
-        cfg, backend="cuda", adaptive_dt=False, dt=1e-5, **{"non_linear": False, **options}
+        cfg, backend="cuda", adaptive_dt=False, dt=1e-5,
+        **{"parallel_closure": "native", "non_linear": False, **options},
     )
     solver = prepare_solver(compute_geometry_from_config(cfg), params)
     record_property("requested_plan", {"backend": "cuda", **options})

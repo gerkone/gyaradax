@@ -55,6 +55,8 @@ def _es_adiabatic_case(**param_overrides):
         krhomax=0.5,
     )
     params = GKParams(
+        backend="jax",
+        parallel_closure="native",
         dt=0.01,
         naverage=100,
         disp_par=1.0,
@@ -172,7 +174,9 @@ def _kinetic_case(
             )
         )
     geom = compute_geometry_from_input(input_path)
-    params = gkparams_from_input_and_geometry(input_path, geom)
+    params = gkparams_from_input_and_geometry(
+        input_path, geom, backend="jax", parallel_closure="native"
+    )
     pre = linear_precompute(geom, params)
     dt_lin = float(estimate_linear_timestep(pre, params=params))
     if dt_lin < params.dt:
@@ -519,6 +523,8 @@ class TestMultiChain:
             krhomax=0.9,
         )
         params = GKParams(
+            backend="jax",
+            parallel_closure="native",
             dt=0.01,
             naverage=100,
             disp_par=1.0,

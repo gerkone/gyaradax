@@ -254,6 +254,8 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
                 coll_tref=loc["t_i"],
             )
         return GKParams(
+            # TORAX traces coefficient preparation inside its jitted solve.
+            parallel_closure="native",
             q=loc["q"],
             shat=loc["shat"],
             eps=loc["eps"],

@@ -4,7 +4,7 @@
   <img src="docs/figs/gyaradax_small.png" width="400" alt="gyaradax logo">
 </p>
 
-`gyaradax` is a JAX code for local flux-tube gyrokinetics, based on [GKW](https://bitbucket.org/gkw/gkw/src/develop/). It is differentiable and covers electrostatic and electromagnetic (A∥, B∥) turbulence with adiabatic or kinetic electrons and a linearised Fokker-Planck collision operator, linear and nonlinear, with an optional CUDA backend and multi-GPU sharding.
+`gyaradax` is a JAX code for local flux-tube gyrokinetics, based on [GKW](https://bitbucket.org/gkw/gkw/src/develop/). It is differentiable and covers electrostatic and electromagnetic (A∥, B∥) turbulence with adiabatic or kinetic electrons and a linearised Fokker-Planck collision operator, linear and nonlinear, with CUDA and JAX backends and multi-GPU sharding.
 
 **Documentation:** installation, usage, performance guide, numerics and verification are in [`docs/`](docs/index.md) (build with `pip install -e ".[docs]" && sphinx-build docs docs/_build`). The [paper](https://arxiv.org/abs/2604.06085) describes the code and its validation.
 
@@ -15,6 +15,8 @@ See [analytic verification](verification/README.md) for individual reference cas
 </p>
 
 ## Quick start
+
+The solver defaults to CUDA with linked SBP and curvature damping. [Build the CUDA kernels](docs/getting_started/installation.md#cuda-backend) before running the examples. For CPU runs, use `--backend jax` or pass `backend="jax"` to `gkparams_from_config`.
 
 ```bash
 pip install -e ".[cuda13]"                            # JAX with CUDA 13 (pip install -e . for CPU)
@@ -36,8 +38,6 @@ state = solver.initialize(seed=42)
 result = solver.run(state, steps=400)
 pflux, eflux, vflux = result.fluxes
 ```
-
-The optional CUDA kernels are built from `gyaradax/backends/cuda_kernels/` with CMake; see the installation page of the docs.
 
 ## Tests
 
