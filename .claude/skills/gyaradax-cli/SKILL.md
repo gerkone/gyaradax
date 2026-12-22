@@ -14,13 +14,14 @@ Start from the closest config in `configs/{adiabatic,kinetic}/{nonlinear,linear}
 | Want | Set |
 |---|---|
 | kinetic electrons | `grid.adiabatic_electrons: false`; per-species lists in `physics`, ions first (`mas [1.0, 2.72e-4]`, `signz [1, -1]`, `tmp [1, Te/Ti]`, one shared `rln`) |
+| parallel operator | `solver.parallel_closure`, `sbp_damping`, `sbp_origin` and `sbp_disp`, or `disp_par` for `native` (see `AGENTS.md`) |
 | linear / nonlinear | `solver.non_linear`; nonlinear runs use `adaptive_dt: true`, `finit: noise` |
-| electromagnetic | `solver.nlapar` / `nlbpar` and `physics.beta > 0` |
+| electromagnetic | `solver.nlapar` / `nlbpar` and `physics.beta > 0`. The constrained origin needs kinetic electrons, and `nlapar` with `nlbpar` |
 | collisions | a `collisions:` section (`rref`, `nref`, `tref` in m, 1e19 m^-3, keV) |
 | shaped geometry | `geometry.geometry_model: miller` and the Miller keys |
 | several GPUs | `sharding.n_gpus: N` |
 
-Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 18, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192, and `ikxspace` = floor(6.53 |shat|) for them. Label any other grid as a test grid. Never set `drive_scale: 0`.
+Grids: production kinetic (nvpar, nmu, ns, nkx, nky) = (32, 12, 19, 192, 32), adiabatic (32, 8, 16, 85, 32); kinetic nonlinear runs need nkx 192, and `ikxspace` = floor(6.53 |shat|) for them. Label any other grid as a test grid. Kinetic electrostatic runs need odd `ns` for the default `sbp_origin: constrained`. Published native runs used 18. Never set `drive_scale: 0`.
 
 ## Run
 
@@ -33,11 +34,11 @@ gyaradax run a.yaml b.yaml --output-dir scan                   # batched, same g
 gyaradax info                                                  # devices, backends, built kernels
 ```
 
-- Pick a GPU nobody else uses. The default is CUDA with linked SBP and curvature damping. Double-single arithmetic (`--linear-arith ds`) requires CUDA and `solver.parallel_closure: native`. Use it for native runs on weak-FP64 GPUs such as B300.
-- To resume an older run, verify the original stencil and record it as `solver.parallel_closure` in the saved config. Resume stops if this key is missing.
-- Start long runs detached (`nohup setsid ... &`); SIGTERM stops after the running block with a snapshot.
+- Pick a GPU nobody else uses. The default is CUDA with linked SBP, curvature damping and the constrained origin. Double-single arithmetic (`--linear-arith ds`) requires CUDA and `solver.parallel_closure: native`. Use it for native runs on weak-FP64 GPUs such as B300.
+- To resume an older run, record its original operator in the saved config: `solver.parallel_closure`, and for SBP also `sbp_disp` and `sbp_origin`. Resume stops if one is missing and says what older runs used.
+- Before a long run, follow "Before starting a run" in `AGENTS.md`: check the dry-run plan against the goal, smoke test, estimate the cost, set a stop condition.
+- Start long runs detached (`nohup setsid ... &`) with a log and a file that records the exit code; SIGTERM stops after the running block with a snapshot. Check the flux level and the timestep during the run, not only that the process is alive.
 - A directory holding another run is refused without `--overwrite`; `--from-scratch` ignores snapshots and K-files.
-- Many independent runs or several machines: the `datagen` skill.
 
 ## Inspect
 

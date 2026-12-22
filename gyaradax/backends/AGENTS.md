@@ -1,6 +1,6 @@
 # Backend and kernel work
 
-The objective is steady-state time per step and device memory on production physics.
+The objective is steady-state time per step and device memory on production physics. Use the `gyaradax-kernels` skill for the procedure.
 
 ## Memory
 

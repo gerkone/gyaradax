@@ -49,7 +49,7 @@ Print the plan with `gyaradax run CONFIG --dry-run` and compare it with the goal
 - **Changed defaults:** list every caller first (CLI, resume, workflows, quasilinear, interop, tests) and test those paths. A resumed run must keep its original operator.
 - **Scope:** one concern per PR. Solver changes and cleanup go in separate PRs. Leave unrelated uncommitted work alone.
 - **Cleanup:** remove superseded code and its references. Benchmarks, verification cases, reference data, warm starts and reports are not dead code. List them and ask.
-- **CUDA kernels:** read `gyaradax/backends/AGENTS.md`.
+- **CUDA kernels:** read `gyaradax/backends/AGENTS.md` and use the `gyaradax-kernels` skill.
 
 ## Tests
 
@@ -105,3 +105,7 @@ Print the plan with `gyaradax run CONFIG --dry-run` and compare it with the goal
 - **Docstrings:** Google style, what the module, class or function is or does. None on trivial functions or functions under 5 lines.
 - **Prose** (docs, PRs, commits): dry and simple, no em dashes. Markdown: one line per paragraph.
 - **Explicit:** no hidden switches, special cases or thresholds that change results.
+
+## Skills
+
+`gyaradax-cli` (configure, run, resume), `gyaradax-plot` (figures and comparisons), `gyaradax-kernels` (analyse, change and check CUDA kernels).
