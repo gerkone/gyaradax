@@ -20,6 +20,15 @@ def _nl_v_chunks(nv: int, planes_per_v: int, plane_bytes: int) -> int:
     return nv
 
 
+def _z2z_inputs(pre: GKPre):
+    """Wave numbers and forward/inverse row maps shared by both gradient packs."""
+    kx, ky = pre.grid.kx_b.reshape(-1), pre.grid.ky_b.reshape(-1)
+    jind = pre.spectral.jind
+    rev_jind = jnp.full(pre.spectral.mrad, -1, dtype=jnp.int32)
+    rev_jind = rev_jind.at[jind].set(jnp.arange(len(jind), dtype=jnp.int32))
+    return kx, ky, jind, rev_jind
+
+
 def _pack_full_z2z(field, kx_vec, ky_vec, jind, rev_jind, mrad, mphi, mphiw3, nky, dtype):
     """Pack both derivatives into one complex spectrum of shape [mrad, mphi].
 
@@ -87,28 +96,13 @@ def bracket(
     spectral = pre.spectral
     mrad, mphi, mphiw3 = spectral.mrad, spectral.mphi, spectral.mphiw3
     jind, nky = spectral.jind, df.shape[-1]
-    kx, ky = pre.grid.kx_b.reshape(-1), pre.grid.ky_b.reshape(-1)
+    pack_inputs = _z2z_inputs(pre)
     fft_dtype = jnp.complex64 if mixed_precision else jnp.complex128
     real_dtype = jnp.float32 if mixed_precision else jnp.float64
     plane_bytes = mrad * mphi * (4 if mixed_precision else 8)
 
-    rev_jind = (
-        jnp.full(mrad, -1, dtype=jnp.int32).at[jind].set(jnp.arange(len(jind), dtype=jnp.int32))
-    )
-
     def gradients(field):
-        packed = _pack_full_z2z(
-            field,
-            kx,
-            ky,
-            jind,
-            rev_jind,
-            mrad,
-            mphi,
-            mphiw3,
-            nky,
-            fft_dtype,
-        )
+        packed = _pack_full_z2z(field, *pack_inputs, mrad, mphi, mphiw3, nky, fft_dtype)
         pair = jnp.fft.ifft2(packed, axes=(-2, -1), norm="backward")
         return pair.real, pair.imag
 
