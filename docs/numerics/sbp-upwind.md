@@ -1,6 +1,6 @@
 # Characteristic upwinding for SBP streaming
 
-Use `sbp_damping: upwind` with `parallel_closure: sbp_4_2_linked` or `sbp_4_2` on JAX or CUDA. At a fixed closure, both damping forms share the open-face SAT, [links](index.md#sbp-linked-interfaces) and skew orbit remainder. The default SBP volume operator is `curvature`. The two forms have different spectral responses.
+Use `sbp_damping: upwind` with `parallel_closure: sbp_4_2_linked` on JAX or CUDA. Both damping forms share the open-face SAT, [links](index.md#sbp-linked-interfaces) and skew orbit remainder. The default SBP volume operator is `curvature`. The two forms have different spectral responses.
 
 ## Scalar pair
 

@@ -151,13 +151,12 @@ static_assert(CollisionTile::samples == CollisionTile::chunk + 2);
 static_assert(ParallelScratch<true>::bytes(512) == 3 * 512 * sizeof(double2));
 static_assert(ParallelScratch<false>::bytes(512) == 2 * 512 * sizeof(double2));
 
-using Curved = sbp::VolumeTile<VolumeTerms{3, 0, false, true, false}, 2>;
-using Upwind = sbp::VolumeTile<VolumeTerms{4, 2, true, true, false}, 2>;
-static_assert(Curved{13, 0}.bytes() == (13 * 5 + 6 * 2) * 16 * sizeof(double2));
+using Curved = sbp::VolumeTile<VolumeTerms{0, false, true, false}, 2>;
+using Upwind = sbp::VolumeTile<VolumeTerms{2, true, true, false}, 2>;
+static_assert(Curved{13, 0}.bytes() == (13 * 5 + 8 * 2) * 16 * sizeof(double2));
 static_assert(Upwind{14, 3}.bytes() == (14 * 5 + 8 * 2 + 14 * 3 + 17 * 2) * 16 * sizeof(double2));
-using Schedules = sbp::VolumeFamily<VolumeTerms{4, 2, true, true, false}>;
-using Curvature = sbp::VolumeFamily<VolumeTerms{4, 0, true, true, false}>;
-using Short = sbp::VolumeFamily<VolumeTerms{3, 0, true, true, false}>;
+using Schedules = sbp::VolumeFamily<VolumeTerms{2, true, true, false}>;
+using Curvature = sbp::VolumeFamily<VolumeTerms{0, true, true, false}>;
 using Family = Schedules::Plans;
 constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
 constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
@@ -194,8 +193,7 @@ static_assert(is_wide(Family::select(18, 3, hopper, TileLayout::wide)));
 static_assert(strips(Family::select(18, 3, hopper, TileLayout::wide)) == 1);
 static_assert(!is_wide(Family::select(17, 3, ga10x, TileLayout::compact)));
 static_assert(strips(Family::select(7, 3, hopper)) == 0);
-static_assert(strips(Short::Plans::select(5, 4, hopper)) == 0);
-static_assert(strips(Short::Plans::select(6, 4, hopper)) == 1);
+static_assert(strips(Family::select(8, 3, hopper)) == 1);
 
 template <class Policies>
 constexpr bool valid_plans(SharedMemory shared, int moments) {
@@ -214,13 +212,12 @@ constexpr bool valid_plans(SharedMemory shared, int moments) {
     }
     return true;
 }
-using Colliding = sbp::VolumeFamily<VolumeTerms{4, 2, true, true, true}>;
+using Colliding = sbp::VolumeFamily<VolumeTerms{2, true, true, true}>;
 static_assert(valid_plans<Colliding>(hopper, 3) && valid_plans<Colliding>(ga10x, 3));
 static_assert(valid_plans<Schedules>(hopper, 3) && valid_plans<Schedules>(ga10x, 3));
 static_assert(valid_plans<Schedules>(hopper, 0) && valid_plans<Schedules>(ga10x, 0));
 static_assert(valid_plans<Curvature>(hopper, 4) && valid_plans<Curvature>(ga10x, 4));
 static_assert(valid_plans<Curvature>(hopper, 0) && valid_plans<Curvature>(ga10x, 0));
-static_assert(valid_plans<Short>(hopper, 4) && valid_plans<Short>(ga10x, 4));
 
 static_assert(sbp::ProjectTile::bytes(18) == 2 * 21 * 16 * sizeof(double2));
 static_assert(sbp::PoleScratch<2, 1>::bytes<true>(9) ==

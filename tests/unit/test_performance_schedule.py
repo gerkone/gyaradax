@@ -29,7 +29,6 @@ def inputs(ns=47, nk=35, **changes):
         "correction_row": correction_row,
         "active": active,
         "rank": 2,
-        "trace": 4,
         "nf": 6,
         "face_rank": 2,
         "face_paired": True,
@@ -76,10 +75,11 @@ def check_sweep(sweep, ns, links, internal, exterior):
 
 
 @pytest.mark.parametrize(
-    "ns,nk,trace,up", [(47, 35, 4, True), (39, 32, 3, True), (8, 17, 3, False), (73, 21, 4, False)]
+    "ns,nk,up", [(47, 35, True), (39, 32, True), (8, 17, False), (73, 21, False)]
 )
-def test_spatial_census(ns, nk, trace, up):
-    args = inputs(ns, nk, trace=trace, upwind=up, rank=2 if up else 0)
+def test_spatial_census(ns, nk, up):
+    trace = 4
+    args = inputs(ns, nk, upwind=up, rank=2 if up else 0)
     result = sbp_manifest(**args)
     assert json.loads(json.dumps(result)) == result
     links = args["links"].reshape(2, nk)

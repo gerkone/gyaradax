@@ -43,7 +43,7 @@ def test_kinetic_fft_batching(mixed):
     """Trace the benchmark without allocating its distribution or FFT workspace."""
     cfg = load_config(config_path("kinetic/nonlinear/benchmark.yaml"))
     params = gkparams_from_config(
-        cfg, backend="jax", parallel_closure="sbp_4_2", mixed_precision=mixed
+        cfg, backend="jax", parallel_closure="sbp_4_2_linked", mixed_precision=mixed
     )
     geom = species_geometry(compute_geometry_from_config(cfg), params)
     pre = jax.eval_shape(lambda: _linear_coefficients(geom, params))

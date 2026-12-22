@@ -46,7 +46,7 @@ def test_landau_field_reuse():
     """Only share reflected cells with matching measures, geometry and cut support."""
     from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
 
-    geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, 1.72, 0)
+    geom, p = _case(9, 12, 4, "circ", 1, 1.72, 0)
     p = replace(
         _kinetic(p, 0.000272, 1.72), collisions=True, coll_freq_override=True, coll_freq=0.002
     )
@@ -94,7 +94,7 @@ def test_landau_parity(nv, complex_input):
 
 @pytest.mark.parametrize("te,impurity", [(1.0, False), (2.0, False), (2.0, True)])
 def test_landau_invariants(te, impurity):
-    geom, p = _case("sbp_4_2", 9, 12, 4, "circ", 1, te, 0)
+    geom, p = _case(9, 12, 4, "circ", 1, te, 0)
     p = replace(
         _kinetic(p, 0.000272, te), collisions=True, coll_freq_override=True, coll_freq=0.002
     )
@@ -155,7 +155,7 @@ def test_landau_drag_refinement(te, me, ni):
 
     measured = []
     for nv, nr in ((12, 6), (24, 12), (40, 20)):
-        geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, te, 0)
+        geom, p = _case(9, nv, nr, "circ", 1, te, 0)
         p = replace(
             _kinetic(p, me, te), de=jnp.array([ni, 1.0]), coll_freq_override=True, coll_freq=0.002
         )
@@ -197,7 +197,7 @@ def test_landau_heat_exchange(mass):
 
     errors = []
     for nv, nr in ((12, 6), (24, 12), (40, 20)):
-        geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, 1.0, 0)
+        geom, p = _case(9, nv, nr, "circ", 1, 1.0, 0)
         p = replace(_kinetic(p, mass, 1.0), coll_freq_override=True, coll_freq=0.002)
         v, mu = (np.asarray(geom[k]) for k in ("vpgr", "mugr"))
         energy = v[:, None] ** 2 + 2 * mu
@@ -222,7 +222,7 @@ def test_landau_heat_exchange(mass):
 def test_landau_adiabatic_background(nv, nr, tolerance):
     from gyaradax.operators.collisions import _collision_pairs, _D_thth, _D_vv
 
-    geom, p = _case("sbp_4_2", 9, nv, nr, "circ", 1, 1.72, 0)
+    geom, p = _case(9, nv, nr, "circ", 1, 1.72, 0)
     p = replace(p, collisions=True, coll_freq_override=True, coll_freq=0.002)
     coeff = _linear_coefficients(geom, p)
     ion = precompute_sbp_origin(geom, p, coeff)
@@ -301,7 +301,7 @@ def test_landau_angular_quadrature(dz, ra, rb):
 
 
 def test_landau_fixed_positive_background():
-    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1, 0)
+    geom, p = _case(9, 8, 2, "circ", 1, 1, 0)
     p = replace(_kinetic(p, 0.01, 1), collisions=True, coll_freq_override=True, coll_freq=0.1)
     coeff = _linear_coefficients(geom, p)
     base = precompute_sbp_origin(geom, p, coeff).landau

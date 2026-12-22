@@ -85,9 +85,9 @@ classes at the two open ends.
 
 ### SBP volume terms
 
-The default is curvature damping. On JAX and CUDA, both SBP closures also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
+The default is curvature damping. JAX and CUDA also support [characteristic upwinding](sbp-upwind.md). Changing `sbp_damping` leaves the derivative and physical face penalties fixed. The constrained origin uses its own projected damping.
 
-All SBP closures use the same moment calculation. Let $f$ be the physical
+Both damping forms use the same SBP moment calculation. Let $f$ be the physical
 distribution, $J$ the gyroaverage of the even fields $e$, $F$ the signed
 Maxwellian multiplier, $h=f+FJe$, and $W=NM$ the block norm times the
 kinetic metric. With $L=u_{trap}D_v$ and $G=-u_\parallel D_s F$, write
@@ -152,21 +152,21 @@ $$
 +2(c_i+c_{i+1})d_1-c_{i+1}d_2 .
 $$
 
-For `sbp_4_2`, the distribution stencil combines these differences with streaming. Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms. Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$. Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$. The block streaming and raw linked damping terms are
+The distribution stencil combines these differences with streaming. Let $A_{iv}=a_i\sqrt{w_v/E_v}$ be the streaming amplitude, $V$ the signed normalized streaming velocity and $Q$ the block derivative numerator before interface terms. Setup forms $S_{ij}=a_iQ_{ij}a_j/H_i$ and its row sum $b_i$. Let $D=-H^{-1}\Delta^T C\Delta$, $d_v=1$ for RMS damping or $|v|$ for absolute-speed damping, and $\lambda=\mathrm{disp\_par}/12$. The block streaming and raw linked damping terms are
 
 $$
 V b_i f_{iv} + \sum_{j\ne i}(V S_{ij}+\lambda d_v D_{ij})(f_{jv}-f_{iv})
 + V E_v \sum_j S_{ij} F^0_j \psi_j,\qquad \psi=Je.
 $$
 
-The row sum restores the streaming diagonal when the amplitude varies. The damping part annihilates constants and retains the negative weighted curvature form. Interior rows share four off-centre distribution samples and a boundary closure row can add one more. The field sum has no parallel velocity axis. Linked jumps and open-end penalties still use the two traces of $A(f+F\psi)$. The projected damping applies $D$ to the even moment before the field solve.
+The row sum restores the streaming diagonal when the amplitude varies. The damping part annihilates constants and retains the negative weighted curvature form. Interior rows share four off-centre distribution samples and a boundary closure row can add one more. The field sum has no parallel velocity axis. At a connected interface the link correction acts on the eight nearby values of $A(f+F\psi)$. At a physical end the characteristic penalty acts on its one-sided trace. The projected damping applies $D$ to the even moment before the field solve.
 
 RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
 ### SBP linked interfaces
 
-The closure `sbp_4_2_linked` replaces the central trace coupling of `sbp_4_2` at reciprocal links. Its derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
+The `sbp_4_2_linked` derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
 
 On a link write $ND=Q_4+C$, where $Q_4$ is the dimensionless centred stencil continued through the link. Only the eight-by-eight part of $C$ at the join can be nonzero. We choose $C^T=-C$, so the link contributes no boundary work. The stencil still reaches two cells beyond this window through the unmodified entries of $Q_4$. True open ends use the one-sided closure and the characteristic penalty below.
 
@@ -179,7 +179,7 @@ The residual $D x^3-3x^2$ at unit spacing is $(-75,-45,15,105)/221$ from either 
 ### SBP open faces
 
 The cell-centred SBP grid ends half a grid spacing inside each physical face.
-For analytic geometry, all SBP closures evaluate $B$, $F$, and the perpendicular
+For analytic geometry, the SBP closure evaluates $B$, $F$, and the perpendicular
 metric at the face coordinates $s=\pm(n_{\rm period}-1/2)$. The circular
 geometry model keeps the poloidal winding when evaluating the shear term there.
 The face geometry enters the same gyroaverage, polarization, and magnetic

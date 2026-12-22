@@ -71,7 +71,7 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<rk, view<const double, velocity_index>> weight;
     view<const double, mode_index> kx, ky, hyper;
     view<const double, scalar_index> scalars;
-    view<const double, coeff_index, N.closure> peer;
+    view<const double, coeff_index, closure_rows> peer;
     view<const double, face_basis_index> basis;
     view<const int, stencil::end_index> links, slots;
     view<const int, mode_index> active;
@@ -168,10 +168,10 @@ struct FaceCell {
 template <VolumeTerms N, class Peer>
 __device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell, Peer peer) {
     auto [link, side, k, dist, amu, av, c, nrows] = cell;
-    if (dist < N.closure) [[unlikely]] {
+    if (dist < closure_rows) [[unlikely]] {
         if (link >= 0) {
 #pragma unroll
-            for (int d = 0; d < N.closure; ++d) {
+            for (int d = 0; d < closure_rows; ++d) {
                 int h = side ? nrows + d : -1 - d;
                 orbit = axpy(orbit, p.peer.read({c}, d), peer(h));
             }

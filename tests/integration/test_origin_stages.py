@@ -36,7 +36,7 @@ from tests.support.origin import _case, _check, _electron_background, _kinetic, 
 
 @pytest.mark.parametrize("sign", [1, -1])
 def test_nearly_uniform_production(sign):
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
+    geom, p = _case(9, 16, 4, "circ", sign, 1.72, 0.0, eps=1e-6)
     pre = stage_coefficients(geom, p)
     o = pre.sbp.origin
     theta = _theta(geom)
@@ -60,7 +60,7 @@ def test_nearly_uniform_production(sign):
 
 @pytest.mark.parametrize("nonlinear", [False, True])
 def test_steps(nonlinear):
-    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
     p = replace(p, non_linear=nonlinear)
     if not nonlinear:
         p = _electron_background(
@@ -126,7 +126,7 @@ def test_steps(nonlinear):
 
 
 def test_single_ky_blocks():
-    geom, p = _case("sbp_4_2", 9, 15, 3, "circ", 1, 1.72, 0.6)
+    geom, p = _case(9, 15, 3, "circ", 1, 1.72, 0.6)
     pre = stage_coefficients(geom, p)
     o = pre.sbp.origin
     rng = np.random.default_rng(42)
@@ -149,7 +149,7 @@ def test_single_ky_blocks():
 
 def test_parallel_damping_matches_production():
     """On cell-neutral states the origin damping removes energy at the stage's rate."""
-    geom, p = _case("sbp_4_2", 9, 16, 4, "circ", 1, 1.72, 0.6, eps=1e-6)
+    geom, p = _case(9, 16, 4, "circ", 1, 1.72, 0.6, eps=1e-6)
     p = replace(p, disp_vp=0.0, idisp=2)
     pre = stage_coefficients(geom, p)
     o = pre.sbp.origin
@@ -179,7 +179,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
     from gyaradax.solver import driver
     from gyaradax.solver.rk4 import mode_amplitude
 
-    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.72, 0)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.72, 0)
     pre = stage_coefficients(geom, p)
     o = pre.sbp.origin
     values = np.random.default_rng(42).normal(size=(*o.fm.shape, 1, 2))
@@ -199,7 +199,7 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
 @pytest.mark.parametrize("nonlinear", [False, True])
 @pytest.mark.parametrize("em", ["es", "a", "b"])
 def test_kinetic_steps(nonlinear, em):
-    geom, p = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
+    geom, p = _case(9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
     p = replace(
         _kinetic(p, 0.000272, 1.0),
         non_linear=nonlinear,
@@ -261,13 +261,13 @@ def test_kinetic_steps(nonlinear, em):
 def test_kinetic_config_grid(tmp_path):
     config = Path(__file__).resolve().parents[2] / "configs/kinetic/nonlinear/benchmark.yaml"
     cfg = load_config(config)
-    cfg.solver.parallel_closure = "sbp_4_2"
+    cfg.solver.parallel_closure = "sbp_4_2_linked"
     cfg.solver.sbp_origin = "constrained"
     path = tmp_path / "kinetic.yaml"
     OmegaConf.save(cfg, path)
     p = gkparams_from_config(load_config(path))
     assert p.sbp_origin == "constrained" and not p.adiabatic_electrons
-    geom, _ = _case("sbp_4_2", 10, 8, 2, "circ", 1, 1.0, 0.6)
+    geom, _ = _case(10, 8, 2, "circ", 1, 1.0, 0.6)
     with pytest.raises(ValueError, match="odd ns"):
         precompute_sbp_origin(geom, p, _linear_coefficients(geom, p))
     finite = slice_ky_geometry(geom, 1)
@@ -288,7 +288,7 @@ def test_kinetic_origin_fields():
     from gyaradax.operators.poisson import calculate_phi
     from gyaradax.operators.sbp_origin import reported_origin_phi
 
-    geom, params = _case("sbp_4_2", 9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
+    geom, params = _case(9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
     params = _kinetic(params, 0.01, 1.0)
     pre = stage_coefficients(geom, params)
     origin = pre.sbp.origin

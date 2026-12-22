@@ -43,7 +43,7 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
     common = ["--from-scratch", "--block-size", "2", "--backend", "jax"]
     if sharded:
         cfg = OmegaConf.load(tiny_config)
-        cfg.solver.parallel_closure = "sbp_4_2"
+        cfg.solver.parallel_closure = "sbp_4_2_linked"
         OmegaConf.save(cfg, tiny_config)
         common.extend(["--n-gpus-sp", "2"])
     _run(tiny_config, *common, "--n-steps", "4", "--output-dir", a)

@@ -83,7 +83,7 @@ def test_unknown_choices_fail_at_construction(key):
 
 
 def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
-    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_2"}
+    controls = {"backend": "auto", "non_linear": True, "parallel_closure": "sbp_4_2_linked"}
     cfg = OmegaConf.create(
         {
             "solver": controls,
@@ -120,7 +120,9 @@ def test_traced_views_share_leaves_and_rebuild_after_transform():
 
 
 def test_constrained_origin_checks_use_replaced_physics_and_grid():
-    p = GKParams(parallel_closure="sbp_4_2", sbp_origin="constrained", adiabatic_electrons=False)
+    p = GKParams(
+        parallel_closure="sbp_4_2_linked", sbp_origin="constrained", adiabatic_electrons=False
+    )
     p.validate_origin_grid(7)
     with pytest.raises(ValueError, match="odd ns"):
         p.validate_origin_grid(8)

@@ -105,10 +105,9 @@ def precompute_sbp_origin(geometry, params, coeff):
         raise ValueError("The SBP origin requires symmetric vpar quadrature")
     if not np.isfinite(params.numerics.disp_vp) or params.numerics.disp_vp < 0:
         raise ValueError("The SBP origin requires finite nonnegative disp_vp")
-    closure = params.numerics.parallel.closure
     norm = float(geometry["sgr_dist"]) * block_weights(ns)
     link = np.zeros((1, 1), dtype=np.int32)
-    periodic = _parallel_stencil(closure, norm, link, link)
+    periodic = _parallel_stencil(norm, link, link)
     derivative = _derivative(np.eye(ns)[:, :, None, None], periodic)[:, :, 0, 0].T
     theta = np.stack([_energy_box(v, m, bn, dv, intvp) for m in mu]).transpose(2, 0, 1)
     species_shape = () if params.physics.adiabatic_electrons else (len(params.physics.mas),)

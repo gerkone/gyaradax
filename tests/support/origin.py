@@ -10,7 +10,7 @@ from gyaradax.geometry import compute_geometry
 from gyaradax.operators.sbp_origin import _energy_box
 
 
-def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
+def _case(ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
     geom = compute_geometry(
         q=1.5,
         shat=0.35,
@@ -25,7 +25,7 @@ def _case(scheme, ns, nv, nmu, model, sign, te, disp, eps=0.19, nkx=1):
         ikxspace=1,
     )
     params = GKParams(
-        parallel_closure=scheme,
+        parallel_closure="sbp_4_2_linked",
         sbp_origin="constrained",
         backend="jax",
         tmp_e=te,

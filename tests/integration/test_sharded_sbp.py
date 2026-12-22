@@ -1,4 +1,4 @@
-"""SBP closures on a device mesh against one device.
+"""Linked SBP on a device mesh against one device.
 
 Needs 2 to 8 devices; on CPU run with
 ``XLA_FLAGS=--xla_force_host_platform_device_count=8 JAX_PLATFORMS=cpu``.
@@ -36,9 +36,9 @@ COLLISIONS = dict(
 )
 
 
-def _params(scheme, origin, model, em, collisions, damping="curvature"):
+def _params(origin, model, em, collisions, damping="curvature"):
     p = GKParams(
-        parallel_closure=scheme,
+        parallel_closure="sbp_4_2_linked",
         sbp_origin=origin,
         sbp_damping=damping,
         backend="jax",
@@ -121,20 +121,20 @@ def _ids(x):
 
 
 CASES = [
-    (("sbp_4_2", "frozen", "adiabatic", "es", False), dict(n_gpus_vp=2)),
-    (("sbp_4_2", "frozen", "adiabatic", "es", False), dict(n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "adiabatic", "es", True), dict(n_gpus_vp=2, n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "kinetic", "es", True), dict(n_gpus_sp=2)),
-    (("sbp_4_2", "constrained", "kinetic", "es", True), dict(n_gpus_vp=2)),
-    (("sbp_4_2", "constrained", "kinetic", "es", True), dict(n_gpus_mu=2)),
-    (("sbp_4_2", "frozen", "kinetic", "es", True), dict(n_gpus_sp=2, n_gpus_vp=2, n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "kinetic", "a", False), dict(n_gpus_vp=2, n_gpus_mu=2)),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_vp=2)),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_vp=2, n_gpus_mu=2)),
-    (("sbp_4_2_linked", "constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_mu=2)),
-    (("sbp_4_2_linked", "frozen", "adiabatic", "es", False, "upwind"), dict(n_gpus_vp=2)),
+    (("frozen", "adiabatic", "es", False), dict(n_gpus_vp=2)),
+    (("frozen", "adiabatic", "es", False), dict(n_gpus_mu=2)),
+    (("constrained", "adiabatic", "es", True), dict(n_gpus_vp=2, n_gpus_mu=2)),
+    (("constrained", "kinetic", "es", True), dict(n_gpus_sp=2)),
+    (("constrained", "kinetic", "es", True), dict(n_gpus_vp=2)),
+    (("constrained", "kinetic", "es", True), dict(n_gpus_mu=2)),
+    (("frozen", "kinetic", "es", True), dict(n_gpus_sp=2, n_gpus_vp=2, n_gpus_mu=2)),
+    (("constrained", "kinetic", "a", False), dict(n_gpus_vp=2, n_gpus_mu=2)),
+    (("constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_vp=2)),
+    (("constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_vp=2, n_gpus_mu=2)),
+    (("constrained", "kinetic", "b", True), dict(n_gpus_sp=2, n_gpus_mu=2)),
+    (("frozen", "adiabatic", "es", False, "upwind"), dict(n_gpus_vp=2)),
     (
-        ("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"),
+        ("constrained", "kinetic", "b", True, "upwind"),
         dict(n_gpus_sp=2, n_gpus_vp=2, n_gpus_mu=2),
     ),
 ]
@@ -175,7 +175,7 @@ def test_sharded_matches_single_device(model, mesh):
 @pytest.mark.parametrize("axis", ["sp", "vp"])
 def test_sbp_communication_bound(axis):
     """Neither reflected pairs nor a species block may move for moments or fluxes."""
-    df, geom, params, _, _ = _case("sbp_4_2", "frozen", "kinetic", "es", False, nvpar=16, nmu=4)
+    df, geom, params, _, _ = _case("frozen", "kinetic", "es", False, nvpar=16, nmu=4)
     df, params, pre = _distribute(df, geom, params, {f"n_gpus_{axis}": 2})
     df, state = _initial_state(df, geom, params, pre)
     run = jax.jit(lambda d, s, p: gksolve(d, geom, params, s, n_steps=2, pre=p))
@@ -194,7 +194,7 @@ def test_sbp_communication_bound(axis):
 
 def test_velocity_sharded_stage_gradient():
     """Compare the adjoint of the two-plane halo and local moments with one device."""
-    df, geom, params, _, pre = _case("sbp_4_2", "frozen", "kinetic", "es", False)
+    df, geom, params, _, pre = _case("frozen", "kinetic", "es", False)
 
     def gradient(f, p, coeff):
         ops = create_ops(coeff, p)
@@ -217,7 +217,7 @@ def test_sharded_upwind_modes(em):
     if jax.device_count() < 4:
         pytest.skip("needs four devices")
     df, geom, params, _, pre = _case(
-        "sbp_4_2_linked", "frozen", "kinetic", em, False, "upwind", nmu=4, nky=4
+        "frozen", "kinetic", em, False, "upwind", nmu=4, nky=4
     )
 
     def evaluate(x, p, coeff):
@@ -240,7 +240,7 @@ def test_sharded_upwind_modes(em):
 
 def test_initial_state_and_diagnostics_trace():
     """The initial state and the run diagnostics run as one program, as several processes need."""
-    df, geom, params, _, pre = _case("sbp_4_2", "constrained", "kinetic", "b", True)
+    df, geom, params, _, pre = _case("constrained", "kinetic", "b", True)
     ref = _initial_state(df, geom, params, pre)
     diag = state_integrals(ref[0], geom, params, pre)
 
@@ -255,16 +255,16 @@ def test_initial_state_and_diagnostics_trace():
 
 
 CUDA_CASES = [
-    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_sp": 2}),
-    (("sbp_4_2", "constrained", "kinetic", "es", True), 2, {"n_gpus_mu": 2}),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), 2, {"n_gpus_sp": 2}),
-    (("sbp_4_2", "constrained", "kinetic", "b", True), 4, {"n_gpus_mu": 2}),
-    (("sbp_4_2", "constrained", "kinetic", "a", False), 4, {"n_gpus_mu": 2}),
-    (("sbp_4_2", "frozen", "adiabatic", "es", False), 2, {"n_gpus_mu": 2}),
-    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_sp": 2}),
-    (("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_mu": 2}),
-    (("sbp_4_2_linked", "frozen", "adiabatic", "es", True, "upwind"), 2, {"n_gpus_mu": 2}),
-    (("sbp_4_2_linked", "constrained", "kinetic", "a", True), 4, {"n_gpus_sp": 2, "n_gpus_mu": 2}),
+    (("constrained", "kinetic", "es", True), 2, {"n_gpus_sp": 2}),
+    (("constrained", "kinetic", "es", True), 2, {"n_gpus_mu": 2}),
+    (("constrained", "kinetic", "b", True), 2, {"n_gpus_sp": 2}),
+    (("constrained", "kinetic", "b", True), 4, {"n_gpus_mu": 2}),
+    (("constrained", "kinetic", "a", False), 4, {"n_gpus_mu": 2}),
+    (("frozen", "adiabatic", "es", False), 2, {"n_gpus_mu": 2}),
+    (("constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_sp": 2}),
+    (("constrained", "kinetic", "b", True, "upwind"), 4, {"n_gpus_mu": 2}),
+    (("frozen", "adiabatic", "es", True, "upwind"), 2, {"n_gpus_mu": 2}),
+    (("constrained", "kinetic", "a", True), 4, {"n_gpus_sp": 2, "n_gpus_mu": 2}),
 ]
 
 
@@ -303,7 +303,7 @@ def test_cuda_sharded_matches_single_device(model, nmu, mesh):
 def test_cuda_rejects_vpar_split():
     """The CUDA sweep keeps vpar whole and says which splits it supports."""
     _, geom, params, _, _ = _case(
-        "sbp_4_2", "constrained", "kinetic", "es", True, backend="cuda", linear_arith="fp64"
+        "constrained", "kinetic", "es", True, backend="cuda", linear_arith="fp64"
     )
     with pytest.raises(NotImplementedError, match="species and mu splits"):
         linear_precompute(geom, replace(params, n_gpus_vp=2))
@@ -313,7 +313,7 @@ def test_cuda_rejects_vpar_split():
 def test_cuda_rejects_face_rank_beyond_mu_block():
     """A mu split must leave the open-face rank inside each local mu block."""
     _, geom, params, _, pre = _case(
-        "sbp_4_2", "constrained", "kinetic", "b", True, backend="cuda", linear_arith="fp64"
+        "constrained", "kinetic", "b", True, backend="cuda", linear_arith="fp64"
     )
     assert pre.sbp.mu_basis.shape[-1] == 2
     with pytest.raises(NotImplementedError, match="open-face rank"):
@@ -325,7 +325,6 @@ def test_cuda_rejects_face_rank_beyond_mu_block():
 def test_cuda_sbp_local_collisions(axis):
     """The fused sweep needs whole mu. A mu split exchanges collision halos."""
     df, geom, params, state, pre = _case(
-        "sbp_4_2_linked",
         "frozen",
         "kinetic",
         "a",
@@ -355,7 +354,7 @@ def test_cuda_prepared_sbp_mesh(nky):
         pytest.skip("requires four devices")
     geom = _geometry(4, nky=nky)
     params = replace(
-        _params("sbp_4_2_linked", "constrained", "kinetic", "b", True, "upwind"),
+        _params("constrained", "kinetic", "b", True, "upwind"),
         backend="cuda",
         mixed_precision=True,
         fused_linear=True,

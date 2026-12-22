@@ -121,7 +121,7 @@ def test_sbp_separates_velocity_weights_and_preserves_collisions(geometry, kinet
         coll_freq=0.1,
     )
     native = _linear_coefficients(geometry, params)
-    sbp = _linear_coefficients(geometry, replace(params, parallel_closure="sbp_4_2"))
+    sbp = _linear_coefficients(geometry, replace(params, parallel_closure="sbp_4_2_linked"))
     np.testing.assert_array_equal(native.collisions.stencil, sbp.collisions.stencil)
     assert np.any(native.collisions.stencil)
     for field in ("phi", "bpar") if bpar else ("phi",):

@@ -13,7 +13,7 @@ from jax.scipy.special import i0e
 from jax.sharding import NamedSharding, PartitionSpec
 
 from gyaradax import sharding
-from gyaradax.core.config import ParallelClosure, SBPDamping
+from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients, SBPStencil, UpwindFactors
 from gyaradax.core.state import FieldCoefficients, GKPre
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
@@ -95,17 +95,15 @@ def _link_indices(minus):
     return np.array([ix, previous, iy], dtype=np.int32), slots
 
 
-def _parallel_stencil(scheme: ParallelClosure, norm, minus, plus) -> SBPStencil[np.ndarray]:
+def _parallel_stencil(norm, minus, plus) -> SBPStencil[np.ndarray]:
     """Assemble the derivative used by streaming, the orbit adjoint and the origin."""
     rows, trace = _boundary_rows()
     columns, weights = _block_stencil(rows, len(norm))
-    matrix = pairs = slots = None
-    if scheme == ParallelClosure.SBP_4_2_LINKED:
-        matrix = _link_matrix(rows)
-        pairs, slots = _link_indices(minus)
+    pairs, slots = _link_indices(minus)
     return SBPStencil(
         norm=norm[:, None, None], minus=minus, plus=plus, trace=trace,
-        columns=columns, weights=weights, link_matrix=matrix, link_pairs=pairs, link_slot=slots,
+        columns=columns, weights=weights,
+        link_matrix=_link_matrix(rows), link_pairs=pairs, link_slot=slots,
     )
 
 
@@ -154,21 +152,6 @@ def _lift(left, right, trace, ns):
     )
 
 
-def _face_jumps(traces, sbp, *, streaming):
-    """Return one jump per side, before lifting to the receiving rows."""
-    left, right = traces
-    minus, plus = sbp.minus, sbp.plus
-    left, right = (jnp.broadcast_to(z, z.shape[:-2] + plus.shape) for z in (left, right))
-    jump_left = jnp.where(minus >= 0, left - _linked(right, minus), 0) / 2
-    jump_right = jnp.where(plus >= 0, _linked(left, plus) - right, 0) / 2
-    if streaming:
-        velocity = sbp.velocity[..., 0, :, :]
-        penalty_left, penalty_right = _face_penalties(left, right, sbp)
-        jump_left = velocity * jump_left - penalty_left
-        jump_right = velocity * jump_right - penalty_right
-    return jump_left, jump_right
-
-
 def _link_correction(x, sbp):
     """Replace the two open closures at each connected face in Q coordinates."""
     ix, previous, iy = sbp.link_pairs
@@ -203,16 +186,8 @@ def _link_correction(x, sbp):
 
 def _derivative_numerator(x, sbp):
     """Apply Q including reciprocal links, before dividing by the block norm."""
-
-    def sample(i):
-        return x[..., i, :, :]
-
     taps = zip(sbp.columns, sbp.weights)
-    numerator = sum(c * sample(i) for i, c in taps)
-    if sbp.link_matrix is not None:
-        return numerator + _link_correction(x, sbp)
-    jumps = _face_jumps(_traces(sample, sbp.trace), sbp, streaming=False)
-    return numerator + _lift(*jumps, sbp.trace, len(sbp.norm))
+    return sum(c * x[..., i, :, :] for i, c in taps) + _link_correction(x, sbp)
 
 
 def _derivative[T: (np.ndarray, jax.Array)](x: T, sbp: SBPStencil[T]):
@@ -1314,7 +1289,7 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     if not np.isfinite(params.numerics.disp_par) or params.numerics.disp_par < 0:
         raise ValueError("SBP damping requires nonnegative disp_par")
 
-    stencil = _parallel_stencil(parallel.closure, norm, minus, plus)
+    stencil = _parallel_stencil(norm, minus, plus)
     sbp: SBPCoefficients[np.ndarray] = SBPCoefficients(
         **vars(stencil),
         damping=parallel.damping,
@@ -1355,13 +1330,11 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     if origin is not None:
         origin = replace(origin, iy=0, present=origin.iy == iky)
     minus, plus = plane(sbp.minus), plane(sbp.plus)
-    pairs = link_slot = None
-    if sbp.link_matrix is not None:
-        assert minus is not None and plus is not None
-        # local kx slots with masked open ends
-        ix = jnp.arange(len(minus), dtype=jnp.int32)
-        pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
-        link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
+    assert minus is not None and plus is not None
+    # local kx slots with masked open ends
+    ix = jnp.arange(len(minus), dtype=jnp.int32)
+    pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
+    link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
     up = sbp.volume_upwind
     if sbp.damping is SBPDamping.UPWIND:
         assert up is not None
@@ -1466,10 +1439,8 @@ def _volume_factors(geometry, params, pre, sbp, paired):
 
     def adjoint_weight(link):
         links = np.full((1, 1), link, dtype=np.int32)
-        block = replace(sbp, minus=links, plus=links)
-        if sbp.link_matrix is not None:
-            pairs, slots = _link_indices(links)
-            block = replace(block, link_pairs=pairs, link_slot=slots)
+        pairs, slots = _link_indices(links)
+        block = replace(sbp, minus=links, plus=links, link_pairs=pairs, link_slot=slots)
         g = _derivative(f0, block)
         t = metric * (stream_v * g - lf)
         return t[..., half:, :, :, :, :] if paired else t
@@ -1656,6 +1627,12 @@ def _face_penalties(left, right, sbp):
     return planes[0], planes[1]
 
 
+def _open_penalty(x, sbp):
+    """Lift characteristic penalties from the open traces of the scaled energy variable."""
+    traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
+    return _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
+
+
 def _neighbours(f, sbp):
     """Four off-centre samples along reciprocal links."""
     minus, plus = sbp.minus, sbp.plus
@@ -1684,18 +1661,6 @@ def _curvature_rate(f, sbp):
     return sum(c * (x - f) for c, x in taps) * sbp.inv_mu
 
 
-def _streaming_traces(f, psi, sbp):
-    """Trace the scaled energy variable from the physical distribution."""
-
-    def sample(i):
-        row = f[..., i, :, :]
-        return sbp.amplitude[..., i, :, :] * (
-            row + sbp.maxwell[..., i, :, :] * psi[..., i, :, :]
-        )
-
-    return _traces(sample, sbp.trace)
-
-
 def _streaming_field(psi, sbp):
     return sum(c * psi[..., j, :, :] for c, j in zip(sbp.field_taps, sbp.columns))
 
@@ -1710,14 +1675,8 @@ def _spatial_taps(sbp, damping):
 
 def _spatial_rate(f, psi, sbp, damping):
     """Combine the block streaming and linked damping stencils on physical f."""
-    traces = _streaming_traces(f, psi, sbp)
-    if sbp.link_matrix is not None:
-        x = sbp.amplitude * (f + sbp.maxwell * psi)
-        penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, f.shape[-3])
-        faces = sbp.face_scale * (sbp.velocity * _link_correction(x, sbp) - penalty)
-    else:
-        jumps = _face_jumps(traces, sbp, streaming=True)
-        faces = sbp.face_scale * _lift(*jumps, sbp.trace, f.shape[-3])
+    x = sbp.amplitude * (f + sbp.maxwell * psi)
+    faces = sbp.face_scale * (sbp.velocity * _link_correction(x, sbp) - _open_penalty(x, sbp))
     field = _streaming_field(psi, sbp)
     v = sbp.velocity
     # Restore the row sum of streaming after writing both stencils in differences.
@@ -1755,9 +1714,9 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     psi = _gyro_field(phi, bpar, pre)
     if sbp.damping is SBPDamping.UPWIND:
         x = sbp.amplitude * (df + sbp.maxwell * psi)
-        traces = _traces(lambda i: x[..., i, :, :], sbp.trace)
-        penalty = _lift(*_face_penalties(*traces, sbp), sbp.trace, x.shape[-3])
-        orbit = sbp.face_scale * (sbp.velocity * _derivative_numerator(x, sbp) - penalty)
+        orbit = sbp.face_scale * (
+            sbp.velocity * _derivative_numerator(x, sbp) - _open_penalty(x, sbp)
+        )
         orbit += params.numerics.disp_par * _upwind_rate(x, sbp, mesh)
     else:
         orbit = _spatial_rate(df, psi, sbp, params.numerics.disp_par / 12)

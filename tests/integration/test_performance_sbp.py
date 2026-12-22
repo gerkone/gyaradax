@@ -25,9 +25,7 @@ from tests.support.sbp import _grid_case, _state
     ],
 )
 def test_sbp_work_from_real_solver(model, scheme, nv, rule):
-    geometry, params, _, _ = _grid_case(
-        "sbp_4_2_linked", model, nv, rule, ns=19, nmu=3, damping=scheme
-    )
+    geometry, params, _, _ = _grid_case(model, nv, rule, ns=19, nmu=3, damping=scheme)
     params = replace(
         params, non_linear=False, fused_linear=True, collisions=True, coll_freq=0.001,
         coll_freq_override=True,
@@ -85,7 +83,6 @@ def test_sbp_work_from_real_solver(model, scheme, nv, rule):
                     assert launches[-1]["reads"]["g"] == g.nbytes
     plan = result["manifest"]
     data = pre.sbp
-    assert plan["trace_width"] == len(data.trace) + 1
     assert plan["topology"]["synthesis_faces"] == int(np.sum(np.asarray(data.face_slot) >= 0))
     trace = next(k for k in result["stages"][0]["kernels"] if k["name"] == "sbp_trace")
     if params.nlapar:

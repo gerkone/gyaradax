@@ -93,9 +93,9 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-Set `solver.parallel_closure` to `native` (default), `sbp_4_2` or `sbp_4_2_linked`. Both SBP closures support species and magnetic moment splits with `backend: cuda` and `linear_arith: fp64`. Each GPU must retain at least as many magnetic moment points as the rank of the open-face basis. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use `backend: jax` for differentiation or to split SBP over species, parallel velocity and magnetic moment with `n_gpus_sp`, `n_gpus_vp` and `n_gpus_mu`.
+Set `solver.parallel_closure` to `native` (default) or `sbp_4_2_linked`. Linked SBP supports species and magnetic moment splits with `backend: cuda` and `linear_arith: fp64`. Each GPU must retain at least as many magnetic moment points as the rank of the open-face basis. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use `backend: jax` for differentiation or to split SBP over species, parallel velocity and magnetic moment with `n_gpus_sp`, `n_gpus_vp` and `n_gpus_mu`.
 
-For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Select `sbp_4_2` to keep the central trace links. Both SBP closures require at least eight parallel cells.
+For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Each SBP block requires at least eight parallel cells.
 
 ```yaml
 solver:
@@ -105,9 +105,9 @@ solver:
   disp_par: 0.1
 ```
 
-The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. Both SBP closures support either damping form on JAX and CUDA. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
+The default `sbp_damping: curvature` and `upwind` are mutually exclusive. Set `disp_par` explicitly. The example value is provisional and the same number gives different spectral damping in the two forms. JAX and CUDA support both damping forms. The `auto` backend selects CUDA when a GPU and the compiled library are available. Rebuild the library after updating the kernels.
 
-All SBP closures split incoming and outgoing characteristics using the field response at the open block endpoint. Analytic geometries supply endpoint values directly. For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the magnetic field and perpendicular metric before evaluating the endpoint field response. The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
+Linked SBP splits incoming and outgoing characteristics using the field response at the open block endpoint. Analytic geometries supply endpoint values directly. For cell-centred geometry such as GKW `geom.dat`, the solver reconstructs the magnetic field and perpendicular metric before evaluating the endpoint field response. The [numerics guide](../numerics/index.md#sbp-open-faces-with-sampled-geometry) gives the reconstruction and its accuracy.
 
 ### Initial condition
 

@@ -43,7 +43,7 @@ def _operators(plan):
                 "strip" if sbp else "field line",
                 "collision_rhs" if collision else "distribution",
                 "slope",
-                "spatial halos and linked traces" if sbp else "mapped spatial taps",
+                "spatial halos and peer rows" if sbp else "mapped spatial taps",
             ),
             Operator(
                 "RK", "point", "slope", "next", "stage-dependent accumulator and initial state"

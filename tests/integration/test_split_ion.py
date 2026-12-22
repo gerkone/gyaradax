@@ -16,7 +16,11 @@ from tests.support.collisions import _geom, _kinetic_params
 @pytest.mark.parametrize("collisions", [False, True], ids=["collisionless", "collisional"])
 @pytest.mark.parametrize(
     "closure,backend",
-    [("native", "jax"), ("sbp_4_2", "jax"), pytest.param("native", "cuda", marks=pytest.mark.cuda)],
+    [
+        ("native", "jax"),
+        ("sbp_4_2_linked", "jax"),
+        pytest.param("native", "cuda", marks=pytest.mark.cuda),
+    ],
 )
 def test_split_ion_fields_and_eigenmode(closure, backend, collisions, record_property):
     geometry = _geom(ns=8, nvpar=4, nmu=2)

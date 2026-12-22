@@ -15,7 +15,6 @@ from gyaradax.operators.precompute import (
 
 
 def _case(
-    scheme,
     model,
     *,
     box=True,
@@ -29,7 +28,7 @@ def _case(
 ):
     adiabatic = model.startswith("adiabatic")
     params = GKParams(
-        parallel_closure=scheme,
+        parallel_closure="sbp_4_2_linked",
         backend="jax",
         sbp_damping=damping,
         adiabatic_electrons=adiabatic,
@@ -88,9 +87,9 @@ def _state(pre):
     return jnp.asarray(g) * jnp.sqrt(pre.species.fmaxwl)
 
 
-def _grid_case(scheme, model, nvpar, quadrature=None, **kwargs):
+def _grid_case(model, nvpar, quadrature=None, **kwargs):
     """Case on a velocity grid with paired, one-sided or first-moment balanced weights."""
-    geom, params, _, _ = _case(scheme, model, nvpar=nvpar, compute=stage_coefficients, **kwargs)
+    geom, params, _, _ = _case(model, nvpar=nvpar, compute=stage_coefficients, **kwargs)
     if quadrature is not None:
         w = geom["intvp"]
         geom["intvp"] = w.at[0].multiply(1.05)

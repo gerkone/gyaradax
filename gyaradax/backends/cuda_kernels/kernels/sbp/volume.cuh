@@ -56,7 +56,7 @@ void sbp_volume(Volume<N> p) {
     }
     int side = s >= p.ns / 2, dist = side ? p.ns - 1 - s : s;
     int link = live ? p.links.read({side * p.nk + k}) : -1;
-    // physical links also carry the peer trace
+    // A reciprocal link needs all four peer rows, including for curvature damping.
     Chain chain{p.links, p.ns, p.nk};
     int halo = -1, halo_s = 0, halo_k = 0;
     bool right = row >= halo_rows;
@@ -268,12 +268,11 @@ void sbp_volume(Volume<N> p) {
     }
 }
 
-template <int Closure, int Rank, bool Apar, bool RK, bool Collisions, bool Wide>
+template <int Rank, bool Apar, bool RK, bool Collisions, bool Wide>
 struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
-    static_assert(Closure == 3 || Closure == 4);
     static_assert(Rank >= 0 && Rank <= 2);
-    static constexpr VolumeTerms terms{Closure, Rank, Apar, RK, Collisions};
+    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions};
     using Family = VolumeFamily<terms>;
     using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
     using Argument = Volume<terms>;
