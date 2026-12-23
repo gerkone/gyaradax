@@ -52,15 +52,25 @@ class Metric(NamedTuple):
     """Weights of the quadratic forms.
 
     Attributes:
-        mass: Free-energy quadrature of g, proportional to 1 / F_M.
+        cell_mass: Free-energy quadrature of g, proportional to 1 / F_M.
         maxwell: Factor Z F_M / T of chi.
-        level: ``mass / F_M``, which counts a distribution proportional to F_M equally at
+        cell_level: ``cell_mass / F_M``, which counts a distribution proportional to F_M equally at
             every velocity.
+        parseval: Multiplicity of the retained ky modes.
     """
 
-    mass: Array
+    cell_mass: Array
     maxwell: Array
-    level: Array
+    cell_level: Array
+    parseval: Array
+
+    @property
+    def mass(self):
+        return self.cell_mass * self.parseval
+
+    @property
+    def level(self):
+        return self.cell_level * self.parseval
 
 
 class RateSums(NamedTuple):
@@ -101,6 +111,16 @@ class StageSums(NamedTuple):
     drive: Array
 
 
+def producer_sums(first, third, fourth) -> StageSums:
+    """Combine the level and mass forms accumulated by the three RK producers."""
+    (level, mass, drive), _ = first
+    forms, moments = third
+    (last,), last_moments = fourth
+    blocks = RateSums(*forms[::2], level)
+    total = RateSums(*(x.sum() for x in forms[1::2]), mass.sum())
+    return StageSums(blocks, total, last.sum(), moments, last_moments, drive.sum())
+
+
 def free_energy_metric(geometry, params, pre) -> Metric:
     """Stage quadrature using the ordinary SBP mass even at the constrained origin."""
     if pre.sbp is not None:
@@ -122,8 +142,8 @@ def free_energy_metric(geometry, params, pre) -> Metric:
             pre.grid.sgr_dist,
         )
     parseval = jnp.where(jnp.abs(pre.grid.ky_b) < 1e-10, 1.0, 2.0)
-    mass = mass * norm * parseval
-    return Metric(mass, maxwell, mass / pre.species.fmaxwl)
+    mass = mass * norm
+    return Metric(mass, maxwell, mass / pre.species.fmaxwl, parseval)
 
 
 def _dot(weight, a, b, axis=None):

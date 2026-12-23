@@ -485,6 +485,7 @@ def volume(
     collision: CollisionStrategy,
     mesh=None,
     rk=None,
+    measure=None,
     layout: VolumeLayout = VolumeLayout.AUTOMATIC,
 ):
     """Apply the SBP volume operator or advance one RK stage with outgoing moments.
@@ -557,6 +558,19 @@ def volume(
         (_complex(prev), cell),
     )
     aliases = rk_aliases(len(inputs), g, prev, acc, bracket)
+    weights = parseval = dpsi = dapar = None
+    partial_shape = ()
+    if measure is not None:
+        metric = measure.metric
+        partial_shape = library.sbp_partials(nx * ny, measure.stage)
+        weights = jnp.stack((metric.cell_mass, metric.cell_level), axis=-1)
+        parseval = jnp.broadcast_to(metric.parseval.reshape(1, ny), (nx, ny))
+        if measure.stage == 3:
+            dphi, dapar, dbpar = jax.tree.map(
+                lambda b, c: (c - b) / 3, tuple(measure.second_fields), tuple(fields)
+            )
+            dpsi = sbp._gyro_field(dphi, dbpar, pre)
+    delta = measure is not None and not defer
     operands = inputs + (
         (_complex(acc), cell),
         (_complex(bracket), cell),
@@ -585,6 +599,10 @@ def volume(
         (up[0], ("sp", "mu")),
         (up[1], ("sp",)),
         (up[2], ("sp",)),
+        (_real(weights), cell),
+        (_real(parseval), ()),
+        (_complex(dpsi), cell),
+        (_complex(dapar), ()),
     )
     enabled = (
         not defer,
@@ -593,15 +611,18 @@ def volume(
         rk is not None,
         rk is not None and speed_q is not None,
         rk is not None and has_apar,
+        delta,
+        delta and has_apar,
     )
 
     def sweep(*args):
         shape = args[0].shape[-g.ndim:]
         moment = (*shape[:-5], 1, *shape[-4:])
         out = tuple(_result(shape if i < 2 else moment, on) for i, on in enumerate(enabled))
+        partials = (*shape[:-5], shape[-4], ns, *partial_shape) if partial_shape else (0,)
         call = ffi.ffi_call(
             "gyaradax.stencil.sbp_volume",
-            out,
+            (*out, jax.ShapeDtypeStruct(partials, jnp.float64)),
             vmap_method="sequential",
             input_output_aliases=aliases,
         )
@@ -613,11 +634,32 @@ def volume(
         )
 
     specs = tuple(PartitionSpec(*cell) if on else PartitionSpec() for on in enabled)
-    total, stage, charge, dual, speed, current = _map_blocks(sweep, mesh, operands, specs)
+    partial_axes = tuple(a for a in cell if a != "vp") if partial_shape else ()
+    specs += (PartitionSpec(*partial_axes),)
+    total, stage, charge, dual, speed, current, density, flow, partials = _map_blocks(
+        sweep, mesh, operands, specs
+    )
     if rk is None:
         return total
     sums = (charge, dual, speed if speed_q is not None else None)
     ampere = (
         jnp.sum(current.reshape(nsp, nmu, ns, nx, ny), axis=(0, 1)) if apar is not None else None
     )
-    return None if defer else total, stage if prev is not None else None, (sums, ampere)
+    measurement = None
+    if partial_shape:
+        rates = jnp.moveaxis(partials.sum(axis=(-3, -2)), -1, 0)
+        conjugates = []
+        if delta:
+            axes = tuple(range(g.ndim - 3))
+            conjugates.append(jnp.sum(pre.species.bessel * density, axis=axes))
+            if has_apar:
+                conjugates.append(jnp.sum(bessel * flow, axis=axes))
+            if bpar is not None:
+                conjugates.append(jnp.sum(pre.fields.bpar_chi_factor * density, axis=axes))
+        measurement = rates, tuple(conjugates)
+    return (
+        None if defer else total,
+        stage if prev is not None else None,
+        (sums, ampere),
+        measurement,
+    )

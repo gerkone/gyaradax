@@ -31,6 +31,8 @@ from gyaradax.operators.sbp_parallel import (
 )
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve
+from gyaradax.solver.stability import free_energy_metric
+from gyaradax.solver.stages import run_stages, stage_carry
 from tests.support.cases import noisy_case
 from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
 
@@ -104,6 +106,66 @@ def test_cuda_upwind_volume(model):
 
 
 @pytest.mark.parametrize(
+    "config,ns,nkx,nky,physics",
+    [
+        pytest.param("adiabatic/nonlinear/itg_high_shear.yaml", 16, 7, 4, {}, id="adiabatic"),
+        pytest.param("em/nl_em_apar.yaml", 9, 11, 5, {}, id="apar"),
+        pytest.param(
+            "em/nl_em_apar.yaml",
+            9,
+            11,
+            5,
+            {"nlapar": False, "nlbpar": True, "sbp_origin": "frozen"},
+            id="bpar_only",
+        ),
+        pytest.param(
+            "em/nl_em_apar.yaml",
+            37,
+            7,
+            5,
+            {"sbp_damping": "upwind", "nlbpar": True, "collisions": True, "coll_freq": 1e-3},
+            id="compressive_collisions",
+        ),
+    ],
+)
+def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics):
+    """Compare every fused form and conjugate moment with the explicit JAX stages."""
+    df, geom, params, _ = noisy_case(
+        config,
+        {"ns": ns, "nkx": nkx, "nky": nky, "nvpar": 8, "nmu": 4},
+        {
+            "backend": "cuda",
+            "fused_linear": True,
+            "mixed_precision": False,
+            "non_linear": True,
+            **physics,
+        },
+    )
+    pre = stage_coefficients(geom, params)
+    metric = free_energy_metric(geom, params, pre)
+
+    def advance(p):
+        ops = create_ops(pre, p)
+        plan = ops.plan(df, p)
+        if p.backend == "cuda":
+            assert plan.rk is RKStrategy.SBP
+
+        @jax.jit
+        def step(g):
+            result = run_stages(g, geom, p, ops, 0.001, stage_carry(g, p, pre), plan, metric)
+            return result.df, result.sums
+
+        return step(df)
+
+    actual, sums = advance(params)
+    reference, expected = advance(replace(params, backend="jax"))
+    _assert_close(actual, reference, 5e-14)
+    # stage differences subtract nearly equal distributions
+    for value, ref in zip(jax.tree.leaves(sums), jax.tree.leaves(expected), strict=True):
+        _assert_close(value, ref, 5e-11)
+
+
+@pytest.mark.parametrize(
     "model,ns,nv,idisp,quadrature",
     [
         ("adiabatic", 8, 8, 2, None),
@@ -139,9 +201,7 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature):
         rhs = rhs + ref.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
-    empty, half, carry = ops.rk_stage(
-        g, fields, params, g, None, None, 0.03, moments, plan=plan
-    )
+    empty, half, carry, _ = ops.rk_stage(g, fields, params, g, None, None, 0.03, moments, plan=plan)
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)
     second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
@@ -149,12 +209,12 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature):
     if params.non_linear:
         phi2, apar2, bpar2 = second_fields
         second += ref.nonlinear_term_iii(half, phi2, apar=apar2, bpar=bpar2)
-    total, _, _ = ops.rk_stage(
+    total, _, _, _ = ops.rk_stage(
         half, second_fields, params, g, None, 0.02, 0.03, second_moments, plan=plan
     )
     _assert_close(total, g + 0.01 * rhs + 0.02 * second, 5e-14)
     for prev in (g, None):
-        acc, stage, sums = ops.rk_stage(
+        acc, stage, sums, _ = ops.rk_stage(
             g, fields, params, prev, 2 * g, 0.01, 0.03, moments, plan=plan
         )
         _assert_close(acc, 2 * g + 0.01 * rhs, 5e-14)

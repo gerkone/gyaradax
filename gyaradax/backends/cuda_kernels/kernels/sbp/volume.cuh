@@ -1,17 +1,15 @@
 #pragma once
 
+#include <cooperative_groups/reduce.h>
 #include <gyaradax/ops/sbp/volume.cuh>
 #include <gyaradax/execution/sbp/volume.cuh>
 
 namespace sbp {
 
-template <VolumeTerms N, class Schedule>
-__global__ __launch_bounds__(Schedule::threads, (VolumePolicy<N, Schedule>::launch_blocks(target_sm)))
-void sbp_volume(Volume<N> p) {
+template <VolumeTerms N, class Tile, bool defer>
+__device__ inline void sweep(const Volume<N> &p) {
     using namespace stencil;
     constexpr bool rk = N.rk;
-    using Tile = typename Schedule::tile_type;
-    constexpr bool defer = VolumePolicy<N, Schedule>::defer(target_sm);
     using Stream = typename Tile::Stream;
     using Ring = typename Tile::Ring;
     constexpr int modes = Tile::modes, halo_rows = Tile::halo_rows, planes = Velocity5::size;
@@ -39,18 +37,18 @@ void sbp_volume(Volume<N> p) {
     int nrows = stop - start;
     Ring sample{smem, lane, nrows};
     EmLayout layout{p.nm, p.ns, p.nk};
-    auto moment = [&](int h) -> Z & {
+    auto slot = [&](int h) -> Z & {
         return smem[Ring::elements(tile) + h * blockDim.x + threadIdx.x];
     };
-    // Capture tile by value. Reloading it through the closure increases
-    // register spills in the SM103 upwind kernels.
+    auto moment = [&](int h) -> Z & { return slot(Tile::extra + h); };
     auto corr = [&, tile](int buf, int r) -> Z & {
-        // Keep the row products together so the compiler folds their common stride.
         int base_corr = Tile{tile, p.moment_count()}.corrections_begin();
         int offset = buf * Tile::correction_rows(tile) + r - Correct4::lower;
         return smem[base_corr + offset * modes + lane];
     };
     if constexpr (rk) {
+        for (int h = 0; h < Tile::extra; ++h)
+            slot(h) = {};
         for (int h = 0; h < p.moment_count(); ++h)
             moment(h) = {};
     }
@@ -237,7 +235,7 @@ void sbp_volume(Volume<N> p) {
                 if (p.bracket.value) {
                     y = axpy(y, 1, p.bracket.value[i]);
                 }
-                Z next = advance<N>(p, i, f, y);
+                Z next = advance<Tile>(p, point, f, y, slot);
                 double wv = p.weight.value.read({v});
                 moment(0) = axpy(moment(0), wv, next);
                 moment(1) = axpy(moment(1), sp67.y, next);
@@ -266,17 +264,51 @@ void sbp_volume(Volume<N> p) {
             }
         }
     }
+    if constexpr (Tile::stage != 0) {
+        auto &m = p.measure.value;
+        if constexpr (Tile::stage != 1) {
+            if (live) {
+                m.density[{u}] = slot(Tile::pairs);
+                if constexpr (N.has_apar) m.current[{u}] = slot(Tile::pairs + 1);
+            }
+        }
+        namespace cg = cooperative_groups;
+        auto group = cg::tiled_partition<modes>(cg::this_thread_block());
+        size_t index = size_t(u / p.nk) * mode_groups(p.nk) + (u % p.nk) / modes;
+        for (int h = 0; h < Tile::forms; ++h) {
+            double x = h % 2 ? slot(h / 2).y : slot(h / 2).x;
+            double sum = cg::reduce(group, x, cg::plus<double>{});
+            if (group.thread_rank() == 0 && live)
+                m.partials[index * Tile::forms + h] = sum;
+        }
+    }
 }
 
-template <int Rank, bool Apar, bool RK, bool Collisions, bool Wide>
+template <VolumeTerms N, class Schedule>
+__global__ __launch_bounds__(Schedule::threads, (VolumePolicy<N, Schedule>::launch_blocks(target_sm)))
+void sbp_volume(Volume<N> p) {
+    sweep<N, typename Schedule::tile_type, VolumePolicy<N, Schedule>::defer(target_sm)>(p);
+}
+
+template <VolumeTerms N, class Schedule>
+__global__ void sbp_volume_measured(Volume<N> p) {
+    sweep<N, typename Schedule::tile_type, false>(p);
+}
+
+template <int Rank, bool Apar, bool RK, bool Collisions, bool Wide, int Stage>
 struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
     static_assert(Rank >= 0 && Rank <= 2);
     static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions};
     using Family = VolumeFamily<terms>;
-    using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
+    static_assert(!Stage || (RK && !Wide));
+    using Fixed = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
+    using Schedule = std::conditional_t<Stage == 0, Fixed, typename Family::template Measured<Stage>>;
     using Argument = Volume<terms>;
-    static auto kernel() { return sbp_volume<terms, Schedule>; }
+    static auto kernel() {
+        if constexpr (Stage == 0) return sbp_volume<terms, Schedule>;
+        else return sbp_volume_measured<terms, Schedule>;
+    }
 };
 
 } // namespace sbp

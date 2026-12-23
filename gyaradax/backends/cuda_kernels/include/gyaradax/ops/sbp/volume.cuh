@@ -44,6 +44,15 @@ struct Curvature {
     Z *__restrict__ speed_q;
 };
 
+struct Measurement {
+    view<const double, coeff_index, 2> weights;
+    view<const double, mode_index> parseval;
+    gyro_view<const Z> psi;
+    stencil::field_view<const Z> apar;
+    double *partials;
+    stencil::gyro_view<Z> density, current;
+};
+
 template <VolumeTerms N> struct Volume {
     static constexpr bool rk = N.rk;
     [[no_unique_address]] OptionalField<N.upwind(), Upwind> up;
@@ -82,6 +91,7 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<rk, Z *__restrict__, 2> t;
     [[no_unique_address]] OptionalField<N.has_apar && rk, Z *__restrict__, 3> current;
     int nv, nm, ns, nk, count, nf, face_rank, na, reduced;
+    [[no_unique_address]] OptionalField<rk, Measurement> measure;
 
     __host__ __device__ int current_slot() const {
         if constexpr (N.upwind())
@@ -230,13 +240,71 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell,
     return y;
 }
 
-template <VolumeTerms N> requires (N.rk)
-__device__ __forceinline__ Z advance(const Volume<N> &p, size_t i, Z f, Z y) {
-    Z g0 = p.prev.value ? p.prev.value[i] : Z{};
+__device__ inline double dot(Z x, Z y) { return x.x * y.x + x.y * y.y; }
+
+template <VolumeTerms N>
+__device__ inline Z potential(const Volume<N> &p, EmPoint point, gyro_view<const Z> psi,
+                              stencil::field_view<const Z> apar) {
+    Z chi = psi.read(point);
+    if constexpr (N.has_apar) {
+        auto factor = stencil::factored_view{p.vfac.value, p.bessel.value};
+        chi = axpy(chi, factor[point], apar.read(point));
+    }
+    return chi;
+}
+
+template <class Tile, VolumeTerms N, class Slot>
+__device__ inline void measure(const Volume<N> &p, VolumeCell cell, Slot slot,
+                               Z g, Z initial, Z sum, Z next) {
+    auto [point, mode, phase] = cell;
+    auto &m = p.measure.value;
+    auto weights = m.weights.template read_pair<0>(point);
+    double factor = m.parseval.read(mode);
+    double mass = weights.x * factor, level = weights.y * factor;
+    if constexpr (Tile::stage == 1) {
+        double norm = dot(initial, initial);
+        slot(0) = axpy(slot(0), norm, {level, mass});
+        stencil::field_view<const Z> apar{};
+        if constexpr (N.has_apar) apar = p.apar.value;
+        Z chi = potential(p, point, p.psi, apar);
+        double drive = p.coeff.read(point, 3) * p.ky.read(mode);
+        slot(1).x += mass * drive * (initial.y * chi.x - initial.x * chi.y);
+    } else {
+        double maxwell = p.coeff.read(point);
+        Z delta;
+        if constexpr (Tile::stage == 3) {
+            Z inc = diff(next, initial);
+            Z d1 = axpy(diff(g, sum), 1.0 / 3.0, inc);
+            delta = axpy(inc, -2, diff(g, initial));
+            slot(3) = axpy(slot(3), dot(inc, inc), {level, mass});
+            slot(2) = axpy(slot(2), dot(delta, delta), {level, mass});
+            Z chi = potential(p, point, m.psi, m.apar);
+            Z h = axpy(d1, maxwell, chi);
+            slot(0) = axpy(slot(0), 1, {level * dot(h, h), mass * dot(d1, h)});
+            slot(1) = axpy(slot(1), dot(h, delta), {level, mass});
+        } else {
+            delta = diff(next, g);
+            slot(0).x += mass * dot(delta, delta);
+        }
+        constexpr int h = Tile::pairs;
+        slot(h) = axpy(slot(h), mass * maxwell, delta);
+        if constexpr (N.has_apar)
+            slot(h + 1) = axpy(slot(h + 1), mass * maxwell * p.vfac.value.read(point), delta);
+    }
+}
+
+template <class Tile, VolumeTerms N, class Slot> requires (N.rk)
+__device__ __forceinline__ Z advance(const Volume<N> &p, VolumeCell cell, Z f, Z y, Slot slot) {
+    size_t i = cell.phase.offset;
+    constexpr int stage = Tile::stage;
+    Z g0{};
+    if constexpr (stage == 1 && !N.has_apar) g0 = f;
+    else if constexpr (stage == 1 || stage == 3) g0 = p.prev.value[i];
+    else if constexpr (stage == 0) g0 = p.prev.value ? p.prev.value[i] : Z{};
     Z sum{};
-    if (p.out) {
+    if (stage == 3 || stage == 4 || (stage == 0 && p.out)) {
         Z a;
-        if (p.acc.value) {
+        if (stage || p.acc.value) {
             a = p.acc.value[i];
         } else {
             // reconstruct g0 + dt*k1/6 from the mixed half-step
@@ -250,9 +318,14 @@ __device__ __forceinline__ Z advance(const Volume<N> &p, size_t i, Z f, Z y) {
         p.out[i] = sum;
     }
     Z next = sum;
-    if (p.stage.value) {
+    if (stage == 1 || stage == 3 || (stage == 0 && p.stage.value)) {
         next = stencil::axpy(g0, p.scalars.read(stage_step), y);
         p.stage.value[i] = next;
+    }
+    if constexpr (stage != 0) {
+        Z g = f;
+        if constexpr (N.has_apar && stage != 1) g = p.g[i];
+        measure<Tile>(p, cell, slot, g, g0, sum, next);
     }
     return next;
 }

@@ -161,6 +161,17 @@ using Family = Schedules::Plans;
 constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
 constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
 
+using Measured = Schedules::Measured<3>;
+static_assert(Measured::tile_type::extra == 6);
+static_assert(!Measured::plan(18, 3, hopper, 7 * sbp::strip_modes));
+static_assert(!Measured::plan(18, 3, {}, 512));
+static_assert(Measured::plan(18, 3, hopper, 256).strips() == 2);
+static_assert(Measured::plan(18, 3, hopper, 512).strips() == 1);
+static_assert(Measured::bytes(Measured::plan(18, 3, hopper, 512), 3) ==
+              Schedules::Compact::tile_type{18, 9}.bytes());
+static_assert(Measured::bytes(Measured::plan(64, 3, ga10x, 1024), 3) <= ga10x.budget(1));
+static_assert(sbp::mode_groups(sbp::strip_modes + 1) == 2);
+
 template <class Choice> constexpr bool is_wide(Choice choice) { return choice.index() == 1; }
 template <class Choice> constexpr int strips(Choice choice) {
     return std::visit([](auto plan) { return plan.strips(); }, choice);

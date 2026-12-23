@@ -63,11 +63,11 @@ struct Layout {
         return {slot, b ? stride<T>(*b) : 0};
     }
 
-    Port<double2> output() {
+    template <class T = double2> Port<T> output() {
         size_t slot = outputs++;
-        auto b = rets.get<Complex>(slot);
+        auto b = rets.get<typename Wire<T>::type>(slot);
         if (!b) valid = false;
-        return {slot, b ? stride<double2>(**b) : 0};
+        return {slot, b ? stride<T>(**b) : 0};
     }
 
     bool complete() const {

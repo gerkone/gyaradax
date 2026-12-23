@@ -29,6 +29,7 @@ from tests.support.matrix import pairwise_cases
 def cpu_only(monkeypatch, fft_strides):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     monkeypatch.setattr(library, "sweep_rows", lambda: 600)
+    monkeypatch.setattr(library, "sbp_partials", lambda nk, stage: (5, {1: 3, 3: 8, 4: 1}[stage]))
     monkeypatch.setattr(library, "moment_chunks", lambda rows, spatial: 1)
     monkeypatch.setattr(library, "device_sm", lambda: 900)
     monkeypatch.setattr(library, "cufftdx_build", lambda fp64, sm: ((900,), (16, 80, 96, 196)))
@@ -301,7 +302,7 @@ def test_native_ffi_trace(arith, target):
     def trace(g):
         fields = ops.compute_fields(g, geometry, params)
         slope = ops.linear_rhs(g, fields[0], params)
-        acc, stage, _ = ops.rk_stage(g, fields, params, g, g, 0.1, 0.2, None, plan=plan)
+        acc, stage, _, _ = ops.rk_stage(g, fields, params, g, g, 0.1, 0.2, None, plan=plan)
         return slope, acc, stage
 
     graph = jax.make_jaxpr(trace)(df)
@@ -372,7 +373,9 @@ def test_native_stage_reuses_bracket(arith, em, mixed):
 )
 @pytest.mark.parametrize("collisions", [False, True])
 @pytest.mark.parametrize("mixed", [False, True])
-def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixed):
+@pytest.mark.parametrize("measured", [False, True])
+def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixed, measured):
+    from gyaradax.solver.stability import free_energy_metric
     from gyaradax.solver.stages import run_stages, stage_carry
 
     caplog.set_level("DEBUG", logger="gyaradax.backends._sbp")
@@ -395,7 +398,8 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
 
     def advance(g):
         carry = stage_carry(g, params, pre)
-        return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params)).df
+        metric = free_energy_metric(geometry, params, pre) if measured else None
+        return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params), metric)
 
     graph = jax.make_jaxpr(advance)(df)
     calls = [
@@ -413,7 +417,9 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
         assert "separate correction buffers" not in caplog.text
     else:
         assert "separate correction buffers" in caplog.text
-    assert [len(e.invars) for e in calls] == [36] * 4
+    assert [len(e.invars) for e in calls] == [40] * 4
+    partials = [(4, 16, 5, 3), (0,), (4, 16, 5, 8), (4, 16, 5, 1)]
+    assert [e.outvars[-1].aval.shape for e in calls] == (partials if measured else [(0,)] * 4)
     for call in calls:
         collision = call.invars[7].aval
         assert collision.shape == ((1, 9, 8, 4, 16) if collisions else (0,))

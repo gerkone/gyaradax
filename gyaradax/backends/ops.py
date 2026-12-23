@@ -50,7 +50,9 @@ class SolverOps(ABC):
     def plan(self, dg, params) -> ExecutionPlan:
         """Resolve static stage decisions for the supplied distribution layout."""
 
-    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(
+        self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
+    ):
         """Apply a fused update only for plans that explicitly request one."""
         raise NotImplementedError(f"{type(self).__name__} cannot execute {plan.rk}")
 
