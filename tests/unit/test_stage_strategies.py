@@ -47,7 +47,9 @@ class _ScalarOps:
     def compute_fields(self, dg, geometry, params, *, strategy):
         return dg, None, None
 
-    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(
+        self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
+    ):
         assert plan is self.execution
         self.calls.append((prev, acc, c_acc, c_stage, moments))
         if c_acc is not None:
@@ -59,7 +61,7 @@ class _ScalarOps:
         if moments is not None:
             outgoing = acc if stage is None else stage
             sums = ((outgoing, outgoing, None), None)
-        return acc, stage, sums
+        return acc, stage, sums, None
 
 
 @pytest.mark.parametrize("strategy", list(RKStrategy))
@@ -178,7 +180,7 @@ class _ModeOps(_ScalarOps):
 def _measure(rate, df, dt):
     ops = _ModeOps(rate)
     params = GKParams(mixed_precision=False)
-    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5))
+    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5), jnp.ones(1))
     result = run_stages(df, {}, params, ops, dt, None, ops.execution, metric)
     work = step_work(result.sums, result.fields, result.fields[0], dt, params)
     return result.df, work

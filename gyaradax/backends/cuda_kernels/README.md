@@ -62,7 +62,7 @@ Rebuild the library after changing the FFI symbols. Run `python -m pytest tests/
 
 ## Stencil design
 
-Native and SBP share C++20 headers under `include/gyaradax/`. The headers are independent of XLA. A stencil describes its support and arithmetic, chooses a tile from its data dependencies and declares a register budget. Keep synchronization and prefetch order visible in the device sweep. The C++ compiler fixes launch bounds and emits each kernel specialization. The `gyaradax.stencil.*` targets have distinct cache keys so older executables cannot skip state creation. JAX registers three FFI stages for every stencil.
+Native and SBP share C++20 headers under `include/gyaradax/`. The headers are independent of XLA. A stencil describes its support and arithmetic and chooses a tile from its data dependencies. The schedule uses either launch bounds or the thread limit of the compiled kernel. Keep synchronization and prefetch order visible in the device sweep. The `gyaradax.stencil.*` targets have distinct cache keys so older executables cannot skip state creation. JAX registers three FFI stages for every stencil.
 
 1. XLA instantiates one plan store per call site for the executable lifetime.
 2. On the first initialization for each device, the stencil validates the local buffer layout, selects a specialization and sets up shared memory. Further initializations for that device reuse the immutable plan.
@@ -77,6 +77,16 @@ Use `layout.cuh` to declare inputs and outputs in FFI order. Call `set_batch` be
 - `native::Parallel` selects A_parallel, B_parallel and conservative dissipation independently, plus index width and mode tiling. The standalone RHS can load velocity halos. For A_parallel alone without projection or velocity halos, it targets two blocks per SM with up to 384 threads each and an 80-register floor. It reads the stencil class at every row and the shift map only for taps crossing an end. For `ns >= 5` this schedules six map reads per column instead of `5 * ns`. The single-device RK recipe reconstructs physical samples on load, reuses three velocity taps for collisions and writes the mixed accumulator and optional next stage. The per-species projection emits only partial sums.
 - `electrostatic::Electrostatic` selects FP64 or double-single arithmetic, collision taps, RHS or RK output and velocity schedule.
 - `sbp::VolumeSweep` uses four halo rows per side and selects upwind rank, A_parallel, RHS or RK output, collision taps and strip layout. The potential already includes B_parallel, so this sweep needs no separate compression variant.
+
+### Measured SBP steps
+
+The adaptive controller uses the same velocity sweep as the fixed step. Stage 1 accumulates the initial level and mass norms and the gradient drive. Stage 3 reconstructs the slope and curvature from the mixed RK buffers and accumulates the four remaining pairs of quadratic forms. Stage 4 measures the remainder before origin projection. The two differences also supply velocity moments for the field energy. With A_parallel the stencil uses physical samples but the measurements use the mixed distribution.
+
+Each lane accumulates in private shared memory alongside the outgoing moments. A CUDA cooperative group sums one tile of Fourier modes per row and writes partials in species, mu, row, mode group and form order. Python queries the group and form counts through `gyaradax_sbp_partials` when tracing the stage. The binding applies the gyro factors to the velocity moments and XLA finishes the reductions across local rows and device partitions. The reduction order differs from the explicit JAX implementation.
+
+The measured stages use `CompiledSchedule`. At initialization `prepare_recipe` obtains the thread limit from the compiled kernel. The fixed stages use the compact and wide schedules with their declared launch bounds. Both use `StripSchedule` to fit the velocity ring, moments and correction planes into device shared memory and balance the strips. The measured stages require automatic layout selection.
+
+The one-block budget in `CompiledSchedule` sets the largest strip that fits. Actual residency depends on the balanced strip height, shared memory and compiled register use. Both entry points use `VolumePolicy` for load order. On SM90 the collisionless curvature sweep with A_parallel prefetches RK inputs and defers the future velocity load until after the barrier.
 
 ### Shared operators and schedules
 

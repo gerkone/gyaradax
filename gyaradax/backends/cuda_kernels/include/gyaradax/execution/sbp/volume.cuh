@@ -19,9 +19,21 @@ auto dispatch_volume(int rank, bool apar, bool rk, bool collisions, Run run) {
     }, apar, rk, collisions);
 }
 
-// A strip owns the physical velocity ring, private outgoing moments, then
-// (upwind only) two correction planes with asymmetric spatial halos.
-template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
+constexpr int measurement_forms(int stage) {
+    switch (stage) {
+        case 1: return 3;
+        case 3: return 8;
+        case 4: return 1;
+        default: return 0;
+    }
+}
+
+__host__ __device__ constexpr int mode_groups(int nk) {
+    return stencil::divide_up(nk, strip_modes);
+}
+
+// velocity ring, private moments and optional upwind correction planes
+template <VolumeTerms N, int HaloPlanes, int Stage = 0> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
     static constexpr int modes = strip_modes, halo_rows = closure_rows;
@@ -30,10 +42,15 @@ template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
     using Ring = stencil::row_ring<Z, stencil::Velocity5, modes, halo_rows, HaloPlanes>;
     static constexpr int internal_halos = Stream::upper - Stream::lower;
 
+    static_assert(Stage == 0 || (N.rk && (Stage == 1 || Stage == 3 || Stage == 4)));
+    static constexpr int stage = Stage;
+    static constexpr int forms = measurement_forms(Stage);
+    static constexpr int pairs = (forms + 1) / 2;
+    static constexpr int extra = pairs + (Stage > 1 ? 1 + N.has_apar : 0);
     int tile, moments;
 
     __host__ __device__ constexpr int corrections_begin() const {
-        return Ring::elements(tile) + moments * tile * modes;
+        return Ring::elements(tile) + (moments + extra) * tile * modes;
     }
     __host__ __device__ static constexpr int correction_rows(int tile) {
         return tile + (Correction::upper - Correction::lower);
@@ -45,7 +62,7 @@ template <VolumeTerms N, int HaloPlanes> struct VolumeTile {
 
     // Group mu blocks per (a, strip, k-tile) on upwind for correction reuse in L2.
     static dim3 grid(int na, int nm, int nk, int strips) {
-        int nk_blocks = stencil::divide_up(nk, modes);
+        int nk_blocks = mode_groups(nk);
         return N.upwind() ? dim3(nk_blocks * nm, strips, na) : dim3(nk_blocks, strips, na * nm);
     }
 };
@@ -64,6 +81,8 @@ struct VolumeFamily {
     using Wide = std::conditional_t<N.collisions && N.upwind(),
         stencil::Schedule<VolumeTile<N, stencil::Velocity5::size>, registers, 2>,
         stencil::Schedule<VolumeTile<N, 2>, registers + address_registers, 2>>;
+    template <int Stage>
+    using Measured = stencil::CompiledSchedule<VolumeTile<N, stencil::Velocity5::size, Stage>>;
     using Plans = stencil::TileFamily<Compact, Wide>;
 };
 

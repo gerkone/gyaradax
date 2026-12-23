@@ -63,7 +63,7 @@ if(BUILD_TESTING)
         list(APPEND sweeps linear_rhs_es_kernel)
     endif()
     if(NOT "sbp" IN_LIST SELECTIVE_STENCILS)
-        list(APPEND sweeps sbp_volume)
+        list(APPEND sweeps sbp_volume sbp_volume_measured)
     endif()
     foreach(sweep IN LISTS sweeps)
         add_test(NAME ${sweep}_spills

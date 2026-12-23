@@ -80,20 +80,17 @@ public:
     constexpr explicit operator bool() const { return strips_ > 0; }
 };
 
-template <class Tile, int Registers, int Blocks, class Arch = SmResources>
-struct Schedule : LaunchBounds<Registers, Blocks, Arch> {
+template <class S, class Tile, class Arch>
+struct StripSchedule {
     using tile_type = Tile;
-    using LaunchBounds<Registers, Blocks, Arch>::threads;
-    using LaunchBounds<Registers, Blocks, Arch>::blocks;
     static constexpr int lanes = Tile::modes;
     static constexpr int rows_per_warp = Arch::warp / lanes;
     static constexpr int min_rows = Tile::min_rows;
     static_assert(Arch::warp % lanes == 0);
-    static_assert(threads / lanes >= Tile::min_rows);
     static_assert(Tile::min_extent >= Tile::min_rows);
 
-    static constexpr int capacity(int moments, SharedMemory shared) {
-        size_t shared_bytes = shared.budget(blocks);
+    static constexpr int capacity(int moments, SharedMemory shared, int threads = S::threads) {
+        size_t shared_bytes = shared.budget(S::blocks);
         size_t fixed = Tile{0, moments}.bytes();
         size_t stride = Tile{1, moments}.bytes() - fixed;
         if (shared_bytes < fixed) return 0;
@@ -101,24 +98,45 @@ struct Schedule : LaunchBounds<Registers, Blocks, Arch> {
         return rows < threads / lanes ? int(rows) : threads / lanes;
     }
 
-    // empty when any strip would launch fewer than min_rows rows
-    static constexpr Plan<Schedule> plan(int ns, int moments, SharedMemory shared) {
+    static constexpr size_t bytes(Plan<S> plan, int moments) {
+        return Tile{plan.rows(), moments}.bytes();
+    }
+
+protected:
+    static constexpr StripPlan fit(int ns, int moments, SharedMemory shared, int threads) {
         constexpr int max_strips = Arch::max_grid_yz;
-        int rows = capacity(moments, shared);
+        int rows = capacity(moments, shared, threads);
         if (ns < Tile::min_extent || rows < Tile::min_rows) return {};
         auto plan = StripPlan::balance(ns, rows);
         if (plan.strips > max_strips || plan.rows < Tile::min_rows) return {};
         return plan;
     }
+};
 
-    static constexpr size_t bytes(Plan<Schedule> plan, int moments) {
-        return Tile{plan.rows(), moments}.bytes();
+template <class Tile, class Arch = SmResources>
+struct CompiledSchedule : StripSchedule<CompiledSchedule<Tile, Arch>, Tile, Arch> {
+    static constexpr int blocks = 1;
+
+    static constexpr Plan<CompiledSchedule> plan(int ns, int moments, SharedMemory shared, int threads) {
+        return CompiledSchedule::fit(ns, moments, shared, threads);
+    }
+};
+
+template <class Tile, int Registers, int Blocks, class Arch = SmResources>
+struct Schedule : LaunchBounds<Registers, Blocks, Arch>,
+                  StripSchedule<Schedule<Tile, Registers, Blocks, Arch>, Tile, Arch> {
+    using LaunchBounds<Registers, Blocks, Arch>::threads;
+    using LaunchBounds<Registers, Blocks, Arch>::blocks;
+    static_assert(threads / Tile::modes >= Tile::min_rows);
+
+    static constexpr Plan<Schedule> plan(int ns, int moments, SharedMemory shared) {
+        return Schedule::fit(ns, moments, shared, threads);
     }
 
     static constexpr int resident_warps(int rows, int moments, SharedMemory shared) {
-        int warps = (rows * lanes + Arch::warp - 1) / Arch::warp;
+        int warps = divide_up(rows * Tile::modes, Arch::warp);
         int n = blocks;
-        while (Arch::reg_cap(rows * lanes, n + 1) >= Registers &&
+        while (Arch::reg_cap(rows * Tile::modes, n + 1) >= Registers &&
                Tile{rows, moments}.bytes() <= shared.budget(n + 1)) ++n;
         return n * warps;
     }

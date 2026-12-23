@@ -32,8 +32,12 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     auto slots = layout.input<int>();
     auto up_basis = layout.input<double>();
     auto up_left = layout.input<Z>(), up_next = layout.input<Z>();
+    auto metric = layout.input<double>(), parseval = layout.input<double>();
+    auto dpsi = layout.input<Z>(), dapar = layout.input<Z>();
     auto out = layout.output(), stage = layout.output(), q = layout.output(), t = layout.output();
     auto speed_q = layout.output(), current = layout.output();
+    auto density = layout.output(), flow = layout.output();
+    auto partials = layout.output<double>();
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP volume arguments");
     auto shape = layout.shape(g);
     if (shape.size() != 6) return ffi::Error::InvalidArgument("invalid SBP volume dimensions");
@@ -122,6 +126,17 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         moments += check(t, rk ? reduced : 0);
         moments += check(speed_q, rk && has_speed ? reduced : 0);
         moments += check(current, rk && N.has_apar ? reduced : 0);
+        const bool measured = layout.size(metric);
+        const int sample = !measured ? 0 : defer ? 1 : has_prev ? 3 : 4;
+        if (measured && (!rk || (!defer && !has_acc))) valid = false;
+        check(metric, measured ? 2 * count : 0);
+        check(parseval, measured ? nk : 0);
+        check(dpsi, sample == 3 ? reduced : 0);
+        check(dapar, sample == 3 && N.has_apar ? ns * nk : 0);
+        check(density, sample > 1 ? reduced : 0);
+        check(flow, sample > 1 && N.has_apar ? reduced : 0);
+        check(partials, cells * mode_groups(nk) * measurement_forms(sample));
+        if (measured && tile_layout != TileLayout::automatic) valid = false;
         if (!valid) return ffi::Error::InvalidArgument("inconsistent SBP volume buffers");
 
         if constexpr (N.has_apar) p.mixed.value = mixed;
@@ -154,6 +169,20 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 }
             }
             if constexpr (rk) {
+                if (measured) {
+                    auto &m = v.measure.value;
+                    m.weights = {metric(b)};
+                    m.parseval = {parseval(b)};
+                    m.partials = partials(b);
+                    if (sample == 3) {
+                        m.psi = {dpsi(b)};
+                        if constexpr (N.has_apar) m.apar = {dapar(b)};
+                    }
+                    if (sample > 1) {
+                        m.density = {density(b)};
+                        if constexpr (N.has_apar) m.current = {flow(b)};
+                    }
+                }
                 if (has_prev) {
                     v.prev.value = prev(b);
                     v.stage.value = stage(b);
@@ -185,16 +214,29 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         SharedMemory shared{};
         auto status = device_memory(shared);
         if (status != cudaSuccess) return launch_status(status);
+        auto launch = [&]<class Schedule>(Plan<Schedule> plan) {
+            dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
+            return Launch{grid, unsigned(plan.threads()), Schedule::bytes(plan, moments), shared.per_block};
+        };
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
-            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, wide>;
+            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, wide, 0>;
             static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
-            dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
-            size_t bytes = Schedule::bytes(plan, moments);
-            Launch launch{grid, unsigned(plan.threads()), bytes, shared.per_block};
-            return launch_status(prepare_recipe(submit, launch, Recipe{}, bind));
+            return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
         };
+        if constexpr (rk) {
+            auto measure = [&]<int Stage>() -> ffi::Error {
+                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, false, Stage>;
+                auto compiled = [&](int threads) {
+                    return launch(Recipe::Schedule::plan(ns, moments, shared, threads));
+                };
+                return launch_status(prepare_recipe(submit, compiled, Recipe{}, bind));
+            };
+            if (sample == 1) return measure.template operator()<1>();
+            if (sample == 3) return measure.template operator()<3>();
+            if (sample == 4) return measure.template operator()<4>();
+        }
         return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
     };
     return dispatch_volume(upwind_rank, bool(layout.size(apar)), is_rk, fused, run);
@@ -202,3 +244,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
 } // namespace
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi_initialize, initialize<volume>, bind_initialize());
+
+
+extern "C" int gyaradax_sbp_partials(int nk, int stage, int* forms) {
+    *forms = sbp::measurement_forms(stage);
+    return sbp::mode_groups(nk);
+}

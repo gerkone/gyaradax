@@ -63,6 +63,8 @@ _SBP_PLANS = {
     "sbp_upwind_zolotarev_dmma": "solve",
 }
 
+_MEASURED_VOLUME = re.compile(r"\bsbp_volume_measured\b")
+
 
 def _resources(records):
     variants = []
@@ -101,6 +103,15 @@ def _check_geometry(name, manifest, variants):
                 continue
             if expected != actual:
                 raise ValueError(f"{name} {attr} mismatch, expected {expected}, observed {actual}")
+
+
+def _plan_resources(name, manifest, records):
+    """Only ordinary sweeps use the volume geometry in the fixed-step model."""
+    if name == "sbp_volume":
+        records = [r for r in records if not _MEASURED_VOLUME.search(r["name"])]
+    variants = _resources(records)
+    _check_geometry(name, manifest, variants)
+    return variants
 
 
 def _family(name):
@@ -148,8 +159,12 @@ def summarize(result, launches=(), counters=()):
             raise ValueError("Filter the profile to one GPU before analysis")
         matches = defaultdict(list)
         for record in records:
+            symbol = record.get("name") or ""
+            if "sbp_volume" in patterns and _MEASURED_VOLUME.search(symbol):
+                matches["sbp_volume"].append(record)
+                continue
             for name, pattern in patterns.items():
-                if pattern.search(record.get("name") or ""):
+                if pattern.search(symbol):
                     matches[name].append(record)
                     break
         if records and not matches:
@@ -164,11 +179,23 @@ def summarize(result, launches=(), counters=()):
     if any(r["timing_source"] == "ncu_replay" for r in launches):
         raise ValueError("Replay timings cannot be used as activity durations")
     steps = count // 4
+    if anchor == "sbp_volume" and count:
+        measured = [bool(_MEASURED_VOLUME.search(r["name"])) for r in activity[anchor]]
+        for i in range(0, count, 4):
+            trial = measured[i : i + 4]
+            if any(trial) and trial != [True, False, True, True]:
+                raise ValueError("Expected whole RK4 trials with measurements at stages 1, 3 and 4")
+        if any(measured):
+            warnings.append(
+                "Each RK4 trial counts as one step, including retries. "
+                "The fixed-step model excludes fused measurement work."
+            )
     final = []
     if steps and "field_moments_kernel" in groups and result["manifest"].get("fields") == "moments":
         calls = sum(k["launches"] for k in groups["field_moments_kernel"]) // 4
         final = _final_moments(launches, activity, anchor, steps, calls, 1 + result["apar"])
     rows = []
+    observed = {}
     for name, kernels in groups.items():
         row = {
             "name": name,
@@ -184,7 +211,7 @@ def summarize(result, launches=(), counters=()):
             variants = _resources(activity[name])
             if variants:
                 row["observed_launches"] = variants
-                _check_geometry(name, result["manifest"], variants)
+            observed[name] = _plan_resources(name, result["manifest"], activity[name])
         if name in patterns and launches:
             records = activity[name]
             if len(records) != steps * calls or any(r["duration_ns"] is None for r in records):
@@ -201,7 +228,9 @@ def summarize(result, launches=(), counters=()):
                     )
         if name in evidence:
             records = evidence[name]
-            _check_geometry(name, result["manifest"], _resources(records))
+            sampled = _plan_resources(name, result["manifest"], records)
+            if not observed[name]:
+                observed[name] = sampled
             row["counter_samples"] = len(records)
             for metric in ("dram_bytes", "l2_bytes", "fp64_flops", "registers", "occupancy"):
                 values = [r[metric] for r in records if r.get(metric) is not None]
@@ -217,9 +246,6 @@ def summarize(result, launches=(), counters=()):
             else:
                 warnings.append(f"{name} has a partial set of counters. Amplification omitted.")
         rows.append(row)
-    observed = {
-        name: _resources(activity[name]) or _resources(evidence[name]) for name in patterns
-    }
     attach_observations(result, observed, Device.from_dict(result["device"]), warnings)
     result["families"] = sorted(rows, key=lambda x: x.get("gap_ns", -float("inf")), reverse=True)
     result["evidence"] = {

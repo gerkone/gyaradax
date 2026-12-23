@@ -87,7 +87,9 @@ class CUDAOps(SolverOps):
             )
         return plan
 
-    def rk_stage(self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan):
+    def rk_stage(
+        self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
+    ):
         """Pass the selected bracket directly to the fused RK update."""
         pre = self.pre
         phi, apar, bpar = fields
@@ -106,6 +108,7 @@ class CUDAOps(SolverOps):
                     collision=plan.collisions,
                     mesh=self.mesh,
                     rk=(prev, acc, bracket_rhs, c_acc, c_stage),
+                    measure=measure,
                 )
             case RKStrategy.NATIVE:
                 coll = None
@@ -114,7 +117,7 @@ class CUDAOps(SolverOps):
                     coll = native.collision_rhs(self.mesh, f, params, pre)
                 rk = (prev, acc, bracket_rhs, coll, c_acc, c_stage)
                 if plan.linear is LinearStrategy.GENERAL:
-                    return general.linear_rhs(
+                    result = general.linear_rhs(
                         self.mesh,
                         dg,
                         phi,
@@ -127,15 +130,9 @@ class CUDAOps(SolverOps):
                         rk=rk,
                         collisions=plan.collisions is CollisionStrategy.FUSED,
                     )
-                return native.electrostatic(
-                    self.mesh,
-                    dg,
-                    phi,
-                    pre,
-                    params,
-                    plan,
-                    rk=rk,
-                )
+                else:
+                    result = native.electrostatic(self.mesh, dg, phi, pre, params, plan, rk=rk)
+                return (*result, None)
             case _:
                 raise ValueError(f"Expected a fused RK stage, got {plan.rk}")
 
