@@ -14,7 +14,7 @@ from gyaradax.operators.precompute import (
     stage_coefficients,
     unpack_half_spectrum,
 )
-from gyaradax.solver.cfl import estimate_linear_timestep, estimate_nl_timestep, estimate_timestep
+from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
 from tests.support.backends import NONLINEAR_SOLVERS
 from tests.support.references import reference_pair
 
@@ -67,38 +67,15 @@ def test_term_iii_rhs_shapes(nonlin_run, backend, mixed_precision):
     assert rhs_nl.shape == nonlin_run.shape
 
 
-def test_cfl_timestep_estimate(nonlin_dir, nonlin_run):
-    """verify that the cfl estimate produces reasonable timesteps.
-
-    the estimate should be finite, positive, and comparable to the reference dt
-    for a typical nonlinear state.
-    """
+def test_advection_bound_of_a_turbulent_state(nonlin_dir, nonlin_run):
+    """The bracket bound of a reference state is comparable to the reference timestep."""
     df, _ = load_gkw_dump(f"{nonlin_dir}/{reference_pair(nonlin_dir, 'mid')[0]}", nonlin_run.shape)
     params = nonlin_run.params
     pre = stage_coefficients(nonlin_run.geometry, params)
-
     phi = calculate_phi(geom_tensors(nonlin_run.geometry, params=params), df)
-
-    dt_est = estimate_nl_timestep(phi, pre, dt_input=float(params.dt), safety_factor=0.95)
-
-    dt_est_val = float(dt_est)
-    assert np.isfinite(dt_est_val), "cfl estimate should be finite"
-    assert dt_est_val > 0, "cfl estimate should be positive"
-    assert dt_est_val <= float(params.dt), "cfl estimate should not exceed dt_input"
-    # for a turbulent state, cfl should be within an order of magnitude of dt
-    assert dt_est_val > float(params.dt) * 0.01, (
-        f"cfl estimate {dt_est_val:.3e} is unreasonably small vs dt={params.dt}"
-    )
-
-
-def test_cfl_zero_phi_returns_dt_input(nonlin_run):
-    """with zero potential, cfl estimate should return dt_input (no constraint)."""
-    params = nonlin_run.params
-    pre = stage_coefficients(nonlin_run.geometry, params)
-    phi_zero = jnp.zeros(nonlin_run.shape[2:], dtype=jnp.complex128)
-
-    dt_est = estimate_nl_timestep(phi_zero, pre, dt_input=float(params.dt), safety_factor=0.95)
-    assert float(dt_est) == float(params.dt), "zero phi should give dt_input"
+    limit = np.sqrt(8) / float(advection_bound(phi, None, None, pre))
+    assert np.isfinite(limit) and limit > float(params.dt) * 0.01
+    assert advection_bound(jnp.zeros_like(phi), None, None, pre) == 0
 
 
 # ── Linear CFL and combined estimate tests ──────────────────────────────────
@@ -146,25 +123,11 @@ def test_linear_cfl_adiabatic_is_loose(nonlin_run):
 
 
 @pytest.mark.slow
-def test_combined_cfl_tighter_than_nl_alone(kinetic_dir, kinetic_run):
-    """Combined estimate must be <= nonlinear-only estimate for kinetic cases."""
+def test_first_step_is_below_both_limits(kinetic_dir, kinetic_run):
+    """The first step stays below the bracket limit and the linear limit."""
     first, _ = reference_pair(kinetic_dir, "early")
-
     df, _ = load_gkw_dump(os.path.join(kinetic_dir, first), kinetic_run.shape, n_species=2)
-    params = kinetic_run.params
-    pre = linear_precompute(kinetic_run.geometry, params)
-    phi = calculate_phi_kinetic(kinetic_run.geometry, df)
-
-    dt_input = float(params.dt)
-
-    dt_nl = float(estimate_nl_timestep(phi, pre, dt_input, params.fac_dtim_nl))
-    dt_combined = float(estimate_timestep(phi, pre, dt_input, params=params))
-
-    assert dt_combined <= dt_nl + 1e-15, (
-        f"combined CFL {dt_combined:.6e} should not exceed nonlinear-only CFL {dt_nl:.6e}"
-    )
-    # For kinetic, linear CFL should actually be the binding constraint
-    dt_lin = float(estimate_linear_timestep(pre, params=params))
-    assert dt_combined <= dt_lin + 1e-15, (
-        f"combined CFL {dt_combined:.6e} should be at most linear CFL {dt_lin:.6e}"
-    )
+    pre = linear_precompute(kinetic_run.geometry, kinetic_run.params)
+    bracket = advection_bound(calculate_phi_kinetic(kinetic_run.geometry, df), None, None, pre)
+    step = initial_timestep(bracket, pre)
+    assert 0 < step < min(np.sqrt(8) / bracket, pre.linear_dt_limit)

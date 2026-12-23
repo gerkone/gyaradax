@@ -257,7 +257,7 @@ def gyaradax_setup(case, **overrides):
     from gyaradax.operators.prepare.species import species_geometry
 
     config = config_from_case(case)
-    config["geometry"].update(Rref=1.0, kxmax=case.kxmax, kymax=0.0)
+    config["geometry"].update(Rref=1.0, kxmax=case.kxmax)
     cfg = OmegaConf.create(config)
     options = dict(
         backend="jax",

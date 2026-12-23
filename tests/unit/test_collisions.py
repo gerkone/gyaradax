@@ -38,7 +38,7 @@ def test_collision_stencil_and_transpose_at_boundaries(nv, nmu):
 def test_full_operator_preserves_maxwellian():
     """Pitch + energy + friction (FDT balance) residual on fmax."""
     geom = _geom(nvpar=32, nmu=8, ns=8)
-    p = _base_params(geom)
+    p = _base_params()
     st = precompute_collisions(geom, p).stencil
     fmax = _fmax(geom)
     df = (fmax[:, :, :, None, None] + 0j).astype(jnp.complex128)
@@ -51,7 +51,6 @@ def test_radial_equilibrium_at_background_temperature():
     """Drag and energy diffusion cancel for a target at the bath temperature."""
     geom = _geom()
     p = _base_params(
-        geom,
         coll_pitch_angle=False,
         coll_bg_mas=jnp.array([2.0]),
         coll_bg_signz=jnp.array([1.0]),
@@ -71,7 +70,7 @@ def test_radial_equilibrium_at_background_temperature():
 def test_pitch_angle_null_states(closed):
     """Density and temperature perturbations are isotropic in target thermal units."""
     geom = _geom(nvpar=32, nmu=12)
-    p = _base_params(geom, coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
+    p = _base_params(coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
     stencil = precompute_collisions(geom, p).stencil
     z = geom["vpgr"][:, None, None]
     energy = z**2 + 2 * geom["mugr"][None, :, None] * geom["bn"]
@@ -87,7 +86,7 @@ def test_pitch_angle_null_states(closed):
 def test_pitch_angle_free_energy_and_kernel(closed):
     """Check all eigenmodes after the similarity transform by sqrt(d³v / F_M)."""
     geom = _geom(nvpar=12, nmu=5)
-    p = _base_params(geom, coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
+    p = _base_params(coll_en_scatter=False, coll_friction=False, coll_mass_conserve=closed)
     pre = precompute_collisions(geom, p)
     _, nv, nr, ns = pre.stencil.shape
     basis = jnp.eye(nv * nr).reshape(nv, nr, 1, 1, nv * nr)
@@ -132,7 +131,7 @@ def test_pitch_work_matches_bilinear_quadrature():
     from scipy.special import erf
 
     geom = _geom(nvpar=12, nmu=5)
-    p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+    p = _base_params(coll_en_scatter=False, coll_friction=False)
     z = np.asarray(geom["vpgr"])[:, None, None]
     r = np.sqrt(2 * np.asarray(geom["mugr"])[None, :, None] * np.asarray(geom["bn"]))
     fm = np.exp(-(z**2) - r**2)
@@ -166,7 +165,7 @@ def test_pitch_work_matches_bilinear_quadrature():
 def test_perturbation_relaxes_to_maxwellian():
     """A small anisotropic perturbation should decay toward zero under collisions."""
     geom = _geom(nvpar=32, nmu=8, ns=8)
-    p = _base_params(geom, coll_freq=1.0)
+    p = _base_params(coll_freq=1.0)
     st = precompute_collisions(geom, p).stencil
     fmax = _fmax(geom)
 
@@ -192,7 +191,7 @@ def test_perturbation_relaxes_to_maxwellian():
 def test_disabled_gives_zero_stencil():
     """collisions=False yields no stencil in pre."""
     geom = _geom()
-    p = _base_params(geom, collisions=False)
+    p = _base_params(collisions=False)
     out = precompute_collisions(geom, p)
     assert out is None
 
@@ -205,7 +204,6 @@ def test_xu_conservation_zeroes_deltas():
 
     geom = _geom(nvpar=32, nmu=8, ns=8)
     p = _base_params(
-        geom,
         coll_freq=0.1,
         coll_mom_conservation=True,
         coll_ene_conservation=True,
@@ -246,7 +244,6 @@ def test_coulomb_log_path_runs_and_scales():
     """freq_override=False yields gamma_pref = 6.5e-5 * L_ii for default refs."""
     geom = _geom()
     p = _base_params(
-        geom,
         coll_freq_override=False,
         coll_rref=1.0,
         coll_nref=1.0,
@@ -266,7 +263,6 @@ def test_kinetic_produces_per_species_stencil():
 
     geom = _geom()
     p = _base_params(
-        geom,
         adiabatic_electrons=False,
         mas=jnp.array([1.0, 2.72e-4]),
         signz=jnp.array([1.0, -1.0]),
@@ -553,7 +549,7 @@ def test_pitch_legendre_rates():
     # Check convergence from the original grids through the 0.1% accuracy goal.
     for n in (32, 64, 128, 256):
         geom = _geom(nvpar=2 * n, nmu=n)
-        p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+        p = _base_params(coll_en_scatter=False, coll_friction=False)
         stencil = precompute_collisions(geom, p).stencil
         v, modes, rates = _pitch_modes(geom, p)
         interior = (v > 1.0) & (v < 2.5)
@@ -572,7 +568,7 @@ def test_pitch_finite_time_relaxation():
     errors = []
     for nv, nr in ((32, 12), (64, 24)):
         geom = _geom(nvpar=nv, nmu=nr, ns=4)
-        p = _base_params(geom, coll_en_scatter=False, coll_friction=False)
+        p = _base_params(coll_en_scatter=False, coll_friction=False)
         pre = precompute_collisions(geom, p)
         _, modes, rates = _pitch_modes(geom, p)
         initial = modes * np.asarray(_fmax(geom))[..., None]

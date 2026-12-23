@@ -30,7 +30,6 @@ geometry:
   Rref: 100.0
   signB: 1.0
   kxmax: 5.555790100474813
-  kymax: 0.6851216771119062
 grid:
   nvpar: 32
   nmu: 12

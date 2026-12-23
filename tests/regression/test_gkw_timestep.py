@@ -5,17 +5,17 @@ import pytest
 from gyaradax.io.gkw import dump_scalar, load_gkw_dump
 from gyaradax.operators.poisson import calculate_phi_kinetic
 from gyaradax.operators.precompute import linear_precompute
-from gyaradax.solver.cfl import estimate_timestep
+from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
 from tests.support.references import reference_pair
 
 pytestmark = pytest.mark.reference
 
 
-def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_run):
-    """Combined CFL estimate should be in the same ballpark as GKW's adaptive dtim.
+def test_first_step_matches_gkw_adaptive_dt(kinetic_dir, kinetic_run):
+    """The first adaptive step should be in the same ballpark as GKW's adaptive dtim.
 
     GKW runs CFL adaptation and records the actual dtim in dump metadata.
-    Our combined estimate should produce a dt of similar magnitude.
+    The step chosen before any measurement should have a similar magnitude.
     """
     first, _ = reference_pair(kinetic_dir, "early")
 
@@ -28,7 +28,8 @@ def test_combined_cfl_matches_gkw_adaptive_dt(kinetic_dir, kinetic_run):
     pre = linear_precompute(kinetic_run.geometry, params)
     phi = calculate_phi_kinetic(kinetic_run.geometry, df)
 
-    dt_combined = float(estimate_timestep(phi, pre, float(params.dt), params=params))
+    first = initial_timestep(advection_bound(phi, None, None, pre), pre)
+    dt_combined = float(min(params.dt, estimate_linear_timestep(pre, params), first))
 
     # Our estimate should be within a factor of 3 of GKW's adaptive dtim
     ratio = dt_combined / gkw_dtim

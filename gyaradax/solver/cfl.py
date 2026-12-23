@@ -2,120 +2,54 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 
-from gyaradax.core.constants import EPS
 from gyaradax.core.state import GKPre
 from gyaradax.operators.precompute import pack_half_spectrum
 from gyaradax.solver.filtered_probe import block_stability_limit
 from gyaradax.solver.krylov import slice_ky_geometry
+from gyaradax.solver.stability import TARGET
 
 if TYPE_CHECKING:
     from gyaradax.core.params import GKParams
-    from gyaradax.solver.stages import StageFields
+
+SQRT8 = math.sqrt(8)  # RK4 limit on the imaginary axis
+MAX_GROWTH = 1.05
 
 
-def _gradient_maximum(pre: GKPre):
-    """Prepare FFT scale factors once for all fields in a CFL estimate."""
-    mrad = cast(int, pre.spectral.mrad)
-    mphi = cast(int, pre.spectral.mphi)
-    mphiw3 = cast(int, pre.spectral.mphiw3)
-    jind = pre.spectral.jind
-    kx, ky = pre.grid.kx_b.reshape(-1, 1), pre.grid.ky_b.reshape(-1)
-    ycorr = mrad * mrad * mphi * pre.spectral.lxinv
-    xcorr = mrad * mphi * mphi * pre.spectral.lyinv
-
-    def _max_grad_per_s(field_s):
-        grad_y_k = 1j * ky * field_s
-        grad_x_k = 1j * kx * field_s
-
-        def _to_real(spec):
-            return jnp.fft.irfft2(
-                pack_half_spectrum(spec[None, None, :, :], jind, mrad, mphiw3),
-                s=(mrad, mphi),
-                axes=(-2, -1),
-                norm="backward",
-            )
-
-        max_y = jnp.max(jnp.abs(_to_real(grad_y_k))) * ycorr
-        max_x = jnp.max(jnp.abs(_to_real(grad_x_k))) * xcorr
-        return jnp.maximum(max_y, max_x)
-
-    def max_grad(field):
-        return jnp.max(jax.vmap(_max_grad_per_s)(field))
-
-    return max_grad
-
-
-def estimate_stage_timestep(
-    fields: tuple[StageFields, StageFields, StageFields, StageFields],
-    pre: GKPre,
-    params: GKParams,
-) -> jnp.ndarray:
-    """Raw nonlinear CFL limit over the four stages (GKW non_linear_terms.F90:1538)."""
-    if not params.physics.non_linear:
-        return jnp.array(1e10, dtype=jnp.float64)
-
-    max_grad = _gradient_maximum(pre)
-    a, b, c, d = fields
-    mg_phi = jnp.maximum(
-        jnp.maximum(max_grad(a.phi), max_grad(b.phi)),
-        jnp.maximum(max_grad(c.phi), max_grad(d.phi)),
-    )
-    mg_apar = jnp.array(0.0, dtype=jnp.float64)
-    if params.physics.nlapar:
-        vthrat_max = pre.grid.vthrat_max
-        apar_fac = 2.0 * vthrat_max * pre.grid.vpmax
-        grads = [max_grad(f.apar) * apar_fac for f in fields if f.apar is not None]
-        if grads:
-            mg_apar = jnp.maximum(mg_apar, jnp.stack(grads).max())
-    mg_total = jnp.maximum(mg_phi, mg_apar)
-    return jnp.where(mg_total > EPS, 2.0 / mg_total, jnp.array(1e10, dtype=jnp.float64))
-
-
-def estimate_nl_timestep(
-    phi: jnp.ndarray,
-    pre: GKPre,
-    dt_input: Any,
-    safety_factor: Any = 0.95,
-    apar: jnp.ndarray | None = None,
-) -> jnp.ndarray:
-    """Nonlinear CFL timestep from the largest ExB velocity.
-
-    Computes ``max|grad(phi)|`` and, with ``apar``, ``2 vthrat_max vpmax max|grad A_par|`` in
-    real space, as GKW non_linear_terms.F90:1530-1800. The y/x factors absorb the
-    FFTW normalisation, so the result matches GKW's ``max|ar| mrad lxinv``.
-
-    Args:
-        phi: Potential, (ns, nkx, nky).
-        pre: Precomputed coefficients (FFT sizes and wavenumbers).
-        dt_input: Upper bound on the timestep.
-        safety_factor: Factor on the CFL estimate.
-        apar: Parallel vector potential, or None.
-
-    Returns:
-        The timestep, at most ``dt_input``.
-    """
-    max_grad = _gradient_maximum(pre)
-    max_value = max_grad(phi)
-
-    # em: 2*vthrat_max * max|grad(apar)| * vpmax (non_linear_terms.F90:1241,1790)
+def advection_bound(phi, apar, bpar, pre):
+    """Upper bound on the frequencies of the dealiased bracket with frozen fields."""
+    j0 = pre.species.bessel
+    chi = j0 * phi
+    if bpar is not None:
+        chi = chi + pre.fields.bpar_chi_factor * bpar
     if apar is not None:
-        vpmax = jnp.asarray(pre.grid.vpmax, dtype=jnp.float64)
-        vthrat_max = jnp.asarray(pre.grid.vthrat_max, dtype=jnp.float64)
-        max_grad_apar = max_grad(apar)
-        max_value = jnp.maximum(max_value, 2.0 * vthrat_max * max_grad_apar * vpmax)
+        # the derivative norm of affine chi is convex in parallel velocity
+        vfac = pre.fields.apar_chi_vfac
+        endpoints = jnp.concatenate(
+            (vfac.min(axis=-5, keepdims=True), vfac.max(axis=-5, keepdims=True)), axis=-5
+        )
+        chi = chi + endpoints * (j0 * apar)
 
-    dt_est = jnp.where(
-        max_value > EPS,
-        jnp.asarray(safety_factor, dtype=jnp.float64) * 2.0 / max_value,
-        jnp.asarray(dt_input, dtype=jnp.float64),
+    kx = pre.grid.kx_b.reshape(-1, 1)
+    ky = pre.grid.ky_b.reshape(-1)
+    spec = pre.spectral
+
+    def peak_derivative(k):
+        padded = pack_half_spectrum((1j * k) * chi, spec.jind, spec.mrad, spec.mphiw3)
+        real = jnp.fft.irfft2(padded, s=(spec.mrad, spec.mphi), norm="forward")
+        return jnp.max(jnp.abs(real), axis=(-2, -1))
+
+    # bound the two products on the padded grid before projecting
+    omega = jnp.abs(spec.dum_s) * (
+        jnp.max(jnp.abs(kx)) * peak_derivative(ky) + jnp.max(jnp.abs(ky)) * peak_derivative(kx)
     )
-    return jnp.minimum(dt_est, jnp.asarray(dt_input, dtype=jnp.float64))
+    return jax.lax.stop_gradient(jnp.max(omega))
 
 
 @jax.jit
@@ -164,31 +98,33 @@ def linear_stability_limit(geometry, params, pre):
     return jax.lax.cond(valid, lambda _: limit, fail, None)
 
 
-def estimate_linear_timestep(pre: GKPre, params: "GKParams") -> jnp.ndarray:
+def estimate_linear_timestep(pre: GKPre, params: GKParams) -> jnp.ndarray:
     """Apply the run's safety factor to the cached RK4 modal cap."""
     if pre.linear_dt_limit is None:
         raise ValueError("A full solve requires the stability limit from linear_precompute")
     return params.integration.fac_dtim_est * pre.linear_dt_limit
 
 
-def estimate_timestep(
-    phi: jnp.ndarray,
-    pre: GKPre,
-    dt_input: float | jax.Array,
-    params: "GKParams",
-    apar: jnp.ndarray | None = None,
-) -> jnp.ndarray:
-    """Combined CFL timestep: the smaller of the nonlinear and the linear estimate.
+def initial_timestep(bracket: jnp.ndarray, pre: GKPre) -> jnp.ndarray:
+    """Conservative first step, before any stage has been measured.
+
+    The estimate assumes that the linear and frozen bracket frequencies add.
+    """
+    linear = SQRT8 / pre.linear_dt_limit
+    return TARGET * SQRT8 / (linear + bracket)
+
+
+def next_timestep(dt, load, old_bracket, new_bracket, pre: GKPre) -> jnp.ndarray:
+    """Step that puts the fastest measured mode at the target, before the ceilings.
 
     Args:
-        phi: Potential, (ns, nkx, nky).
-        pre: Precomputed coefficients.
-        dt_input: Upper bound on the timestep.
-        params: Run parameters with the linear and nonlinear safety factors.
-        apar: Parallel vector potential, or None.
-
-    Returns:
-        The timestep.
+        dt: Accepted step.
+        load: Largest mode rate of that step relative to the RK4 boundary.
+        old_bracket: :func:`advection_bound` of the fields at the start of the step.
+        new_bracket: The same bound at its end.
+        pre: Precomputed coefficients with the linear limit.
     """
-    dt_nl = estimate_nl_timestep(phi, pre, dt_input, params.integration.fac_dtim_nl, apar=apar)
-    return jnp.minimum(dt_nl, estimate_linear_timestep(pre, params))
+    linear = SQRT8 / pre.linear_dt_limit
+    change = (linear + old_bracket) / (linear + new_bracket)
+    grown = MAX_GROWTH * dt
+    return jnp.minimum(grown, jnp.minimum(grown, TARGET * dt / load) * change)

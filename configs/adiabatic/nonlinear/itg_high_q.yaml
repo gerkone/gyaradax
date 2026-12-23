@@ -29,7 +29,6 @@ geometry:
   signB: 1.0
   signJ: 1.0
   kxmax: 3.63603
-  kymax: 0.226399472165802
   geometry_model: circ
 grid:
   nvpar: 32

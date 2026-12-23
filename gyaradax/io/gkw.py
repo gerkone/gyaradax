@@ -471,7 +471,6 @@ def runtime_params(inp: ParsedInput) -> Dict[str, Any]:
         "naverage": _int("naverage", 40),
         "nl_dtim_est": _bool("nl_dtim_est", True),
         "fac_dtim_est": _flt("fac_dtim_est", 0.95),
-        "fac_dtim_nl": _flt("fac_dtim_nl", 1.0),
         "disp_par": _flt("disp_par", 1.0),
         "disp_vp": _flt("disp_vp", 0.2),
         "disp_x": _flt("disp_x", 0.0),
@@ -577,7 +576,6 @@ def gkw_to_yaml(gkw_dir, output_yaml):
         "signB": spec.signB,
         "signJ": spec.signJ,
         "kxmax": float(spec.kxmax),
-        "kymax": float(np.max(np.abs(grid_axis(os.path.join(gkw_dir, "krho")) / scalar("kthnorm", 1.0)))),
         **spec.model_params,
     }
     if spec.model == "miller":
@@ -586,7 +584,7 @@ def gkw_to_yaml(gkw_dir, output_yaml):
     params = gkparams_from_input_and_geometry(deck, geometry, parallel_closure="native")
     solver_keys = (
         "dt", "naverage", "disp_par", "disp_vp", "disp_x", "disp_y", "idisp",
-        "non_linear", "adaptive_dt", "fac_dtim_est", "fac_dtim_nl", "finit",
+        "non_linear", "adaptive_dt", "fac_dtim_est", "finit",
         "amp_init", "nlapar", "nlbpar", "disable_per_ky_norm",
     )
     physics_keys = (

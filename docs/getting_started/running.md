@@ -32,10 +32,12 @@ Every run writes into its output directory (`--output-dir`, default `outputs_<ad
 |---|---|
 | `config.yaml` | the input config with the command-line choices folded in |
 | `geometry.pkl` | the geometry dict |
-| `fluxes.npz`, `fluxes_em.npz`, `kxspec.npz`, `kyspec.npz`, `growth.npz`, `dt_history.npz` | diagnostic histories, one entry per block (`dt_history`: one per step) |
+| `fluxes.npz`, `fluxes_em.npz`, `kxspec.npz`, `kyspec.npz`, `growth.npz`, `dt_history.npz` | diagnostic histories, one entry per block (`dt_history`: one per step, with the step used, the measured limit `dt_edge`, the free energy removed by the integrator `damping`, the gradient `drive` and `retries`) |
 | `step_NNNNNN.npz` | restart snapshot (df, phi, state), refreshed every `--snapshot-every` blocks and after the last |
 | `run_info.jsonl` | one line per invocation: command, host, git revision, start and target step |
 | `DIVERGED` | written when df turns non-finite; the run stops at that block |
+
+Resuming a snapshot requires the proposed timestep `next_dt`. Earlier snapshots and timestep histories use a different format and cannot be resumed in place.
 
 Diagnostics are appended every block. The snapshot, the large file, is written every `--snapshot-every K` blocks (default 1) and after the last block. `--save-dumps` keeps every snapshot instead of only the latest.
 

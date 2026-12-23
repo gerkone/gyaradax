@@ -28,7 +28,6 @@ def test_gkw_runtime_nonlinear_absent_nl_dtim_est_defaults_adaptive_true() -> No
     params = gkparams_from_runtime({"non_linear": True})
     assert params.adaptive_dt is True
     assert params.fac_dtim_est == 0.95
-    assert params.fac_dtim_nl == 1.0
 
 
 def test_gkw_runtime_nonlinear_false_nl_dtim_est_disables_adaptive() -> None:
@@ -41,7 +40,7 @@ def test_gkw_runtime_linear_true_nl_dtim_est_still_disables_adaptive() -> None:
     assert params.adaptive_dt is False
 
 
-def test_gkw_runtime_fac_dtim_est_and_fac_dtim_nl_parse_separately(tmp_path: Path) -> None:
+def test_gkw_runtime_maps_only_the_linear_safety_factor(tmp_path: Path) -> None:
     input_path = _write_input(
         tmp_path,
         "NON_LINEAR = .true.\nNL_DTIM_EST = .true.\nFAC_DTIM_EST = 0.77\nFAC_DTIM_NL = 0.33\n",
@@ -51,7 +50,6 @@ def test_gkw_runtime_fac_dtim_est_and_fac_dtim_nl_parse_separately(tmp_path: Pat
 
     assert params.adaptive_dt is True
     assert params.fac_dtim_est == 0.77
-    assert params.fac_dtim_nl == 0.33
 
 
 def test_yaml_adaptive_dt_default_remains_false() -> None:
@@ -66,21 +64,6 @@ def test_yaml_adaptive_dt_default_remains_false() -> None:
     params = gkparams_from_config(cfg)
     assert params.adaptive_dt is False
     assert params.fac_dtim_est == 0.95
-    assert params.fac_dtim_nl == 0.95
-
-
-def test_yaml_adaptive_dt_true_without_safety_uses_default_nonlinear_safety() -> None:
-    cfg = OmegaConf.create(
-        {
-            "solver": {"adaptive_dt": True, "non_linear": True},
-            "physics": {},
-            "geometry": {},
-            "grid": {"adiabatic_electrons": True},
-        }
-    )
-    params = gkparams_from_config(cfg)
-    assert params.adaptive_dt is True
-    assert params.fac_dtim_nl == 0.95
 
 
 def test_disabled_normalization_keeps_the_growth_window():

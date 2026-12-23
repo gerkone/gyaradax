@@ -20,8 +20,6 @@ class GridCoefficients:
     kx_b: Array
     ky_b: Array
     hyper: Array
-    vpmax: Array
-    vthrat_max: Array
     dvp: float = field(metadata={"static": True})
     sgr_dist: float = field(metadata={"static": True})
     ixzero: int = field(metadata={"static": True})
@@ -34,8 +32,6 @@ class SpectralCoefficients:
     mrad: int = field(metadata={"static": True})
     mphi: int = field(metadata={"static": True})
     mphiw3: int = field(metadata={"static": True})
-    lxinv: Array
-    lyinv: Array
     jind: Array
     dum_s: Array
 
@@ -199,6 +195,7 @@ class GKState:
         window_start_amp: Per-ky mode amplitude at the start of the growth-rate window.
         window_elapsed: Time accumulated since the last growth-rate window ended.
         last_growth_rate: Per-ky growth rate over the current window so far, updated every step.
+        next_dt: Step proposed by the adaptive controller, zero before its first step.
     """
 
     time: jnp.ndarray
@@ -207,6 +204,7 @@ class GKState:
     window_start_amp: jnp.ndarray
     window_elapsed: jnp.ndarray
     last_growth_rate: jnp.ndarray
+    next_dt: jnp.ndarray
 
     def tree_flatten(self) -> tuple[tuple[jnp.ndarray, ...], None]:
         return tuple(vars(self).values()), None

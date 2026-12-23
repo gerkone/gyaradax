@@ -224,12 +224,9 @@ def test_cbc_linear_itg_peak_growth(backend):
         vthrat=1.0,
         rlt=6.9,
         rln=2.2,
-        kxmax=0.5,
-        kymax=0.5,
         norm_eps=1e-14,
         drive_scale=1.0,
         idisp=2,
-        fac_dtim_nl=0.95,
         backend=backend,
         parallel_closure="native",
     )

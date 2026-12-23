@@ -95,9 +95,8 @@ class GKParams(_ConfigViews):
             ``noise``, ``gnoise``, ``zonal``), see :func:`gyaradax.solver.initialization.init_f`.
         amp_init: Initial amplitude.
         adiabatic_electrons: Adiabatic (Boltzmann) electrons instead of a kinetic species.
-        adaptive_dt: Adapt dt every step from the CFL estimate (nonlinear runs).
+        adaptive_dt: Adapt dt every step to the measured RK4 stability limit (nonlinear runs).
         fac_dtim_est: Safety factor of the linear CFL estimate (GKW ``fac_dtim_est``).
-        fac_dtim_nl: Nonlinear CFL factor (GKW ``fac_dtim_nl``).
         mixed_precision: Run the nonlinear FFTs in FP32 (fields and linear terms stay FP64).
         parallel_closure: Parallel orbit and damping ("sbp_4_2_linked" by default, or "native").
         sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by sbp_disp.
@@ -147,8 +146,6 @@ class GKParams(_ConfigViews):
         q: Safety factor.
         eps: Inverse aspect ratio r/R.
         signB: Sign of the magnetic field in the momentum flux.
-        kxmax: Radial wavenumber that sets the nonlinear CFL length of a run with one kx mode.
-        kymax: Binormal wavenumber (internal units) that sets the nonlinear CFL length of a run with one ky mode.
         n_gpus_sp: Devices on the species axis.
         n_gpus_vp: Devices on the vpar axis.
         n_gpus_mu: Devices on the mu axis.
@@ -173,7 +170,6 @@ class GKParams(_ConfigViews):
     adiabatic_electrons: bool = True
     adaptive_dt: bool = False
     fac_dtim_est: float = 0.95
-    fac_dtim_nl: float = 1.0
     mixed_precision: bool = True
     backend: str = "cuda"
     fused_linear: bool = False
@@ -222,9 +218,6 @@ class GKParams(_ConfigViews):
     q: float = 1.0
     eps: float = 0.0
     signB: float = 1.0
-
-    kxmax: float = 1.0
-    kymax: float = 1.0
 
     n_gpus_sp: int = 1
     n_gpus_vp: int = 1
@@ -365,10 +358,7 @@ class GKParams(_ConfigViews):
             "drive_scale",
             "norm_eps",
             "fac_dtim_est",
-            "fac_dtim_nl",
             "amp_init",
-            "kxmax",
-            "kymax",
             "mas",
             "tmp",
             "de",
@@ -404,7 +394,7 @@ class GKParams(_ConfigViews):
 
 
 _SPECIES = ("uprim", "rlt", "rln", "mas", "tmp", "de", "signz", "vthrat")
-_GEOMETRY = ("shat", "q", "eps", "signB", "kxmax", "kymax")
+_GEOMETRY = ("shat", "q", "eps", "signB")
 _SHARDING = ("n_gpus_sp", "n_gpus_vp", "n_gpus_mu")
 _COLLISIONS = (
     "coll_pitch_angle",
@@ -432,7 +422,6 @@ _CONTROLS = (
     "finit",
     "amp_init",
     "fac_dtim_est",
-    "fac_dtim_nl",
     "parallel_closure",
     "sbp_damping",
     "sbp_origin",
@@ -560,7 +549,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
     solver = config.solver
     physics = getattr(config, "physics", {})
     geometry_cfg = getattr(config, "geometry", {})
-    # separate YAML and GKW defaults for nonlinear CFL and adaptive stepping
+    # adaptive stepping has separate YAML and GKW defaults
     solver_names = (
         *_CONTROLS,
         "dt",
@@ -570,7 +559,7 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         "adaptive_dt",
         "mixed_precision",
     )
-    params_dict: dict[str, Any] = {"fac_dtim_nl": 0.95} | _scalars(solver, solver_names)
+    params_dict: dict[str, Any] = _scalars(solver, solver_names)
     params_dict.update(_scalars(config.grid, ("adiabatic_electrons",)))
     params_dict.update(_scalars(geometry_cfg, _GEOMETRY))
     params_dict.update(_scalars(physics, _PHYSICS))

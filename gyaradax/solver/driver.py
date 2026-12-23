@@ -243,7 +243,7 @@ def _simulate(
     def view(x, i):
         return _member(x, i) if batched else x
 
-    interval = checkpoint_interval if checkpoint_interval else n_steps
+    interval = checkpoint_interval or max(1, n_steps)
     snapshot_every = max(int(snapshot_every), 1)
 
     # a resumed run keeps the history entry already written for its first step
@@ -298,12 +298,10 @@ def _simulate(
 
     run_t0 = time.time()
 
-    while int(view(current_state, 0).step) < target_step and any(alive):
-        block_steps = min(interval, target_step - int(view(current_state, 0).step))
-        if block_steps <= 0:
+    for block_start_step in range(start_step, target_step, interval):
+        if not any(alive):
             break
-
-        block_start_step = int(view(current_state, 0).step)
+        block_steps = min(interval, target_step - block_start_step)
         block_start_time = [float(view(current_state, i).time) for i in range(len(runs))]
         profiled = profile_next
         profiler = (

@@ -9,16 +9,16 @@ one ``jax.lax.scan``, with a fixed or CFL-adaptive timestep; linear runs renorma
 every ``naverage`` steps and track per-ky growth rates.
 """
 
+import functools
+from dataclasses import replace
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 
-
-import functools
-from typing import Any, Dict, Tuple, Optional
-
 from gyaradax.backends import create_ops
-from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.backends.ops import SolverOps
+from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.fluxes import state_integrals
@@ -31,8 +31,14 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.operators.prepare.species import species_geometry
 from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.sharding import distributed
-from gyaradax.solver.cfl import estimate_linear_timestep, estimate_stage_timestep, estimate_timestep
-from gyaradax.solver.stages import run_stages, stage_carry
+from gyaradax.solver.cfl import (
+    advection_bound,
+    estimate_linear_timestep,
+    initial_timestep,
+    next_timestep,
+)
+from gyaradax.solver.stability import MAX_GAIN, TARGET, free_energy_metric, step_work
+from gyaradax.solver.stages import StageFields, run_stages, stage_carry
 
 
 def default_state(nky: int = 1) -> GKState:
@@ -51,10 +57,11 @@ def default_state(nky: int = 1) -> GKState:
         window_start_amp=jnp.ones(nky, dtype=jnp.float64),
         window_elapsed=jnp.array(0.0, dtype=jnp.float64),
         last_growth_rate=jnp.zeros(nky, dtype=jnp.float64),
+        next_dt=jnp.array(0.0, dtype=jnp.float64),
     )
 
 
-def mode_amplitude(phi: jnp.ndarray, geometry: Dict[str, jnp.ndarray], eps: float) -> jnp.ndarray:
+def mode_amplitude(phi: jnp.ndarray, geometry: dict[str, jnp.ndarray], eps: float) -> jnp.ndarray:
     """Per-ky amplitude of the potential over the connected kx chain through kx = 0.
 
     As GKW diagnos_growth_freq.f90, only kx modes with the same ``mode_label`` as
@@ -78,10 +85,10 @@ def mode_amplitude(phi: jnp.ndarray, geometry: Dict[str, jnp.ndarray], eps: floa
 
 def normalize_per_ky(
     df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
+    geometry: dict[str, jnp.ndarray],
     params: GKParams,
-    pre: Optional[GKPre] = None,
-) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    pre: GKPre | None = None,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Scale every connected kx chain of every ky to unit amplitude (linear runs).
 
     Args:
@@ -108,7 +115,9 @@ def normalize_per_ky(
     mode_label = jnp.asarray(geometry["mode_label"], dtype=jnp.int32)  # (nkx, nky)
     pxy = ds * jnp.sum(jnp.abs(phi) ** 2, axis=0)  # (nkx, nky) power per mode, summed over s
     same = (mode_label[:, None, :] == mode_label[None, :, :]).astype(pxy.dtype)  # (nkx,nkx,nky)
-    chain_amp = jnp.sqrt(jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.integration.norm_eps))
+    chain_amp = jnp.sqrt(
+        jnp.maximum(jnp.einsum("ijk,jk->ik", same, pxy), params.integration.norm_eps)
+    )
     active_xy = chain_amp > jnp.sqrt(params.integration.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
     if params.constrained_origin:
@@ -147,7 +156,8 @@ def advance_state(
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     new_time = state.time + dt_used
     valid_growth = jnp.logical_and(
-        state.window_start_amp > params.integration.norm_eps, per_mode_amp > params.integration.norm_eps
+        state.window_start_amp > params.integration.norm_eps,
+        per_mode_amp > params.integration.norm_eps,
     )
     growth_dt = state.window_elapsed + dt_used
     growth_rate = jnp.where(
@@ -166,27 +176,26 @@ def advance_state(
         window_start_amp=new_window_start_amp,
         window_elapsed=jnp.where(is_window_end, 0.0, growth_dt),
         last_growth_rate=growth_rate,
+        next_dt=state.next_dt,
     )
 
 
 def gkstep_single(
     prev_df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
+    geometry: dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
     ops: SolverOps,
-    dt_override: Optional[jnp.ndarray] = None,
-) -> Tuple[
+    dt_override: jnp.ndarray | None = None,
+) -> tuple[
     jnp.ndarray,
-    Tuple[jnp.ndarray, jnp.ndarray],
+    tuple[jnp.ndarray, jnp.ndarray],
     GKState,
 ]:
     """One RK4 step.
 
-    The four stages use a running sum. Nonlinear runs also return
-    the CFL estimate ``2 / m``, with ``m`` the largest over the four stages of
-    ``max|grad phi|`` and ``2 vthrat_max vpar_max max|grad A_par|``. Linear runs
-    renormalise at the end of every ``naverage`` window.
+    Nonlinear runs return the RK4 stability limit measured from the four stages.
+    Linear runs renormalise at the end of each averaging window.
 
     Args:
         prev_df: Distribution (mixed variable g with ``nlapar``).
@@ -197,30 +206,39 @@ def gkstep_single(
         dt_override: Timestep to use instead of ``params.dt``.
 
     Returns:
-        ``(next_df, (phi, dt_nl_estimate), next_state)``.
+        ``(next_df, (phi, dt_edge), next_state)``; the limit ``dt_edge`` is infinite for
+        linear runs and when no mode is fast enough to be measured.
     """
-    dt = dt_override if dt_override is not None else jnp.array(params.integration.dt, dtype=jnp.float64)
-
-    carry = stage_carry(prev_df, params, ops.pre)
-    next_df, out, next_state, _ = _rk_step(
-        prev_df, geometry, params, state, ops, dt, carry, ops.plan(prev_df, params)
+    dt = (
+        dt_override
+        if dt_override is not None
+        else jnp.array(params.integration.dt, dtype=jnp.float64)
     )
-    return next_df, out, next_state
-
-
-def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
-    """Advance the distribution and its private scan carry in lockstep."""
 
     pre = ops.pre
-    stages = run_stages(prev_df, geometry, params, ops, dt, carry, plan)
+    carry = stage_carry(prev_df, params, pre)
+    metric = free_energy_metric(geometry, params, pre) if params.physics.non_linear else None
+    next_df, (fields, work), next_state, _ = _rk_step(
+        prev_df, geometry, params, state, ops, dt, carry, ops.plan(prev_df, params), metric
+    )
+    edge = jnp.array(jnp.inf, dtype=jnp.float64) if work is None else dt / work.load
+    return next_df, (fields.phi, edge), next_state
+
+
+def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan, metric=None):
+    """Advance the distribution and its private scan carry in lockstep.
+
+    Returns the end fields and, with a free-energy ``metric``, the measured StepWork.
+    """
+
+    pre = ops.pre
+    stages = run_stages(prev_df, geometry, params, ops, dt, carry, plan, metric)
     next_df_raw, final_carry = stages.df, stages.carry
 
     if not params.physics.adiabatic_electrons and pre.origin is not None:
         next_df_raw = project_origin(next_df_raw, params, pre.origin)
         if final_carry is not None:
             final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
-
-    substage_dt_est = estimate_stage_timestep(stages.fields, pre, params)
 
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     is_window_end = jnp.equal(jnp.mod(new_step, params.integration.naverage), 0)
@@ -229,52 +247,121 @@ def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
         if sums is None:
             sums = stage_carry(x, params, pre)
         if sums is None:
-            phi, _, _ = ops.compute_fields(x, geometry, params, strategy=plan.fields)
+            fields = ops.compute_fields(x, geometry, params, strategy=plan.fields)
         else:
-            phi = sbp_stage_fields(x, params, pre, sums)[1][0]
-        return phi, sums
+            fields = sbp_stage_fields(x, params, pre, sums)[1]
+        return StageFields(*fields), sums
 
     def unscaled(x):
-        phi, sums = final_fields(x, final_carry)
-        amp = mode_amplitude(phi, geometry, params.integration.norm_eps)
-        return x, jnp.ones_like(state.accumulated_norm_factor), amp, phi, sums
+        fields, sums = final_fields(x, final_carry)
+        amp = mode_amplitude(fields.phi, geometry, params.integration.norm_eps)
+        return x, jnp.ones_like(state.accumulated_norm_factor), amp, fields, sums
 
     def normalized(x):
         # Record the pre-normalization amplitude for growth rates, but carry
         # only contractions of the state actually passed to the next RK step.
         x, factor, amp = normalize_per_ky(x, geometry, params, pre=pre)
-        phi, sums = final_fields(x)
-        return x, factor, amp, phi, sums
+        fields, sums = final_fields(x)
+        return x, factor, amp, fields, sums
 
     if params.physics.non_linear or params.integration.disable_per_ky_norm:
         result = unscaled(next_df_raw)
     else:
         result = jax.lax.cond(is_window_end, normalized, unscaled, next_df_raw)
-    next_df, norm_factor, current_amp, phi, next_carry = result
+    next_df, norm_factor, current_amp, fields, next_carry = result
 
     next_state = advance_state(state, params, is_window_end, current_amp, norm_factor, dt_used=dt)
-    return next_df, (phi, substage_dt_est), next_state, next_carry
+    work = None
+    if metric is not None:
+        end = jax.lax.stop_gradient(fields)
+        work = step_work(stages.sums, jax.lax.stop_gradient(stages.fields), end, dt, params)
+    return next_df, (fields, work), next_state, next_carry
+
+
+@jax.custom_batching.custom_vmap
+def _all_runs_done(done):
+    return done
+
+
+@_all_runs_done.def_vmap
+def _batched_runs_done(axis_size, in_batched, done):
+    return _all_runs_done(jnp.all(done)), False
+
+
+def _retry(trial, carry):
+    """Run at most eight trials, preserving accepted members of a batch."""
+    limit = 8
+    nan = jnp.float64(jnp.nan)
+    untried = jnp.stack([nan, nan, nan, nan, jnp.float64(0)])
+    initial = (carry, untried, jnp.array(False))
+
+    def done(result):
+        (_, _, dt, _, _), _, accepted = result
+        return accepted | ~jnp.isfinite(dt)
+
+    # static trial count for reverse-mode differentiation
+    def attempt(i, result):
+        skip = done(result)
+
+        def active():
+            return jax.lax.cond(skip, lambda: result, lambda: trial(jnp.float64(i), result[0]))
+
+        return jax.lax.cond(_all_runs_done(skip), lambda: result, active)
+
+    return jax.lax.fori_loop(0, limit, attempt, initial)
+
+
+def _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling):
+    """Step at the measured stability edge, retrying what one normal step cannot damp."""
+
+    def trial(count, carry):
+        df, state, dt, sums, bracket = carry
+        next_df, (fields, work), next_state, next_sums = _rk_step(
+            df, geometry, params, state, ops, dt, sums, plan, metric
+        )
+        next_bracket = advection_bound(*fields, ops.pre)
+        advancing = (dt > 0) & (next_state.time > state.time) & jnp.isfinite(next_state.time)
+        accepted = advancing & (work.gain <= MAX_GAIN) & jnp.all(jnp.isfinite(next_df))
+        # a nonfinite stage supplies no usable rate
+        smaller = TARGET * dt / work.load
+        smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
+        grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, ops.pre))
+        info = jnp.stack([dt, dt / work.load, work.damping, work.drive, count])
+        carry = jax.lax.cond(
+            accepted,
+            lambda: (next_df, next_state, grown, next_sums, next_bracket),
+            lambda: (df, state, smaller, sums, bracket),
+        )
+        return carry, info, accepted
+
+    carry, info, ok = _retry(trial, carry)
+    nan = jnp.float64(jnp.nan)
+
+    def failed():
+        # keep the last accepted time and step of this batch member
+        df, state, _, sums, bracket = carry
+        return (jnp.full_like(df, jnp.nan), state, nan, sums, bracket), info.at[0].set(jnp.nan)
+
+    return jax.lax.cond(ok, lambda: (carry, info), failed)
 
 
 def gksolve(
     df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
+    geometry: dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
     n_steps: int = 1,
-    pre: Optional[GKPre] = None,
+    pre: GKPre | None = None,
     return_dt_info: bool = False,
 ) -> (
-    Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState]
-    | Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState, Dict[str, Any]]
+    tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState]
+    | tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState, dict[str, Any]]
 ):
     """Advance ``n_steps`` RK4 steps in one jitted ``jax.lax.scan``.
 
-    With ``adaptive_dt`` (nonlinear runs) each step uses the CFL estimate of the
-    previous one: the minimum of the nonlinear estimate times ``fac_dtim_nl``, the
-    linear estimate and ``params.dt``, growing by at most 5 % per step. Otherwise
-    the step is ``params.dt``, reduced to the linear stability estimate when it is
-    larger (as GKW does). Fields and fluxes are computed from the physical f.
+    Adaptive nonlinear steps measure the fastest mode from their four stages and place
+    it next to the RK4 stability boundary, below the configured timestep and the linear
+    stability estimate. Fixed steps use the smaller of those two.
 
     Args:
         df: Initial distribution, 5D or 6D.
@@ -283,8 +370,11 @@ def gksolve(
         state: Initial state.
         n_steps: Number of steps (static).
         pre: Precomputed coefficients; built with ``linear_precompute`` when None.
-        return_dt_info: Also return the per-step ``dt_used``, ``dt_nl``, ``dt_lin``
-            arrays and the scalar ``dt_input``.
+        return_dt_info: Also return the timestep history: per-step ``dt_used``, the
+            measured limit ``dt_edge``, the free energy removed by the integrator and
+            injected by the gradients per unit time (``damping``, ``drive``) and
+            ``retries``, with the scalars ``dt_lin`` and ``dt_input``. Fixed steps are
+            not measured and report NaN.
 
     Returns:
         ``(df, (phi, fluxes), state)``, plus the ``dt_info`` dict when requested.
@@ -309,7 +399,7 @@ def advance(df, geometry, params, state, n_steps, ops, return_dt_info, plan):
 @functools.partial(jax.jit, static_argnames=("n_steps", "return_dt_info", "plan"))
 def _gksolve(
     df: jnp.ndarray,
-    geometry: Dict[str, jnp.ndarray],
+    geometry: dict[str, jnp.ndarray],
     params: GKParams,
     state: GKState,
     n_steps: int,
@@ -317,74 +407,51 @@ def _gksolve(
     return_dt_info: bool,
     plan: ExecutionPlan,
 ) -> (
-    Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState]
-    | Tuple[jnp.ndarray, Tuple[jnp.ndarray, Any], GKState, Dict[str, Any]]
+    tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState]
+    | tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState, dict[str, Any]]
 ):
     pre = ops.pre
 
-    dt_input_scalar = jnp.array(params.integration.dt, dtype=jnp.float64)
+    dt_input = jnp.array(params.integration.dt, dtype=jnp.float64)
 
     initial_carry = stage_carry(df, params, pre)
     dt_lin = estimate_linear_timestep(pre, params)
+    ceiling = jnp.minimum(dt_input, dt_lin)
     if params.integration.adaptive_dt and params.physics.non_linear:
-        # adaptive CFL path: carry dt as part of scan state
-        dt_input = dt_input_scalar
-        cfl_safety = jnp.array(params.integration.fac_dtim_nl, dtype=jnp.float64)
+        metric = free_energy_metric(geometry, params, pre)
 
         def _scan_body(carry, _):
-            curr_df, curr_state, curr_dt, sums = carry
-            next_df, (_, substage_dt), next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, ops, curr_dt, sums, plan
-            )
-            # inline substage CFL from gkstep_single + linear CFL
-            dt_nl = jnp.minimum(cfl_safety * substage_dt, dt_input)
-            dt_cfl = jnp.minimum(dt_nl, dt_lin)
-            # Ramp-up rule: dt grows at most by 5% per step
-            ramp_up = jnp.minimum(curr_dt * 1.05, dt_input)
-            next_dt = jnp.where(dt_cfl < curr_dt, dt_cfl, jnp.minimum(dt_cfl, ramp_up))
-            dt_info_step = jnp.stack([curr_dt, dt_nl, dt_lin])
-            return (next_df, next_state, next_dt, sums), dt_info_step
+            return _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling)
 
-        # init_dt must reflect the CURRENT NL amplitude, not just params.dt,
-        # to avoid resetting dt at every block boundary when gksolve is called
-        # in a block loop with growing NL fields (blow-up observed at β=0.01).
         if initial_carry is None:
-            phi_init, apar_init, _ = ops.compute_fields(
-                df, geometry, params, strategy=plan.fields
-            )
+            fields = ops.compute_fields(df, geometry, params, strategy=plan.fields)
         else:
-            phi_init, apar_init, _ = sbp_stage_fields(df, params, pre, initial_carry)[1]
-        init_dt = estimate_timestep(phi_init, pre, dt_input, params, apar=apar_init)
-        (final_df, final_state, _, _), dt_stack = jax.lax.scan(
-            _scan_body, (df, state, init_dt, initial_carry), None, length=n_steps
+            fields = sbp_stage_fields(df, params, pre, initial_carry)[1]
+        bracket = advection_bound(*fields, pre)
+        proposed = jnp.where(state.next_dt > 0, state.next_dt, initial_timestep(bracket, pre))
+        init = (df, state, jnp.minimum(ceiling, proposed), initial_carry, bracket)
+        (final_df, final_state, next_dt, _, _), history = jax.lax.scan(
+            _scan_body, init, None, length=n_steps
         )
-        # dt_stack shape: (n_steps, 3) -> split into named arrays
-        dt_info = {
-            "dt_used": dt_stack[:, 0],
-            "dt_nl": dt_stack[:, 1],
-            "dt_lin": dt_stack[:, 2],
-            "dt_input": dt_input_scalar,
-        }
+        final_state = replace(final_state, next_dt=next_dt)
+        names = ("dt_used", "dt_edge", "damping", "drive", "retries")
+        dt_info = {name: history[:, i] for i, name in enumerate(names)}
     else:
-        # fixed dt path, capped at the linear stability estimate (GKW linear_terms.f90:318)
-        dt_fixed = jnp.minimum(dt_input_scalar, dt_lin)
 
         def _scan_body_fixed(carry, _):
             curr_df, curr_state, sums = carry
             next_df, _, next_state, sums = _rk_step(
-                curr_df, geometry, params, curr_state, ops, dt_fixed, sums, plan
+                curr_df, geometry, params, curr_state, ops, ceiling, sums, plan
             )
             return (next_df, next_state, sums), None
 
         (final_df, final_state, _), _ = jax.lax.scan(
             _scan_body_fixed, (df, state, initial_carry), None, length=n_steps
         )
-        dt_info = {
-            "dt_used": jnp.full((n_steps,), dt_fixed, dtype=jnp.float64),
-            "dt_nl": jnp.zeros((n_steps,), dtype=jnp.float64),
-            "dt_lin": jnp.full((n_steps,), dt_lin, dtype=jnp.float64),
-            "dt_input": dt_input_scalar,
-        }
+        unmeasured = jnp.full((n_steps,), jnp.nan, dtype=jnp.float64)
+        dt_info = dict.fromkeys(("dt_edge", "damping", "drive"), unmeasured)
+        dt_info |= {"dt_used": jnp.full((n_steps,), ceiling), "retries": jnp.zeros(n_steps)}
+    dt_info |= {"dt_lin": dt_lin, "dt_input": dt_input}
 
     phi, fluxes = state_integrals(final_df, geometry, params, pre)
     if return_dt_info:

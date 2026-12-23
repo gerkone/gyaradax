@@ -18,6 +18,7 @@ STATE_KEYS = (
     "window_start_amp",
     "window_elapsed",
     "last_growth_rate",
+    "next_dt",
 )
 
 
@@ -58,6 +59,9 @@ def test_resume_from_run_directory_is_bitwise(tmp_path, tiny_config, sharded):
             assert set(ca.files) == set(cb.files)
             if name == "step_000004":
                 assert set(STATE_KEYS) <= set(ca.files)
+                assert ca["next_dt"] > 0
+            if name == "dt_history":
+                assert {"dt_used", "dt_edge", "damping", "drive", "retries"} <= set(ca.files)
             for key in ca.files:
                 np.testing.assert_array_equal(cb[key], ca[key], err_msg=f"{name}.{key}")
 
@@ -110,15 +114,16 @@ def test_resume_rejects_unknown_stencil_before_writing(tmp_path, tiny_config, ex
     assert set(run.iterdir()) == {config, snapshot}
 
 
-def test_resume_rejects_missing_growth_window_time(tmp_path, tiny_config):
+@pytest.mark.parametrize("missing", ["window_elapsed", "next_dt"])
+def test_resume_rejects_incomplete_state(tmp_path, tiny_config, missing):
     out = tmp_path / "incomplete"
     _run(tiny_config, "--from-scratch", "--n-steps", "2", "--output-dir", str(out))
     snapshot = out / "step_000002.npz"
     with np.load(snapshot) as data:
         assert data["window_elapsed"] > 0
-        incomplete = {key: data[key] for key in data.files if key != "window_elapsed"}
+        incomplete = {key: data[key] for key in data.files if key != missing}
     np.savez(snapshot, **incomplete)
-    with pytest.raises(SystemExit, match="lacks growth window time .*window_elapsed"):
+    with pytest.raises(SystemExit, match=f"lacks .*{missing}"):
         main(["run", str(out), "--n-steps", "2"])
 
 
@@ -256,3 +261,21 @@ def test_solver_bench_with_gkw_timings(tmp_path, tiny_config):
     assert gkw["loops"]["total_s"] == 5
     assert gkw["regions"] == {"explicit RK4": {"calls": 100, "seconds": 2.5, "percent": 50.0}}
     assert gkw["slurm"]["slurm-42.out"] == dict(numtasks=4, numnodes=2, node="a")
+
+
+def test_failed_first_batch_member_leaves_healthy_member_advancing(tmp_path, tiny_config):
+    cfg = OmegaConf.load(tiny_config)
+    out = tmp_path / "batch"
+    paths = []
+    for name, amplitude in [("failed", float("nan")), ("healthy", 0.001)]:
+        cfg.run.name = name
+        cfg.solver.amp_init = amplitude
+        path = tmp_path / f"{name}.yaml"
+        OmegaConf.save(cfg, path)
+        paths.append(str(path))
+    status = main(["run", *paths, "--n-steps", "4", "--block-size", "2", "--output-dir", str(out)])
+    assert status == 2
+    assert (out / "failed" / "DIVERGED").is_file()
+    assert not (out / "failed" / "step_000004.npz").exists()
+    with np.load(out / "healthy" / "step_000004.npz") as final:
+        assert final["step"] == 4 and np.isfinite(final["df"]).all()

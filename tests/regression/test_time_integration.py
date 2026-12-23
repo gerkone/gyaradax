@@ -106,16 +106,18 @@ def test_adaptive_electromagnetic_recurrence():
     initial, period, exact = recurrence_launch(g, p, pre)
     start = jnp.asarray(initial)
     errors = []
-    for safety, steps in ((0.06, 80), (0.03, 160)):
-        q = replace(p, adaptive_dt=True, fac_dtim_nl=safety, dt=period)
-        out, _, state, info = gksolve(start, g, q, default_state(2), steps, pre, True)
+    for steps in (80, 160):
+        # approach the step ceiling from below over one period
+        q = replace(p, adaptive_dt=True, dt=1.0025 * period / steps)
+        launch = replace(default_state(2), next_dt=jnp.float64(0.9 * q.dt))
+        out, _, state, info = gksolve(start, g, q, launch, steps, pre, True)
         time = float(state.time)
         dt = np.asarray(info["dt_used"])
         fine = evolve(start, g, p, pre, time / (8 * steps), 8 * steps)
         neutral = np.asarray(out[:, 0, 0, :, :, 1])
         errors.append(np.linalg.norm(out - fine) / np.linalg.norm(fine))
         physical = np.linalg.norm(neutral - exact(time)) / np.sqrt(2 * len(g["sgrid"]))
-        print("recurrence", safety, time / period, dt.min(), dt.max(), physical, errors[-1])
+        print("recurrence", steps, time / period, dt.min(), dt.max(), physical, errors[-1])
         assert_allclose(time, dt.sum(), atol=1e-14, rtol=0)
         assert np.ptp(dt) > 1e-6 * dt[0]
         assert 0.98 < time / period < 1.02

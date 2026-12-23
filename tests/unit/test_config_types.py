@@ -138,8 +138,7 @@ def test_yaml_and_runtime_use_same_choices_with_source_specific_defaults():
     runtime = gkparams_from_runtime(controls)
     assert yaml.execution.backend is runtime.execution.backend is Backend.AUTO
     assert yaml.numerics.parallel == runtime.numerics.parallel
-    assert yaml.integration.fac_dtim_nl == 0.95 and not yaml.integration.adaptive_dt
-    assert runtime.integration.fac_dtim_nl == 1 and runtime.integration.adaptive_dt
+    assert not yaml.integration.adaptive_dt and runtime.integration.adaptive_dt
     np.testing.assert_array_equal(yaml.physics.de, [0.3, 0.7])
     assert yaml.physics.collisions and yaml.physics.coll_freq == 0.3
     np.testing.assert_array_equal(yaml.physics.vthrat, [1, 4])

@@ -13,16 +13,16 @@ _RK4 = np.array([1.0, 1.0, 0.5, 1 / 6, 1 / 24])
 _INWARD = 2e-6
 
 
-def _rk4(z):
+def rk4_factor(z):
     return 1 + z * (1 + z * (0.5 + z * (1 / 6 + z / 24)))
 
 
-def _ray_radius(direction):
+def ray_radius(direction):
     """Return the lower endpoint of the first RK4 exit on left-half-plane rays."""
     lo, hi = np.full(direction.shape, 2.5), np.full(direction.shape, 3.1)
     for _ in range(40):
         mid = (lo + hi) / 2
-        inside = np.abs(_rk4(mid * direction)) <= 1
+        inside = np.abs(rk4_factor(mid * direction)) <= 1
         lo, hi = np.where(inside, mid, lo), np.where(inside, hi, mid)
     return lo
 
@@ -32,7 +32,7 @@ class _RayGrid:
 
     def __init__(self, x):
         self.direction = x + 1j * np.sqrt(np.maximum(0, 1 - x * x))
-        self.radius = _ray_radius(self.direction)
+        self.radius = ray_radius(self.direction)
         chebyshev = [np.ones_like(x), x]
         for _ in range(3):
             chebyshev.append(2 * x * chebyshev[-1] - chebyshev[-2])
@@ -52,7 +52,7 @@ class _RayGrid:
         roots = np.linalg.eigvals(companion)
         self.critical = np.where((abs(roots.imag) < 1e-8) & (roots.real > 0), roots.real, 0)
         z = self.direction[..., None] * self.critical
-        self.critical_level = abs(z * _rk4(z))
+        self.critical_level = abs(z * rk4_factor(z))
 
     def scale(self, level):
         """Find the outermost component, then bisect its outer boundary."""
@@ -60,14 +60,14 @@ class _RayGrid:
         hi = np.maximum(4.0, np.max(self.critical, axis=-1))
         while True:
             z = self.direction * hi
-            outside = abs(z * _rk4(z)) > level
+            outside = abs(z * rk4_factor(z)) > level
             if np.all(outside):
                 break
             hi = np.where(outside, hi, 2 * hi)
         for _ in range(44):
             mid = (lo + hi) / 2
             z = self.direction * mid
-            inside = abs(z * _rk4(z)) <= level
+            inside = abs(z * rk4_factor(z)) <= level
             lo, hi = np.where(inside, mid, lo), np.where(inside, hi, mid)
         return self.radius / hi
 
@@ -86,7 +86,7 @@ def safe_scale(level):
         roots = np.polynomial.polynomial.polyroots(_RK4)
         roots = roots[roots.real < 0]
         magnitude = abs(roots)
-        raw = np.min(_ray_radius(roots / magnitude) / magnitude)
+        raw = np.min(ray_radius(roots / magnitude) / magnitude)
     else:
         level = np.nextafter(level, np.inf)
         x, grid = _angular_grid()

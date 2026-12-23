@@ -240,7 +240,6 @@ def test_gkw_conversion_preserves_controls_and_species(tmp_path, adiabatic):
     deck += "&LINEAR_TERM_SWITCHES\n IDISP = 1\n/\n&ROTATION\n VCOR = 0.2\n/\n"
     (tmp_path / "input.dat").write_text(deck)
     (tmp_path / "geom.dat").write_text("kthnorm\n2.0\n")
-    (tmp_path / "krho").write_text("0.0\n1.2\n")
     output = tmp_path / "run.yaml"
     gkw_to_yaml(tmp_path, output)
     cfg = load_config(str(output))
@@ -249,7 +248,6 @@ def test_gkw_conversion_preserves_controls_and_species(tmp_path, adiabatic):
     assert cfg.solver.n_steps == 63
     assert params.idisp == 1
     assert params.non_linear and not params.adaptive_dt
-    assert params.kymax == 0.6
     assert params.vcor == 0.2
     np.testing.assert_array_equal(params.uprim, 0.3 if adiabatic else [0.3, -0.5])
     assert params.collisions
@@ -352,7 +350,6 @@ def test_gkw_normalization_survives_conversion(tmp_path, per_mode):
         deck = deck.replace("normalize_per_toroidal_mode = .false.", "normalize_per_toroidal_mode = .true.")
     path.write_text(deck)
     (tmp_path / "geom.dat").write_text("kthnorm\n2.0\n")
-    (tmp_path / "krho").write_text("0.0\n1.2\n")
     output = tmp_path / "run.yaml"
     gkw_to_yaml(tmp_path, output)
     gkw = get("gkw")
@@ -420,7 +417,6 @@ def test_miller_pressure_survives_conversion(tmp_path, kind):
         "&SPCGENERAL\n betaprime_ref=-0.4\n/\n"
     )
     (tmp_path / "geom.dat").write_text("kthnorm\n2.0\n")
-    (tmp_path / "krho").write_text("0.0\n1.2\n")
     output = tmp_path / "run.yaml"
     gkw_to_yaml(tmp_path, output)
     cfg = load_config(output)

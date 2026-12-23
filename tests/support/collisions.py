@@ -7,13 +7,11 @@ from gyaradax.operators.collisions import _apply_stencil, _pad
 from gyaradax.geometry import compute_geometry
 
 
-def _base_params(geom, **overrides):
+def _base_params(**overrides):
     p = GKParams(
         dt=0.012,
         naverage=50,
         disp_vp=0.0,
-        kxmax=float(geom["kxmax"]),
-        kymax=float(geom["kymax"]),
         rlt=6.9,
         rln=2.2,
         mas=1.0,
