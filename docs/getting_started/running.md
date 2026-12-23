@@ -117,7 +117,9 @@ gyaradax bench "$cfg" --backend jax --dp --component all --check-baselines /tmp/
 gyaradax bench "$cfg" --component rk4 --steps 50 --blocks 15 --report rk4.json
 ```
 
-Select `parallel` or `vpar` for single and paired native stencils on unsharded JAX. Other choices are `linear` for the physical RHS, `nonlinear` for the bracket, `fields` for the coupled field solve, `spectrum` for JAX Z2Z gradient packing and forward half-spectrum unpacking on one parallel slice, and `rk4` for both linear and nonlinear steps. `all` skips isolated stencils on unsupported configurations. RK4 uses a compiled scan for `--steps` above one. Each component starts from the same input for each synchronized trial.
+Select `parallel` or `vpar` for single and paired native stencils on unsharded JAX. Other choices are `linear` for the physical RHS, `nonlinear` for the bracket, `fields` for the coupled field solve, `spectrum` for JAX Z2Z gradient packing and forward half-spectrum unpacking on one parallel slice, and `rk4` for both linear and nonlinear steps. `all` skips isolated stencils on unsupported configurations. Each component starts from the same input for each synchronized trial.
+
+The RK4 benchmark uses the solver's compiled scan. With `adaptive_dt: true`, the nonlinear timing includes the initial drift bound, stage measurements, retries and the proposal for the next step. RK4 baselines store the distribution and integration state. Regenerate single-step baselines that stored the potential.
 
 Keep the config, step count and precision (`--mp` or `--dp`) fixed across revisions. Use separate baseline directories for different settings. Regenerate older `pack.npz` baselines because the pack benchmark now returns a full complex gradient spectrum. The command fails if any relative L2 error exceeds `--rtol` (default `1e-10`). A zero reference uses absolute L2 error.
 

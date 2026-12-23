@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from gyaradax import sharding
 from gyaradax.backends import create_ops
 from gyaradax.backends.ops import em_chi_correction
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
@@ -99,11 +100,18 @@ def test_blocks_do_not_change_the_step_sequence():
     np.testing.assert_allclose(state.next_dt, end.next_dt, rtol=1e-12)
 
 
-def test_oversized_trial_restarts_from_incoming_state():
-    df, geometry, params, state, pre = _turbulent(2e4)
-    pre = replace(pre, linear_dt_limit=jnp.array(10.0))
+@pytest.fixture(scope="module")
+def oversized_case():
+    df, geometry, params, state = _em_case(dt=1.0, mixed_precision=False)
+    pre = replace(stage_coefficients(geometry, params), linear_dt_limit=jnp.array(10.0))
+    df = 2e4 * df * pre.species.fmaxwl
     _, _, _, first = gksolve(df, geometry, params, state, 1, pre, True)
     oversized = replace(state, next_dt=3 * first["dt_edge"][0])
+    return df, geometry, params, state, pre, oversized
+
+
+def test_oversized_trial_restarts_from_incoming_state(oversized_case):
+    df, geometry, params, state, pre, oversized = oversized_case
     out, (phi, _), final, info = gksolve(df, geometry, params, oversized, 1, pre, True)
     dt = info["dt_used"][0]
     assert info["retries"][0] >= 1 and 0 < dt < oversized.next_dt
@@ -116,6 +124,43 @@ def test_oversized_trial_restarts_from_incoming_state():
         jax.tree.leaves(replace(final, next_dt=0.0)), jax.tree.leaves(expected_state), strict=True
     ):
         np.testing.assert_allclose(actual, ref, rtol=2e-12, atol=1e-12)
+
+
+def test_retry_gradient_matches_the_accepted_rk_step(oversized_case):
+    df, geometry, params, state, pre, oversized = oversized_case
+    _, _, _, info = gksolve(df, geometry, params, oversized, 1, pre, True)
+    assert info["retries"][0] >= 1
+    fixed = replace(params, adaptive_dt=False, dt=float(info["dt_used"][0]))
+
+    def gradient(p, initial):
+        def loss(x):
+            out, _, _ = gksolve(x, geometry, p, initial, 1, pre)
+            return jnp.vdot(out, out).real
+
+        lowered = jax.jit(jax.grad(loss)).lower(df)
+        shape = "x".join(map(str, df.shape))
+        assert f"8x{shape}x" not in lowered.as_text()
+        return lowered.compile()(df)
+
+    actual = gradient(params, oversized)
+    expected = gradient(fixed, state)
+    np.testing.assert_allclose(actual, expected, rtol=2e-10, atol=1e-10)
+
+
+@pytest.mark.multi_device
+def test_sharded_adaptive_retry_matches_single_device(oversized_case):
+    df, geometry, params, _, pre, oversized = oversized_case
+    expected, _, _, reference = gksolve(df, geometry, params, oversized, 2, pre, True)
+    assert reference["retries"][0] >= 1
+    distributed = replace(params, n_gpus_mu=2)
+    mesh = sharding.build_mesh(distributed.execution)
+    grid = sharding.grid_shape_from(distributed, geometry)
+    local = sharding.shard_df(df, mesh, grid)
+    coeff = sharding.shard_coefficients(pre, mesh, grid)
+    actual, _, _, info = gksolve(local, geometry, distributed, oversized, 2, coeff, True)
+    np.testing.assert_array_equal(info["retries"], reference["retries"])
+    np.testing.assert_allclose(info["dt_used"], reference["dt_used"], rtol=2e-12)
+    np.testing.assert_allclose(actual, expected, rtol=2e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize("closure", ["native", "sbp_4_2_linked"])

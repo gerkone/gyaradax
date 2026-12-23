@@ -59,6 +59,12 @@ def test_solver_defaults_and_explicit_overrides():
     assert params.numerics.parallel == Native()
 
 
+def test_removed_nonlinear_safety_factor_is_rejected():
+    config = OmegaConf.create({"solver": {"fac_dtim_nl": 0.4}, "grid": {}})
+    with pytest.raises(ValueError, match=r"solver\.fac_dtim_nl"):
+        gkparams_from_config(config)
+
+
 def test_parallel_strength_belongs_to_one_closure():
     sbp = GKParams()
     assert sbp.numerics.parallel_disp == 0.1

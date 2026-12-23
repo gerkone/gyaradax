@@ -74,7 +74,7 @@ class GKParams(_ConfigViews):
     ``species``, ``geom``, ``collisions``, ``rotation``).
 
     Attributes:
-        dt: Time step (``dtim``); with ``adaptive_dt`` the starting value and the upper bound.
+        dt: Upper bound on the time step (``dtim``), also capped by the linear stability estimate.
         naverage: Steps per normalisation / growth-rate window.
         disp_par: Parallel (s) hyper-dissipation of the native stencil, 1.0 if unset. An error with SBP.
         sbp_disp: Parallel (s) damping strength of the SBP closure, 0.1 if unset. An error with native.
@@ -547,6 +547,8 @@ def gkparams_from_config(config: Any, **overrides: Any) -> GKParams:
         GKParams.
     """
     solver = config.solver
+    if "fac_dtim_nl" in solver:
+        raise ValueError("solver.fac_dtim_nl was removed. Use solver.dt to cap the step.")
     physics = getattr(config, "physics", {})
     geometry_cfg = getattr(config, "geometry", {})
     # adaptive stepping has separate YAML and GKW defaults

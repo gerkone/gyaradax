@@ -102,7 +102,7 @@ class StageSums(NamedTuple):
 
 
 def free_energy_metric(geometry, params, pre) -> Metric:
-    """Quadrature in which the skew terms of the closure do no work."""
+    """Stage quadrature using the ordinary SBP mass even at the constrained origin."""
     if pre.sbp is not None:
         mass, maxwell, norm = pre.sbp.mass, pre.sbp.maxwell, pre.sbp.norm
     else:

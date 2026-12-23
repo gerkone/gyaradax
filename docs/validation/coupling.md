@@ -42,6 +42,8 @@ At $k_\parallel=0$ the six-velocity drift model has an independent diagonal plus
 
 The [travelling-wave recurrence](../numerics/sbp-upwind.md) uses 24 parallel cells and eight radial sidebands in each direction. At each adaptive endpoint near one period, compare the neutral amplitude with the exact continuous solution and the full state with an eight-times finer fixed-step run on the same grid. The latter error fell from $6.03\times10^{-7}$ to $3.81\times10^{-8}$ when we doubled the step count from 80 to 160 and halved both the timestep ceiling and the initial step. The neutral error stayed at 1.84%. This separates temporal accuracy from the remaining spatial and Fourier errors. An additional exact exponential test checks growth over unequal steps and across a window reset.
 
+In the triad and recurrence tests the step grows to a prescribed ceiling. Their convergence checks RK4 accuracy with varying steps. The separate `test_measured_load_against_frozen_operator` in `tests/integration/test_cfl_trajectory.py` compares the stage estimate with power iteration while holding the bracket fields fixed.
+
 ## Electromagnetic CFL replay
 
 At step 128,000 of the JET 66404 electromagnetic run, a frozen electron slice had an advection frequency of at least 2225.4. The original timestep of 0.001501 put that mode beyond the RK4 imaginary-axis crossing. An independent reconstruction of the checkpoint fields gave a bracket frequency bound of 3912.7. In the earlier bracket-based controller, with both safety factors set to 0.95 and the input ceiling at 0.002, the combined linear and nonlinear estimate selected 0.00055621.

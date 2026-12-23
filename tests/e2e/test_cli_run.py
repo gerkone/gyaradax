@@ -233,6 +233,8 @@ def test_component_benchmarks_and_baselines(tmp_path, tiny_config):
         "parallel", "parallel_pair", "vpar_d1", "vpar_d4", "vpar_pair", "linear",
         "nonlinear", "fields", "pack", "unpack", "rk4_linear_1", "rk4_nonlinear_1",
     }
+    with np.load(directory / "rk4_nonlinear_1.npz") as saved:
+        assert saved[f"arr_{STATE_KEYS.index('next_dt')}"] > 0
     check = [*common, "--component", "fields", "--check-baselines", str(directory)]
     assert main(check) == 0
     path = directory / "fields.npz"

@@ -18,7 +18,7 @@ from gyaradax.io.gkw import load_gkw_table
 from gyaradax.operators import stencils
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import pack_half_spectrum, unpack_half_spectrum
-from gyaradax.solver.rk4 import gkstep_single
+from gyaradax.solver.rk4 import advance
 
 
 def gkw_timings(directory):
@@ -140,19 +140,14 @@ def _cases(solver, state, component, steps):
 
     if component in ("all", "rk4"):
 
-        def advance(op, x, g, p, h):
-            def step(carry, _):
-                y, _, new = gkstep_single(carry[0], g, p, carry[1], op)
-                return (y, new), None
-
-            if steps == 1:
-                y, (phi, _), _ = gkstep_single(x, g, p, h, op)
-                return y, phi
-            return jax.lax.scan(step, (x, h), None, length=steps)[0]
+        def rk4(op, x, g, p, h):
+            y, _, new = advance(x, g, p, h, steps, op, False, op.plan(x, p))
+            # keep the next proposal live even for a single adaptive step
+            return y, new
 
         for mode in ("linear", "nonlinear"):
             p = replace(params, non_linear=mode == "nonlinear")
-            yield f"rk4_{mode}_{steps}", advance, (ops, df, geom, p, history)
+            yield f"rk4_{mode}_{steps}", rk4, (ops, df, geom, p, history)
 
 
 def _check(path, arrays, tolerance):

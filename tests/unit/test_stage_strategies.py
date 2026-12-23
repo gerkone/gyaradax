@@ -6,7 +6,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.sharding import NamedSharding, PartitionSpec
 
+from gyaradax import sharding
 from gyaradax.backends.planning import (
     BracketPlan,
     BracketStrategy,
@@ -21,6 +23,7 @@ from gyaradax.core.state import FieldCoefficients
 from gyaradax.solver.cfl import advection_bound
 from gyaradax.solver.stability import MAX_GAIN, TARGET, Metric, StepWork, step_work
 from gyaradax.solver.stages import StageFields, run_stages
+from tests.support.sharding import collective_sizes
 
 
 class _ScalarOps:
@@ -113,20 +116,24 @@ def test_explicit_barriers_only_on_intermediate_stages():
     assert sum(eq.primitive.name == "optimization_barrier" for eq in graph.jaxpr.eqns) == 3
 
 
-def test_advection_bound_includes_electromagnetic_peak():
+def _drift_coefficients(bessel):
     kx = jnp.array([-2.0, 0.0, 2.0])
     ky = jnp.array([0.0, 3.0])
-    pre = SimpleNamespace(
+    return SimpleNamespace(
         spectral=SimpleNamespace(
             mrad=8, mphi=8, mphiw3=5, jind=jnp.array([7, 0, 1]), dum_s=jnp.array([-2.0, 0.5])
         ),
         grid=SimpleNamespace(kx_b=kx, ky_b=ky),
-        species=SimpleNamespace(bessel=jnp.array(0.75)),
+        species=SimpleNamespace(bessel=bessel),
         fields=SimpleNamespace(
             apar_chi_vfac=jnp.array([4.0, 1.0, -3.0]).reshape(3, 1, 1, 1, 1),
             bpar_chi_factor=jnp.array(-0.25),
         ),
     )
+
+
+def test_advection_bound_includes_electromagnetic_peak():
+    pre = _drift_coefficients(jnp.array(0.75))
     # sin(kx*x) + sin(ky*y) has derivative peaks |kx| and |ky|.
     mode = jnp.zeros((2, 3, 2), dtype=complex)
     mode = mode.at[:, 0, 0].set(0.5j).at[:, 2, 0].set(-0.5j).at[:, 1, 1].set(-0.5j)
@@ -134,6 +141,22 @@ def test_advection_bound_includes_electromagnetic_peak():
     # the positive velocity endpoint gives chi = 8.5 * mode on the first plane
     np.testing.assert_allclose(advection_bound(2 * mode, 2 * mode, -4 * mode, pre), 2 * 8.5 * 12)
     np.testing.assert_allclose(advection_bound(3 * mode, None, None, pre), 2 * 2.25 * 12)
+
+
+@pytest.mark.multi_device
+@pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_mu"])
+def test_drift_fft_keeps_velocity_blocks_local(axis):
+    mesh = sharding.build_mesh(GKParams(**{axis: 2}).execution)
+    layout = NamedSharding(mesh, PartitionSpec("sp", None, "mu"))
+    bessel = jax.ShapeDtypeStruct((2, 1, 4, 2, 3, 2), jnp.float64, sharding=layout)
+    field = jax.ShapeDtypeStruct((2, 3, 2), jnp.complex128)
+
+    def bound(j0, phi, apar):
+        return advection_bound(phi, apar, None, _drift_coefficients(j0))
+
+    compiled = jax.jit(bound).lower(bessel, field, field).compile().as_text()
+    assert not list(collective_sizes(compiled, "all-gather"))
+    assert max(collective_sizes(compiled, "all-reduce")) == np.dtype(np.float64).itemsize
 
 
 class _ModeOps(_ScalarOps):
@@ -216,6 +239,11 @@ def test_integrator_work_of_a_nonlinear_step():
     np.testing.assert_allclose(work.damping, power - change / dt, rtol=1e-10)
 
 
+@jax.tree_util.register_static
+class _TrialOps:
+    pre = SimpleNamespace(linear_dt_limit=1.0)
+
+
 def _mock_step(monkeypatch, body):
     """Replace the RK step by ``body(df, dt) -> (candidate, load, gain)``."""
     from dataclasses import replace
@@ -230,13 +258,31 @@ def _mock_step(monkeypatch, body):
 
     monkeypatch.setattr(rk4, "_rk_step", step)
     monkeypatch.setattr(rk4, "advection_bound", lambda *args: jnp.float64(0))
-    ops = SimpleNamespace(pre=SimpleNamespace(linear_dt_limit=1.0))
+    ops = _TrialOps()
 
     def advance(df, dt, ceiling=1.0):
         carry = (df, rk4.default_state(), jnp.float64(dt), None, jnp.float64(0))
         return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling)
 
     return advance
+
+
+def test_batched_retries_scale_the_proposal_tangent(monkeypatch):
+    def body(df, dt):
+        gain = jnp.where(dt > 0.25, jnp.nan, 1.0)
+        return df * (1 + dt), gain, gain
+
+    advance = _mock_step(monkeypatch, body)
+
+    def loss(df, dt):
+        return advance(df, dt)[0][0]
+
+    values = jnp.array([2.0, 3.0, 4.0])
+    proposals = jnp.array([0.2, 0.4, 0.8])
+    grad = jax.jit(jax.vmap(jax.grad(loss, (0, 1))))
+    d_df, d_dt = grad(values, proposals)
+    np.testing.assert_allclose(d_df, 1.2)
+    np.testing.assert_allclose(d_dt, [2.0, 1.5, 1.0])
 
 
 @pytest.mark.parametrize("bad_output", ["load", "distribution"])

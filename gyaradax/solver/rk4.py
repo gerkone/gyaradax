@@ -15,6 +15,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from jax.custom_derivatives import SymbolicZero
 
 from gyaradax.backends import create_ops
 from gyaradax.backends.ops import SolverOps
@@ -278,63 +279,91 @@ def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan, metric=None
     return next_df, (fields, work), next_state, next_carry
 
 
-@jax.custom_batching.custom_vmap
-def _all_runs_done(done):
-    return done
+def _trial(carry, geometry, params, ops, plan, metric, ceiling, count):
+    """Advance the whole carry on acceptance and only the timestep on rejection."""
+    df, state, dt, sums, bracket = carry
+    next_df, (fields, work), next_state, next_sums = _rk_step(
+        df, geometry, params, state, ops, dt, sums, plan, metric
+    )
+    next_bracket = advection_bound(*fields, ops.pre)
+    advancing = (dt > 0) & (next_state.time > state.time) & jnp.isfinite(next_state.time)
+    accepted = advancing & (work.gain <= MAX_GAIN) & jnp.all(jnp.isfinite(next_df))
+    # a nonfinite stage supplies no usable rate
+    smaller = TARGET * dt / work.load
+    smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
+    grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, ops.pre))
+    info = jnp.stack([dt, dt / work.load, work.damping, work.drive, count])
+    result = jax.lax.cond(
+        accepted,
+        lambda: (next_df, next_state, grown, next_sums, next_bracket),
+        lambda: (df, state, smaller, sums, bracket),
+    )
+    return result, info, accepted
 
 
-@_all_runs_done.def_vmap
-def _batched_runs_done(axis_size, in_batched, done):
-    return _all_runs_done(jnp.all(done)), False
+@functools.partial(jax.custom_jvp, nondiff_argnums=(4,))
+def _retry(carry, geometry, params, ops, plan, metric, ceiling):
+    """Keep one evolving state until the first acceptance or the eighth attempt."""
 
+    def pending(item):
+        i, (current, _, accepted) = item
+        return (i < 8) & ~accepted & jnp.isfinite(current[2])
 
-def _retry(trial, carry):
-    """Run at most eight trials, preserving accepted members of a batch."""
-    limit = 8
+    def attempt(item):
+        i, (current, _, _) = item
+        return i + 1, _trial(current, geometry, params, ops, plan, metric, ceiling, jnp.float64(i))
+
     nan = jnp.float64(jnp.nan)
     untried = jnp.stack([nan, nan, nan, nan, jnp.float64(0)])
     initial = (carry, untried, jnp.array(False))
+    return jax.lax.while_loop(pending, attempt, (0, initial))[1]
 
-    def done(result):
-        (_, _, dt, _, _), _, accepted = result
-        return accepted | ~jnp.isfinite(dt)
 
-    # static trial count for reverse-mode differentiation
-    def attempt(i, result):
-        skip = done(result)
+@functools.partial(_retry.defjvp, symbolic_zeros=True)
+def _retry_jvp(plan, primals, tangents):
+    """Linearize only the last trial, rematerializing its stages in reverse mode.
 
-        def active():
-            return jax.lax.cond(skip, lambda: result, lambda: trial(jnp.float64(i), result[0]))
+    Rejections leave the state intact and scale the proposed timestep by a
+    factor with zero tangent. The product of these factors is the ratio of
+    the final trial step to the initial proposal.
+    """
+    carry, geometry, params, ops, metric, ceiling = primals
+    result = _retry(carry, geometry, params, ops, plan, metric, ceiling)
+    _, info, _ = result
+    dt, count = info[0], info[-1]
+    proposed = carry[2]
+    d_dt = tangents[0][2]
+    if not isinstance(d_dt, SymbolicZero):
+        d_dt = d_dt * jnp.where((count > 0) & (proposed != 0), dt / proposed, 1.0)
 
-        return jax.lax.cond(_all_runs_done(skip), lambda: result, active)
+    def at_step(values, step):
+        (df, state, _, sums, bracket), *args = values
+        return ((df, state, step, sums, bracket), *args)
 
-    return jax.lax.fori_loop(0, limit, attempt, initial)
+    # keep unperturbed coefficients constant through the stage barriers
+    values, tree = jax.tree.flatten(at_step(primals, dt))
+    dots = jax.tree.leaves(at_step(tangents, d_dt))
+    active = [i for i, t in enumerate(dots) if not isinstance(t, SymbolicZero)]
+
+    @functools.partial(jax.checkpoint, prevent_cse=False)
+    def replay(*args):
+        inputs = values.copy()
+        for i, arg in zip(active, args, strict=True):
+            inputs[i] = arg
+        current, geometry, params, ops, metric, ceiling = tree.unflatten(inputs)
+        return jax.lax.cond(
+            jnp.isfinite(proposed),
+            lambda: _trial(current, geometry, params, ops, plan, metric, ceiling, count),
+            lambda: (current, info, jnp.array(False)),
+        )
+
+    _, tangent = jax.jvp(replay, tuple(values[i] for i in active), tuple(dots[i] for i in active))
+    return result, tangent
 
 
 def _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling):
     """Step at the measured stability edge, retrying what one normal step cannot damp."""
-
-    def trial(count, carry):
-        df, state, dt, sums, bracket = carry
-        next_df, (fields, work), next_state, next_sums = _rk_step(
-            df, geometry, params, state, ops, dt, sums, plan, metric
-        )
-        next_bracket = advection_bound(*fields, ops.pre)
-        advancing = (dt > 0) & (next_state.time > state.time) & jnp.isfinite(next_state.time)
-        accepted = advancing & (work.gain <= MAX_GAIN) & jnp.all(jnp.isfinite(next_df))
-        # a nonfinite stage supplies no usable rate
-        smaller = TARGET * dt / work.load
-        smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
-        grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, ops.pre))
-        info = jnp.stack([dt, dt / work.load, work.damping, work.drive, count])
-        carry = jax.lax.cond(
-            accepted,
-            lambda: (next_df, next_state, grown, next_sums, next_bracket),
-            lambda: (df, state, smaller, sums, bracket),
-        )
-        return carry, info, accepted
-
-    carry, info, ok = _retry(trial, carry)
+    carry, info, ok = _retry(carry, geometry, params, ops, plan, metric, ceiling)
     nan = jnp.float64(jnp.nan)
 
     def failed():
