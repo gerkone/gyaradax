@@ -86,6 +86,8 @@ Each lane accumulates in private shared memory alongside the outgoing moments. A
 
 The measured stages use `CompiledSchedule`. At initialization `prepare_recipe` obtains the thread limit from the compiled kernel. The fixed stages use the compact and wide schedules with their declared launch bounds. Both use `StripSchedule` to fit the velocity ring, moments and correction planes into device shared memory and balance the strips. The measured stages require automatic layout selection.
 
+The one-block budget in `CompiledSchedule` sets the largest strip that fits. Actual residency depends on the balanced strip height, shared memory and compiled register use. Both entry points use `VolumePolicy` for load order. On SM90 the collisionless curvature sweep with A_parallel prefetches RK inputs and defers the future velocity load until after the barrier.
+
 ### Shared operators and schedules
 
 - `execution/schedule.cuh` derives `LaunchBounds` from the register floor, target resident blocks and SM allocation granularity. `StripPlan` balances the independent axis across blocks. `PointBlock` groups independent field, moment and face points.

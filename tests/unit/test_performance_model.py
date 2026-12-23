@@ -145,6 +145,45 @@ def test_traces_do_not_count_host_dispatch_or_replay(tmp_path):
         summarize(result, counters=[{**replay, "grid": "(12, 2, 1)"}])
 
 
+@pytest.mark.parametrize("trials", [1, 4])
+def test_sbp_profile_counts_measured_and_ordinary_sweeps(trials):
+    device = PEAKS["h100"]
+    model = stage([Work("sbp_volume", {"d": 20}, {"x": 4800}, {})], device)
+    result = {
+        "manifest": {"volume": {"block": [128, 1, 1], "shared_bytes": 512}},
+        "composition": _composition(),
+        "stages": [model] * 4,
+        "device": asdict(device),
+    }
+    ordinary = {
+        "name": "void sbp::sbp_volume<...>()",
+        "block": [128, 1, 1],
+        "dynamic_shared_bytes": 512,
+        "duration_ns": 10,
+        "path": "trace",
+        "timing_source": "jax_activity",
+    }
+    measured = {
+        **ordinary,
+        "name": "void sbp::sbp_volume_measured<...>()",
+        "block": [256, 1, 1],
+        "dynamic_shared_bytes": 2048,
+        "duration_ns": 30,
+    }
+    trial = [measured, ordinary, measured, measured]
+    counters = [{**r, "timing_source": "ncu_replay"} for r in trial]
+    summarize(result, trial * trials, counters)
+    assert result["evidence"]["steps"] == trials
+    (volume,) = result["families"]
+    assert volume["activity_ns"] == 100
+    assert volume["counter_samples"] == 4
+    assert len(volume["observed_launches"]) == 2
+    with pytest.raises(ValueError, match="whole RK4"):
+        summarize(result, trial[1:] + trial[:1])
+    with pytest.raises(ValueError, match="block mismatch"):
+        summarize(result, [measured, {**ordinary, "block": [64, 1, 1]}, measured, measured])
+
+
 def test_final_field_solve_separated_only_for_complete_native_steps():
     fields = Work("field_moments_kernel (phi)", {"F": 3}, {"g": 8}, {"p": 8})
     sweep = Work("linear_rhs_es_kernel", {"F": 1}, {"p": 8}, {"g_out": 8})

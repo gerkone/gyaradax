@@ -6,9 +6,11 @@
 
 namespace sbp {
 
-template <VolumeTerms N, class Tile, bool defer>
+template <VolumeTerms N, class Schedule>
 __device__ inline void sweep(const Volume<N> &p) {
     using namespace stencil;
+    using Tile = typename Schedule::tile_type;
+    constexpr bool defer = VolumePolicy<N, Schedule>::defer(target_sm);
     constexpr bool rk = N.rk;
     using Stream = typename Tile::Stream;
     using Ring = typename Tile::Ring;
@@ -287,12 +289,12 @@ __device__ inline void sweep(const Volume<N> &p) {
 template <VolumeTerms N, class Schedule>
 __global__ __launch_bounds__(Schedule::threads, (VolumePolicy<N, Schedule>::launch_blocks(target_sm)))
 void sbp_volume(Volume<N> p) {
-    sweep<N, typename Schedule::tile_type, VolumePolicy<N, Schedule>::defer(target_sm)>(p);
+    sweep<N, Schedule>(p);
 }
 
 template <VolumeTerms N, class Schedule>
 __global__ void sbp_volume_measured(Volume<N> p) {
-    sweep<N, typename Schedule::tile_type, false>(p);
+    sweep<N, Schedule>(p);
 }
 
 template <int Rank, bool Apar, bool RK, bool Collisions, bool Wide, int Stage>

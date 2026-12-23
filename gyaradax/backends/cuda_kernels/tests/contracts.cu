@@ -162,6 +162,9 @@ constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
 constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
 
 using Measured = Schedules::Measured<3>;
+using MeasuredApar = sbp::VolumePolicy<VolumeTerms{0, true, true, false}, Curvature::Measured<3>>;
+static_assert(MeasuredApar::defer(90));
+static_assert(!MeasuredApar::defer(103));
 static_assert(Measured::tile_type::extra == 6);
 static_assert(!Measured::plan(18, 3, hopper, 7 * sbp::strip_modes));
 static_assert(!Measured::plan(18, 3, {}, 512));

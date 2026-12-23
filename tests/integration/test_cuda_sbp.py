@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from gyaradax import sharding
 from gyaradax.backends import _sbp, create_ops
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends.cuda import dispatch
@@ -105,17 +106,40 @@ def test_cuda_upwind_volume(model):
     _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=("fp64", "mixed"))
 @pytest.mark.parametrize(
-    "config,ns,nkx,nky,physics",
+    "config,ns,nkx,nky,physics,mesh",
     [
-        pytest.param("adiabatic/nonlinear/itg_high_shear.yaml", 16, 7, 4, {}, id="adiabatic"),
-        pytest.param("em/nl_em_apar.yaml", 9, 11, 5, {}, id="apar"),
+        pytest.param("adiabatic/nonlinear/itg_high_shear.yaml", 16, 7, 4, {}, {}, id="adiabatic"),
+        pytest.param("kinetic/nonlinear/benchmark.yaml", 18, 11, 5, {}, {}, id="kinetic_es"),
+        pytest.param("em/nl_em_apar.yaml", 9, 11, 5, {}, {}, id="apar"),
+        pytest.param(
+            "em/nl_em_apar.yaml",
+            9,
+            11,
+            5,
+            {},
+            {"n_gpus_sp": 2},
+            marks=pytest.mark.multi_device,
+            id="apar_species",
+        ),
+        pytest.param(
+            "em/nl_em_apar.yaml",
+            9,
+            11,
+            5,
+            {},
+            {"n_gpus_mu": 2},
+            marks=pytest.mark.multi_device,
+            id="apar_mu",
+        ),
         pytest.param(
             "em/nl_em_apar.yaml",
             9,
             11,
             5,
             {"nlapar": False, "nlbpar": True, "sbp_origin": "frozen"},
+            {},
             id="bpar_only",
         ),
         pytest.param(
@@ -124,44 +148,62 @@ def test_cuda_upwind_volume(model):
             7,
             5,
             {"sbp_damping": "upwind", "nlbpar": True, "collisions": True, "coll_freq": 1e-3},
+            {},
             id="compressive_collisions",
         ),
     ],
 )
-def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics):
-    """Compare every fused form and conjugate moment with the explicit JAX stages."""
+def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed):
+    """Compare CUDA states with JAX and fused sums with explicit single-device reductions."""
     df, geom, params, _ = noisy_case(
         config,
         {"ns": ns, "nkx": nkx, "nky": nky, "nvpar": 8, "nmu": 4},
         {
             "backend": "cuda",
             "fused_linear": True,
-            "mixed_precision": False,
+            "mixed_precision": mixed,
             "non_linear": True,
             **physics,
         },
     )
     pre = stage_coefficients(geom, params)
-    metric = free_energy_metric(geom, params, pre)
+    grid = sharding.grid_shape_from(params, geom)
 
-    def advance(p):
-        ops = create_ops(pre, p)
-        plan = ops.plan(df, p)
+    def advance(p, coefficients, *, explicit=False):
+        metric = free_energy_metric(geom, p, coefficients)
+        ops = create_ops(coefficients, p)
+        initial = sharding.shard_df(df, ops.mesh, grid)
+        plan = ops.plan(initial, p)
         if p.backend == "cuda":
             assert plan.rk is RKStrategy.SBP
+        if explicit:
+            plan = replace(plan, rk=RKStrategy.EXPLICIT)
 
         @jax.jit
         def step(g):
-            result = run_stages(g, geom, p, ops, 0.001, stage_carry(g, p, pre), plan, metric)
+            carry = stage_carry(g, p, coefficients)
+            result = run_stages(g, geom, p, ops, 0.001, carry, plan, metric)
             return result.df, result.sums
 
-        return step(df)
+        output, sums = step(initial)
+        assert output.sharding.is_equivalent_to(initial.sharding, initial.ndim)
+        return output, sums
 
-    actual, sums = advance(params)
-    reference, expected = advance(replace(params, backend="jax"))
-    _assert_close(actual, reference, 5e-14)
-    # stage differences subtract nearly equal distributions
+    cuda = replace(params, **mesh)
+    actual, sums = advance(cuda, stage_coefficients(geom, cuda) if mesh else pre)
+    reference, expected = advance(replace(params, backend="jax"), pre)
+    assert len(actual.addressable_shards) == cuda.n_gpus_sp * cuda.n_gpus_mu
+    assert jax.tree.structure(sums) == jax.tree.structure(expected)
+    _assert_close(actual, reference, 1e-6 if mixed else 5e-14)
+    _assert_close(sums.blocks.state, expected.blocks.state, 5e-14)
+    _assert_close(sums.total.state, expected.total.state, 5e-14)
+    _assert_close(sums.drive, expected.drive, 5e-11)
+    if mixed:
+        # hold the fp32 bracket fixed when differencing nearly equal stages
+        explicit, expected = advance(params, pre, explicit=True)
+        _assert_close(actual, explicit, 5e-14)
     for value, ref in zip(jax.tree.leaves(sums), jax.tree.leaves(expected), strict=True):
+        assert value.shape == ref.shape
         _assert_close(value, ref, 5e-11)
 
 
