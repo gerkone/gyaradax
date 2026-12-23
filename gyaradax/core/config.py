@@ -104,7 +104,6 @@ class Integration:
     amp_init: float
     adaptive_dt: bool
     fac_dtim_est: float
-    fac_dtim_nl: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,8 +116,6 @@ class Numerics:
     idisp: int
     disp_par_conserve: DissipationProjection
     disp_par_conserve_kycut: float
-    kxmax: float
-    kymax: float
 
 
 @dataclass(frozen=True, slots=True)

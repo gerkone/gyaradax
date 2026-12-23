@@ -89,9 +89,8 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 | `disable_per_ky_norm` | false | keep linear amplitudes unscaled while still recording growth rates every `naverage` steps |
 | `dump_interval` | | blocks are `dump_interval * naverage` steps long |
 | `non_linear` | false | include the ExB nonlinearity |
-| `adaptive_dt` | false | adapt dt to the CFL limit every step (nonlinear runs) |
+| `adaptive_dt` | false | adapt dt every step to the [stability limit measured from the RK4 stages](../numerics/index.md#measured-rk4-step) (nonlinear runs) |
 | `fac_dtim_est` | 0.95 | fraction of the estimated linear RK4 stability crossing |
-| `fac_dtim_nl` | 0.95 | safety factor of the nonlinear CFL estimate |
 
 ### Parallel closure
 
@@ -184,8 +183,6 @@ Set rigid toroidal rotation with `physics.vcor` and the velocity gradient with `
 | `signB`, `Rref` | sign of the field, reference major radius |
 | `kappa`, `delta`, `square`, `skappa`, `sdelta`, `ssquare`, `Zmil`, `dRmil`, `dZmil` | Miller shape |
 | `gradp`, `gradp_type` | Miller pressure gradient of the equilibrium, as GKW's `geom` namelist: `gradp_type` is `alpha`, `alpha_mhd`, `pprime`, `beta_prime_input` (each takes `gradp`) or `beta_prime` (takes `physics.betaprime`, so the equilibrium and the drift share one value); supply the corresponding value explicitly, including zero; omitting both geometry keys leaves the Miller equilibrium unshifted |
-
-For the nonlinear CFL estimate, the solver uses the mode spacing from the geometry. In a direction with only one mode, it uses the configured kxmax or kymax (default 1.0).
 
 ## `grid`
 

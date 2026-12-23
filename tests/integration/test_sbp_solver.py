@@ -41,7 +41,7 @@ from gyaradax.operators.sbp_parallel import (
     sbp_moments,
     slice_sbp_ky,
 )
-from gyaradax.solver.cfl import estimate_timestep
+from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve, gkstep_single
@@ -622,7 +622,7 @@ def _direct_stage(g, geom, params, pre, ops):
     rhs = ops.linear_rhs(f, phi, params, apar, bpar)
     if params.non_linear:
         rhs = rhs + ops.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
-    return rhs, phi, apar
+    return rhs, phi, apar, bpar
 
 
 @pytest.mark.verification
@@ -656,7 +656,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     correction = np.linalg.norm(sbp.skin_t * apar) / np.linalg.norm(direct[1])
     assert correction > 1e-4
 
-    rhs, direct_phi, direct_apar = _direct_stage(g, geom, params, pre, ops)
+    rhs, direct_phi, direct_apar, _ = _direct_stage(g, geom, params, pre, ops)
     np.testing.assert_array_equal(apar, direct_apar)
     _assert_close(phi, direct_phi, 1e-14)
     slope = ops.linear_stage(g, geom, params)[0]
@@ -676,11 +676,11 @@ def test_em_rk_step_on_physical_f(non_linear):
     ops = create_ops(pre, params)
     g = _state(pre)
     dt = jnp.asarray(params.dt)
-    next_g, (phi, dt_nl), _ = jax.jit(
+    next_g, (phi, dt_edge), _ = jax.jit(
         lambda x: gkstep_single(x, geom, params, state, ops, dt_override=dt)
     )(g)
 
-    assert dt_nl.shape == () and dt_nl > 0
+    assert dt_edge.shape == () and dt_edge > 0
     k1 = _direct_stage(g, geom, params, pre, ops)[0]
     k2 = _direct_stage(g + 0.5 * dt * k1, geom, params, pre, ops)[0]
     k3 = _direct_stage(g + 0.5 * dt * k2, geom, params, pre, ops)[0]
@@ -727,8 +727,9 @@ def test_sbp_scan_moments(model, nonlinear):
     if nonlinear and params.nlapar:
         # the scan seeds its first step from the carried contractions of g.
         ops = create_ops(pre, params)
-        _, phi0, apar0 = _direct_stage(g, geom, params, pre, ops)
-        dt0 = estimate_timestep(phi0, pre, params.dt, params, apar=apar0)
+        _, phi0, apar0, bpar0 = _direct_stage(g, geom, params, pre, ops)
+        first = initial_timestep(advection_bound(phi0, apar0, bpar0, pre), pre)
+        dt0 = min(params.dt, estimate_linear_timestep(pre, params), first)
         np.testing.assert_allclose(info["dt_used"][0], dt0, rtol=1e-13)
     step = jax.jit(lambda x, s, dt: gkstep_single(x, geom, params, s, create_ops(pre, params), dt_override=dt))
     for dt in info["dt_used"]:

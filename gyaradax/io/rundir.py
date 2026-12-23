@@ -70,7 +70,8 @@ def save_dumps(
 
     Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz`` and
     ``fluxes_em.npz`` (zeros for electrostatic runs). With ``dt_info`` it also appends the
-    per-step ``dt_history.npz`` (step, time, dt_used, dt_nl, dt_lin, dt_input).
+    per-step ``dt_history.npz`` (step, time, dt_used, dt_edge, damping, drive, retries,
+    dt_lin, dt_input).
 
     Args:
         output_dir: Run directory.
@@ -106,9 +107,6 @@ def save_dumps(
 
     if dt_info is not None:
         dt_used = np.asarray(dt_info["dt_used"]).reshape(-1)
-        dt_nl = np.asarray(dt_info["dt_nl"]).reshape(-1)
-        dt_lin = np.asarray(dt_info["dt_lin"]).reshape(-1)
-        dt_input = float(np.asarray(dt_info["dt_input"]))
         n = int(dt_used.shape[0])
         if n > 0:
             # cumulative time within the block; step is the absolute step at
@@ -117,16 +115,12 @@ def save_dumps(
                 np.asarray(block_start_step, dtype=np.int64) + 1 + np.arange(n, dtype=np.int64)
             )
             time_arr = float(block_start_time) + np.cumsum(dt_used)
-            dt_input_arr = np.full((n,), dt_input, dtype=np.float64)
             _append_history(
                 os.path.join(output_dir, "dt_history.npz"),
                 {
                     "step": step_arr,
                     "time": time_arr,
-                    "dt_used": dt_used.astype(np.float64),
-                    "dt_nl": dt_nl.astype(np.float64),
-                    "dt_lin": dt_lin.astype(np.float64),
-                    "dt_input": dt_input_arr,
+                    **{k: np.broadcast_to(v, (n,)).astype(np.float64) for k, v in dt_info.items()},
                 },
             )
 
@@ -149,6 +143,7 @@ def save_dumps(
             "window_elapsed": np.array(state.window_elapsed),
             "window_start_amp": np.array(state.window_start_amp),
             "last_growth_rate": np.array(state.last_growth_rate),
+            "next_dt": np.array(state.next_dt),
             "kx_spec": np.asarray(kx_spec),
             "ky_spec": np.asarray(ky_spec),
         }
@@ -191,11 +186,12 @@ def load_checkpoint(path: str) -> Dict[str, Any]:
         return {k: jnp.array(v) for k, v in data.items()}
 
 
-def print_params(params, grid_shape=None):
+def print_params(params, geometry, grid_shape=None):
     """Print the main GKParams fields, grouped, and optionally the grid shape.
 
     Args:
         params: Run parameters.
+        geometry: Geometry used to construct the Fourier grid.
         grid_shape: Shape of the distribution, or None.
     """
     d = vars(params)
@@ -206,7 +202,6 @@ def print_params(params, grid_shape=None):
         "non_linear",
         "adaptive_dt",
         "fac_dtim_est",
-        "fac_dtim_nl",
         "finit",
         "adiabatic_electrons",
         "mixed_precision",
@@ -225,7 +220,6 @@ def print_params(params, grid_shape=None):
         dissipation_keys[:0] = ["sbp_damping", "sbp_disp"]
     species_keys = ["rlt", "rln", "mas", "tmp", "de", "signz", "vthrat"]
     geometry_keys = ["shat", "q", "eps", "signB"]
-    grid_keys = ["kxmax", "kymax"]
 
     def _fmt(v):
         if hasattr(v, "shape") and v.shape:
@@ -234,17 +228,17 @@ def print_params(params, grid_shape=None):
             return f"{v:.6g}"
         return str(v)
 
-    def _section(title, keys):
+    def _section(title, keys, values=d):
         print(f"  {title}:")
         for k in keys:
-            if k in d:
-                print(f"    {k:<24s} {_fmt(d[k])}")
+            if k in values:
+                print(f"    {k:<24s} {_fmt(values[k])}")
 
     _section("solver", solver_keys)
     _section("dissipation", dissipation_keys)
     _section("species", species_keys)
     _section("geometry", geometry_keys)
-    _section("grid", grid_keys)
+    _section("grid", ("kxmax", "kymax"), geometry)
 
     if grid_shape is not None:
         labels = ["nvpar", "nmu", "ns", "nkx", "nky"]

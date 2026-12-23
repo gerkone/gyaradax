@@ -11,6 +11,7 @@ from scipy.special import i0e, j0, jv
 
 from gyaradax.backends import create_ops
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
+from gyaradax.solver.cfl import advection_bound
 from gyaradax.solver.rk4 import default_state, gksolve
 from verification.coupling import kinetic_slab, potential_factors, triad_spectrum, zonal_triad
 from verification.sbp_slab import evolve, slab
@@ -47,8 +48,7 @@ def test_n2_signed_interactions():
 
 def test_n3_zonal_generation_and_adaptive_transfer():
     g, p = kinetic_slab(6, 3, width=2, ny=2, electromagnetic=False)
-    # A parallel-constant state eliminates streaming. Lower its CFL cost so
-    # the nonlinear controller determines the actual step sequence.
+    # reduce the streaming bound for this parallel-constant state
     g.update(ffun=jnp.full(8, 0.002))
     p = replace(p, adaptive_dt=True, dt=1.0)
     pre = linear_precompute(g, p)
@@ -64,20 +64,22 @@ def test_n3_zonal_generation_and_adaptive_transfer():
     assert_allclose(zonal, potential(prediction)[2], atol=2e-13, rtol=1e-13)
     print("N3 zonal derivative", complex(zonal[0]))
     errors = []
-    for safety, steps in ((0.15, 12), (0.075, 24), (0.0375, 48)):
-        run = replace(p, fac_dtim_nl=safety)
-        out, (phi, _), state, info = gksolve(u, g, run, default_state(2), steps, pre, True)
+    bracket = float(advection_bound(phi, None, None, pre))
+    for fraction, steps in ((0.15, 12), (0.075, 24), (0.0375, 48)):
+        # start below the ceiling so that the controller changes the step
+        run = replace(p, dt=fraction * np.sqrt(8) / bracket)
+        start = replace(default_state(2), next_dt=jnp.float64(0.8 * run.dt))
+        out, (phi, _), state, info = gksolve(u, g, run, start, steps, pre, True)
         dt = np.asarray(info["dt_used"])
         assert_allclose(state.time, sum(dt), atol=2e-14, rtol=0)
         assert np.ptp(dt) > 0.001 * dt[0] and np.all(dt > 0)
-        assert np.all(dt < np.minimum(info["dt_lin"], run.dt))
-        assert_allclose(dt[1:], np.minimum(dt[:-1] * 1.05, info["dt_nl"][:-1]), rtol=1e-13)
+        assert np.all(dt <= np.minimum(info["dt_lin"], run.dt)) and np.all(dt < info["dt_edge"])
         ref = solve_ivp(rhs, (0, sum(dt)), initial.ravel(), method="DOP853", rtol=1e-12, atol=1e-14)
         assert ref.success
         target = ref.y[:, -1].reshape(initial.shape)
         assert abs(potential(target)[2]) > 0.01
         errors.append(np.linalg.norm(out - triad_spectrum(target)) / np.linalg.norm(u))
-        print("adaptive N3", safety, dt.min(), dt.max(), sum(dt), errors[-1])
+        print("adaptive N3", fraction, dt.min(), dt.max(), sum(dt), errors[-1])
         assert_allclose(phi[:, 4, 0], potential(target)[2], atol=2e-5, rtol=0)
     assert np.all(np.asarray(errors[1:]) < np.asarray(errors[:-1]) / 10)
     assert errors[-1] < 2e-7

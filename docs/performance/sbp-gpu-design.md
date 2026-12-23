@@ -31,7 +31,7 @@ complex128 state, and $F_o$ for the number of oriented open ends.
 | Streaming, scalar face penalty, raw curvature | Shared $s$ line, four samples from each linked neighbour | Main block, no external stencil result |
 | Trapping, weighted adjoint, velocity dissipation | Radius two in $v$, same $(a,m,p)$ | Five values in registers per thread |
 | Drift, drive, hyperdiffusion, field lifts, RK4 | Pointwise after fields and face corrections arrive | Same thread, write accumulator, next state when needed, and next sums |
-| Step boundary | CFL from stage fields, diagnostics and possible normalization | Retain small fields, refresh any changed sums |
+| Step boundary | RK4 rate and energy balance, diagnostics and possible normalization | Retain small fields, refresh any changed sums |
 
 The stage graph is
 
@@ -293,8 +293,7 @@ state-sized $h,x,d$, adjoint or linear RHS buffers belong in this design.
 Use stage 4's final state for the next sums and the end-of-step field
 diagnostic. Feed those into stage 1 of the next step inside the compiled
 loop. Bootstrap after arbitrary input changes. Refresh affected moments
-after projection, filtering or normalization. Keep the four small stage
-fields for the CFL calculation or immediately reduce their gradients.
+after projection, filtering or normalization. Keep the four stage fields for the adaptive timestep. Reduce the stage differences before releasing their buffers and evaluate the drift bound from the end fields.
 A standalone linear RHS call needs its own input reduction and writes a
 full rate. Its traffic cannot use the steady-state RK budget.
 

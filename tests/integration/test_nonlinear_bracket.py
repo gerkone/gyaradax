@@ -73,3 +73,34 @@ def test_apar_uses_prepared_gyroaverage(backend, mixed_precision):
     expected = evaluate(shared)
     assert float(jnp.linalg.norm(expected)) > 0
     np.testing.assert_array_equal(evaluate(jnp.zeros_like(shared)), 0)
+
+
+def test_advection_bound_against_discrete_bracket_spectrum():
+    """A zonal A_parallel shear couples adjacent radial sidebands at fixed ky."""
+    import jax
+
+    from gyaradax.solver.cfl import advection_bound
+
+    df, geometry, params, _ = noisy_case(
+        "em/nl_em_apar.yaml", {"nvpar": 4, "nmu": 2, "ns": 8, "nkx": 7, "nky": 2},
+        backend="jax",
+        mixed_precision=False,
+    )
+    pre = stage_coefficients(geometry, params)
+    ops = create_ops(pre, params)
+    zero = jnp.zeros(df.shape[-3:], dtype=df.dtype)
+    center = pre.grid.ixzero
+    apar = zero.at[:, center - 1, 0].set(0.5j).at[:, center + 1, 0].set(-0.5j)
+    bound = advection_bound(zero, apar, None, pre)
+    width = df.shape[-2]
+
+    def column(k):
+        source = jnp.zeros_like(df).at[..., k, 1].set(1)
+        return ops.nonlinear_term_iii(source, zero, apar=apar)[..., 1]
+
+    # a sine shear gives a tridiagonal radial shift with open ends
+    matrices = jax.jit(jax.vmap(column, out_axes=-1))(jnp.arange(width))
+    eigenvalues = np.linalg.eigvals(np.asarray(matrices))
+    np.testing.assert_allclose(eigenvalues.real, 0, atol=1e-12)
+    omega = np.max(abs(eigenvalues))
+    np.testing.assert_allclose(omega, bound * np.cos(np.pi / (width + 1)), rtol=2e-13)

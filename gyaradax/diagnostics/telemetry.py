@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import glob
 import json
+import math
 import os
 import shutil
 import socket
@@ -143,6 +144,14 @@ class RunTelemetry:
                     "mean": float(dt.mean()),
                     "max": float(dt.max()),
                 }
+                retries = np.asarray(dt_info["retries"])
+                record["dt"]["retries"] = int(retries.sum())
+                # gradient power that the integrator dissipated over the block
+                damping, drive = (
+                    float(np.sum(dt * np.asarray(dt_info[k]))) for k in ("damping", "drive")
+                )
+                if math.isfinite(damping) and math.isfinite(drive) and drive > 0:
+                    record["time_step_damping"] = damping / drive
         self._write(record)
 
     def close(self, total_wall: float, steps: int, status: str = "completed") -> None:

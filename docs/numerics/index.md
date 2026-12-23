@@ -285,10 +285,40 @@ Explicit fourth-order Runge-Kutta (GKW `rk4`, {func}`~gyaradax.solver.rk4.gkstep
 
 - **Linear timestep.** At setup we bound the RK4 modal stability cap of the field-coupled linear stage in each independent $k_y$ block, including $k_y=0$. An unfiltered Gaussian power bound on the spectral radius gives a cap from the RK4 left half-disk and sets the trial scale $\tau$ near the imaginary-axis crossing. An independent Gaussian vector bounds the filtered polynomial $p(\tau L)=(\tau L)R(\tau L)$. Each bound uses 256 powers, with total failure probability at most $10^{-16}$ across both bounds and all blocks. Mapping the measured filter level to the outermost left-half-plane exit of $|R(z)| \le 1$ yields a lower bound on the first RK4 crossing without converging eigenvectors or depending on cluster spacing. Stationary modes and physically growing modes impose no absolute-stability restriction; use timestep refinement to resolve the frequency, damping and transport accuracy of driven modes.
 - Both fixed and adaptive runs cap the input step at the cached modal cap times `fac_dtim_est` (default 0.95). Rebuild the coefficients when the linear operator changes. Autodiff treats timestep selection as discrete control and differentiates the dynamics at the selected step.
-- **Nonlinear timestep.** With `adaptive_dt`, the additional limit is $2/m$ times `fac_dtim_nl`, with $m$ the largest over the four stages of $\max|\nabla\phi|$ and $2v_{R,\max}v_{\parallel,\max}\max|\nabla A_\parallel|$. The step grows by at most 5% per iteration.
+- **Adaptive step.** Nonlinear runs with `adaptive_dt` measure the fastest mode from the four stages of each step and place it next to the RK4 stability boundary ([method](#measured-rk4-step)). `dt` and `fac_dtim_est` times the linear cap stay upper bounds on the step.
 - **Linear runs** renormalise every `naverage` steps. The growth rate of each $k_y$ is $\gamma = \ln(A_\mathrm{end}/A_\mathrm{start})/\Delta t_\mathrm{window}$ with the amplitude $A(k_y)^2 = \Delta s \sum_s\sum_{k_x\in\mathrm{chain}} |\phi|^2$ over the chain through $k_x = 0$ (GKW `diagnos_growth_freq`). The linear operator is also available to an eigenvalue solver
   ({func}`~gyaradax.solver.eigenvalue.eigensolve`, GKW `eiv_integration`), which
   finds subdominant and damped modes.
+
+### Measured RK4 step
+
+A step takes $u$ to $v$ through the stage states $Y_1=u,Y_2,Y_3,Y_4$. The method uses three differences of these states and needs no further evaluation of the right-hand side:
+
+$$D_1=\tfrac13(Y_3-Y_2),\qquad D_2=Y_4-2Y_3+u,\qquad V=v-Y_4.$$
+
+**Mode rate.** For a linear operator $L$, $D_2=3hLD_1$. At fixed species and $\mu$, streaming, the mirror force, drifts and the bracket together act as a skew operator $S$, not on $g$ but on the free-energy variable $H(g)=g+(ZF_M/T)\chi(g)$. Streaming and the mirror force conserve the particle energy, and drifts and the bracket act at fixed velocity, so $S$ is skew under every weight that depends on $F_M$ alone. Hence
+
+$$|z|=\frac{\|D_2\|}{3\,\|H(D_1)\|}\le h\,\|S\|,\qquad \mathrm{Re}\,z=\frac{\langle H(D_1),D_2\rangle}{3\,\|H(D_1)\|^2}.$$
+
+The fields of $D_1$ are $\tfrac13$ of the difference of the fields solved at $Y_3$ and $Y_2$, so no further field solve is needed. For a single mode the values are exact. For several undamped modes $|z|^2$ is an average of $(h\omega)^2$ with weights $(h\omega)^4|u_\omega|^2$, which favours the fastest excited modes. The rate contains streaming, drifts, collisions, dissipation, field coupling and the bracket together, with no model of how they combine.
+
+**Norms.** The sums run over $v_\parallel$ and the perpendicular and parallel grid for each species and $\mu$, with the free-energy weight divided by $F_M$. This weight counts a distribution proportional to $F_M$ equally at every velocity, so the fast modes at the velocity endpoints stay visible. A sum at fixed $v_\parallel$ is not closed under the mirror force, and a norm of $D_1$ in place of $H(D_1)$ is not closed under the fields; both overestimate the rate. The same ratio formed with the global free energy covers waves of the fields that span all velocities. The load of a block is $|z|/r(\arg z)$, where $r$ is the distance to the boundary of $|R(z)|\le1$ along the ray of $z$. Positive $\mathrm{Re}\,z$ counts as zero, so physical growth does not reduce the step. A block with $\|D_2\|$ below 64 rounding units has no measurable rate and does not limit the step.
+
+**Next step.** The largest load is placed at $\sqrt{7/8}\approx0.935$ of the boundary. On the imaginary axis this is $h\omega=\sqrt7$. The feedback between the step and the amplitude of the fastest mode is stable for targets $(h\omega)^2$ between 6.875 and 8. The proposal is scaled by $(\omega_L+\Omega_\mathrm{old})/(\omega_L+\Omega_\mathrm{new})$ to follow changes of the drift within the step, and grows by at most 5% per step. Here $\omega_L=\sqrt8/h_L$ comes from the linear cap $h_L$, and $\Omega=K_x\|u_x\|_\infty+K_y\|u_y\|_\infty$ bounds the frequency of the bracket with frozen fields, with $K_x,K_y$ the largest retained wavenumbers and $(u_x,u_y)$ the drift of the gyroaveraged $\chi$ on the padded grid. The first step of a run has no measurement and uses $h=\sqrt7/(\omega_L+\Omega)$, which assumes that the two frequencies add. The proposal is part of the restart state.
+
+**Retries.** A step is repeated from its incoming state with a smaller $h$ if it is not finite or if $|R(z)|\,|R(i\sqrt7)|>1$ for some block, that is, if one step at the target could not undo the amplification. After eight failed trials the run is marked as diverged and keeps its last accepted time and step. Other members of a batch continue.
+
+**Differentiation.** The retry loop carries one distribution and its moments. Only the proposed timestep changes on rejection. Each rejection multiplies the proposal by a factor determined by the measured load or by $1/2$. The measurement has zero tangent, so the derivative of the accepted step size with respect to the incoming proposal is the ratio of those two step sizes. JAX linearizes the final trial from the incoming state at the recorded timestep. Reverse mode recomputes its stages from that state. It saves no stage history for rejected trials.
+
+**Damping by the time step.** The change of the free energy $W$ over a step is the power of the semidiscrete equations at the stages plus the work of the integrator,
+
+$$\Delta W=\tfrac12\left(|V|^2-\tfrac13|D_2|^2-2\langle D_1,D_2\rangle\right),$$
+
+with the inner product of $W$, including the field energy. The identity assumes the same quadratic form at every stage and at the end of the step. At the [constrained Fourier origin](sbp-origin.md), the rate and damping sums use the ordinary SBP mass, while the origin operator uses cut-cell weights. For a nonzero constrained origin the reported damping has not been verified against the physical free-energy balance.
+
+`dt_history.npz` stores `damping` $=-\Delta W/h$ and `drive`, the power of the background gradients at the start of the step. The telemetry records their ratio over each block as `time_step_damping`. The value is reported and does not limit the step. It is negative where strongly damped modes dominate, because the stages then overestimate the physical dissipation.
+
+**Limits.** A mode that is not excited is not seen. If rounding or forcing excites a mode beyond the boundary, its growth can bring it into the measurement and reduce the step. The feedback does not guarantee stability for an arbitrary state. At the boundary RK4 damps modes somewhat below the largest frequency by up to a factor of two per step. The bound on $|z|$ inherits the truncation error of the discrete mirror force, which is skew only in the limit of a fine velocity grid. In synthetic states with kinetic electrons the measured rate exceeds the largest frequency by up to 60% with 16 points in $v_\parallel$, 20% with 32 and 5% with 48 (16 points along the field line). A block with a steep, strongly populated tail is also driven by changes of the fields through its own gradients, which gave 24% in one state. An overestimate shortens the step and does not affect stability.
 
 ## Diagnostics
 
@@ -298,7 +328,7 @@ Fluxes, spectra and growth rates are computed from the physical $f$ (GKW `get_f_
 
 Implemented as in GKW: the terms above, electrostatic and electromagnetic
 ($A_\parallel$, $B_\parallel$) fields, adiabatic and kinetic electrons, the
-collision frequencies, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the nonlinear CFL estimate, the initial conditions (`finit`) and the GKW input format.
+collision frequencies, the Coriolis drift and the $u'$ drive, s-α, circular, Miller and `geom.dat` geometry, the initial conditions (`finit`) and the GKW input format.
 
 Choices that differ:
 
@@ -311,6 +341,7 @@ Choices that differ:
 | parallel dissipation | plain upwind | linked SBP with curvature damping (default) or characteristic upwinding. The native stencil uses plain upwind with optional conservative projection (`disp_par_conserve`) |
 | collision discretization | face differences | Maxwellian-weighted pitch scattering and fitted radial fluxes |
 | linear timestep | coefficient-based estimate | RK4 crossing of field-coupled eigenmodes, including collisions |
+| nonlinear timestep | separate gradient maxima for electrostatic and parallel magnetic advection | mode rate measured from the RK4 stages, placed next to the stability boundary |
 | EM fluxes | separate files for $A_\parallel$ and $B_\parallel$ | one summed triple per species |
 | geometry default of `compute_geometry` | s-α | circular (`compute_geometry_from_input` keeps GKW's s-α) |
 

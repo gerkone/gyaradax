@@ -155,8 +155,6 @@ class TestAmpereCandyMoment:
             "naverage": 10,
             "disp_par": 0.1,
             "disp_vp": 0.1,
-            "kxmax": float(geometry["kxmax"]),
-            "kymax": float(geometry["kymax"]),
             "shat": 1.07,
             "q": 1.57,
             "eps": 0.177,

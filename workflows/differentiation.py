@@ -23,14 +23,7 @@ def linear_geometry():
 
 def forward(geometry, rlt, rln=2.22, disp_par=0.1):
     """Return potential and signed growth, retaining the drive inside the AD boundary."""
-    keys = (
-        "q",
-        "shat",
-        "eps",
-        "signB",
-        "kxmax",
-        "kymax",
-    )
+    keys = ("q", "shat", "eps", "signB")
     params = GKParams(
         backend="jax",
         parallel_closure="native",

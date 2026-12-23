@@ -6,7 +6,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jax.sharding import NamedSharding, PartitionSpec
 
+from gyaradax import sharding
 from gyaradax.backends.planning import (
     BracketPlan,
     BracketStrategy,
@@ -18,8 +20,10 @@ from gyaradax.backends.planning import (
 )
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import FieldCoefficients
-from gyaradax.solver.cfl import estimate_stage_timestep
+from gyaradax.solver.cfl import advection_bound
+from gyaradax.solver.stability import MAX_GAIN, TARGET, Metric, StepWork, step_work
 from gyaradax.solver.stages import StageFields, run_stages
+from tests.support.sharding import collective_sizes
 
 
 class _ScalarOps:
@@ -106,31 +110,239 @@ def test_explicit_barriers_only_on_intermediate_stages():
     ops.pre = SimpleNamespace(sbp=None)
 
     def advance(df, dt):
-        return run_stages(
-            df, {}, GKParams(), ops, dt, None, ops.execution
-        ).df
+        return run_stages(df, {}, GKParams(), ops, dt, None, ops.execution).df
 
     graph = jax.make_jaxpr(advance)(1.0, 0.25)
     assert sum(eq.primitive.name == "optimization_barrier" for eq in graph.jaxpr.eqns) == 3
 
 
-def test_cfl_includes_intermediate_electromagnetic_peak():
-    pre = SimpleNamespace(
+def _drift_coefficients(bessel):
+    kx = jnp.array([-2.0, 0.0, 2.0])
+    ky = jnp.array([0.0, 3.0])
+    return SimpleNamespace(
         spectral=SimpleNamespace(
-            mrad=1,
-            mphi=4,
-            mphiw3=3,
-            jind=jnp.array([0]),
-            lxinv=1.0,
-            lyinv=1.0,
+            mrad=8, mphi=8, mphiw3=5, jind=jnp.array([7, 0, 1]), dum_s=jnp.array([-2.0, 0.5])
         ),
-        grid=SimpleNamespace(
-            vpmax=3.0, vthrat_max=2.0, kx_b=jnp.zeros(1), ky_b=jnp.array([0.0, 1.0])
+        grid=SimpleNamespace(kx_b=kx, ky_b=ky),
+        species=SimpleNamespace(bessel=bessel),
+        fields=SimpleNamespace(
+            apar_chi_vfac=jnp.array([4.0, 1.0, -3.0]).reshape(3, 1, 1, 1, 1),
+            bpar_chi_factor=jnp.array(-0.25),
         ),
     )
-    # A single ky=1 coefficient has peak real-space gradient 2 after FFT scaling.
-    mode = jnp.array([[[0.0, 1.0]]])
-    fields = tuple(StageFields(mode * p, mode * a) for p, a in [(1, 0), (3, 0), (2, 2), (1, 1)])
-    assert estimate_stage_timestep(fields, pre, GKParams(non_linear=True)) == 1 / 3
-    em = GKParams(non_linear=True, nlapar=True, sbp_origin="frozen")
-    assert estimate_stage_timestep(fields, pre, em) == 1 / 24
+
+
+def test_advection_bound_includes_electromagnetic_peak():
+    pre = _drift_coefficients(jnp.array(0.75))
+    # sin(kx*x) + sin(ky*y) has derivative peaks |kx| and |ky|.
+    mode = jnp.zeros((2, 3, 2), dtype=complex)
+    mode = mode.at[:, 0, 0].set(0.5j).at[:, 2, 0].set(-0.5j).at[:, 1, 1].set(-0.5j)
+    mode = mode * jnp.array([1.0, 3.0])[:, None, None]
+    # the positive velocity endpoint gives chi = 8.5 * mode on the first plane
+    np.testing.assert_allclose(advection_bound(2 * mode, 2 * mode, -4 * mode, pre), 2 * 8.5 * 12)
+    np.testing.assert_allclose(advection_bound(3 * mode, None, None, pre), 2 * 2.25 * 12)
+
+
+@pytest.mark.multi_device
+@pytest.mark.parametrize("axis", ["n_gpus_sp", "n_gpus_mu"])
+def test_drift_fft_keeps_velocity_blocks_local(axis):
+    mesh = sharding.build_mesh(GKParams(**{axis: 2}).execution)
+    layout = NamedSharding(mesh, PartitionSpec("sp", None, "mu"))
+    bessel = jax.ShapeDtypeStruct((2, 1, 4, 2, 3, 2), jnp.float64, sharding=layout)
+    field = jax.ShapeDtypeStruct((2, 3, 2), jnp.complex128)
+
+    def bound(j0, phi, apar):
+        return advection_bound(phi, apar, None, _drift_coefficients(j0))
+
+    compiled = jax.jit(bound).lower(bessel, field, field).compile().as_text()
+    assert not list(collective_sizes(compiled, "all-gather"))
+    assert max(collective_sizes(compiled, "all-reduce")) == np.dtype(np.float64).itemsize
+
+
+class _ModeOps(_ScalarOps):
+    """Independent modes y' = rate * y without fields."""
+
+    def __init__(self, rate):
+        super().__init__(RKStrategy.EXPLICIT)
+        self.rate = rate
+        self.pre = SimpleNamespace(
+            sbp=None,
+            grid=SimpleNamespace(ky_b=0.0),
+            species=SimpleNamespace(bessel=0.0, drive_per_ky=0.0, dmaxwel_fm_ek=None),
+        )
+
+    def linear_stage(self, dg, geometry, params, *, carry, plan):
+        return self.rate(dg), jnp.zeros(dg.shape[-3:], dg.dtype), None, None
+
+
+def _measure(rate, df, dt):
+    ops = _ModeOps(rate)
+    params = GKParams(mixed_precision=False)
+    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5))
+    result = run_stages(df, {}, params, ops, dt, None, ops.execution, metric)
+    work = step_work(result.sums, result.fields, result.fields[0], dt, params)
+    return result.df, work
+
+
+@pytest.mark.parametrize("angle", [90, 100, 120, 150, 180])
+def test_measured_mode_reaches_the_rk4_boundary(angle):
+    """At the step predicted by the measurement the actual amplification is one."""
+    lam = 3.7 * np.exp(1j * np.radians(angle))
+    df = jnp.full((1, 1, 1, 1, 1), 0.3 - 0.2j)
+    for dt in (0.02, 0.4, 0.8):
+        out, work = _measure(lambda y: lam * y, df, dt)
+        np.testing.assert_allclose(abs(out / df).item(), work.gain, rtol=1e-9)
+        out = _measure(lambda y: lam * y, df, dt / work.load)[0]
+        np.testing.assert_allclose(abs(out / df).item(), 1, atol=2e-5)
+    assert _measure(lambda y: -1j * np.sqrt(7) * y, df, 1.0)[1].load == pytest.approx(TARGET)
+
+
+def test_real_mode_at_the_roundoff_boundary():
+    from gyaradax.solver.stability import _rates
+
+    # the square of the rounded root exceeds two
+    load, gain = _rates(1.0, -3 * np.sqrt(2.0), 18.0)
+    assert np.isfinite(load)
+    np.testing.assert_allclose(gain, 13 / 6 - 4 * np.sqrt(2.0) / 3)
+
+
+def test_growth_and_rounding_do_not_limit_the_step():
+    df = jnp.ones((1, 3, 1, 1, 1), complex)
+    # a growing block, a stationary block and a block at the rounding level
+    rate = jnp.array([0.3, 0.0, 1e-9j]).reshape(1, 3, 1, 1, 1)
+    load = _measure(lambda y: rate * y, df, 1.0)[1].load
+    assert 0 < load < 0.15
+
+
+def test_integrator_work_of_a_nonlinear_step():
+    """The stage sums reproduce the energy change that the slopes do not explain."""
+    key = jax.random.split(jax.random.PRNGKey(4), 2)
+    df = jax.random.normal(key[0], (2, 3, 2, 4, 3)) + 1j * jax.random.normal(
+        key[1], (2, 3, 2, 4, 3)
+    )
+
+    def rate(y):
+        return (1j * jnp.roll(y, 1, -1) - 0.2 * y) * (1 + abs(y) ** 2)
+
+    dt = 0.11
+    out, work = _measure(rate, df, dt)
+    k1 = rate(df)
+    k2 = rate(df + dt / 2 * k1)
+    k3 = rate(df + dt / 2 * k2)
+    k4 = rate(df + dt * k3)
+    stages = (df, df + dt / 2 * k1, df + dt / 2 * k2, df + dt * k3)
+    power = sum(
+        b * np.vdot(y, k).real
+        for b, y, k in zip((1 / 6, 1 / 3, 1 / 3, 1 / 6), stages, (k1, k2, k3, k4), strict=True)
+    )
+    change = (np.vdot(out, out) - np.vdot(df, df)).real / 2
+    np.testing.assert_allclose(work.damping, power - change / dt, rtol=1e-10)
+
+
+@jax.tree_util.register_static
+class _TrialOps:
+    pre = SimpleNamespace(linear_dt_limit=1.0)
+
+
+def _mock_step(monkeypatch, body):
+    """Replace the RK step by ``body(df, dt) -> (candidate, load, gain)``."""
+    from dataclasses import replace
+
+    from gyaradax.solver import rk4
+
+    def step(df, geometry, params, state, ops, dt, sums, plan, metric):
+        candidate, load, gain = body(df, dt)
+        state = replace(state, time=state.time + dt, step=state.step + 1)
+        work = StepWork(load, gain, jnp.float64(0), jnp.float64(0))
+        return candidate, (StageFields(df, None, None), work), state, sums
+
+    monkeypatch.setattr(rk4, "_rk_step", step)
+    monkeypatch.setattr(rk4, "advection_bound", lambda *args: jnp.float64(0))
+    ops = _TrialOps()
+
+    def advance(df, dt, ceiling=1.0):
+        carry = (df, rk4.default_state(), jnp.float64(dt), None, jnp.float64(0))
+        return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling)
+
+    return advance
+
+
+def test_batched_retries_scale_the_proposal_tangent(monkeypatch):
+    def body(df, dt):
+        gain = jnp.where(dt > 0.25, jnp.nan, 1.0)
+        return df * (1 + dt), gain, gain
+
+    advance = _mock_step(monkeypatch, body)
+
+    def loss(df, dt):
+        return advance(df, dt)[0][0]
+
+    values = jnp.array([2.0, 3.0, 4.0])
+    proposals = jnp.array([0.2, 0.4, 0.8])
+    grad = jax.jit(jax.vmap(jax.grad(loss, (0, 1))))
+    d_df, d_dt = grad(values, proposals)
+    np.testing.assert_allclose(d_df, 1.2)
+    np.testing.assert_allclose(d_dt, [2.0, 1.5, 1.0])
+
+
+@pytest.mark.parametrize("bad_output", ["load", "distribution"])
+def test_nonfinite_trial_retries_and_differentiates_accepted_step(monkeypatch, bad_output):
+    def body(df, dt):
+        bad = dt > 0.25
+        load = jnp.where(bad & (bad_output == "load"), jnp.nan, dt)
+        return jnp.where(bad & (bad_output == "distribution"), jnp.nan, df * (1 + dt)), load, load
+
+    advance = _mock_step(monkeypatch, body)
+
+    def evolve(df):
+        out, info = advance(df, 0.4)
+        return out[0], (info[0], info[-1])
+
+    (output, (dt, retries)), gradient = jax.value_and_grad(evolve, has_aux=True)(2.0)
+    np.testing.assert_allclose([dt, output, gradient, retries], [0.2, 2.4, 1.2, 1])
+
+
+def test_controller_targets_the_measured_edge(monkeypatch):
+    """Growth is limited, the ceiling holds and only damping gains beyond one step retry."""
+    rate = 2.0  # the edge lies at dt = 0.5
+    advance = _mock_step(monkeypatch, lambda df, dt: (df + dt, rate * dt, (rate * dt) ** 7))
+    for dt, following in ((0.1, 0.105), (0.48, TARGET / rate), (0.5, TARGET / rate)):
+        out, info = advance(1.0, dt)
+        np.testing.assert_allclose([info[0], out[2], info[1]], [dt, following, 0.5])
+    np.testing.assert_allclose(advance(1.0, 0.1, ceiling=0.1)[0][2], 0.1)
+    assert (1.06) ** 7 < MAX_GAIN < 1.2**7
+    assert advance(1.0, 0.53)[1][-1] == 0
+    out, info = advance(1.0, 0.6)
+    np.testing.assert_allclose([info[0], info[-1]], [TARGET / rate, 1])
+
+
+def test_last_trial_and_nonfinite_step(monkeypatch):
+    def body(df, dt):
+        gain = jnp.where(dt > 2**-7, jnp.nan, 1.0)
+        return df + dt, gain, gain
+
+    advance = _mock_step(monkeypatch, body)
+    out, info = advance(1.0, 1.0)
+    np.testing.assert_array_equal([out[0], info[0], info[-1]], [1 + 2**-7, 2**-7, 7])
+    for dt, retries in ((2.0, 7), (jnp.nan, 0)):
+        out, info = advance(1.0, dt)
+        assert np.isnan(out[0]) and np.isnan(info[0])
+        assert out[1].step == 0 and info[-1] == retries
+
+
+def test_batched_retry_exhaustion_preserves_other_run(monkeypatch):
+    def body(df, dt):
+        load = jnp.where(df < 0, jnp.nan, 0.1)
+        return df + dt, load, load
+
+    advance = _mock_step(monkeypatch, body)
+
+    def solve(df):
+        out, info = advance(df, 0.1, 0.1)
+        return out[0], out[1].step, out[1].time, info[0]
+
+    values, steps, times, dt = jax.jit(jax.vmap(solve))(jnp.array([-1.0, 1.0]))
+    assert np.isnan(values[0]) and np.isnan(dt[0])
+    np.testing.assert_array_equal(steps, [0, 1])
+    np.testing.assert_allclose(times, [0.0, 0.1])
+    np.testing.assert_allclose([values[1], dt[1]], [1.1, 0.1])

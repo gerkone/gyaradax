@@ -53,7 +53,7 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
         krhomax=krhomax,
     )
     p_on = _base_params(
-        geom, backend="jax", parallel_closure=closure, collisions=True, coll_freq=0.5
+        backend="jax", parallel_closure=closure, collisions=True, coll_freq=0.5
     )
     p_off = replace(p_on, collisions=False)
     pre_on = linear_precompute(geom, p_on)

@@ -113,7 +113,6 @@ def build_jind(nkx: int, mrad: int, ixzero: int) -> jnp.ndarray:
 def _precompute_shared(geometry, params, kx, ky):
     """Species-independent geometry, topology, dissipation and FFT layout."""
     nkx, nky = kx.shape[0], ky.shape[0]
-    vpgr = jnp.asarray(geometry["vpgr"], dtype=jnp.float64)
     efun = geometry.get("efun", jnp.ones_like(geometry["bn"]))
     # concrete python ints: these land in GKPre's aux (jit-static metadata), so
     # they must be hashable. Topology entries are always concrete, even when
@@ -130,24 +129,6 @@ def _precompute_shared(geometry, params, kx, ky):
     kx_b = jnp.reshape(kx, (1, 1, 1, -1, 1))
     ky_b = jnp.reshape(ky, (1, 1, 1, 1, -1))
 
-    # NL CFL length-inverse factors: lxinv = 1/lx with lx = 2π/kx_min
-    # (GKW mode.f90:740). Single-mode runs fall back to the grid max.
-    ixz_arr = jnp.asarray(ixzero, dtype=jnp.int32)
-    if nkx > 1:
-        idx = jnp.clip(ixz_arr + 1, 0, nkx - 1)
-        lxinv = jnp.where(
-            ixz_arr + 1 < nkx,
-            jnp.abs(kx[idx]) / (2.0 * jnp.pi),
-            jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64),
-        )
-    else:
-        lxinv = jnp.asarray(params.numerics.kxmax / (2.0 * jnp.pi), dtype=jnp.float64)
-    lyinv = (
-        ky[1] / (2.0 * jnp.pi)
-        if nky > 1
-        else jnp.asarray(params.numerics.kymax / (2.0 * jnp.pi), dtype=jnp.float64)
-    )
-
     # normalize fourth-order dissipation by the actual grid maxima
     kymax_n = jnp.asarray(geometry["kymax"], dtype=jnp.float64)
     kxmax_n = jnp.asarray(geometry["kxmax"], dtype=jnp.float64)
@@ -163,8 +144,6 @@ def _precompute_shared(geometry, params, kx, ky):
         ky_b=ky_b if params.physics.adiabatic_electrons else ky_b[None],
         hyper=hyper,
         dvp=_static(float, geometry["dvp"], "geometry['dvp']"),
-        vpmax=jnp.max(jnp.abs(vpgr)),
-        vthrat_max=jnp.max(jnp.abs(jnp.asarray(params.physics.vthrat, dtype=jnp.float64))),
         sgr_dist=_static(float, geometry["sgr_dist"], "geometry['sgr_dist']"),
         ixzero=ixzero,
         iyzero=iyzero,
@@ -173,8 +152,6 @@ def _precompute_shared(geometry, params, kx, ky):
         mphi=mphi,
         mphiw3=mphiw3,
         mrad=mrad,
-        lxinv=jnp.asarray(lxinv, dtype=jnp.float64),
-        lyinv=jnp.asarray(lyinv, dtype=jnp.float64),
         jind=build_jind(nkx, mrad, ixzero),
         dum_s=-jnp.asarray(efun, dtype=jnp.float64),
     )
