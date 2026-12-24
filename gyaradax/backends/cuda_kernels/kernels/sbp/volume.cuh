@@ -1,21 +1,26 @@
 #pragma once
 
 #include <cooperative_groups/reduce.h>
+#include <gyaradax/memory/async.cuh>
 #include <gyaradax/ops/sbp/volume.cuh>
 #include <gyaradax/execution/sbp/volume.cuh>
 
 namespace sbp {
 
+// Each iteration consumes operands issued during the previous one. Phase-space samples and row
+// tables reach shared memory asynchronously, so only RK inputs wait for L2.
 template <VolumeTerms N, class Schedule>
 __device__ inline void sweep(const Volume<N> &p) {
     using namespace stencil;
     using Tile = typename Schedule::tile_type;
-    constexpr bool defer = VolumePolicy<N, Schedule>::defer(target_sm);
-    constexpr bool rk = N.rk;
     using Stream = typename Tile::Stream;
-    using Ring = typename Tile::Ring;
+    using Row = typename Tile::Row;
+    using Halo = typename Tile::Halo;
+    using Record = RowRecord<N>;
+    using Fields = HeldFields<N>;
+    constexpr bool rk = N.rk;
     constexpr int modes = Tile::modes, halo_rows = Tile::halo_rows, planes = Velocity5::size;
-    extern __shared__ Z smem[];
+    extern __shared__ __align__(16) char smem[];
     int lane = threadIdx.x % modes, row = threadIdx.x / modes;
     int kb = blockIdx.x, a = blockIdx.z / p.nm, mu = blockIdx.z % p.nm, amu = blockIdx.z;
     if constexpr (N.upwind()) {
@@ -28,82 +33,208 @@ __device__ inline void sweep(const Volume<N> &p) {
     // balance the strips so the boundary closure fits at both ends
     int tile = blockDim.x / modes;
     auto [start, stop] = strip_bounds(tile, blockIdx.y, gridDim.y, p.ns);
-    int s = start + row;
+    int s = start + row, nrows = stop - start;
     // cell indexes (a,mu,s), u adds the fourier point, c includes velocity
     int cell = amu * p.ns + s, j = s * p.nk + k;
     int u = cell * p.nk + k;
     bool live = s < stop && k < p.nk;
-    size_t stride = size_t(p.nm) * p.ns * p.nk;
-    size_t base = (size_t(a) * p.nv * p.nm + mu) * p.ns * p.nk;
-    // keep the velocity window of each spatial row contiguous
-    int nrows = stop - start;
-    Ring sample{smem, lane, nrows};
     EmLayout layout{p.nm, p.ns, p.nk};
-    auto slot = [&](int h) -> Z & {
-        return smem[Ring::elements(tile) + h * blockDim.x + threadIdx.x];
+
+    auto rows = reinterpret_cast<Row *>(smem);
+    auto halos = reinterpret_cast<Halo *>(rows + tile);
+    auto &block = *reinterpret_cast<BlockState *>(halos + 2 * halo_rows);
+    Row &own = rows[row];
+    auto slot = [&](int h) -> Z & { return own.cell[Row::sums + h][lane]; };
+    Z sums[Tile::spare ? N.moments() + 1 : 1]{};
+    auto moment = [&](int h) -> Z & {
+        if constexpr (Tile::spare) return sums[h];
+        else return own.cell[Row::moments + h][lane];
     };
-    auto moment = [&](int h) -> Z & { return slot(Tile::extra + h); };
     auto corr = [&, tile](int buf, int r) -> Z & {
-        int base_corr = Tile{tile, p.moment_count()}.corrections_begin();
-        int offset = buf * Tile::correction_rows(tile) + r - Correct4::lower;
-        return smem[base_corr + offset * modes + lane];
+        auto planes = reinterpret_cast<Z *>(&block + 1);
+        return planes[(buf * Tile::correction_rows(tile) + r - Correct4::lower) * modes + lane];
     };
     if constexpr (rk) {
-        for (int h = 0; h < Tile::extra; ++h)
-            slot(h) = {};
-        for (int h = 0; h < p.moment_count(); ++h)
-            moment(h) = {};
+#pragma unroll
+        for (int h = Row::sums; h < Row::cells; ++h) own.cell[h][lane] = {};
     }
+
     int side = s >= p.ns / 2, dist = side ? p.ns - 1 - s : s;
     int link = live ? p.links.read({side * p.nk + k}) : -1;
     // A reciprocal link needs all four peer rows, including for curvature damping.
     Chain chain{p.links, p.ns, p.nk};
     int halo = -1, halo_s = 0, halo_k = 0;
+    const bool edge = row < 2 * halo_rows;
     bool right = row >= halo_rows;
     int depth = row % halo_rows;
     int target = right ? nrows + depth : -1 - depth;
-    if (k < p.nk && row < 2 * halo_rows) {
+    auto halo_row = [&](int r) -> Halo & { return halos[r < 0 ? 2 * halo_rows + r : r - nrows]; };
+    Halo &own_halo = halo_row(edge ? target : -1);
+    if (edge) {
         int l = start + target;
-        if (l >= 0 && l < p.ns) {
-            if (depth < Stream::upper) {
-                halo = l * p.nk + k;
-                halo_s = l;
-                halo_k = k;
-            }
-        } else {
-            int peer = p.links.read({right * p.nk + k});
-            if (peer >= 0) {
-                halo_s = right ? depth : p.ns - 1 - depth;
-                halo_k = peer;
-                halo = halo_s * p.nk + peer;
-            }
+        bool internal = l >= 0 && l < p.ns;
+        halo_s = internal ? l : right ? depth : p.ns - 1 - depth;
+        if (k < p.nk) {
+            halo_k = internal ? (depth < Stream::upper ? k : -1) : p.links.read({right * p.nk + k});
+            if (halo_k >= 0) halo = halo_s * p.nk + halo_k;
         }
     }
+    const int face_slot = live && dist < halo_rows && link < 0 ? p.slots.read({side * p.nk + k}) : -1;
     int next_j = 0, next_h = 0;
+    const bool lifted = edge && depth < (right ? Correct4::upper : -Correct4::lower);
     if constexpr (N.upwind()) {
         if (live) [[likely]]
             next_j = chain.correction_next(j, s, k);
-        if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)) && halo >= 0)
-            next_h = chain.correction_next(halo, halo_s, halo_k);
+        if (lifted && halo >= 0) next_h = chain.correction_next(halo, halo_s, halo_k);
     }
-    // only the current plane crosses threads, v-3 was last read locally at v-1
-    if (live) [[likely]] {
-        int av0 = a * p.nv;
-        auto first = layout.at(a, av0, mu, s, j);
-        sample.interior(row, 3) = {};
-        sample.interior(row, 4) = {};
-        sample.interior(row, 0) = physical<N>(p, base + j, first);
-        sample.interior(row, 1) =
-            p.nv > 1 ? physical<N>(p, base + stride + j, layout.advance(first, 1)) : Z{};
+
+    // running position of the current plane
+    size_t i = (size_t(a) * p.nv * p.nm + mu) * p.ns * p.nk + j;
+    int av = a * p.nv, c = (av * p.nm + mu) * p.ns + s;
+    const Z *halo_source = p.g + i + (ptrdiff_t(halo) - j);
+    int halo_step = int(p.plane);
+    bool halo_live = halo >= 0;
+    if (edge) {
+        double weight = 0;
+        int l = start + target;
+        int open = k < p.nk && halo < 0 && depth < p.face_rank && (l < 0 || l >= p.ns)
+                       ? p.slots.read({right * p.nk + k}) : -1;
+        if (open >= 0) {
+            weight = p.basis.read({(size_t(open) * p.na * p.nm + amu) * p.face_rank + depth});
+            halo_source = p.face.data + size_t(av * p.face_rank + depth) * p.nf + open;
+            halo_step = p.face_rank * p.nf;
+            halo_live = true;
+        }
+        own_halo.basis[lane] = weight;
     }
-    auto halo_point = [&](int av) {
-        return layout.at(a, av, mu, halo_s, halo);
+    if (lane == 0) {
+        own.fold = p.correction_row.read({min(s, p.ns - 1)}) - start;
+        own.trace = dist < closure_rows && s < stop ? p.trace.read({dist}) : 0;
+    }
+    const bool mixed = [&] {
+        if constexpr (N.has_apar) return p.mixed.value;
+        else return false;
+    }();
+
+    // each lane stages the 16-byte parts of the row record that match its index
+    constexpr int turns = divide_up(Record::parts, modes);
+    const double *part[turns];
+    int part_step[turns];
+#pragma unroll
+    for (int h = 0; h < turns; ++h) {
+        constexpr int taps = volume_taps / 2, coeffs = taps + volume_coeffs / 2;
+        constexpr int linked = coeffs + Record::width / 2, peers = linked + Record::width / 2;
+        int m = lane + h * modes, width = Record::width;
+        const double *table = nullptr;
+        if (s >= stop || m >= Record::parts || (m >= peers && dist >= closure_rows)) {
+            width = 0;
+        } else if (m < taps) {
+            table = &p.taps[{c}] + 2 * m;
+            width = volume_taps;
+        } else if (m < coeffs) {
+            table = &p.coeff[{c}] + 2 * (m - taps);
+            width = volume_coeffs;
+        } else if (m < linked) {
+            table = &p.stream[stream_row_index{c}] + 2 * (m - coeffs);
+        } else if (m < peers) {
+            table = &p.stream[stream_row_index{p.count + c}] + 2 * (m - linked);
+        } else {
+            table = &p.peer[{c}] + 2 * (m - peers);
+            width = closure_rows;
+        }
+        part[h] = table;
+        part_step[h] = width * p.plane_cells;
+    }
+    auto stage_record = [&](int v) {
+        auto parts = reinterpret_cast<Z *>(&own.record[v & 1]);
+#pragma unroll
+        for (int h = 0; h < turns; ++h) {
+            if (!part[h]) continue;
+            async_copy::issue(parts[lane + h * modes], reinterpret_cast<const Z *>(part[h]), true);
+            part[h] += part_step[h];
+        }
     };
+    auto stage_sample = [&](Z &x, int v, size_t at) { async_copy::issue(x, p.g + at, v < p.nv); };
+    auto stage_halo = [&](int v) {
+        if (edge) async_copy::issue(own_halo.plane[v & 1][lane], halo_source, halo_live);
+        halo_source += halo_step;
+    };
+    // read by the other lanes before the next barrier, so it is staged two planes ahead
+    const int halo_cell = halo_s - s;
+    auto stage_halo_maxwell = [&](int v, int at) {
+        if constexpr (N.has_apar) {
+            if (!edge || lane) return;
+            async_copy::issue(*reinterpret_cast<Z *>(own_halo.skin.maxwell[v & 1]),
+                              reinterpret_cast<const Z *>(&p.coeff[{at + halo_cell}]), v < p.nv);
+        }
+    };
+    // one thread per velocity factor, which is absent past the last plane
+    const double *factor = nullptr;
+    auto bind = [&](int slot, const double *table, int ahead = 0) {
+        if (int(threadIdx.x) == slot && table) factor = table + ahead;
+    };
+    bind(0, &p.envelope[{av}]);
+    if constexpr (rk) {
+        bind(1, p.weight.value.data);
+        if constexpr (!N.upwind()) bind(2, p.cur.value.speed.data);
+        if constexpr (N.has_apar) bind(3, &p.ampere_v.value[{av}]);
+    }
+    if constexpr (N.has_apar) {
+#pragma unroll
+        for (int h = 0; h < 3; ++h) bind(StepRecord::skin_slot + h, &p.vfac.value[{av}], h);
+    }
+    auto stage_step = [&](int v) {
+        if (threadIdx.x >= StepRecord::size) return;
+        auto slots = reinterpret_cast<double *>(&block.step[v & 1]);
+        int ahead = max(int(threadIdx.x) - StepRecord::skin_slot, 0);
+        async_copy::issue(slots[threadIdx.x], factor + v, factor && v + ahead < p.nv);
+    };
+
+    if (threadIdx.x < modes) {
+        if (k < p.nk) {
+            block.mode[lane] = {p.kx.read({k}), p.ky.read({k}), p.hyper.read({k}), double(p.active.read({k}))};
+        }
+        if (lane < 3) block.scalars[lane] = p.scalars.read({lane});
+    }
+    bool inward = p.envelope.read({av}) < 0;
+    if (live) {
+        async_copy::issue(own.cell[Row::held + Fields::stream][lane], p.field.data + size_t(u) + inward * p.reduced, true);
+        async_copy::issue(own.cell[Row::held + Fields::psi][lane], p.psi.data + u, true);
+        async_copy::issue(own.cell[Row::held + Fields::adjoint][lane], p.adjoint.data + u, true);
+        if constexpr (!N.upwind())
+            async_copy::issue(own.cell[Row::held + Fields::projected][lane], p.cur.value.projected.data + u, true);
+        own.cell[3][lane] = {};
+        own.cell[4][lane] = {};
+#pragma unroll
+        for (int v = 0; v <= Velocity5::upper; ++v) stage_sample(own.cell[v][lane], v, i + v * p.plane);
+        if constexpr (N.has_apar) {
+            double factor = p.bessel.value.read({u});
+            Z apar = p.apar.value.read({j});
+            own.cell[Row::held + Fields::skin][lane] = {factor * apar.x, factor * apar.y};
+        }
+    }
+    if constexpr (N.has_apar) {
+        if (edge) {
+            Z skin{};
+            if (halo >= 0) {
+                double factor = p.bessel.value.read({cell * p.nk - s * p.nk + halo});
+                Z apar = p.apar.value.read({halo});
+                skin = {factor * apar.x, factor * apar.y};
+            }
+            own_halo.skin.field[lane] = skin;
+        }
+    }
+    stage_halo(0);
+    stage_halo_maxwell(0, c);
+    stage_halo_maxwell(1, c + p.plane_cells);
+    stage_record(0);
+    stage_step(0);
+    async_copy::commit();
+
     auto neighbour = [&](int v, int m) -> Z {
         if (m < 0 || m >= p.nm || v >= p.nv) return {};
-        int av = a * p.nv + v;
-        return physical<N>(p, size_t(av * p.nm + m) * p.ns * p.nk + j,
-                           layout.at(a, av, m, s, j));
+        int at = a * p.nv + v;
+        return physical<N>(p, p.g[size_t(at * p.nm + m) * p.ns * p.nk + j], layout.at(a, at, m, s, j));
     };
     using Column = register_window<Z, CollisionVelocity>;
     Column lower{}, upper{};
@@ -113,73 +244,93 @@ __device__ inline void sweep(const Volume<N> &p) {
             upper.values[1] = neighbour(0, mu + 1);
         }
     }
-    // Prime the halo and correction buffers before the first velocity barrier.
+    // Prime the correction buffers before the first velocity barrier.
     if constexpr (N.upwind()) {
-        int av0 = a * p.nv;
-        if (row < 2 * halo_rows) {
-            sample.halo(target, sweep_index{0}) =
-                halo >= 0 ? physical<N>(p, base + halo, halo_point(av0)) : Z{};
-        }
         if (live) [[likely]]
-            corr(0, row) = correction<N>(p, amu, av0, j, next_j);
-        if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)))
-            corr(0, target) = halo >= 0 ? correction<N>(p, amu, av0, halo, next_h) : Z{};
+            corr(0, row) = correction<N>(p, amu, av, j, next_j);
+        if (lifted) corr(0, target) = halo >= 0 ? correction<N>(p, amu, av, halo, next_h) : Z{};
     }
+    async_copy::wait<0>();
+    if constexpr (N.has_apar) {
+        // the same factors as at the halo rows, so the strips do not change the result
+        if (mixed && live) {
+            Z field = own.cell[Row::held + Fields::skin][lane];
+#pragma unroll
+            for (int v = 0; v < Velocity5::upper; ++v) {
+                if (v >= p.nv) break;
+                double factor = p.vfac.value.read({av + v}) * p.coeff.read({c + v * p.plane_cells});
+                own.cell[v][lane] = axpy(own.cell[v][lane], factor, field);
+            }
+        }
+    }
+
+    // converts the halo samples of the next plane
+    double skin = 0;
+    if constexpr (N.has_apar) {
+        __syncthreads();
+        if (mixed && edge) skin = p.vfac.value.read({av}) * own_halo.skin.maxwell[0][0];
+    }
+    // byte offsets of planes v-2 to v+2 from the first ring slot
+    constexpr int plane_bytes = modes * sizeof(Z);
+    int ring[planes] = {3 * plane_bytes, 4 * plane_bytes, 0, plane_bytes, 2 * plane_bytes};
+    char *column = reinterpret_cast<char *>(&own.cell[Row::ring][lane]);
+    auto sample = [&](int d) -> Z & { return *reinterpret_cast<Z *>(column + ring[d + 2]); };
+    // the spatial neighbours keep their address within a plane
+    const char *near[Stream::size];
+#pragma unroll
+    for (int h = 0; h < Stream::size; ++h) {
+        int r = row + h + Stream::lower;
+        near[h] = reinterpret_cast<const char *>(unsigned(r) < unsigned(nrows) ? &rows[r].cell[Row::ring][lane]
+                                                                              : &halo_row(r).plane[0][lane]);
+    }
+    const int linked_stream = (link >= 0) * Record::width;
 #pragma unroll 1
     for (int v = 0; v < p.nv; ++v) {
-        size_t off = base + v * stride, i = off + j;
-        int av = a * p.nv + v, c = (av * p.nm + mu) * p.ns + s;
-        if constexpr (defer) {
-            if (live) {
-                auto prefetch = [i](const Z *ptr) {
-                    if (ptr) asm volatile("prefetch.global.L2 [%0];" :: "l"(ptr + i));
-                };
-                prefetch(p.bracket.value);
-                prefetch(p.prev.value);
-                prefetch(p.acc.value);
+        async_copy::wait<0>();
+        if constexpr (N.has_apar) {
+            if (mixed && edge) {
+                Z &x = own_halo.plane[v & 1][lane];
+                x = axpy(x, skin, own_halo.skin.field[lane]);
             }
         }
-        auto fill_future = [&] {
-            if (live) [[likely]] {
-                auto current = layout.at(a, av, mu, s, j);
-                sample.interior(row, (v + 2) % planes) =
-                    v + 2 < p.nv
-                        ? physical<N>(p, i + 2 * stride, layout.advance(current, 2))
-                        : Z{};
-            }
-        };
-        if constexpr (!defer) fill_future();
-        int plane = v % planes;
-        if constexpr (!N.upwind()) {
-            if (row < 2 * halo_rows) {
-                sample.halo(target, sweep_index{v}) =
-                    halo >= 0 ? physical<N>(p, off + halo, halo_point(av)) : Z{};
-            }
-        }
-        // Publish this plane before filling the alternate correction buffer.
+        // publish the halo and the records of this plane
         __syncthreads();
-        if constexpr (defer) fill_future();
-        if constexpr (N.upwind()) {
-            if (v + 1 < p.nv) [[likely]] {
-                if (row < 2 * halo_rows) {
-                    sample.halo(target, sweep_index{v + 1}) = halo >= 0
-                        ? physical<N>(p, off + stride + halo, halo_point(av + 1))
-                        : Z{};
-                }
+        const Record &record = own.record[v & 1];
+        const StepRecord &step = block.step[v & 1];
+        const int halo_plane = (v & 1) * plane_bytes;
+        if (v + 1 < p.nv) [[likely]] {
+            stage_halo(v + 1);
+            stage_halo_maxwell(v + 2, c + 2 * p.plane_cells);
+            stage_record(v + 1);
+            stage_step(v + 1);
+            if constexpr (N.upwind()) {
                 int nbuf = (v + 1) & 1;
                 if (live) [[likely]]
                     corr(nbuf, row) = correction<N>(p, amu, av + 1, j, next_j);
-                if ((row < 2 * halo_rows) && (depth < (right ? Correct4::upper : -Correct4::lower)))
-                    corr(nbuf, target) =
-                        halo >= 0 ? correction<N>(p, amu, av + 1, halo, next_h) : Z{};
+                if (lifted)
+                    corr(nbuf, target) = halo >= 0 ? correction<N>(p, amu, av + 1, halo, next_h) : Z{};
+            }
+            if constexpr (rk) {
+                if (live) {
+                    const size_t next = i + p.plane;
+                    auto prefetch = [&](const Z *ptr) {
+                        if (ptr) asm volatile("prefetch.global.L2 [%0];" :: "l"(ptr + next));
+                    };
+                    prefetch(p.bracket.value);
+                    prefetch(p.prev.value);
+                    prefetch(p.acc.value);
+                }
             }
         }
         if (live) [[likely]] {
-            Z f = sample.interior(row, plane);
-            auto fv = make_window<Velocity5>([=](int d) {
-                if (d == 0) return f;
-                return sample.interior(row, (v + (d < 0 ? planes + d : d)) % planes);
-            });
+            if constexpr (N.has_apar) {
+                if (mixed) {
+                    Z &x = sample(2);
+                    x = axpy(x, step.ahead * record.taps[volume_taps - 1], own.cell[Row::held + Fields::skin][lane]);
+                }
+            }
+            Z f = sample(0);
+            auto fv = make_window<Velocity5>([&](int d) { return d ? sample(d) : f; });
             Z collision{};
             if constexpr (N.collisions) {
                 lower.values[2] = neighbour(v + 1, mu - 1);
@@ -198,67 +349,71 @@ __device__ inline void sweep(const Volume<N> &p) {
                 lower = {{lower.values[1], lower.values[2], {}}};
                 upper = {{upper.values[1], upper.values[2], {}}};
             }
-            auto velocity = [&] {
-                fp64 sum{};
-                velocity_stencil(sum, fv, velocity_weights<fp64>{&p.taps[{c}]});
-                return sum.value;
-            };
-            Z local{};
-            constexpr bool early_velocity = N.upwind() && rk && N.has_apar;
-            if constexpr (early_velocity) local = velocity();
-            // select the open or linked stencil and outgoing moment weights
-            stream_row_index sp{(link >= 0) * p.count + c};
-            auto field = make_window<Stream>(
-                [=](int d) { return sample.spatial(row + d, sweep_index{v}); });
-            auto [orbit, correction_weight] = folded_stream(p.stream, sp, field);
-            if constexpr (N.upwind()) {
-                double2 sp89 = p.stream.template read_pair<8>(sp);
-                int cbuf = v & 1;
-                auto flux = make_window<Correct4>([=](int d) { return corr(cbuf, row + d); });
-                orbit = upwind_stream<N>(p, orbit, sp89, field, flux, {c});
-            }
-            int correction_s = p.correction_row.read({s});
-            if (correction_s != s) [[unlikely]] {
-                orbit = axpy(orbit, correction_weight, diff(sample.spatial(correction_s - start, sweep_index{v}), f));
-            }
-            double envelope = p.envelope.read({av});
-            orbit = axpy(orbit, envelope, p.field.read({size_t(u) + (envelope < 0) * p.reduced}));
-            FaceCell face{link, side, k, dist, amu, av, c, nrows};
-            orbit = face_lift<N>(p, orbit, face, [=](int h) {
-                return sample.halo(h, sweep_index{v});
-            });
+            fp64 velocity{};
+            velocity_stencil(velocity, fv, staged_weights{record.taps});
+            // the oldest plane is free once the velocity stencil has read it
+            stage_sample(sample(-2), v + 3, i + p.ahead);
 
-            if constexpr (!early_velocity) local = velocity();
-            Z psi = p.psi.read({u});
-            double2 sp67 = p.stream.template read_pair<6>(sp);
-            VolumeCell point{layout.at(a, av, mu, s, j), {k}, {i}};
-            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, local, sp67.x, Potential{psi}, collision);
-            if constexpr (!N.rk) {
+            const double *sp = record.stream[0] + linked_stream, *cf = record.coeff;
+            auto field = make_window<Stream>([&](int d) {
+                if (d == 0) return f;
+                bool inside = unsigned(row + d) < unsigned(nrows);
+                return *reinterpret_cast<const Z *>(near[d - Stream::lower] + (inside ? ring[2] : halo_plane));
+            });
+            auto [orbit, correction_weight] = folded_stream(sp, field, velocity.value);
+            if constexpr (N.upwind()) {
+                int cbuf = v & 1;
+                auto flux = make_window<Correct4>([&](int d) { return corr(cbuf, row + d); });
+                orbit = upwind_stream(orbit, {sp[8], sp[9]}, block.scalars[volume_damping.offset] * cf[1], field, flux);
+            }
+            if (int fold = own.fold; fold != row) [[unlikely]] {
+                auto base = reinterpret_cast<const char *>(&rows[fold].cell[Row::ring][lane]);
+                orbit = axpy(orbit, correction_weight, diff(*reinterpret_cast<const Z *>(base + ring[2]), f));
+            }
+            // the streaming field changes only with the velocity sign
+            if ((step.envelope < 0) != inward) [[unlikely]] {
+                inward = !inward;
+                own.cell[Row::held + Fields::stream][lane] = p.field.read({size_t(u) + inward * p.reduced});
+            }
+            orbit = axpy(orbit, step.envelope, own.cell[Row::held + Fields::stream][lane]);
+            FaceCell face{link, face_slot, dist, side, amu, av, nrows};
+            orbit = face_lift<N>(p, orbit, face, record.peer, own.trace * cf[1],
+                                 [&](int r) { return halo_row(r).plane[v & 1][lane]; },
+                                 [&](int r) { return halo_row(r).basis[lane]; });
+
+            VolumeCell point{{{av}, {c}, {u}, {j}}, {k}, {i}};
+            LaneInputs<N> inputs{cf, block.scalars, block.mode[lane], step, own.cell + Row::held, lane};
+            RkInputs previous{};
+            if constexpr (rk) previous = RkInputs::read(p, i);
+            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, sp[6], inputs, collision);
+            if constexpr (!rk) {
                 p.out[i] = y;
             } else {
-                if (p.bracket.value) {
-                    y = axpy(y, 1, p.bracket.value[i]);
-                }
-                Z next = advance<Tile>(p, point, f, y, slot);
+                y = axpy(y, 1, previous.bracket);
+                Z next = advance<Tile>(p, point, f, y, previous, block.scalars, slot);
+                moment(0) = axpy(moment(0), step.weight, next);
+                moment(1) = axpy(moment(1), sp[7], next);
+                if constexpr (!N.upwind()) moment(2) = axpy(moment(2), step.weight * step.speed, next);
+                if constexpr (N.has_apar)
+                    moment(p.current_slot) = axpy(moment(p.current_slot), step.current, next);
                 if constexpr (N.conserve) {
                     double2 w = p.conserve.value.table.template read_pair<0>({c});
-                    int h = p.conserved_slot();
-                    moment(h) = axpy(moment(h), w.x, next);
-                    moment(h + 1) = axpy(moment(h + 1), w.y, next);
-                }
-                double wv = p.weight.value.read({v});
-                moment(0) = axpy(moment(0), wv, next);
-                moment(1) = axpy(moment(1), sp67.y, next);
-                if constexpr (!N.upwind()) {
-                    if (p.cur.value.speed_q)
-                        moment(2) = axpy(moment(2), wv * p.cur.value.speed.read({v}), next);
-                }
-                if constexpr (N.has_apar) {
-                    moment(p.current_slot()) =
-                        axpy(moment(p.current_slot()), p.ampere_v.value.read({av}), next);
+                    moment(p.conserved_slot) = axpy(moment(p.conserved_slot), w.x, next);
+                    moment(p.conserved_slot + 1) = axpy(moment(p.conserved_slot + 1), w.y, next);
                 }
             }
         }
+        async_copy::commit();
+        if constexpr (N.has_apar) {
+            if (mixed && edge) skin = step.next * own_halo.skin.maxwell[(v + 1) & 1][0];
+        }
+        i += p.plane;
+        c += p.plane_cells;
+        ++av;
+        int oldest = ring[0];
+#pragma unroll
+        for (int h = 0; h + 1 < planes; ++h) ring[h] = ring[h + 1];
+        ring[planes - 1] = oldest;
     }
     if constexpr (rk) {
         if (live) {
@@ -269,12 +424,12 @@ __device__ inline void sweep(const Volume<N> &p) {
             }
             if constexpr (N.has_apar) {
                 double scale = p.ampere_gyro.value.read({u});
-                Z cur = moment(p.current_slot());
+                Z cur = moment(p.current_slot);
                 p.current.value[u] = {scale * cur.x, scale * cur.y};
             }
             if constexpr (N.conserve) {
-                p.conserve.value.next_momentum[u] = moment(p.conserved_slot());
-                p.conserve.value.next_energy[u] = moment(p.conserved_slot() + 1);
+                p.conserve.value.next_momentum[u] = moment(p.conserved_slot);
+                p.conserve.value.next_energy[u] = moment(p.conserved_slot + 1);
             }
         }
     }

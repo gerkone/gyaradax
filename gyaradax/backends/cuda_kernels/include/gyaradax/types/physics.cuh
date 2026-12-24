@@ -25,6 +25,8 @@ struct VolumeTerms {
 
     consteval bool upwind() const { return upwind_rank != 0; }
     consteval int stream_width() const { return upwind() ? 10 : 8; }
+    // velocity moments carried to the next stage
+    consteval int moments() const { return rk ? 2 + !upwind() + has_apar + 2 * conserve : 0; }
 };
 
 template <class Run>

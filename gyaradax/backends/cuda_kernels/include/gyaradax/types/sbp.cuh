@@ -15,4 +15,6 @@ template <class T, int Tag> struct OptionalField<true, T, Tag> {
     T value;
 };
 
+struct Empty {};
+
 } // namespace sbp

@@ -148,9 +148,9 @@ int main() try {
          << R"(,"open_faces":)" << open << R"(,"linked_faces":)" << linked
          << R"(,"synthesis_faces":)" << synthesis << R"(},"volume":{)";
 
-    auto volume = [&]<class Schedule>(Plan<Schedule> plan, int outputs, bool large) {
+    auto volume = [&]<class Schedule>(Plan<Schedule> plan, bool large) {
         using Tile = typename Schedule::tile_type;
-        launch(Tile::grid(na, nm, nk, plan.strips()), plan.threads(), Schedule::bytes(plan, outputs));
+        launch(Tile::grid(na, nm, nk, plan.strips()), plan.threads(), Schedule::bytes(plan));
         Sweep sweep{chain, {plan.strips(), plan.rows()}};
         sweep.enumerate([&](Strip strip, int k) {
             for (int row = 0; row < plan.rows() && row < 2 * Tile::halo_rows; ++row) {
@@ -175,8 +175,8 @@ int main() try {
         std::visit([&]<class S>(Plan<S> plan) {
             require(bool(plan), "Unsupported SBP strip count or shared memory budget");
             constexpr bool large = std::is_same_v<S, typename Family::Wide>;
-            volume.template operator()<S>(plan, moments, large);
-        }, Family::Plans::select(ns, moments, shared));
+            volume.template operator()<S>(plan, large);
+        }, Family::Plans::select(ns, shared));
     });
     cout << R"(,"correction_samples":)" << correction_samples << R"(,"active_samples":)" << active_samples
          << R"(,"closure_samples":)" << int64_t(2) * nk * closure_rows
@@ -187,17 +187,17 @@ int main() try {
     bool comma = false;
     auto choice = [&]<VolumeTerms N, class S>(int placement, bool large) {
         int outputs = placement == 1 ? moments : 0;
-        auto plan = S::plan(ns, outputs, shared);
+        auto plan = S::plan(ns, shared);
         if (comma) cout << ',';
         comma = true;
         cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << outputs
              << R"(,"register_floor":)" << S::register_floor
              << R"(,"launch_bound_threads":)" << S::threads
              << R"(,"launch_bound_blocks":)" << VolumePolicy<N, S>::launch_blocks(sm)
-             << R"(,"capacity":)" << S::capacity(outputs, shared) << ',';
+             << R"(,"capacity":)" << S::capacity(shared) << ',';
         if (!plan)
             cout << R"("wide":)" << large << R"(,"rejected":"Strip capacity or grid limit")";
-        else volume.template operator()<S>(plan, outputs, large);
+        else volume.template operator()<S>(plan, large);
         cout << '}';
     };
     for (int coll = 0; coll <= int(collisions); ++coll) {

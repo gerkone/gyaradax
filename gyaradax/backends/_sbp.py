@@ -435,7 +435,11 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
 
     # cell coefficients omit both Fourier axes
     diss = params.numerics.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
-    taps = jnp.stack([k + c * diss for k, c in zip(data.skew_taps, VPAR_D4)], axis=-1)
+    # The sweep reconstructs samples two planes ahead, so the taps carry that maxwellian.
+    ahead = jnp.roll(data.maxwell, -2, axis=-5)
+    taps = jnp.stack(
+        [*(k + c * diss for k, c in zip(data.skew_taps, VPAR_D4)), ahead], axis=-1
+    )
     coeff = jnp.stack(
         [
             data.maxwell,

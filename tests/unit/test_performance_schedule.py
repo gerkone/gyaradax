@@ -109,8 +109,11 @@ def test_spatial_census(ns, nk, up):
     assert vol["peer_samples"] == (2 * nk - 8) * trace
     assert vol["peer_taps"] == vol["peer_samples"] * trace
     assert vol["synthesis_samples"] == 6 * trace
-    halo_planes = 2 if vol["wide"] and not up else 5
-    words = 8 * vol["rows"] + 2 * trace * halo_planes
+    # ring, held fields and moments, then two staged records per row
+    cells = 5 + 4 + (0 if vol["wide"] else 3)
+    row = 256 * cells + 16 * (12 + 2 * (10 if up else 8) + trace) + 16
+    skin = 256 + 2 * 16 if up else 0
+    shared = vol["rows"] * row + 2 * trace * (2 * 256 + 128 + skin) + 32 + 16 * 32 + 2 * 64
     if not up:
         assert set(result) == {
             "topology",
@@ -121,9 +124,9 @@ def test_spatial_census(ns, nk, up):
             "characteristics",
         }
         assert vol["correction_loads"] == 0
-        assert vol["shared_bytes"] == words * 16 * 16
+        assert vol["shared_bytes"] == shared
         return
-    assert vol["shared_bytes"] == (words + 2 * (vol["rows"] + 3)) * 16 * 16
+    assert vol["shared_bytes"] == shared + 2 * (vol["rows"] + 3) * 256
     assert vol["correction_loads"] == ns * nk + 3 * (vol["strips"] * nk - 4)
     proj = result["project"]
     check_sweep(proj, ns, links, (1, 2), (1, 2))
@@ -168,16 +171,12 @@ def test_invalid_inputs():
         sbp_manifest(**inputs(rank=2, ke=1))
 
 
-def test_shared_budget_changes_halo_storage_without_changing_samples():
-    args = inputs(collisions=False)
-    compact = sbp_manifest(**args)["volume"]
-    args.update(shared_sm=96 * 1024, shared_block=95 * 1024)
-    wide = sbp_manifest(**args)["volume"]
+def test_wide_schedule_keeps_moments_in_registers():
+    choices = sbp_manifest(**inputs(ns=12, collisions=False))["volume_choices"]
+    compact, wide = (tile for tile in choices if tile["moments"])
     assert wide["wide"] and not compact["wide"]
-    assert wide["shared_bytes"] == compact["shared_bytes"] - 2 * 4 * (5 - 2) * 16 * 16
-    assert {k: v for k, v in wide.items() if k not in ("wide", "shared_bytes")} == {
-        k: v for k, v in compact.items() if k not in ("wide", "shared_bytes")
-    }
+    assert wide["rows"] == compact["rows"] == 12
+    assert wide["shared_bytes"] == compact["shared_bytes"] - 3 * 12 * 256
 
 
 def test_face_launches():
@@ -201,19 +200,15 @@ def test_volume_choices_use_runtime_moment_storage():
         assert tile["rows"] <= tile["capacity"]
 
 
-def test_upwind_em_register_budget():
-    args = inputs(ns=48, nv=48, rank=1, ke=1, collisions=False)
-    plan = sbp_manifest(**args)
-    volume = plan["volume"]
-    assert not volume["wide"]
-    assert (volume["strips"], volume["rows"]) == (3, 16)
-    compact = [choice for choice in plan["volume_choices"] if not choice["wide"]]
-    rhs, shared = compact
-    assert rhs["register_floor"] == 72
-    assert shared["register_floor"] == 80
-    assert shared["launch_bound_threads"] == 256
-    assert shared["launch_bound_blocks"] == 3
-    assert sbp_manifest(**(args | {"moments": 2}))["volume_choices"][1]["register_floor"] == 72
+def test_wide_schedule_saves_strips():
+    plan = sbp_manifest(**inputs(ns=18, rank=1, ke=1, collisions=False))
+    assert plan["volume"]["wide"] and plan["volume"]["strips"] == 1
+    compact, wide = (tile for tile in plan["volume_choices"] if tile["moments"])
+    assert compact["strips"] == 2
+    assert (compact["register_floor"], compact["launch_bound_blocks"]) == (72, 3)
+    assert (wide["register_floor"], wide["launch_bound_blocks"]) == (96, 2)
+    short = sbp_manifest(**inputs(ns=16, rank=1, ke=1, collisions=False))
+    assert not short["volume"]["wide"]
 
 
 def test_sm103_launch_bounds_share_tile_capacity():
