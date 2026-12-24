@@ -193,6 +193,8 @@ __device__ inline void sweep(const Volume<N> &p) {
                     return column.values[delta.x - CollisionVelocity::lower];
                 });
                 collision = sum.value;
+                if constexpr (N.conserve)
+                    collision = p.conserve.value.restore({c}, {a * p.ns * p.nk + j}, collision);
                 lower = {{lower.values[1], lower.values[2], {}}};
                 upper = {{upper.values[1], upper.values[2], {}}};
             }
@@ -238,6 +240,12 @@ __device__ inline void sweep(const Volume<N> &p) {
                     y = axpy(y, 1, p.bracket.value[i]);
                 }
                 Z next = advance<Tile>(p, point, f, y, slot);
+                if constexpr (N.conserve) {
+                    double2 w = p.conserve.value.table.template read_pair<0>({c});
+                    int h = p.conserved_slot();
+                    moment(h) = axpy(moment(h), w.x, next);
+                    moment(h + 1) = axpy(moment(h + 1), w.y, next);
+                }
                 double wv = p.weight.value.read({v});
                 moment(0) = axpy(moment(0), wv, next);
                 moment(1) = axpy(moment(1), sp67.y, next);
@@ -263,6 +271,10 @@ __device__ inline void sweep(const Volume<N> &p) {
                 double scale = p.ampere_gyro.value.read({u});
                 Z cur = moment(p.current_slot());
                 p.current.value[u] = {scale * cur.x, scale * cur.y};
+            }
+            if constexpr (N.conserve) {
+                p.conserve.value.next_momentum[u] = moment(p.conserved_slot());
+                p.conserve.value.next_energy[u] = moment(p.conserved_slot() + 1);
             }
         }
     }
@@ -293,15 +305,16 @@ void sbp_volume(Volume<N> p) {
 }
 
 template <VolumeTerms N, class Schedule>
-__global__ void sbp_volume_measured(Volume<N> p) {
+__global__ __maxnreg__((VolumePolicy<N, Schedule>::measured_registers(target_sm)))
+void sbp_volume_measured(Volume<N> p) {
     sweep<N, Schedule>(p);
 }
 
-template <int Rank, bool Apar, bool RK, bool Collisions, bool Wide, int Stage>
+template <int Rank, bool Apar, bool RK, bool Collisions, bool Conserve, bool Wide, int Stage>
 struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
     static_assert(Rank >= 0 && Rank <= 2);
-    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions};
+    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve};
     using Family = VolumeFamily<terms>;
     static_assert(!Stage || (RK && !Wide));
     using Fixed = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;

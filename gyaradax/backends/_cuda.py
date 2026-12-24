@@ -77,8 +77,6 @@ class CUDAOps(SolverOps):
             terms.append("collision RHS")
             if params.physics.nlapar:
                 terms.append("physical distribution for collisions")
-            if pre.collisions.self_stencil is not None:
-                terms.append("self-collision RHS")
         if terms:
             size = math.prod(dg.shape) * 16 // devices
             log.debug(
@@ -114,7 +112,7 @@ class CUDAOps(SolverOps):
                 coll = None
                 if plan.collisions is CollisionStrategy.CUDA:
                     f = g_to_f(dg, apar, params, pre)
-                    coll = native.collision_rhs(self.mesh, f, params, pre)
+                    coll = native.collision_rhs(self.mesh, f, pre)
                 rk = (prev, acc, bracket_rhs, coll, c_acc, c_stage)
                 if plan.linear is LinearStrategy.GENERAL:
                     result = general.linear_rhs(
@@ -259,9 +257,9 @@ class CUDAOps(SolverOps):
         if collision in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
             f_phys = physical_f() if f_phys is None else f_phys
             if collision is CollisionStrategy.CUDA:
-                rhs = rhs + native.collision_rhs(self.mesh, f_phys, params, pre)
+                rhs = rhs + native.collision_rhs(self.mesh, f_phys, pre)
             else:
-                rhs = rhs + collision_term(f_phys, params, pre.collisions, self.mesh)
+                rhs = rhs + collision_term(f_phys, pre.collisions, self.mesh)
         return rhs
 
     def nonlinear_term_iii(

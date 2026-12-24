@@ -253,10 +253,13 @@ class JAXOps(LinearStencils, SolverOps):
         vpar_d = None
         if pre.native is not None and self.mesh is not None and self.mesh.shape["vp"] > 1:
             vpar_d = self._vpar_dual_sharded(df)
+        if pre.sbp is not None and moments is None:
+            moments = sbp_moments(df, pre)
         coll_term = None
         if collisions_on(params, pre):
             assert pre.collisions is not None
-            coll_term = collision_term(df, params, pre.collisions, self.mesh)
+            conserved = moments[-1] if moments is not None else None
+            coll_term = collision_term(df, pre.collisions, self.mesh, conserved)
 
         def per_species(f, sp, streaming, af, bf, derivatives, collisions):
             terms = self._linear_rhs_terms(
@@ -287,8 +290,6 @@ class JAXOps(LinearStencils, SolverOps):
             coll_term,
         )
         if pre.sbp is not None:
-            if moments is None:
-                moments = sbp_moments(df, pre)
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments, mesh=self.mesh)
             origin = 0
             if pre.origin is not None:

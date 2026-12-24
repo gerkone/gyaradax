@@ -442,7 +442,7 @@ def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
     ops = create_ops(pre, replace(params, backend="auto"))
     plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
-    expected = CollisionStrategy.FUSED if fused and not conserve else CollisionStrategy.JAX
+    expected = CollisionStrategy.FUSED if fused else CollisionStrategy.JAX
     assert plan.collisions is expected
     ref = create_ops(pre, replace(params, backend="jax"))
     rhs = ops.linear_stage(g, geom, params)[0]

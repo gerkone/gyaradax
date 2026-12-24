@@ -11,12 +11,13 @@ namespace sbp {
 using stencil::VolumeTerms;
 
 template <class Run>
-auto dispatch_volume(int rank, bool apar, bool rk, bool collisions, Run run) {
-    return stencil::specialize([&]<bool Apar, bool RK, bool Coll>() {
-        if (rank == 2) return run.template operator()<VolumeTerms{2, Apar, RK, Coll}>();
-        if (rank == 1) return run.template operator()<VolumeTerms{1, Apar, RK, Coll}>();
-        return run.template operator()<VolumeTerms{0, Apar, RK, Coll}>();
-    }, apar, rk, collisions);
+auto dispatch_volume(int rank, bool apar, bool rk, bool collisions, bool conserve, Run run) {
+    return stencil::specialize([&]<bool Apar, bool RK, bool Coll, bool Conserve>() {
+        constexpr bool conserving = Coll && Conserve;
+        if (rank == 2) return run.template operator()<VolumeTerms{2, Apar, RK, Coll, conserving}>();
+        if (rank == 1) return run.template operator()<VolumeTerms{1, Apar, RK, Coll, conserving}>();
+        return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving}>();
+    }, apar, rk, collisions, conserve);
 }
 
 constexpr int measurement_forms(int stage) {
@@ -96,6 +97,13 @@ template <VolumeTerms N, class Schedule>
 struct VolumePolicy {
     static constexpr int launch_blocks(int sm) {
         return Schedule::blocks - int(sm == 103 && N.collisions);
+    }
+
+    // colliding measured sweeps keep the register budget of the fixed sweep
+    static constexpr int measured_registers(int sm) {
+        using Compact = typename VolumeFamily<N>::Compact;
+        if (!N.collisions || N.upwind()) return 255;
+        return stencil::SmResources::reg_cap(Compact::threads, VolumePolicy<N, Compact>::launch_blocks(sm));
     }
 
     __host__ __device__ static constexpr bool defer(int sm) {

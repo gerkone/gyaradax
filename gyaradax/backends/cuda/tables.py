@@ -15,6 +15,14 @@ def collision_table(stencil, shape):
     return jnp.broadcast_to(jnp.asarray(stencil, jnp.float64), (nsp, COLLISION_WIDTH, nv, nmu, ns))
 
 
+def conservation_table(tables, shape):
+    """Moment weights and correction factors of momentum and energy at each velocity cell."""
+    nsp = shape[0] if len(shape) == 6 else 1
+    entries = (tables.mom_weight, tables.ene_weight, tables.mom_factor, tables.ene_factor)
+    cells = (nsp, *shape[-5:-2])
+    return jnp.stack([jnp.broadcast_to(x, cells) for x in entries], axis=-1)
+
+
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True, slots=True)
 class ElectrostaticTables:

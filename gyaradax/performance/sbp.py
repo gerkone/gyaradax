@@ -24,6 +24,7 @@ class _Grid:
     magnetic: bool
     moments: int
     collision: CollisionStrategy
+    conserve: bool
 
     @property
     def spatial(self):
@@ -358,6 +359,10 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         reads["collision_stencil"] = 72 * rows
         extra.update(mu_neighbours=16 * neighbours, collision_stencil=72 * (n - rows))
         flops["collisions"] = 38 * n
+    if g.conserve:
+        reads.update(conservation=32 * rows, conserved=32 * g.na * spatial)
+        extra.update(conservation=32 * (n - rows), conserved=32 * (n - g.na * spatial))
+        flops["conservation correction"] = 8 * n
     elif g.collision is CollisionStrategy.JAX:
         reads["collision_rhs"] = 16 * n
         flops["add collisions"] = 2 * n
@@ -414,8 +419,10 @@ def sbp_plan(shape, params, pre, device):
     skin = bool(params.physics.nlapar)
     magnetic = pre.fields.bpar_mu_weight is not None
     rank = data.volume_basis.shape[2] if upwind else 0
-    moments = 2 + skin + (data.speed_v is not None)
-    g = _Grid(na, nv, nm, ns, nx * ny, skin, magnetic, moments, sbp_collisions(params, pre))
+    collision = sbp_collisions(params, pre)
+    conserve = collision is CollisionStrategy.FUSED and pre.collisions.mom_weight is not None
+    moments = 2 + skin + (data.speed_v is not None) + 2 * conserve
+    g = _Grid(na, nv, nm, ns, nx * ny, skin, magnetic, moments, collision, conserve)
     links = np.asarray(_links(data)).reshape(2, -1)
     if links.shape[1] != g.nk or len(data.norm) != ns:
         raise ValueError("SBP topology and distribution disagree")
@@ -455,6 +462,7 @@ def sbp_plan(shape, params, pre, device):
         **factors,
         face_rank=data.mu_basis.shape[-1],
         moments=moments,
+        conserve=conserve,
         collisions="separate" if g.collision is CollisionStrategy.JAX else g.collision.name.lower(),
     )
     stream_rows = sum(

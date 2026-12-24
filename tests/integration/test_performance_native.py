@@ -49,7 +49,7 @@ def _case(shape, *, general=False, conserve=False, linked=True):
         native=native,
         sbp=None,
         fields=NS(phi_weight=1, bpar_weight=1),
-        collisions=NS(mom_factor=1, self_stencil=1, self_groups=1),
+        collisions=NS(mom_factor=1, self_groups=1),
     )
     return native_plan(shape, params, pre, PEAKS["h100"])
 
@@ -124,10 +124,7 @@ def test_padded_ky_and_separate_conserving_collisions():
     assert schedule["shared_bytes"] == 6 * 16 * 17 * 16
     assert manifest["topology"]["padded_ky"] == 1
     assert manifest["collisions"] == "separate"
-    assert [w.name for w in work[2:4]] == [
-        "collision_rhs_kernel (collision)",
-        "collision_rhs_kernel (self_collision)",
-    ]
+    assert [w.name for w in work[2:4]] == ["collision_rhs_kernel", "JAX conservation moments"]
     assert work[2].reads["g"] + work[2].extra_reads["g"] == 16 * 2 * 13 * 7 * 16 * 2 * 33
     assert work[-1].reads["corrected_collision"] == 16 * prod(shape)
     assert work[-1].extra_flops["padded_local"] > 0

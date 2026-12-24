@@ -127,7 +127,8 @@ def specialization(manifest, tile, apar, bpar, rk, collisions):
         return ", ".join(str(a).lower() for a in args)
 
     if "volume" in manifest:
-        terms = fields(manifest["rank"], apar, rk, collisions)
+        conserve = collisions and manifest["conserve"]
+        terms = fields(manifest["rank"], apar, rk, collisions, conserve)
         prefix = f"sbp::sbp_volume<stencil::VolumeTerms{{{terms}}}, "
         suffix = (
             f">, {tile['register_floor']}, {tile['launch_bound_blocks']}, stencil::SmResources> >"

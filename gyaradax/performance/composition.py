@@ -91,8 +91,7 @@ def _boundaries(plan):
         )
     if plan["collisions"] == "separate":
         reasons["collisions → volume"] = (
-            "The volume sweep reads a separate collision RHS. Conservation terms require "
-            "global velocity moments."
+            "The volume sweep reads a separate collision RHS."
         )
     return reasons
 

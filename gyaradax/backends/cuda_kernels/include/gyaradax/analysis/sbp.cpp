@@ -167,7 +167,8 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        dispatch_volume(rank, upwind && rk && moments == 3, rk, coll, visit);
+        // charge, adjoint and the conserved pair leave an odd count with a current
+        dispatch_volume(rank, upwind && rk && moments % 2, rk, coll, false, visit);
     };
     with_terms(collisions, moments > 0, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;

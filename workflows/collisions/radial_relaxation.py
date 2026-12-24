@@ -72,7 +72,7 @@ def run(nv, nr, box, closed, output):
     f0 = jnp.asarray(shell(u))[..., None, None, None]
 
     def rhs(f):
-        return collision_term(f, p, pre)
+        return collision_term(f, pre)
 
     @jax.jit
     def advance(f, steps, dt):

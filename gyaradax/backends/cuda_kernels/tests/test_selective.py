@@ -19,7 +19,7 @@ def main(bundle, family, sm):
             "0,1,0,0,0,16,0",
             "linear_rhs_es_kernel",
         ),
-        "sbp": ("sbp::VolumeSweep", "2,1,1,1,0,3", "2,1,1,0,0,0", "sbp_volume_measured"),
+        "sbp": ("sbp::VolumeSweep", "2,1,1,1,1,0,3", "2,1,1,0,0,0,0", "sbp_volume_measured"),
     }
     name, options, alternative, symbol = variants[family]
     with tempfile.TemporaryDirectory() as cache:

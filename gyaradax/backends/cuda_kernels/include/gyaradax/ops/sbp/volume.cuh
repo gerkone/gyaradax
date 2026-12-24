@@ -31,6 +31,8 @@ struct stream_row_index { int offset; };
 // distance of a row from its open end
 struct boundary_index { int offset; };
 struct scalar_index { int offset; };
+// species and field position
+struct species_field_index { int offset; };
 inline constexpr scalar_index volume_damping{0}, accumulate_step{1}, stage_step{2};
 
 struct Upwind {
@@ -51,6 +53,20 @@ struct Measurement {
     stencil::field_view<const Z> apar;
     double *partials;
     stencil::gyro_view<Z> density, current;
+};
+
+// momentum and energy of the self-collisions, summed over mu and equal labels
+struct Conservation {
+    // weights of f in the two moments, then their factors in the correction
+    view<const double, coeff_index, 4> table;
+    view<const Z, species_field_index> momentum, energy;
+    Z *__restrict__ next_momentum, *__restrict__ next_energy;
+
+    __device__ __forceinline__ Z restore(coeff_index c, species_field_index i, Z y) const {
+        double2 factor = table.template read_pair<2>(c);
+        y = axpy(y, -factor.x, momentum.read(i));
+        return axpy(y, -factor.y, energy.read(i));
+    }
 };
 
 template <VolumeTerms N> struct Volume {
@@ -92,6 +108,7 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.has_apar && rk, Z *__restrict__, 3> current;
     int nv, nm, ns, nk, count, nf, face_rank, na, reduced;
     [[no_unique_address]] OptionalField<rk, Measurement> measure;
+    [[no_unique_address]] OptionalField<N.conserve, Conservation> conserve;
 
     __host__ __device__ int current_slot() const {
         if constexpr (N.upwind())
@@ -100,13 +117,15 @@ template <VolumeTerms N> struct Volume {
             return 2 + (cur.value.speed_q != nullptr);
     }
 
+    __host__ __device__ int conserved_slot() const { return current_slot() + N.has_apar; }
+
     // Derive storage from the bound outputs. Making the RK count static
     // increases register spills in the upwind sweep.
     __host__ __device__ int moment_count() const {
         if constexpr (!N.rk)
             return 0;
         else
-            return q.value ? current_slot() + N.has_apar : 0;
+            return q.value ? conserved_slot() + 2 * N.conserve : 0;
     }
 };
 

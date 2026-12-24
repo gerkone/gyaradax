@@ -165,26 +165,21 @@ def _collision_work(shape, tables, chunk, distribution):
     n = sp * nv * mu * x
     rows = sp * nv * mu * ns
     samples = (nv + 2 * ((nv - 1) // chunk)) * (3 * mu - 2) * sp * x
-    work = []
-    correction = tables.mom_factor is not None
-    separate = correction and tables.self_stencil is not None
-    for name in ["collision", "self_collision"] if separate else ["collision"]:
-        weights = name + "_stencil"
-        live = sp * x * (3 * nv - 2) * (3 * mu - 2)
-        work.append(
-            Work(
-                f"collision_rhs_kernel ({name})",
-                {"collisions": 4 * live},
-                {distribution: 16 * n, weights: 72 * rows},
-                {name: 16 * n},
-                {distribution: 16 * (samples - n), weights: 72 * (n - rows)},
-                extra_flops={"collision zeros": 4 * (9 * n - live)},
-            )
+    live = sp * x * (3 * nv - 2) * (3 * mu - 2)
+    work = [
+        Work(
+            "collision_rhs_kernel",
+            {"collisions": 4 * live},
+            {distribution: 16 * n, "collision_stencil": 72 * rows},
+            {"collision": 16 * n},
+            {distribution: 16 * (samples - n), "collision_stencil": 72 * (n - rows)},
+            extra_flops={"collision zeros": 4 * (9 * n - live)},
         )
+    ]
+    correction = tables.mom_factor is not None
     if correction:
-        base = "self_collision" if separate else "collision"
         weight_bytes = 8 * nv * mu * ns
-        moment_reads = {base: 16 * n, "vpar_weight": weight_bytes, "vsq_weight": weight_bytes}
+        moment_reads = {distribution: 16 * n, "mom_weight": 8 * rows, "ene_weight": 8 * rows}
         moment_flops = {"momentum and energy": 8 * n}
         if tables.self_groups is not None:
             moment_reads["self_groups"] = sp**2

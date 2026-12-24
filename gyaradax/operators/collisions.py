@@ -25,6 +25,7 @@ Optional Xu-style momentum / energy conservation corrections
 (`cons_momentum` in collisionop.f90:2234) on top of the base operator.
 """
 
+import functools
 from typing import Dict
 
 import jax
@@ -35,6 +36,7 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import CollisionCoefficients
 from gyaradax.operators.ampere import maxwellian
+from gyaradax.operators.poisson import parallel_moment
 
 _SHIFTS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
 COLLISION_WIDTH = len(_SHIFTS)
@@ -368,7 +370,7 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> CollisionCoeffici
     Returns:
         Coefficients with ``stencil``, (9, nv, nmu, ns) for a single ion species and
         (nsp, 9, nv, nmu, ns) otherwise. With momentum or energy conservation also the
-        conservation weights and, with more than one background, ``self_stencil``.
+        conservation tables.
         None when collisions are off.
     """
     if not params.physics.collisions:
@@ -410,25 +412,34 @@ def precompute_collisions(geometry: Dict, params: GKParams) -> CollisionCoeffici
 
     out = {"stencil": per_target(stencil_for_target)}
     if params.physics.coll_mom_conservation or params.physics.coll_ene_conservation:
-        out.update(_precompute_conservation(geometry, params, vpgr, mugr, bn))
+        factors, (vpar_w, vsq_w) = _precompute_conservation(geometry, params, vpgr, mugr, bn)
+        out.update(factors)
         if not single:
             out["self_groups"] = jax.vmap(lambda a: _same_maxwellian(a, tgt))(tgt)
         # moments of the self-collision part only (GKW selfcollcon, collisionop.f90:2931)
-        if bg[0].shape[0] > 1:
-            out["self_stencil"] = per_target(self_stencil)
+        own = per_target(self_stencil) if bg[0].shape[0] > 1 else out["stencil"]
+        for name, weight in (("mom_weight", vpar_w), ("ene_weight", vsq_w)):
+            adjoint = functools.partial(_adjoint_stencil, weight=weight)
+            out[name] = adjoint(own) if single else jax.vmap(adjoint)(own)
     return CollisionCoefficients(**out)
 
 
+def _adjoint_stencil(stencil, weight):
+    """Weights ``w'`` with ``sum(w' f) = sum(w C(f))`` over velocity for one species."""
+    nv, nmu, ns = weight.shape
+    out = jnp.zeros((nv + 2, nmu + 2, ns))
+    for tap, (di, dj) in zip(stencil, _SHIFTS):
+        out = out.at[1 + di : 1 + di + nv, 1 + dj : 1 + dj + nmu].add(tap * weight)
+    return out[1:-1, 1:-1]
+
+
 def _precompute_conservation(geometry, params, vpgr, mugr, bn):
-    """Precompute Xu-style momentum/energy conservation weights.
+    """Precompute the Xu-style momentum and energy conservation tables.
 
-    Returns a dict with keys:
-      mom_factor: (nv, nmu, ns): coefficient of Δp in the correction
-      ene_factor: (nv, nmu, ns): coefficient of ΔE in the correction
-      vpar_weight: (nv, nmu, ns): weight to compute Δp = ∫v_par C(f) d³v
-      vsq_weight: (nv, nmu, ns): weight to compute ΔE = ∫v² C(f) d³v
-
-    These normalized weights are shared by all kinetic species.
+    Returns:
+        ``(factors, weights)``, all (nv, nmu, ns) and shared by the kinetic species:
+        the coefficients ``mom_factor`` of Δp and ``ene_factor`` of ΔE in the correction,
+        and the weights of Δp = ∫v_par C(f) d³v and ΔE = ∫v² C(f) d³v.
     """
     intvp = jnp.asarray(geometry["intvp"], dtype=jnp.float64)
     intmu = jnp.asarray(geometry["intmu"], dtype=jnp.float64)
@@ -451,43 +462,64 @@ def _precompute_conservation(geometry, params, vpgr, mugr, bn):
     centred = vsq - ene / jnp.maximum(part, EPS)
     P = jnp.sum(vp**2 * fmax * d3v, axis=(0, 1))
     E = jnp.sum(vsq * centred * fmax * d3v, axis=(0, 1))
-    return {
+    factors = {
         "mom_factor": params.physics.coll_mom_conservation * vp * fmax / jnp.maximum(P, EPS),
         "ene_factor": params.physics.coll_ene_conservation * centred * fmax / jnp.maximum(E, EPS),
-        "vpar_weight": vp * d3v,
-        "vsq_weight": vsq * d3v,
     }
+    return factors, (vp * d3v, vsq * d3v)
 
 
-def conservation_correction(coll_rhs, mom_factor, ene_factor, vpar_w, vsq_w, groups=None):
-    """Restore the self-collision moments of each physical Maxwellian.
+def conserved_moments(df, tables: CollisionCoefficients):
+    """Momentum and energy rates of the self-collisions of f, without applying the stencil.
 
-    Each label's self stencil already carries its own density. Summing these
-    moments across identical labels gives their common field-particle response,
-    including for perturbations with different velocities on the two labels.
+    The weights are the transposed self-collision stencil applied to the momentum and
+    energy weights, so the moments are linear in f and can be formed with the field moments.
+
+    Returns:
+        (2, [nsp,] 1, 1, ns, nkx, nky), or None without conservation.
     """
-    def moment(weight):
-        total = jnp.sum(weight[..., None, None] * coll_rhs, axis=(-5, -4))
-        if groups is not None:
-            total = jnp.sum(jnp.where(groups[:, :, None, None, None], total[None], 0), axis=1)
-        return jnp.expand_dims(total, (-5, -4))
+    if tables is None or tables.mom_weight is None:
+        return None
+    # one reduction for both moments keeps XLA from storing their products
+    weight = jnp.stack((tables.mom_weight, tables.ene_weight))
+    totals = parallel_moment(df, weight[..., None, None], axis=(-5, -4))
+    return group_moments(totals, tables.self_groups)
 
-    return -(mom_factor[..., None, None] * moment(vpar_w)
-             + ene_factor[..., None, None] * moment(vsq_w))
+
+def group_moments(totals, groups):
+    """Sum species moments over identical labels.
+
+    Each label's self stencil already carries its own density. The sums give their common
+    field-particle response, including for perturbations with different velocities on the
+    two labels.
+    """
+    if groups is None:
+        return totals
+    return jnp.einsum("ab,mb...->ma...", groups.astype(totals.real.dtype), totals)
+
+
+def conservation_correction(moments, tables: CollisionCoefficients):
+    """Restore the self-collision momentum and energy of each physical Maxwellian."""
+    momentum, energy = moments
+    return -(
+        tables.mom_factor[..., None, None] * momentum + tables.ene_factor[..., None, None] * energy
+    )
 
 
 def collisions_on(params, pre) -> bool:
     return bool(params.physics.collisions) and pre.collisions is not None
 
 
-def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=None) -> jnp.ndarray:
+def collision_term(
+    df: jnp.ndarray, tables: CollisionCoefficients, mesh=None, moments=None
+) -> jnp.ndarray:
     """Collision RHS of a 5D or 6D distribution, conservation correction included.
 
     Args:
         df: Distribution, 5D or 6D (species first).
-        params: Run parameters.
-        tables: Collision stencil and optional conservation weights.
+        tables: Collision stencil and optional conservation tables.
         mesh: Device mesh; with vpar or mu split, the stencil runs on each block.
+        moments: ``conserved_moments(df, tables)`` when already formed.
 
     Returns:
         The collision RHS, same shape as ``df``.
@@ -509,32 +541,19 @@ def collision_term(df: jnp.ndarray, params, tables: CollisionCoefficients, mesh=
                 f = jnp.pad(f, [(1, 1) if a == axis else (0, 0) for a in range(f.ndim)])
         return f
 
-    conserve = (
-        params.physics.coll_mom_conservation or params.physics.coll_ene_conservation
-    ) and tables.mom_factor is not None
-    self_part = conserve and tables.self_stencil is not None
-    stencils = (tables.stencil,) + ((tables.self_stencil,) if self_part else ())
-
-    def one(f, *blocks):
-        # share the exterior planes between the total and self-collision stencils
-        ext = halo(f) if distributed else _pad(f)
-        return tuple(_apply_stencil(ext, stencil) for stencil in blocks)
+    def one(f, stencil):
+        return _apply_stencil(halo(f) if distributed else _pad(f), stencil)
 
     local = jax.vmap(one) if df.ndim == 6 else one
     if distributed:
-        out = sharding.velocity_map(
-            local,
-            mesh,
-            (df, *stencils),
-            (vel,) + (stencil_axes,) * len(stencils),
-            (PartitionSpec(*vel),) * len(stencils),
+        term = sharding.velocity_map(
+            local, mesh, (df, tables.stencil), (vel, stencil_axes), PartitionSpec(*vel)
         )
     else:
-        out = local(df, *stencils)
-    term = out[0]
-    if conserve:
-        term = term + conservation_correction(out[-1], *tables.weights, tables.self_groups)
-    return term
+        term = local(df, tables.stencil)
+    if moments is None:
+        moments = conserved_moments(df, tables)
+    return term if moments is None else term + conservation_correction(moments, tables)
 
 
 def _pad(df):

@@ -395,12 +395,12 @@ def calculate_phi_kinetic(
     return -_velocity_moment(phi_weight, df) / phi_diag
 
 
-def parallel_moment(df, weight):
-    """Integrate over parallel velocity with real weights, retaining the axis."""
+def parallel_moment(df, weight, axis=-5):
+    """Integrate over parallel velocity or other axes with real weights, retaining them."""
 
     # separate reductions let XLA fuse each real product into its sum.
     def contract(x):
-        return jnp.sum(weight * x, axis=-5, keepdims=True)
+        return jnp.sum(weight * x, axis=axis, keepdims=True)
 
     if jnp.iscomplexobj(df):
         return jax.lax.complex(contract(df.real), contract(df.imag))
