@@ -59,13 +59,6 @@ class LastStage(NamedTuple):
     sums: stability.StageSums | None
 
 
-class RKResult(NamedTuple):
-    df: Array
-    carry: StageCarry
-    fields: tuple[StageFields, StageFields, StageFields, StageFields]
-    sums: stability.StageSums | None = None
-
-
 def stage_carry(df: Array, params: GKParams, pre: GKPre) -> StageCarry:
     return sbp_carry(df, params, pre) if pre.sbp is not None else None
 
@@ -180,19 +173,3 @@ def last_stage(
     end = stages.update(state.df, state.accumulator, solved, dt / 6.0, 0.0, None)
     assert end.accumulator is not None
     return end.accumulator, end.carry
-
-
-def run_stages(
-    df: Array,
-    geometry: dict[str, Array],
-    params: GKParams,
-    ops: SolverOps,
-    dt: Array,
-    carry: StageCarry,
-    plan: ExecutionPlan,
-    metric: stability.Metric | None = None,
-) -> RKResult:
-    """Trace one whole RK4 schedule."""
-    state = first_stages(df, geometry, params, ops, dt, carry, plan, metric)
-    end, final = last_stage(state, geometry, params, ops, dt, plan)
-    return RKResult(end, final, state.fields, state.sums)

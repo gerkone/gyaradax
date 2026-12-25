@@ -183,6 +183,7 @@ def test_sbp_profile_counts_measured_and_ordinary_sweeps(trials):
     # a rejected trial has no fourth stage
     summarize(result, trial[:3] + trial)
     assert result["evidence"]["steps"] == 2
+    assert result["families"][0]["activity_ns"] == 55
     with pytest.raises(ValueError, match="block mismatch"):
         summarize(result, [{**ordinary, "block": [64, 1, 1]}, *trial[1:]])
 

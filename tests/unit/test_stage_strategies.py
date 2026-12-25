@@ -21,9 +21,17 @@ from gyaradax.backends.planning import (
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import FieldCoefficients
 from gyaradax.solver.cfl import advection_bound
-from gyaradax.solver.stability import MAX_GAIN, TARGET, Metric, StepWork, step_damping, step_work
-from gyaradax.solver.stages import StageFields, run_stages
+from gyaradax.solver.stability import (
+    MAX_GAIN,
+    TARGET,
+    Metric,
+    StepWork,
+    step_damping,
+    step_work,
+)
+from gyaradax.solver.stages import StageFields
 from tests.support.sharding import collective_sizes
+from tests.support.solver import run_stages
 
 
 class _ScalarOps:
@@ -267,7 +275,8 @@ def _mock_step(monkeypatch, body):
         rk4, "_measured_work", lambda start, params: StepWork(*start[1:], jnp.float64(0))
     )
     monkeypatch.setattr(rk4, "_finish_step", finish)
-    monkeypatch.setattr(rk4, "advection_bound", lambda *args: jnp.float64(0))
+    # nonfinite fields leave a nonfinite bound
+    monkeypatch.setattr(rk4, "advection_bound", lambda phi, *args: 0 * jnp.max(jnp.abs(phi)))
     ops = _TrialOps()
 
     def advance(df, dt, ceiling=1.0):
@@ -309,6 +318,23 @@ def test_nonfinite_trial_retries_and_differentiates_accepted_step(monkeypatch):
 
     (output, (dt, retries)), gradient = jax.value_and_grad(evolve, has_aux=True)(2.0)
     np.testing.assert_allclose([dt, output, gradient, retries], [0.2, 2.4, 1.2, 1])
+
+
+@pytest.mark.parametrize("bad", [jnp.nan, jnp.inf])
+def test_overflow_of_the_last_stage_fails_the_step(monkeypatch, bad):
+    """No incoming state is left to retry from, so the last accepted time is kept."""
+    advance = _mock_step(monkeypatch, lambda df, dt: (df * bad, 0.1, 0.1))
+    out, info = advance(1.0, 0.4)
+    assert np.isnan(out[0]) and np.isnan(out[2]) and np.isnan(info[0])
+    assert out[1].step == 0 and out[1].time == 0 and info[-1] == 0
+
+
+def test_overflowed_sums_reject_the_step():
+    """Infinite forms must not count as a rate below the rounding floor."""
+    result, _ = _measure(lambda y: 1j * y, jnp.full((1,) * 5, 1.0 + 0j), 1.0)
+    forms = jax.tree.map(lambda x: jnp.full_like(x, jnp.inf), result.sums[:2])
+    sums = result.sums._replace(blocks=forms[0], total=forms[1])
+    assert not step_work(sums, result.fields, GKParams(mixed_precision=False)).gain <= MAX_GAIN
 
 
 def test_controller_targets_the_measured_edge(monkeypatch):

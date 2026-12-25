@@ -322,7 +322,7 @@ def test_native_ffi_trace(arith, target):
 @pytest.mark.parametrize("arith, em", [("fp64", False), ("ds", False), ("fp64", True)])
 @pytest.mark.parametrize("mixed", [False, True])
 def test_native_stage_reuses_bracket(arith, em, mixed):
-    from gyaradax.solver.stages import run_stages
+    from tests.support.solver import run_stages
 
     df, geometry, params, _ = noisy_case(
         "kinetic/nonlinear/benchmark.yaml",
@@ -376,7 +376,8 @@ def test_native_stage_reuses_bracket(arith, em, mixed):
 @pytest.mark.parametrize("measured", [False, True])
 def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixed, measured):
     from gyaradax.solver.stability import free_energy_metric
-    from gyaradax.solver.stages import run_stages, stage_carry
+    from gyaradax.solver.stages import stage_carry
+    from tests.support.solver import run_stages
 
     caplog.set_level("DEBUG", logger="gyaradax.backends._sbp")
     monkeypatch.setattr(library, "upwind_in_place", lambda *args: reuse)

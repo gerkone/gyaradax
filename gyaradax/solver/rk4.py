@@ -314,7 +314,7 @@ def _trial(carry, geometry, params, ops, plan, metric, ceiling, report, count):
     work = _measured_work(start, params)
     end_time = state.time + dt
     # nonfinite stages leave a nonfinite gain
-    accepted = (dt > 0) & (end_time > state.time) & jnp.isfinite(end_time) & (work.gain <= MAX_GAIN)
+    stable = (dt > 0) & (end_time > state.time) & jnp.isfinite(end_time) & (work.gain <= MAX_GAIN)
     drive = _when(report, lambda: drive_power(df, start.fields[0], params, pre, metric))
 
     def accept():
@@ -323,21 +323,25 @@ def _trial(carry, geometry, params, ops, plan, metric, ceiling, report, count):
         )
         next_bracket = advection_bound(*fields, pre)
         grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, pre))
+        # the incoming distribution is gone, so a nonfinite result ends the retries
+        finite = jnp.isfinite(next_bracket)
+        grown = jnp.where(finite, grown, jnp.nan)
+        kept = jax.tree.map(lambda new, old: jnp.where(finite, new, old), next_state, state)
         damping = _when(
             report,
             lambda: step_damping(
                 work, start.df, next_df, start.fields[-1], fields, dt, pre, metric
             ),
         )
-        return (next_df, next_state, grown, next_sums, next_bracket), damping
+        return (next_df, kept, grown, next_sums, next_bracket), damping, finite
 
     def reject():
         # a nonfinite stage supplies no usable rate
         smaller = TARGET * dt / work.load
         smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
-        return (df, state, smaller, sums, bracket), jnp.float64(jnp.nan)
+        return (df, state, smaller, sums, bracket), jnp.float64(jnp.nan), jnp.array(False)
 
-    result, damping = jax.lax.cond(accepted, accept, reject)
+    result, damping, accepted = jax.lax.cond(stable, accept, reject)
     return result, jnp.stack([dt, dt / work.load, damping, drive, count]), accepted
 
 

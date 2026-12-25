@@ -86,6 +86,8 @@ def test_adaptive_steps_follow_the_measurement():
     assert np.all(dt[1:] <= np.maximum(1.05 * dt[:-1], 0) * (1 + 1e-14))
     np.testing.assert_allclose(final.time, dt.sum(), rtol=1e-14)
     assert final.next_dt > 0
+    for name in ("damping", "drive"):
+        assert np.isnan(info[name][:-1]).all() and np.isfinite(info[name][-1])
 
 
 def test_blocks_do_not_change_the_step_sequence():

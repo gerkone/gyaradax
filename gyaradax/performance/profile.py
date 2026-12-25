@@ -204,6 +204,8 @@ def summarize(result, launches=(), counters=()):
             "requested_bytes": sum(k["requested_bytes"] for k in kernels),
         }
         calls = sum(k["launches"] for k in kernels)
+        # every stage launches the same kernels, and a rejected trial has three stages
+        expected = count * calls // 4
         if name in patterns:
             row["launches_per_step"] = calls
             variants = _resources(activity[name])
@@ -212,9 +214,9 @@ def summarize(result, launches=(), counters=()):
             observed[name] = _plan_resources(name, result["manifest"], activity[name])
         if name in patterns and launches:
             records = activity[name]
-            if len(records) != steps * calls or any(r["duration_ns"] is None for r in records):
+            if len(records) != expected or any(r["duration_ns"] is None for r in records):
                 warnings.append(
-                    f"{name} expected {steps * calls} complete activity records, got {len(records)}"
+                    f"{name} expected {expected} complete activity records, got {len(records)}"
                 )
             else:
                 ns = sum(r["duration_ns"] for r in records) / steps

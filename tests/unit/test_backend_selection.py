@@ -162,7 +162,7 @@ def test_sbp_cuda_selection(monkeypatch, backend):
         "gyaradax_sweep_rows",
         "gyaradax_upwind_in_place",
         "gyaradax_moment_chunks",
-        "gyaradax_sbp_partials",
+        "gyaradax_sbp_measured_forms",
         "gyaradax_cufftdx_archs",
         "gyaradax_cufftdx_sizes",
         "gyaradax_column_workspace",

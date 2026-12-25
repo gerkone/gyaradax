@@ -77,8 +77,7 @@ constexpr bool records() {
     double table[12]{};
     for (int i = 0; i < 12; ++i) table[i] = i;
     view<const double, coeff_index, 6> rows{table};
-    double2 pair = rows.read_pair<4>({1});
-    return rows.read({1}, 3) == 9 && pair.x == 10 && pair.y == 11 && rows.read({1}) == 6;
+    return rows.read({1}, 3) == 9 && rows.read({1}) == 6;
 }
 static_assert(records());
 
@@ -214,8 +213,20 @@ constexpr bool valid_plans(SharedMemory shared) {
 using CollidingUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true}>;
 static_assert(valid_plans<CollidingUpwind>(hopper) && valid_plans<CollidingUpwind>(ga10x));
 static_assert(valid_plans<Measuring>(hopper) && valid_plans<Measuring>(ga10x));
-using MeasuringUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true, true}>;
-static_assert(valid_plans<MeasuringUpwind>(hopper));
+
+// the small device has no plan for these field lines only
+template <VolumeTerms N>
+constexpr bool rejects(int first, int last) {
+    using Plans = sbp::VolumeFamily<N>::Plans;
+    for (int ns = sbp::min_cells; ns <= 256; ++ns) {
+        bool planned = strips(Plans::select(ns, ga10x)) > 0;
+        if (planned == (ns >= first && ns <= last)) return false;
+    }
+    return valid_plans<sbp::VolumeFamily<N>>(hopper);
+}
+static_assert(rejects<VolumeTerms{0, true, true, true, true, true}>(14, 14));
+static_assert(rejects<VolumeTerms{2, true, true, true, false, true}>(14, 14));
+static_assert(rejects<VolumeTerms{2, true, true, true, true, true}>(13, 14));
 static_assert(valid_plans<Schedules>(hopper) && valid_plans<Schedules>(ga10x));
 static_assert(valid_plans<Curvature>(hopper) && valid_plans<Curvature>(ga10x));
 

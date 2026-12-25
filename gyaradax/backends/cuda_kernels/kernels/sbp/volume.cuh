@@ -534,7 +534,7 @@ struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
     static_assert(Rank >= 0 && Rank <= 2);
     static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve, Measured};
-    static_assert(RK || !Measured);
+    static_assert((RK && Wide) || !Measured);
     using Family = VolumeFamily<terms>;
     using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
     using Argument = Volume<terms>;

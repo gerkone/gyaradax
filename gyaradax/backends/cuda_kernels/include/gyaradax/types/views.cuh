@@ -44,17 +44,6 @@ struct view {
         return load(&(*this)[i] + m);
     }
 
-    // aligned entries M and M + 1 of a record of doubles
-    template <int M>
-        requires (std::same_as<cuda::std::remove_cv_t<T>, double> && Stride % 2 == 0 && M % 2 == 0 && M + 1 < Stride)
-    __host__ __device__ constexpr double2 read_pair(Index i) const {
-        const T* p = &(*this)[i] + M;
-#ifdef __CUDA_ARCH__
-        if (!cuda::std::is_constant_evaluated()) return __ldg(reinterpret_cast<const double2*>(p));
-#endif
-        return {p[0], p[1]};
-    }
-
 private:
     __host__ __device__ static constexpr auto load(const T* p) {
 #ifdef __CUDA_ARCH__

@@ -273,7 +273,7 @@ def step_work(sums: StageSums, stages, params) -> StepWork:
     def measured(rate):
         floor = (_FLOOR * eps) ** 2 * rate.state + (_FLOOR * eps_slope) ** 2 * rate.increment
         # nonfinite sums stay in the measurement so that the step is rejected
-        active = ~(rate.curvature <= floor)
+        active = ~(rate.curvature <= floor) | ~jnp.isfinite(floor)
         forms = (rate.slope, rate.cross, rate.curvature)
         safe = (jnp.where(active, x, 1.0) for x in forms)
         return (jnp.max(jnp.where(active, x, 0.0)) for x in _rates(*safe))

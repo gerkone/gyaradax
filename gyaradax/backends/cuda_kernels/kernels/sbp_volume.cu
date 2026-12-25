@@ -237,9 +237,13 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
-            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured>;
-            static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
-            return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
+            if constexpr (N.measured && !wide) {
+                return ffi::Error::InvalidArgument("measured SBP sweeps use the wide layout");
+            } else {
+                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured>;
+                static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
+                return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
+            }
         };
         return std::visit(select, Family::Plans::select(ns, shared, tile_layout));
     };
@@ -254,7 +258,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi_initialize, initialize<volume>, bind_initialize());
 
 
-extern "C" int gyaradax_sbp_partials(int nk, int* forms) {
+extern "C" int gyaradax_sbp_measured_forms(int nk, int* forms) {
     *forms = sbp::measured_forms;
     return sbp::mode_groups(nk);
 }
