@@ -170,14 +170,12 @@ def _cut_update(work, number, plan, groups, n):
     sbp = "volume" in plan
     split_rk = "RK" not in sweep
     split_moments = sbp and "moments" not in sweep
-    shared = work.shared_bytes - (32 * n * plan["moments"] if split_moments else 0)
     base = replace(
         work,
         reads=work.reads.copy(),
         writes=work.writes.copy(),
         extra_reads=work.extra_reads.copy(),
         flops=work.flops.copy(),
-        shared_bytes=shared,
     )
     if not (split_rk or split_moments):
         return [base]

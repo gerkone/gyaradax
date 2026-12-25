@@ -85,6 +85,16 @@ def test_sbp_work_from_real_solver(model, scheme, nv, rule, conserve):
                 assert "stage_out" not in launches[-1]["reads"]
                 if i == 1:
                     assert launches[-1]["reads"]["g"] == g.nbytes
+    # wide sweeps keep the moments in registers, so splitting them saves no shared traffic
+    for collisions in (False, True):
+        shared = {
+            launch["shared_bytes"]
+            for row in rows
+            if "stages" in row and row["name"].endswith("wide")
+            for group, launch in zip(row["groups"], row["stages"][1]["launches"])
+            if "volume" in group and ("collision" in group) == collisions
+        }
+        assert len(shared) == 1
     plan = result["manifest"]
     data = pre.sbp
     assert plan["topology"]["synthesis_faces"] == int(np.sum(np.asarray(data.face_slot) >= 0))

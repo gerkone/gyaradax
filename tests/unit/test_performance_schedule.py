@@ -192,12 +192,16 @@ def test_face_launches():
     assert "trace" not in sbp_manifest(**inputs(nf=0, face_rank=0))
 
 
-def test_volume_choices_use_runtime_moment_storage():
-    plan = sbp_manifest(**inputs(ns=18))
+@pytest.mark.parametrize("ns,shared_sm", [(18, 228 * 1024), (12, 100 * 1024)])
+def test_volume_choices_use_runtime_moment_storage(ns, shared_sm):
+    """The small device holds one wide block of this field line."""
+    plan = sbp_manifest(**inputs(ns=ns, shared_sm=shared_sm, shared_block=shared_sm - 1024))
     assert len(plan["volume_choices"]) == 8
     for tile in plan["volume_choices"]:
         assert tile["moments"] in (0, 3)
-        assert tile["rows"] <= tile["capacity"]
+        # the planner falls back to one resident wide block, so every wide choice is valid
+        assert "rejected" not in tile or not tile["wide"]
+        assert "rejected" in tile or tile["rows"] <= tile["capacity"]
 
 
 def test_wide_schedule_saves_strips():

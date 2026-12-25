@@ -391,7 +391,8 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     if stage == 2 and g.skin:
         extra["mixed half step"] = 16 * n
     held = 3 + (not rank) + g.skin
-    stored = 0 if v["wide"] else 2 * g.moments
+    # wide tiles keep the moments in registers, and a split reduction leaves none
+    stored = 0 if v["wide"] or v.get("moments") == 0 else 2 * g.moments
     shared = (1 + 5 + (6 if rank else 4) + held + stored) * n
     shared += sum(halo.values()) // 16 + (v["correction_samples"] + v["peer_taps"]) * g.column
     if rank:

@@ -187,14 +187,15 @@ int main() try {
     bool comma = false;
     auto choice = [&]<VolumeTerms N, class S>(int placement, bool large) {
         int outputs = placement == 1 ? moments : 0;
-        auto plan = S::plan(ns, shared);
+        const int resident = large ? S::resident(ns, shared) : S::blocks;
+        auto plan = S::plan(ns, shared, resident);
         if (comma) cout << ',';
         comma = true;
         cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << outputs
              << R"(,"register_floor":)" << S::register_floor
              << R"(,"launch_bound_threads":)" << S::threads
              << R"(,"launch_bound_blocks":)" << VolumePolicy<N, S>::launch_blocks(sm)
-             << R"(,"capacity":)" << S::capacity(shared) << ',';
+             << R"(,"capacity":)" << S::capacity(shared, S::threads, resident) << ',';
         if (!plan)
             cout << R"("wide":)" << large << R"(,"rejected":"Strip capacity or grid limit")";
         else volume.template operator()<S>(plan, large);

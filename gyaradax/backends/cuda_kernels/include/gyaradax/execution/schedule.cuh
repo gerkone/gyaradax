@@ -132,6 +132,9 @@ struct Schedule : LaunchBounds<Registers, Blocks, Arch>,
     static constexpr Plan<Schedule> plan(int ns, SharedMemory shared, int resident = blocks) {
         return Schedule::fit(ns, shared, threads, resident);
     }
+
+    // small devices hold one block of a short field line
+    static constexpr int resident(int ns, SharedMemory shared) { return plan(ns, shared) ? blocks : 1; }
 };
 
 enum class TileLayout : int32_t { automatic, compact, wide };
@@ -148,15 +151,12 @@ struct TileFamily {
     static constexpr Choice select(int ns, SharedMemory shared,
                                    TileLayout layout = TileLayout::automatic) {
         auto compact = Compact::plan(ns, shared);
-        auto wide = Wide::plan(ns, shared);
-        // small devices hold one block of a short field line
-        if (!wide) wide = Wide::plan(ns, shared, 1);
+        auto wide = Wide::plan(ns, shared, Wide::resident(ns, shared));
         if (layout == TileLayout::compact) return compact;
         if (layout == TileLayout::wide) return wide;
         // every further strip repeats its halo rows
-        if (compact && compact.strips() <= wide.strips()) return compact;
-        if (wide) return wide;
-        return Plan<Compact>{};
+        if (compact && (!wide || compact.strips() <= wide.strips())) return compact;
+        return wide;
     }
 };
 
