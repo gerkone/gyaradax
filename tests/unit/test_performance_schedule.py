@@ -44,6 +44,8 @@ def inputs(ns=47, nk=35, **changes):
         "shared_sm": 228 * 1024,
         "shared_block": 227 * 1024,
         "reserved": 1024,
+        "native": False,
+        "projected": False,
     }
     return args | changes
 

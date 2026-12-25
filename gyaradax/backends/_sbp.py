@@ -2,7 +2,6 @@
 
 import logging
 from dataclasses import dataclass, replace
-from enum import IntEnum
 
 import jax
 import jax.numpy as jnp
@@ -10,16 +9,23 @@ import numpy as np
 from jax import ffi
 from jax.sharding import PartitionSpec
 
-from gyaradax import sharding
-from gyaradax.backends.cuda import library, native
-from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
-from gyaradax.backends.cuda.tables import collision_centre, conservation_table, neighbour_table
+from gyaradax.backends.cuda import library
+from gyaradax.backends.cuda.closure import (
+    Closure,
+    OpenBoundary,
+    SignedBasis,
+    cplx,
+    gyro_field,
+    map_blocks,
+    real,
+    result,
+)
+from gyaradax.backends.cuda.dispatch import velocity_axes
+from gyaradax.backends.cuda.tables import collision_centre
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
-from gyaradax.operators.collisions import collision_term, conserved_moments, group_moments
-from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
@@ -39,15 +45,6 @@ def check_mesh(data, mesh):
             f"CUDA SBP open-face rank {rank} exceeds the local mu block of {local_mu}. "
             "Use fewer mu devices or backend='jax'."
         )
-
-
-def _map_blocks(fn, mesh, operands, outputs):
-    """Bind the local FFI arguments, keeping absent operands replicated."""
-    args = tuple(x for x, _ in operands)
-    if mesh is None:
-        return fn(*args)
-    axes = tuple(() if x.shape == (0,) else ax for x, ax in operands)
-    return sharding.velocity_map(fn, mesh, args, axes, outputs)
 
 
 def _adjoint_weights(data, nv):
@@ -180,18 +177,6 @@ def _streaming_fields(psi, data, damping):
     return jnp.stack((signed(False), signed(True)))
 
 
-def _real(x):
-    return jnp.empty(0, jnp.float64) if x is None else jnp.asarray(x, jnp.float64)
-
-
-def _complex(x):
-    return jnp.empty(0, jnp.complex128) if x is None else jnp.asarray(x, jnp.complex128)
-
-
-def _result(dims, enabled=True):
-    return jax.ShapeDtypeStruct(dims if enabled else (0,), jnp.complex128)
-
-
 def _links(data):
     ny = data.plus.shape[-1]
     links = jnp.stack([data.minus, data.plus]).astype(jnp.int32)
@@ -201,14 +186,14 @@ def _links(data):
 def _upwind_project(g, psi, apar, bessel, vfac, data, links):
     """Project complete third differences onto the two incident cell bases."""
     basis = data.volume_basis
-    out = _result((*g.shape[:2], basis.shape[2], *g.shape[-3:]))
+    out = result((*g.shape[:2], basis.shape[2], *g.shape[-3:]))
     call = ffi.ffi_call("gyaradax.stencil.sbp_upwind_project", (out, out), vmap_method="sequential")
     return call(
-        _complex(g),
-        _complex(psi),
-        _complex(apar),
-        _real(bessel),
-        _real(vfac),
+        cplx(g),
+        cplx(psi),
+        cplx(apar),
+        real(bessel),
+        real(vfac),
         data.amplitude,
         data.maxwell,
         basis,
@@ -240,7 +225,7 @@ def _upwind_zolotarev(hl, hr, up, links):
             f"CUDA upwind requires two separate correction buffers ({hl.nbytes:,} bytes each) "
             "because the streaming pole solve rereads its projections",
         )
-    out = _result(hl.shape)
+    out = result(hl.shape)
     call = ffi.ffi_call(
         "gyaradax.stencil.sbp_upwind_zolotarev",
         (out, out),
@@ -310,37 +295,37 @@ def _upwind_corrections(g, psi, apar, bessel, vfac, data, links, mesh):
     operands = (
         (g, velocity_axes(g)),
         (psi, cell),
-        (_complex(apar), ()),
-        (_real(bessel), cell),
-        (_real(vfac), cell),
+        (cplx(apar), ()),
+        (real(bessel), cell),
+        (real(vfac), cell),
         (data.amplitude, cell),
         (data.maxwell, cell),
         (data.volume_basis, ("sp", "mu")),
         (links, ()),
     )
     output = PartitionSpec("sp") if tiled else PartitionSpec()
-    return _map_blocks(local, mesh, operands, (output, output))
+    return map_blocks(local, mesh, operands, (output, output))
 
 
 def _field_lifts(q, t, psi, pre, curvature, links, mesh):
     """Contract both local responses before applying the common surface maps."""
     data = pre.sbp
     ns, nx, ny = psi.shape[-3:]
-    field = _result((len(data.inverse_rows), ns, nx, ny))
+    field = result((len(data.inverse_rows), ns, nx, ny))
     cur = curvature is not None
-    outputs = (field, _result(field.shape, cur))
+    outputs = (field, result(field.shape, cur))
     contract = ffi.ffi_call("gyaradax.stencil.sbp_fields", outputs, vmap_method="sequential")
     cell = velocity_axes(t)
     magnetic = pre.fields.bpar_chi_factor if pre.fields.bpar_mu_weight is not None else None
     operands = (
-        (_complex(q if cur else None), cell),
-        (_complex(t), cell),
-        (_complex(psi), cell),
+        (cplx(q if cur else None), cell),
+        (cplx(t), cell),
+        (cplx(psi), cell),
         (data.z_response, cell),
         (pre.species.bessel, cell),
-        (_real(magnetic), cell),
-        (_real(data.inverse_rows if cur else None), (None, *cell)),
-        (_real(curvature), (None, *cell)),
+        (real(magnetic), cell),
+        (real(data.inverse_rows if cur else None), (None, *cell)),
+        (real(curvature), (None, *cell)),
         (links if cur else jnp.empty(0, jnp.int32), ()),
     )
 
@@ -352,7 +337,7 @@ def _field_lifts(q, t, psi, pre, curvature, links, mesh):
                 projected = jax.lax.psum(projected, ("sp", "mu"))
         return dual, projected
 
-    dual, projected = _map_blocks(local, mesh, operands, (PartitionSpec(), PartitionSpec()))
+    dual, projected = map_blocks(local, mesh, operands, (PartitionSpec(), PartitionSpec()))
     return sbp._adjoint_lift(dual, data), sbp._project_lift(projected, pre) if cur else None
 
 
@@ -375,15 +360,15 @@ def _face_response(g, psi, apar, bessel, vfac, data, *, mesh=None):
         values = sbp._face_values(*sbp._traces(sample, data.trace), data)
         return jnp.moveaxis(sbp._face_correction(values, data), 0, -1)
 
-    x = _result((nf, nsp, nv, rank))
-    y = _result((nsp, nv, rank, nf))
+    x = result((nf, nsp, nv, rank))
+    y = result((nsp, nv, rank, nf))
     faces = ffi.ffi_call("gyaradax.stencil.sbp_faces", (x, y), vmap_method="sequential")
     _, response = faces(
-        _complex(g),
-        _complex(psi),
-        _complex(apar),
-        _real(bessel),
-        _real(vfac),
+        cplx(g),
+        cplx(psi),
+        cplx(apar),
+        real(bessel),
+        real(vfac),
         data.amplitude,
         data.maxwell,
         data.trace,
@@ -397,9 +382,9 @@ def _face_response(g, psi, apar, bessel, vfac, data, *, mesh=None):
 def _landau(h, blocks):
     def contract(matrix, x):
         call = ffi.ffi_call(
-            "gyaradax.stencil.sbp_landau", _result(x.shape), vmap_method="sequential"
+            "gyaradax.stencil.sbp_landau", result(x.shape), vmap_method="sequential"
         )
-        return call(matrix, _complex(x))
+        return call(matrix, cplx(x))
 
     return apply_landau(h, blocks, contract=contract)
 
@@ -417,14 +402,9 @@ class VolumeTables:
     curvature: jax.Array | None
     peer: jax.Array
     links: jax.Array
-    active: jax.Array
-    correction_row: jax.Array
-    kx: jax.Array
-    ky: jax.Array
 
 
 def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> VolumeTables:
-    nx, ny = shape[-2:]
     data = pre.sbp
     # The open trace has three nonzero weights. CUDA shares its width with the linked halo.
     data = replace(data, trace=jnp.pad(data.trace, (0, CLOSURE_ROWS - len(data.trace))))
@@ -464,217 +444,56 @@ def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> Volum
         curvature=curvature,
         peer=peer,
         links=links,
-        active=data.active.astype(jnp.int32),
-        correction_row=data.correction_row,
-        kx=jnp.broadcast_to(pre.grid.kx_b.reshape(nx, 1), (nx, ny)),
-        ky=jnp.broadcast_to(pre.grid.ky_b.reshape(1, ny), (nx, ny)),
     )
 
 
-class VolumeLayout(IntEnum):
-    """Strip layout of the volume sweep, matching ``stencil::TileLayout`` in the kernels."""
+def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> Closure:
+    """Form the tables, streaming fields and surface terms of the sweep.
 
-    AUTOMATIC = 0
-    COMPACT = 1
-    WIDE = 2
-
-
-def volume(
-    g,
-    fields,
-    moments,
-    params,
-    pre,
-    *,
-    mixed,
-    collision: CollisionStrategy,
-    mesh=None,
-    rk=None,
-    measure=None,
-    layout: VolumeLayout = VolumeLayout.AUTOMATIC,
-):
-    """Apply the SBP volume operator or advance one RK stage with outgoing moments.
-
-    The stencil reads physical f. For mixed inputs the sweep converts g on
-    load and the open-face solve converts only the rows in the trace.
-    ``layout`` selects the strip layout; the default lets the dispatcher choose.
+    For mixed inputs the open-face solve converts only the rows in the trace.
     """
     phi, apar, bpar = fields
     tables = prepare_volume(g.shape, params, pre, collision)
     data, links = tables.data, tables.links
-    nv, nmu, ns, nx, ny = g.shape[-5:]
-    origin = data.origin
     # mixed and physical inputs coincide at the origin
     rate = None
-    if origin is not None:
-        rate = origin_rate(g, params, origin, landau=_landau)
-    nsp = g.shape[0] if g.ndim == 6 else 1
-    g6 = _complex(g).reshape(nsp, nv, nmu, ns, nx, ny)
-    q, t, speed_q, conserved = moments
-    psi = sbp._gyro_field(phi, bpar, pre)
-    has_apar = apar is not None
-    bessel = pre.species.bessel if has_apar else None
-    vfac = pre.fields.apar_chi_vfac if has_apar else None
-    skin_bessel = bessel if mixed and has_apar else None
-    skin_vfac = vfac if mixed and has_apar else None
-    if collision is CollisionStrategy.FUSED:
-        coll = neighbour_table(pre.collisions.stencil, data.maxwell if has_apar else None, g6.shape)
-    elif collision in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
-        f = g_to_f(g, apar, params, pre) if mixed else g
-        if collision is CollisionStrategy.CUDA:
-            coll = native.collision_rhs(mesh, f, pre, conserved)
-        else:
-            coll = collision_term(f, pre.collisions, mesh, conserved)
-    elif collision is CollisionStrategy.OFF:
-        coll = _complex(None)
-    else:
-        raise ValueError(f"Unsupported SBP collision strategy {collision}")
-
-    prev = acc = bracket = None
-    c_acc = c_stage = 0.0
-    if rk is not None:
-        prev, acc, bracket, c_acc, c_stage = rk
-
-    defer = c_acc is None
-    if defer:
-        c_acc = 0.0
-
+    if data.origin is not None:
+        rate = origin_rate(g, params, data.origin, landau=_landau)
+    g6 = cplx(g if g.ndim == 6 else g[None])
+    q, t, speed_q, _ = moments
+    psi = gyro_field(phi, bpar, pre)
+    convert = mixed and apar is not None
+    bessel = pre.species.bessel if convert else None
+    vfac = pre.fields.apar_chi_vfac if convert else None
+    upwind = None
     if data.damping == SBPDamping.UPWIND:
-        ol, on = _upwind_corrections(g6, psi, apar, skin_bessel, skin_vfac, data, links, mesh)
-        up = (data.volume_basis, ol, on)
-    else:
-        up = (_real(None), _complex(None), _complex(None))
+        left, following = _upwind_corrections(g6, psi, apar, bessel, vfac, data, links, mesh)
+        upwind = data.volume_basis, left, following
     adjoint, projected = _field_lifts(
         q if speed_q is None else speed_q, t, psi, pre, tables.curvature, links, mesh
     )
-    response = _face_response(g6, psi, apar, skin_bessel, skin_vfac, data, mesh=mesh)
-    cell = velocity_axes(g)
-    full = velocity_axes(g6)
-    fused = collision is CollisionStrategy.FUSED
-    conserve = fused and conserved is not None
-    inputs = (
-        (g6, full),
-        (_complex(psi), cell),
-        (_complex(_streaming_fields(psi, data, tables.damping)), (None, *cell)),
-        (_complex(adjoint), cell),
-        (_complex(projected), cell),
-        (_complex(apar), ()),
-        (response, ("sp",)),
-        (coll, full if fused else cell),
-        (_complex(prev), cell),
-    )
-    aliases = rk_aliases(len(inputs), g, prev, acc, bracket)
-    weights = parseval = dpsi = dapar = None
-    partial_shape = ()
-    if measure is not None:
-        metric = measure.metric
-        partial_shape = library.sbp_partials(nx * ny)
-        weights = jnp.stack((metric.cell_mass, metric.cell_level), axis=-1)
-        parseval = jnp.broadcast_to(metric.parseval.reshape(1, ny), (nx, ny))
-        dphi, dapar, dbpar = jax.tree.map(
-            lambda b, c: (c - b) / 3, tuple(measure.second_fields), tuple(fields)
-        )
-        dpsi = sbp._gyro_field(dphi, dbpar, pre)
-    operands = inputs + (
-        (_complex(acc), cell),
-        (_complex(bracket), cell),
-        (_real(bessel), cell),
-        (_real(vfac), cell),
-        (_real(pre.fields.apar_v_weight if has_apar and rk is not None else None), full),
-        (_real(pre.fields.apar_gyro_weight if has_apar and rk is not None else None), full),
-        (tables.coeff, cell),
-        (tables.taps, cell),
-        (tables.spatial, (None, *cell)),
-        (data.velocity_envelope, cell),
-        (_real(data.speed_v), ()),
-        (data.trace, ()),
-        (_real(pre.fields.field_vp if rk is not None else None), ()),
-        (tables.kx, ()),
-        (tables.ky, ()),
-        (pre.grid.hyper, ()),
-        (jnp.asarray([tables.volume_damping, c_acc, c_stage], jnp.float64), ()),
-        (links, ()),
-        (tables.active, ()),
-        (tables.correction_row, ()),
-        (tables.peer, cell),
-        (data.mu_basis, (None, "sp", "mu")),
-        (_complex(rate), cell),
-        (data.face_slot, ()),
-        (up[0], ("sp", "mu")),
-        (up[1], ("sp",)),
-        (up[2], ("sp",)),
-        (_real(weights), cell),
-        (_real(parseval), ()),
-        (_complex(dpsi), cell),
-        (_complex(dapar), ()),
-        (_real(conservation_table(pre.collisions, g.shape) if conserve else None), full),
-        (
-            _complex(conserved.reshape(2, nsp, ns, nx, ny) if conserve else None),
-            (None, "sp"),
+    return Closure(
+        maxwell=data.maxwell,
+        coeff=tables.coeff,
+        taps=tables.taps,
+        stream=tables.spatial,
+        streaming=SignedBasis(
+            field=_streaming_fields(psi, data, tables.damping), envelope=data.velocity_envelope
         ),
-    )
-    enabled = (
-        not defer,
-        prev is not None,
-        rk is not None,
-        rk is not None,
-        rk is not None and speed_q is not None,
-        rk is not None and has_apar,
-        measure is not None,
-        measure is not None and has_apar,
-        rk is not None and conserve,
-        rk is not None and conserve,
-    )
-
-    def sweep(*args):
-        shape = args[0].shape[-g.ndim:]
-        moment = (*shape[:-5], 1, *shape[-4:])
-        out = tuple(_result(shape if i < 2 else moment, on) for i, on in enumerate(enabled))
-        partials = (*shape[:-5], shape[-4], ns, *partial_shape) if partial_shape else (0,)
-        call = ffi.ffi_call(
-            "gyaradax.stencil.sbp_volume",
-            (*out, jax.ShapeDtypeStruct(partials, jnp.float64)),
-            vmap_method="sequential",
-            input_output_aliases=aliases,
-        )
-        return call(
-            *args,
-            mixed=np.int32(mixed and has_apar),
-            has_coll=np.int32(fused),
-            layout=np.int32(VolumeLayout(layout)),
-        )
-
-    specs = tuple(PartitionSpec(*cell) if on else PartitionSpec() for on in enabled)
-    partial_axes = tuple(a for a in cell if a != "vp") if partial_shape else ()
-    specs += (PartitionSpec(*partial_axes),)
-    total, stage, charge, dual, speed, current, density, flow, momentum, energy, partials = (
-        _map_blocks(sweep, mesh, operands, specs)
-    )
-    if rk is None:
-        return total
-    if conserved is not None:
-        if conserve:
-            totals = jnp.stack((momentum, energy)).sum(axis=-4, keepdims=True)
-            conserved = group_moments(totals, pre.collisions.self_groups)
-        else:
-            conserved = conserved_moments(total if prev is None else stage, pre.collisions)
-    sums = (charge, dual, speed if speed_q is not None else None, conserved)
-    ampere = (
-        jnp.sum(current.reshape(nsp, nmu, ns, nx, ny), axis=(0, 1)) if apar is not None else None
-    )
-    measurement = None
-    if partial_shape:
-        rates = jnp.moveaxis(partials.sum(axis=(-3, -2)), -1, 0)
-        axes = tuple(range(g.ndim - 3))
-        conjugates = [jnp.sum(pre.species.bessel * density, axis=axes)]
-        if has_apar:
-            conjugates.append(jnp.sum(bessel * flow, axis=axes))
-        if bpar is not None:
-            conjugates.append(jnp.sum(pre.fields.bpar_chi_factor * density, axis=axes))
-        measurement = rates, tuple(conjugates)
-    return (
-        None if defer else total,
-        stage if prev is not None else None,
-        (sums, ampere),
-        measurement,
+        links=links,
+        speed=data.speed_v,
+        damping=tables.volume_damping,
+        boundary=OpenBoundary(
+            adjoint=adjoint,
+            face=_face_response(g6, psi, apar, bessel, vfac, data, mesh=mesh),
+            trace=data.trace,
+            active=data.active,
+            correction_row=data.correction_row,
+            peer=tables.peer,
+            basis=data.mu_basis,
+            slots=data.face_slot,
+            origin=rate,
+            projected=projected,
+            upwind=upwind,
+        ),
     )

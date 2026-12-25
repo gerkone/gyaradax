@@ -1,11 +1,13 @@
-"""SBP CUDA work at the operator boundaries in backends._sbp.volume."""
+"""CUDA work of a stage at the operator boundaries of ``backends.cuda.sweep.volume``."""
 
 from dataclasses import dataclass, replace
 
 import numpy as np
 
-from gyaradax.backends._sbp import CLOSURE_ROWS, _links
-from gyaradax.backends.cuda.dispatch import sbp_collisions
+from gyaradax.backends import _sbp
+from gyaradax.backends._sbp import CLOSURE_ROWS
+from gyaradax.backends.cuda import native
+from gyaradax.backends.cuda.dispatch import volume_collisions
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
 
@@ -25,6 +27,8 @@ class _Grid:
     moments: int
     collision: CollisionStrategy
     conserve: bool
+    native: bool
+    projected: bool
 
     @property
     def spatial(self):
@@ -276,14 +280,13 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     spatial, n, reduced = g.spatial, g.phase, g.reduced
     rows = g.column * g.ns
     active = v["active_samples"] * g.column
-    width = 10 if rank else 8
+    width = 6 if g.native else 10 if rank else 8
     stream = stream_rows * width * g.column
     halo = {kind: v[kind] * g.column * 16 for kind in ("internal_halo_loads", "linked_halo_loads")}
     reads = dict(
         g=16 * n,
         psi=16 * reduced,
         field=32 * reduced,
-        adjoint=16 * reduced,
         coeff=48 * rows,
         taps=48 * rows,
         spatial=8 * stream,
@@ -292,34 +295,38 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         kx=8 * g.nk,
         ky=8 * g.nk,
         hyper=8 * g.nk,
-        active=4 * g.nk,
         links=8 * g.nk,
-        correction_row=4 * g.ns,
         **g.skin_arrays(spatial),
     )
     # one lane copies each table entry of a row, for both link classes
     extra = dict(**halo, spatial=8 * (2 * width * rows - stream))
     flops = {
         "folded stream": 26 * n,
-        "boundary closure": 6 * v["correction_samples"] * g.column,
-        "peer taps": 4 * v["peer_taps"] * g.column,
         "velocity": 20 * n,
-        "field lifts": 15 * n,
+        "field lifts": (4 if g.native else 15) * n,
         "drift, drive and hyperdiffusion": 16 * n,
         "parallel contribution": 2 * active,
         "outgoing moments": 4 * g.moments * n,
     }
-    if data.origin is not None and active < n:
-        reads["origin_rate"] = 16 * rows
+    if g.projected:
+        reads.update(damped=64 * reduced, damp=8 * g.na * g.nv, speed=8 * g.nv)
+        flops["projected damping"] = 9 * n
+        flops["speed moment weight"] = n
+    if not g.native:
+        reads.update(adjoint=16 * reduced, active=4 * g.nk, correction_row=4 * g.ns)
+        flops["boundary closure"] = 6 * v["correction_samples"] * g.column
+        flops["peer taps"] = 4 * v["peer_taps"] * g.column
+        if data.origin is not None and active < n:
+            reads["origin_rate"] = 16 * rows
     if v["peer_samples"]:
         linked_sides = int(np.any(np.asarray(data.minus) >= 0)) + int(
             np.any(np.asarray(data.plus) >= 0)
         )
         reads["peer"] = 8 * linked_sides * g.column * CLOSURE_ROWS**2
         extra["peer"] = 8 * (2 * CLOSURE_ROWS**2 * g.column) - reads["peer"]
-    face_rank = data.mu_basis.shape[-1]
-    nf = plan["topology"]["synthesis_faces"]
     if v["synthesis_samples"]:
+        face_rank = data.mu_basis.shape[-1]
+        nf = plan["topology"]["synthesis_faces"]
         lifts = v["synthesis_samples"] * g.column
         reads.update(
             face_response=16 * nf * g.na * g.nv * face_rank,
@@ -340,7 +347,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
             correction_vectors=32 * rank * corrections - 2 * reads["ol"],
             volume_basis=16 * rank * corrections - reads["volume_basis"],
         )
-    else:
+    elif not g.native:
         reads["curvature_lift"] = 16 * reduced
         flops["curvature lift"] = 5 * n
         if data.speed_v is not None:
@@ -391,7 +398,9 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     flops["RK updates"] = (4 * ((stage > 1) + (stage < 4)) + 6 * (stage == 2)) * n
     if stage == 2 and g.skin:
         extra["mixed half step"] = 16 * n
-    held = 3 + (not rank) + g.skin + 2 * g.conserve
+    # streaming, potential and damping fields, then the skin and the conserved rates
+    held = 2 + 2 * g.projected if g.native else 3 + (not rank)
+    held += g.skin + 2 * g.conserve
     if g.collision is CollisionStrategy.FUSED:
         held += 4 + 2 * g.skin
     # wide tiles keep the moments in registers, and a split reduction leaves none
@@ -412,21 +421,63 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     )
 
 
-def sbp_plan(shape, params, pre, device):
+def _topology(shape, pre):
+    """Links and closure tables of the field lines, neutral for the native closure."""
     data = pre.sbp
-    upwind = data.damping == SBPDamping.UPWIND
-    up = data.volume_upwind
+    if data is None:
+        nk = shape[-2] * shape[-1]
+        return native._links(pre.native), dict(
+            face_slot=np.full(2 * nk, -1),
+            correction_row=np.arange(shape[-3]),
+            active=np.ones(nk),
+            nf=0,
+            face_rank=0,
+            face_paired=False,
+        )
+    if len(data.norm) != shape[-3]:
+        raise ValueError("SBP topology and distribution disagree")
+    return _sbp._links(data), dict(
+        face_slot=data.face_slot,
+        correction_row=data.correction_row,
+        active=data.active,
+        nf=data.mu_basis.shape[0],
+        face_rank=data.mu_basis.shape[-1],
+        face_paired=data.face_even_odd is not None,
+    )
+
+
+def volume_plan(shape, params, pre, device):
+    """Describe the four stages of one step for either parallel closure."""
+    data = pre.sbp
+    upwind = data is not None and data.damping == SBPDamping.UPWIND
+    up = data.volume_upwind if upwind else None
     na, nv, nm, ns, nx, ny = shape if len(shape) == 6 else (1, *shape)
     skin = bool(params.physics.nlapar)
     magnetic = pre.fields.bpar_mu_weight is not None
     rank = data.volume_basis.shape[2] if upwind else 0
-    collision = sbp_collisions(params, pre)
+    collision = volume_collisions(params, pre)
     conserve = collision is CollisionStrategy.FUSED and pre.collisions.mom_weight is not None
-    moments = 2 + skin + (data.speed_v is not None) + 2 * conserve
-    g = _Grid(na, nv, nm, ns, nx * ny, skin, magnetic, moments, collision, conserve)
-    links = np.asarray(_links(data)).reshape(2, -1)
-    if links.shape[1] != g.nk or len(data.norm) != ns:
-        raise ValueError("SBP topology and distribution disagree")
+    projected = data is None and pre.native.streaming.projection is not None
+    speed = projected if data is None else data.speed_v is not None
+    moments = 1 + (data is not None) + skin + speed + 2 * conserve
+    g = _Grid(
+        na,
+        nv,
+        nm,
+        ns,
+        nx * ny,
+        skin,
+        magnetic,
+        moments,
+        collision,
+        conserve,
+        data is None,
+        projected,
+    )
+    links, topology = _topology(shape, pre)
+    links = np.asarray(links).reshape(2, -1)
+    if links.shape[1] != g.nk:
+        raise ValueError("Field line topology and distribution disagree")
     factors = {
         "rank": rank,
         "paired": bool(up and up.paired),
@@ -436,9 +487,6 @@ def sbp_plan(shape, params, pre, device):
     }
     plan = sbp_manifest(
         links=links,
-        face_slot=data.face_slot,
-        correction_row=data.correction_row,
-        active=data.active,
         ns=ns,
         na=na,
         nv=nv,
@@ -451,18 +499,20 @@ def sbp_plan(shape, params, pre, device):
         shared_sm=device.shared_sm,
         shared_block=device.shared_block,
         reserved=device.reserved,
-        nf=data.mu_basis.shape[0],
-        face_rank=data.mu_basis.shape[-1],
-        face_paired=data.face_even_odd is not None,
+        native=g.native,
+        projected=projected,
+        **topology,
         **factors,
     )
-    slots = np.asarray(data.face_slot).reshape(2, -1)
+    slots = np.asarray(topology["face_slot"]).reshape(2, -1)
     assigned = slots[(links < 0) & (slots >= 0)]
     plan.update(
-        dense_face_slots=bool(np.array_equal(np.sort(assigned), np.arange(data.mu_basis.shape[0]))),
-        face_paired=data.face_even_odd is not None,
+        native=g.native,
+        projected=projected,
+        dense_face_slots=bool(np.array_equal(np.sort(assigned), np.arange(topology["nf"]))),
+        face_paired=topology["face_paired"],
         **factors,
-        face_rank=data.mu_basis.shape[-1],
+        face_rank=topology["face_rank"],
         moments=moments,
         conserve=conserve,
         collisions="separate" if g.collision is CollisionStrategy.JAX else g.collision.name.lower(),
@@ -479,7 +529,7 @@ def sbp_plan(shape, params, pre, device):
         ),
     ]
     common = []
-    if data.origin is not None:
+    if data is not None and data.origin is not None:
         notes.append("Origin assembly and constraint projections are XLA work outside the model.")
         blocks = data.origin.landau
         if blocks is not None:
@@ -503,8 +553,9 @@ def sbp_plan(shape, params, pre, device):
             "Pole dispatch assumes compiled PTX matches the target SM. Check the trace variant."
         )
         common.extend((_projection(g, rank, plan), _pole(g, up, rank, plan)))
-    common.append(_fields(g, not upwind, stream_rows))
-    common.extend(_faces(g, data, plan))
+    if not g.native:
+        common.append(_fields(g, not upwind, stream_rows))
+        common.extend(_faces(g, data, plan))
     stages = [[*common, _volume(g, data, rank, plan, stream_rows, i)] for i in range(1, 5)]
 
     def sweep(tile, number):

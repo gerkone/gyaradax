@@ -1,4 +1,4 @@
-"""fused_linear (CUDA) against the default CUDA path: linear RHS and short trajectories."""
+"""Collisions fused into the CUDA sweep against the separate pass: RHS and short trajectories."""
 
 from dataclasses import replace
 
@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from gyaradax.backends import create_ops
-from gyaradax.backends.planning import LinearStrategy, RKStrategy
+from gyaradax.backends.planning import CollisionStrategy, RKStrategy
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import noisy_case
@@ -16,24 +16,20 @@ pytestmark = [pytest.mark.cuda, pytest.mark.slow]
 
 GRID = {"nvpar": 32, "nmu": 8, "ns": 16, "nkx": 85, "nky": 32}
 
+_LINEAR = {"non_linear": False, "adaptive_dt": False}
+_COLLISIONS = {"collisions": True, "coll_freq": 1e-3}
+_CONSERVING = {"coll_mom_conservation": True, "coll_ene_conservation": True}
+
 CASES = {
-    "adiabatic": ("adiabatic/nonlinear/itg_high_shear.yaml", {"non_linear": False}),
-    "adiabatic_nl": ("adiabatic/nonlinear/itg_high_shear.yaml", {"non_linear": True}),
-    "kinetic": ("kinetic/nonlinear/benchmark.yaml", {"non_linear": False, "adaptive_dt": False}),
-    "kinetic_collisions": (
-        "kinetic/nonlinear/benchmark.yaml",
-        {"non_linear": False, "adaptive_dt": False, "collisions": True, "coll_freq": 1e-3},
+    "adiabatic": ("adiabatic/nonlinear/itg_high_shear.yaml", {**_LINEAR, **_COLLISIONS}),
+    "adiabatic_nl": (
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        {"non_linear": True, **_COLLISIONS},
     ),
-    "kinetic_collisions_cons": (
+    "kinetic": ("kinetic/nonlinear/benchmark.yaml", {**_LINEAR, **_COLLISIONS}),
+    "kinetic_cons": (
         "kinetic/nonlinear/benchmark.yaml",
-        {
-            "non_linear": False,
-            "adaptive_dt": False,
-            "collisions": True,
-            "coll_freq": 1e-3,
-            "coll_mom_conservation": True,
-            "coll_ene_conservation": True,
-        },
+        {**_LINEAR, **_COLLISIONS, **_CONSERVING},
     ),
 }
 
@@ -53,8 +49,8 @@ def _run(name, fused, grid):
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     plan = ops.plan(df, params)
-    assert plan.linear is (LinearStrategy.ES if fused else LinearStrategy.GENERAL)
-    assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)
+    assert plan.rk is RKStrategy.VOLUME
+    assert plan.collisions is (CollisionStrategy.FUSED if fused else CollisionStrategy.JAX)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
     rhs = jax.jit(lambda d: ops.linear_rhs(d, phi, params))(df)
     out, _, _ = jax.jit(lambda d, s: gksolve(d, geometry, params, s, 20, pre=pre))(df, state)
@@ -65,16 +61,16 @@ def _run(name, fused, grid):
     "name, grid",
     [
         *(pytest.param(name, GRID, id=name) for name in CASES),
-        pytest.param("kinetic_collisions", {**GRID, "nky": 64}, id="two-ky-tiles"),
-        pytest.param("kinetic_collisions", {**GRID, "nky": 37}, id="partial-ky-tile"),
-        pytest.param("kinetic_collisions", {**GRID, "nvpar": 36}, id="vpar-tail"),
+        pytest.param("kinetic", {**GRID, "nky": 64}, id="four-ky-tiles"),
+        pytest.param("kinetic", {**GRID, "nky": 37}, id="partial-ky-tile"),
+        pytest.param("kinetic", {**GRID, "nvpar": 36}, id="vpar-tail"),
         pytest.param(
-            "kinetic_collisions",
+            "kinetic",
             {"nvpar": 8, "nmu": 2, "ns": 514, "nkx": 7, "nky": 3},
             id="tall-column",
         ),
         pytest.param(
-            "kinetic_collisions",
+            "kinetic",
             {"nvpar": 8, "nmu": 2, "ns": 128, "nkx": 11, "nky": 9},
             id="whole-ky-columns",
         ),
@@ -105,8 +101,8 @@ def test_vmap_matches_single_calls(fused, record_property):
     ops = create_ops(pre, params)
     plan = ops.plan(df, params)
     record_property("resolved_plan", str(plan))
-    assert plan.linear is (LinearStrategy.ES if fused else LinearStrategy.GENERAL)
-    assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)
+    assert plan.rk is RKStrategy.VOLUME
+    assert plan.collisions is (CollisionStrategy.FUSED if fused else CollisionStrategy.JAX)
     dfs = jax.numpy.stack([df, 0.5 * df[..., ::-1] + 0.1 * df])
     phis = dfs[:, 0, 0, 0] * 0.1
 

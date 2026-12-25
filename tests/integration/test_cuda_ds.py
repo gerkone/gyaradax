@@ -37,7 +37,7 @@ def _rhs(name, linear_arith, grid):
     pre = linear_precompute(geometry, params)
     ops = create_ops(pre, params)
     plan = ops.plan(df, params)
-    assert plan.linear is (LinearStrategy.DS if linear_arith == "ds" else LinearStrategy.GENERAL)
+    assert plan.linear is (LinearStrategy.DS if linear_arith == "ds" else LinearStrategy.VOLUME)
     phi = df[(0,) * (df.ndim - 3)] * 0.1
     return np.asarray(jax.jit(lambda d: ops.linear_rhs(d, phi, params))(df)), plan
 
@@ -81,7 +81,7 @@ def test_ds_vmap_matches_single_calls(fused, record_property):
     plan = create_ops(pre, params).plan(df, params)
     record_property("resolved_plan", str(plan))
     assert plan.linear is LinearStrategy.DS
-    assert plan.rk is (RKStrategy.NATIVE if fused else RKStrategy.EXPLICIT)
+    assert plan.rk is (RKStrategy.DS if fused else RKStrategy.EXPLICIT)
     dfs = jax.numpy.stack([df, 0.5 * df[..., ::-1] + 0.1 * df])
 
     def run(d):

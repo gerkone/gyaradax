@@ -12,7 +12,7 @@ from jax.sharding import Mesh
 
 from gyaradax.core.state import GKPre
 from gyaradax.backends.planning import ExecutionPlan
-from gyaradax.operators.fields import _compute_fields, g_to_f
+from gyaradax.operators.fields import _compute_fields
 
 _warned = set()
 
@@ -99,16 +99,15 @@ class SolverOps(ABC):
         """
         raise NotImplementedError
 
-    def compute_fields(self, dg: jnp.ndarray, geometry, params, *, strategy=None):
-        pre = self.pre
-        return _compute_fields(dg, geometry, params, pre)
+    def compute_fields(self, dg: jnp.ndarray, geometry, params):
+        return _compute_fields(dg, geometry, params, self.pre)
 
+    @abstractmethod
     def linear_stage(self, dg, geometry, params, *, solved=None, plan=None):
         """Apply the field-coupled linear stage to the evolved distribution.
 
-        ``solved`` holds the SBP moments and the fields of ``dg`` when they are already known.
+        ``solved`` holds the moments and the fields of ``dg`` when they are already known.
+
+        Returns:
+            ``(slope, phi, apar, bpar)``.
         """
-        phi, apar, bpar = solved[1] if solved else self.compute_fields(dg, geometry, params)
-        df = g_to_f(dg, apar, params, self.pre) if apar is not None else dg
-        slope = self.linear_rhs(df, phi, params, apar=apar, bpar=bpar)
-        return slope, phi, apar, bpar

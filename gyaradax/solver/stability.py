@@ -182,11 +182,7 @@ def _work(moments, fields):
 
 def drive_power(df, fields, params, pre, metric):
     """Power of the background gradients on the free energy of df."""
-    species = pre.species
-    if species.drive_per_ky is None:
-        drive = species.dmaxwel_fm_ek
-    else:
-        drive = species.drive_per_ky * pre.grid.ky_b
+    drive = pre.species.drive_per_ky * pre.grid.ky_b
     weight = params.physics.drive_scale * metric.mass * drive
     _, moments = _along_field_line(
         lambda *part: ((), _moments(*part)), weight, df, _chi_factors(fields, pre)

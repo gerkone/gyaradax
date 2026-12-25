@@ -23,7 +23,6 @@ class Operator:
 
 
 def _operators(plan):
-    sbp = "volume" in plan
     ops = []
     collision = plan["collisions"] == "fused"
     if collision:
@@ -40,26 +39,25 @@ def _operators(plan):
         [
             Operator(
                 "volume",
-                "strip" if sbp else "field line",
+                "strip",
                 "collision_rhs" if collision else "distribution",
                 "slope",
-                "spatial halos and peer rows" if sbp else "mapped spatial taps",
+                "spatial halos" if plan["native"] else "spatial halos and peer rows",
             ),
             Operator(
                 "RK", "point", "slope", "next", "stage-dependent accumulator and initial state"
             ),
         ]
     )
-    if sbp:
-        ops.append(
-            Operator(
-                "moments",
-                "velocity column",
-                "next",
-                "moments_out",
-                "all velocities at fixed species, μ and spatial point",
-            )
+    ops.append(
+        Operator(
+            "moments",
+            "velocity column",
+            "next",
+            "moments_out",
+            "all velocities at fixed species, μ and spatial point",
         )
+    )
     return ops
 
 
@@ -81,14 +79,9 @@ def _boundaries(plan):
         reasons["characteristics → volume"] = (
             "A face response feeds multiple μ blocks and receiving rows."
         )
-    if "volume" in plan:
-        reasons["fields → volume"] = (
-            "The field contraction and external surface maps must finish before the strip sweep."
-        )
-    elif plan["fields"] == "moments":
-        reasons["field moments → volume"] = (
-            "Partial velocity reductions and the field solve must finish before mapped taps."
-        )
+    reasons["fields → volume"] = (
+        "The field contraction and external surface maps must finish before the strip sweep."
+    )
     if plan["collisions"] == "separate":
         reasons["collisions → volume"] = (
             "The volume sweep reads a separate collision RHS."
@@ -110,22 +103,16 @@ def partitions(operators):
         yield groups
 
 
-def _collision(work, plan, n, nv, nm, skin):
-    sbp = "volume" in plan
+def _collision(work, n, nv, nm, skin):
     neighbours = 2 * (nm - 1) * (n // nm)
     # the sweep stores the taps of the neighbouring magnetic moments only
-    stencil = 72 * (work.reads["coeff"] // 48) if sbp else work.reads["collision_stencil"]
+    stencil = 72 * (work.reads["coeff"] // 48)
     reads = {"g": 16 * n, "collision_stencil": stencil}
     extra = {"g": 16 * neighbours, "collision_stencil": 72 * n - reads["collision_stencil"]}
     live = (3 * nv - 2) * (3 * nm - 2) * (n // (nv * nm))
     flops = {"collision contraction": 4 * live}
     repeated = {"collision zeros": 4 * (9 * n - live)}
-    if skin and not sbp:
-        for key in ("apar", "bessel", "g2f_vfac", "fmaxwl"):
-            reads[key] = work.reads[key]
-            extra[key] = (16 if key == "apar" else 8) * (n + neighbours) - reads[key]
-        repeated["physical reconstruction"] = 7 * (n + neighbours)
-    elif skin:
+    if skin:
         reads.update({key: work.reads[key] for key in ("apar", "bessel", "vfac")})
         reads["maxwell"] = work.reads["coeff"] // 6
         for key in ("apar", "bessel", "vfac", "maxwell"):
@@ -143,35 +130,11 @@ def _collision(work, plan, n, nv, nm, skin):
     return Work("collision", flops, reads, writes, extra, extra_flops=repeated)
 
 
-def _detach_native(work, plan, n):
-    base = replace(
-        work,
-        reads=work.reads.copy(),
-        extra_reads=work.extra_reads.copy(),
-        flops=work.flops.copy(),
-        extra_flops=work.extra_flops.copy(),
-    )
-    side = plan["collision_side_loads"]
-    base.extra_reads["g"] = base.extra_reads.get("g", 0) - 16 * side
-    if plan["apar"] and side:
-        for key in ("bessel", "g2f_vfac", "fmaxwl"):
-            base.extra_reads[key] -= 8 * side
-        base.extra_flops["g to f reloads and padding"] -= 7 * side
-    del base.reads["collision_stencil"]
-    base.extra_reads.pop("collision_stencil", None)
-    del base.flops["collisions"]
-    del base.extra_flops["collision zeros and padding"]
-    base.reads["collision_rhs"] = 16 * n
-    base.flops["add collisions"] = 2 * n
-    return base
-
-
 def _cut_update(work, number, plan, groups, n):
     """Move RK and/or reductions out of the volume without losing live outputs."""
     sweep = next(group for group in groups if "volume" in group)
-    sbp = "volume" in plan
     split_rk = "RK" not in sweep
-    split_moments = sbp and "moments" not in sweep
+    split_moments = "moments" not in sweep
     base = replace(
         work,
         reads=work.reads.copy(),
@@ -191,26 +154,22 @@ def _cut_update(work, number, plan, groups, n):
         for key in ("weight", "speed", "ampere_v", "ampere_gyro"):
             if key in base.reads:
                 moments.reads[key] = base.reads.pop(key)
-        moments.reads["adjoint_weight"] = base.reads["spatial"] // (10 if plan["rank"] else 8)
-        moments.reads["links"] = base.reads["links"]
-        moments.extra_reads["adjoint_weight"] = 8 * n - moments.reads["adjoint_weight"]
+        if not plan["native"]:
+            moments.reads["adjoint_weight"] = base.reads["spatial"] // (10 if plan["rank"] else 8)
+            moments.reads["links"] = base.reads["links"]
+            moments.extra_reads["adjoint_weight"] = 8 * n - moments.reads["adjoint_weight"]
         for key in ("weight", "speed", "ampere_v"):
             if key in moments.reads:
                 moments.extra_reads[key] = 8 * n - moments.reads[key]
     if split_rk:
         rk.flops["RK updates"] = base.flops.pop("RK updates")
-        for key in ("prev", "acc", "rk_coef"):
+        for key in ("prev", "acc"):
             if key in base.reads:
                 rk.reads[key] = base.reads.pop(key)
-        if "rk_coef" in base.extra_reads:
-            rk.extra_reads["rk_coef"] = base.extra_reads.pop("rk_coef")
         if number == 1:
             rk.reads["g"] = 16 * n
             base.extra_reads.pop("prev_alias")
-            if not sbp:
-                rk.extra_reads["acc_alias"] = 16 * n
-                base.extra_reads.pop("acc_alias", None)
-        if number == 2 and sbp:
+        if number == 2:
             rk.reads["g"] = 16 * n
             base.extra_reads.pop("mixed half step", None)
         rk.writes.update(base.writes)
@@ -237,9 +196,6 @@ def _cut_update(work, number, plan, groups, n):
 
 def _variants(plan, groups):
     sweep = next(g for g in groups if "volume" in g)
-    if "volume" not in plan:
-        yield plan["schedule"]
-        return
     for tile in plan["volume_choices"]:
         if tile["collisions"] != ("collision" in sweep):
             continue
@@ -247,9 +203,9 @@ def _variants(plan, groups):
             yield tile
 
 
-def _resources(plan, tile, groups, compiler, apar, bpar):
+def _resources(plan, tile, groups, compiler, apar):
     """Register floors for existing loops, explicit live payloads for new passes."""
-    moments = plan.get("moments", 0)
+    moments = plan["moments"]
     resources = []
     for group in groups:
         source = "live values"
@@ -261,38 +217,22 @@ def _resources(plan, tile, groups, compiler, apar, bpar):
             ranges = [
                 Allocation("sweep budget", 0, 2, tile["register_floor"], tile["shared_bytes"])
             ]
-            if plan.get("kernel") == "linear_rhs_fused_kernel":
-                static = 24  # declared reciprocals, compiler may eliminate one
             source = "schedule floor"
-            if (
-                compiler
-                and ("moments" in group or "RK" not in group or not moments)
-                and not (
-                    plan.get("kernel") == "linear_rhs_es_kernel"
-                    and "RK" not in group
-                    and plan["collisions"] != "off"
-                    and "collision" not in group
-                )
-            ):
-                signature = specialization(
-                    plan, tile, apar, bpar, "RK" in group, "collision" in group
-                )
-                if signature:
-                    matches = [
-                        v
-                        for k, v in compiler.items()
-                        if k.startswith(signature[0]) and k.endswith(signature[1])
-                    ]
-                    if len(matches) == 1:
-                        (record,) = matches
-                        static = record["static_bytes"]
-                        source = "ptxas"
+            if compiler and ("moments" in group or "RK" not in group):
+                prefix, suffix = specialization(plan, tile, apar, "RK" in group, "collision" in group)
+                matches = [
+                    v for k, v in compiler.items() if k.startswith(prefix) and k.endswith(suffix)
+                ]
+                if len(matches) == 1:
+                    (record,) = matches
+                    static = record["static_bytes"]
+                    source = "ptxas"
         elif "collision" in group:
             ranges = [
                 Allocation("three velocity windows", 0, 2, 9 * 4),
                 Allocation("complex sum and real weight", 1, 1, 6),
             ]
-            if apar and "volume" in plan:
+            if apar:
                 ranges.append(Allocation("physical reconstruction", 0, 0, 4 + 4 + 2))
         else:
             ranges = []
@@ -351,25 +291,16 @@ def _price(row, plan, tile, works, groups, device, sweep, shape, apar):
     split = groups[0] == ["collision"]
     stages = []
     for number, stage in enumerate(works, 1):
-        original = stage[-1]
-        base = (
-            sweep(tile, number)
-            if sweep
-            else _detach_native(original, plan, n)
-            if split
-            else original
-        )
-        launches = _cut_update(base, number, plan, groups, n)
+        launches = _cut_update(sweep(tile, number), number, plan, groups, n)
         if split:
-            launches.insert(0, _collision(original, plan, n, nv, nm, apar))
+            launches.insert(0, _collision(stage[-1], n, nv, nm, apar))
         stages.append(_cost(launches, device))
     row["stages"] = stages
     row.update({key: sum(stage[key] for stage in stages) for key in stages[0] if key != "launches"})
-    columns = math.prod(tile["grid"]) // tile.get("velocity_chunks", 1)
-    row["block_barriers"] = 4 * columns * nv
+    row["block_barriers"] = 4 * math.prod(tile["grid"]) * nv
     row["halo_loads"] = (
         4
-        * (tile.get("internal_halo_loads", 0) + tile.get("linked_halo_loads", 0))
+        * (tile["internal_halo_loads"] + tile["linked_halo_loads"])
         * (n // math.prod(shape[-3:]))
     )
 
@@ -498,9 +429,8 @@ def explore(
     device,
     shape,
     apar,
-    bpar,
     *,
-    sweep=None,
+    sweep,
     compiler=None,
     min_blocks=1,
     exclude_spills=False,
@@ -514,23 +444,19 @@ def explore(
     for groups in partitions(operators):
         for tile in _variants(plan, groups):
             label = " | ".join(" + ".join(group) for group in groups)
-            if sweep:
-                label += " · wide" if tile["wide"] else " · compact"
-            current = (
-                len(groups) == 1
-                and (not sweep or tile["wide"] == plan["volume"]["wide"])
-            )
+            label += " · wide" if tile["wide"] else " · compact"
+            current = len(groups) == 1 and tile["wide"] == plan["volume"]["wide"]
             row = {"name": label, "current": current, "groups": groups}
             candidates.append(row)
             if "rejected" in tile:
                 row["rejected"] = [tile["rejected"]]
                 continue
-            row["resources"] = _resources(plan, tile, groups, compiler, apar, bpar)
+            row["resources"] = _resources(plan, tile, groups, compiler, apar)
             resources.extend(row["resources"])
             row["launch_bound_threads"] = tile["launch_bound_threads"]
             row["launch_bound_blocks"] = tile["launch_bound_blocks"]
             row["grid"] = tile["grid"]
-            row["strips"] = tile.get("strips")
+            row["strips"] = tile["strips"]
             _price(row, plan, tile, works, groups, device, sweep, shape, apar)
     queries = [
         (r["threads"], r["registers"], r["dynamic_bytes"], r["static_bytes"]) for r in resources
@@ -560,8 +486,7 @@ def attach_observations(study, families, device, warnings):
     (current,) = (r for r in composition["candidates"] if r["current"])
     (launch,) = current["resources"]
     launch.pop("observed", None)
-    anchor = study["manifest"].get("kernel", "sbp_volume")
-    rows = families[anchor]
+    rows = families["sbp_volume"]
     face_regs = [
         int(r["registers"])
         for name in ("sbp_trace", "sbp_characteristics")

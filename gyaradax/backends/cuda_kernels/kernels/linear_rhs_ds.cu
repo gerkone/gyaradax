@@ -1,6 +1,6 @@
 #include "layout.cuh"
 #include "recipe.cuh"
-#include "native/linear_rhs_es.cuh"
+#include "native/linear_rhs_ds.cuh"
 
 template <> struct stencil::Wire<electrostatic::ds> { using type = ffi::Buffer<ffi::F32>; };
 
@@ -8,10 +8,10 @@ namespace {
 using namespace electrostatic;
 using namespace stencil;
 
-template <class Math, bool RK>
+template <bool RK>
 ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets rets, ffi::Dictionary attrs) {
-    using Scalar = typename Math::Scalar;
-    using Storage = Scratch<typename Math::Value>;
+    using Scalar = DoubleSingle::Scalar;
+    using Storage = Scratch<DoubleSingle::Value>;
     Layout layout{args, rets, attrs};
     Grid g{layout.integer(attr::nsp), layout.integer(attr::nv), layout.integer(attr::nmu), layout.integer(attr::ns),
            layout.integer(attr::nkx), layout.integer(attr::nky), layout.integer(attr::n_class)};
@@ -52,17 +52,15 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid electrostatic RHS arguments");
 
     SweepGrid grid{g.nv, g.nmu, g.ns, g.nkx, g.nky, g.n_class, {}};
-    constexpr bool ds = std::is_same_v<Math, DoubleSingle>;
     auto select = [&]<bool Coll, bool Sharded>() {
         constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
-        constexpr ElectrostaticTerms terms{ds, Coll, RK};
-        using Family = SweepFamily<terms.compact(), edges>;
+        using Family = SweepFamily<!Coll, edges>;
         return Family::select(grid, [&]<class Schedule>() {
             int nt = grid.threads();
             Launch launch{dim3(Schedule::grid_size(grid, g.nsp)), dim3(nt), Storage::bytes(nt),
                           Storage::bytes(Schedule::threads)};
             auto bind = [=](Buffers b, int64_t i) {
-                Args<Scalar> a{};
+                Args a{};
                 a.grid = grid;
                 a.df = df(b, i);
                 a.phi = phi(b, i);
@@ -90,7 +88,7 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
                 }
                 return a;
             };
-            using Recipe = Electrostatic<ds, Coll, RK, Sharded, Schedule::chunk,
+            using Recipe = Electrostatic<Coll, RK, Sharded, Schedule::chunk,
                                          std::is_same_v<typename Schedule::bounds, TallBounds>>;
             static_assert(std::is_same_v<Schedule, typename Recipe::Schedule>);
             return prepare_recipe(submit, launch, Recipe{}, bind, layout.batch);
@@ -102,7 +100,5 @@ ffi::Error sweep(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets ret
 
 extern "C" int gyaradax_sweep_rows() { return electrostatic::max_rows; }
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_es_ffi_initialize, (initialize<sweep<Fp64, false>>), bind_initialize());
-XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_ds_ffi_initialize, (initialize<sweep<DoubleSingle, false>>), bind_initialize());
-XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_es_rk_ffi_initialize, (initialize<sweep<Fp64, true>>), bind_initialize());
-XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_ds_rk_ffi_initialize, (initialize<sweep<DoubleSingle, true>>), bind_initialize());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_ds_ffi_initialize, initialize<sweep<false>>, bind_initialize());
+XLA_FFI_DEFINE_HANDLER_SYMBOL(linear_rhs_ds_rk_ffi_initialize, initialize<sweep<true>>, bind_initialize());

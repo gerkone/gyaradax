@@ -14,6 +14,10 @@ template <class Run>
 auto dispatch_volume(VolumeTerms terms, Run run) {
     return stencil::specialize([&]<bool Apar, bool RK, bool Coll, bool Conserve, bool Measured>() {
         constexpr bool conserving = Coll && Conserve, measuring = RK && Measured;
+        if (terms.projected)
+            return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring, true, true}>();
+        if (terms.native)
+            return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring, true}>();
         if (terms.upwind_rank == 2)
             return run.template operator()<VolumeTerms{2, Apar, RK, Coll, conserving, measuring}>();
         if (terms.upwind_rank == 1)
@@ -37,10 +41,13 @@ __host__ __device__ constexpr int mode_groups(int nk) {
 // Reduced fields of one lane, constant along the velocity sweep.
 template <VolumeTerms N>
 struct HeldFields {
-    static constexpr int stream = 0, psi = 1, adjoint = 2, skin = 3, projected = 3 + N.has_apar;
+    static constexpr int stream = 0, psi = 1, adjoint = 2, skin = 2 + N.sbp();
+    static constexpr int projected = skin + N.has_apar;
+    // damping of the field sources, even and odd in the velocity
+    static constexpr int damped = projected + N.curvature();
     // the next plane of both magnetic moment neighbours, their fields and the conserved rates,
     // then the gyroaveraged fields of the measured slope
-    static constexpr int neighbours = projected + !N.upwind();
+    static constexpr int neighbours = damped + 2 * N.projected;
     static constexpr int neighbour_skins = neighbours + 2 * N.collisions;
     static constexpr int conserved = neighbour_skins + 2 * (N.collisions && N.has_apar);
     static constexpr int slope = conserved + 2 * N.conserve;
@@ -58,6 +65,12 @@ struct CollisionRecord {
     [[no_unique_address]] std::conditional_t<N.conserve, ConservationRecord, Empty> conserve;
 };
 
+template <bool Enabled>
+struct PeerRecord {
+    double peer[closure_rows];
+};
+template <> struct PeerRecord<false> {};
+
 struct MeasureRecord {
     double mass, level;
 };
@@ -68,7 +81,8 @@ template <VolumeTerms N>
 struct alignas(16) RowRecord {
     static constexpr int width = N.stream_width();
     // the last entry is the maxwellian two planes ahead
-    double taps[volume_taps], coeff[volume_coeffs], stream[2][width], peer[closure_rows];
+    double taps[volume_taps], coeff[volume_coeffs], stream[2][width];
+    [[no_unique_address]] PeerRecord<N.sbp()> face;
     [[no_unique_address]] std::conditional_t<N.collisions, CollisionRecord<N>, Empty> collision;
     [[no_unique_address]] OptionalField<N.measured, MeasureRecord> measure;
 };
@@ -76,8 +90,8 @@ struct alignas(16) RowRecord {
 // Velocity factors of one plane. The skin factor is kept for the next two planes as well,
 // whose samples are converted before they are used.
 struct alignas(16) StepRecord {
-    static constexpr int size = 7, skin_slot = 4;
-    double envelope, weight, speed, current, skin, next, ahead;
+    static constexpr int size = 8, skin_slot = 4, damp_slot = 7;
+    double envelope, weight, speed, current, skin, next, ahead, damp;
 };
 
 struct alignas(16) ModeRecord {
@@ -124,8 +138,8 @@ struct alignas(16) BlockState {
 template <VolumeTerms N, bool Spare = false> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
-    static constexpr int modes = strip_modes, halo_rows = closure_rows;
-    static constexpr int min_rows = 2 * halo_rows, min_extent = min_cells;
+    static constexpr int modes = strip_modes, halo_rows = N.native ? Stream::upper : closure_rows;
+    static constexpr int min_rows = 2 * halo_rows, min_extent = min_rows;
 
     static constexpr bool spare = Spare;
     using Row = RowState<N, Spare>;

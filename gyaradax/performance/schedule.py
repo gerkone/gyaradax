@@ -1,4 +1,4 @@
-"""Offline SBP launch and spatial work counts from the CUDA scheduling headers.
+"""Offline sweep launch and spatial work counts from the CUDA scheduling headers.
 
 All sweep counts, including partial_tiles (short strips and/or mode tails),
 are per spatial plane, before species, velocity and mu replication. Grid and
@@ -13,7 +13,8 @@ negative links, including inactive modes. topology.synthesis_faces counts
 only those with a slot. incident_cells is the union of left and right
 windows at solve cells. active_dmma_blocks excludes warps with no incident
 window and counts each direction separately for a split solve. The face
-factor rank is independent of volume rank.
+factor rank is independent of volume rank. The native closure reports no fields launch,
+peer or closure samples.
 
 solve.variant is dmma_register, dmma_split, dmma, scalar_cached or scalar.
 sm approximates the loaded kernel's PTX version. A binary compiled for an
@@ -104,6 +105,8 @@ def sbp_manifest(
     nf,
     face_rank,
     face_paired,
+    native,
+    projected,
 ):
     """Report one volume sweep and, for upwind, projection and pole solve."""
     arrays = [np.asarray(a).reshape(-1) for a in (links, face_slot, correction_row, active)]
@@ -134,6 +137,8 @@ def sbp_manifest(
         nf,
         face_rank,
         face_paired,
+        native,
+        projected,
     )
     data = "\n".join(" ".join(str(int(x)) for x in row) for row in (values, *arrays))
     result = subprocess.run(

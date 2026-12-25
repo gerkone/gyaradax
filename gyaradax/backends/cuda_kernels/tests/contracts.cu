@@ -1,5 +1,4 @@
 // Compile with just the numerical library on the include path. No XLA or GPU required.
-#include <gyaradax/execution/native/parallel.cuh>
 #include <gyaradax/execution/native/shard_halo.cuh>
 #include <gyaradax/execution/native/sweep.cuh>
 #include <gyaradax/execution/native/velocity.cuh>
@@ -95,38 +94,7 @@ static_assert(ModeTile{2, 18}.lane(17, 1, 35).ky == 34);
 static_assert(!ModeTile{2, 18}.lane(17, 1, 35).live);
 static_assert(ModeTile{1, 32}.lane<false>(35, 0, 32).row == 1);
 
-template <class Short>
-constexpr bool columns() {
-    for (int rows = 1; rows <= ParallelFamily::max_rows; ++rows) {
-        for (int modes : {1, 17, 32, 63, 65}) {
-            bool valid = ParallelFamily::plan<Short>(rows, modes, false, [&]<class Bounds>(ModeTile tile) {
-                return tile.width * rows <= Bounds::threads &&
-                       tile.count * tile.width >= modes &&
-                       (tile.count - 1) * tile.width < modes &&
-                       tile.count == divide_up(modes, Bounds::threads / rows);
-            });
-            if (!valid) return false;
-        }
-    }
-    return true;
-}
-static_assert(columns<CompactColumns>());
-static_assert(columns<AparColumns>());
-static_assert(AparColumns::threads == 384 && AparColumns::blocks == 2);
-static_assert(ModeTile::plan(48, 24, AparColumns::threads).width == 8);
-constexpr bool wide_offsets() {
-    return ParallelFamily::plan<CompactColumns>(8, 8, true, [&]<class Policy>(ModeTile) {
-        return std::same_as<typename Policy::offset_type, size_t>;
-    });
-}
-static_assert(wide_offsets());
-static_assert(MomentTile::chunks(8, 256) == 8);
-static_assert(MomentTile::chunks(1024, 1024) == 256);
-static_assert(MomentTile::chunks(16, 1024 * 1024) == 1);
 static_assert(CollisionTile::samples == CollisionTile::chunk + 2);
-
-static_assert(ParallelScratch<true>::bytes(512) == 3 * 512 * sizeof(double2));
-static_assert(ParallelScratch<false>::bytes(512) == 2 * 512 * sizeof(double2));
 
 // ring, held fields, moments and row records of one row, then its trace weight and fold
 constexpr size_t row_bytes(int cells, int entries) {
@@ -227,6 +195,12 @@ constexpr bool rejects(int first, int last) {
 static_assert(rejects<VolumeTerms{0, true, true, true, true, true}>(14, 14));
 static_assert(rejects<VolumeTerms{2, true, true, true, false, true}>(14, 14));
 static_assert(rejects<VolumeTerms{2, true, true, true, true, true}>(13, 14));
+// the native closure stores two halo rows a side and no face response
+constexpr VolumeTerms native{0, true, true, true, true, true, true, true};
+using Native = sbp::VolumeFamily<native>;
+static_assert(sbp::VolumeTile<native>::min_extent == 4);
+static_assert(sizeof(sbp::RowRecord<VolumeTerms{0, false, true, false, false, false, true}>) == (12 + 2 * 6) * sizeof(double));
+static_assert(valid_plans<Native>(hopper) && valid_plans<Native>(ga10x));
 static_assert(valid_plans<Schedules>(hopper) && valid_plans<Schedules>(ga10x));
 static_assert(valid_plans<Curvature>(hopper) && valid_plans<Curvature>(ga10x));
 

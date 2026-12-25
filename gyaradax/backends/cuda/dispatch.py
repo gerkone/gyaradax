@@ -8,7 +8,6 @@ from gyaradax.backends.planning import (
     BracketStrategy,
     CollisionStrategy,
     ExecutionPlan,
-    FieldStrategy,
     LinearStrategy,
     RKStrategy,
 )
@@ -36,21 +35,10 @@ def device_count(df, mesh) -> int:
     return 1 if mesh is None else math.prod(mesh.shape[a] for a in velocity_axes(df))
 
 
-def field_strategy(dg, params, pre) -> FieldStrategy:
-    if pre.sbp is not None:
-        return FieldStrategy.SBP
-    if (
-        dg.ndim == 6
-        and not params.physics.adiabatic_electrons
-        and pre.fields.phi_weight is not None
-        and (params.physics.nlapar or params.physics.nlbpar or params.execution.fused_linear)
-    ):
-        return FieldStrategy.MOMENTS
-    return FieldStrategy.JAX
-
-
-def _ineligible(df, pre, has_em, devices) -> str | None:
-    """ES and DS share the same stencil and local indexing constraints."""
+def _ds_ineligible(df, pre, has_em, devices) -> str | None:
+    """Limits of the double-single stencil, which has no electromagnetic or projected terms."""
+    if pre.ds is None:
+        return "missing double-single tables"
     if has_em:
         return "electromagnetic runs are not supported"
     if pre.native.streaming.projection is not None:
@@ -63,13 +51,14 @@ def _ineligible(df, pre, has_em, devices) -> str | None:
     return None
 
 
-def sbp_collisions(params, pre) -> CollisionStrategy:
+def volume_collisions(params, pre) -> CollisionStrategy:
+    execution = params.execution
     if not collisions_on(params, pre):
         return CollisionStrategy.OFF
-    if not params.execution.fused_linear:
+    if not execution.fused_linear:
         return CollisionStrategy.JAX
-    # the fused SBP sweep can only read local mu neighbours
-    if params.execution.n_gpus_mu > 1:
+    # the fused sweep can only read local velocity neighbours
+    if execution.n_gpus_vp > 1 or execution.n_gpus_mu > 1:
         return CollisionStrategy.CUDA
     return CollisionStrategy.FUSED
 
@@ -83,55 +72,28 @@ def resolve(
     devices: int,
     bracket: BracketPlan = BracketPlan(BracketStrategy.OFF),
 ) -> ExecutionPlan:
-    """Direct RHS calls supply the actual EM inputs, RK supplies configured fields."""
-    fields = field_strategy(df, params, pre)
+    """Select the velocity sweep, or the double-single stencil where it is requested and valid.
+
+    Direct RHS calls supply the actual EM inputs, RK supplies configured fields.
+    """
     execution = params.execution
     parallel = params.numerics.parallel
-    if fields is FieldStrategy.SBP:
-        coll = sbp_collisions(params, pre)
-        return ExecutionPlan(
-            RKStrategy.SBP, LinearStrategy.SBP, fields, coll, bracket, parallel, execution
-        )
+    diagnostics = ()
+    if execution.linear_arith is LinearArithmetic.DS:
+        reason = _ds_ineligible(df, pre, has_em, devices)
+        if reason is None:
+            fused = execution.fused_linear
+            coll = CollisionStrategy.OFF
+            if collisions_on(params, pre):
+                physics = params.physics
+                conserve = physics.coll_mom_conservation or physics.coll_ene_conservation
+                local = CollisionStrategy.CUDA if conserve else CollisionStrategy.FUSED
+                coll = local if fused else CollisionStrategy.JAX
+            rk = RKStrategy.DS if fused else RKStrategy.EXPLICIT
+            return ExecutionPlan(rk, LinearStrategy.DS, coll, bracket, parallel, execution)
+        diagnostics = (f"linear_arith='ds' falls back to fp64: {reason}",)
 
-    coll = CollisionStrategy.JAX if collisions_on(params, pre) else CollisionStrategy.OFF
-    rk, linear = RKStrategy.EXPLICIT, LinearStrategy.GENERAL
-    diagnostics = []
-    fused = execution.fused_linear
-    match execution.linear_arith, fused:
-        case LinearArithmetic.FP64, False:
-            pass
-        case precision, _:
-            reason = _ineligible(df, pre, has_em, devices)
-            missing_ds = precision is LinearArithmetic.DS and pre.ds is None
-            if precision is LinearArithmetic.DS:
-                if missing_ds or reason:
-                    why = "missing double-single tables" if missing_ds else reason
-                    diagnostics.append(f"linear_arith='ds' falls back to fp64: {why}")
-                else:
-                    linear = LinearStrategy.DS
-            if fused and (has_em or pre.native.streaming.projection is not None):
-                if devices == 1:
-                    rk = RKStrategy.NATIVE
-                else:
-                    diagnostics.append(
-                        "Native RK fusion for electromagnetic fields or conservative parallel "
-                        "dissipation requires one device"
-                    )
-            elif fused and reason:
-                diagnostics.append(
-                    f"fused_linear falls back to the default linear kernel: {reason}"
-                )
-            elif fused:
-                if linear is not LinearStrategy.DS:
-                    linear = LinearStrategy.ES
-                if not missing_ds:
-                    rk = RKStrategy.NATIVE
-
-    if fused and coll is not CollisionStrategy.OFF:
-        conserve = params.physics.coll_mom_conservation or params.physics.coll_ene_conservation
-        coll = (
-            CollisionStrategy.CUDA
-            if conserve or (linear is LinearStrategy.GENERAL and rk is RKStrategy.EXPLICIT)
-            else CollisionStrategy.FUSED
-        )
-    return ExecutionPlan(rk, linear, fields, coll, bracket, parallel, execution, tuple(diagnostics))
+    coll = volume_collisions(params, pre)
+    return ExecutionPlan(
+        RKStrategy.VOLUME, LinearStrategy.VOLUME, coll, bracket, parallel, execution, diagnostics
+    )

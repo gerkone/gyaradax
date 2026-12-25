@@ -10,13 +10,13 @@ import pytest
 from gyaradax import sharding
 from gyaradax.backends import _sbp, create_ops
 from gyaradax.backends._cuda import CUDAOps
-from gyaradax.backends.cuda import dispatch
+from gyaradax.backends.cuda import dispatch, sweep
 from gyaradax.backends.cuda.library import register_ffi
 from gyaradax.backends.planning import CollisionStrategy, RKStrategy
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
-from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, stage_carry, stage_fields
 from gyaradax.operators.precompute import (
     linear_precompute,
     stage_coefficients,
@@ -33,7 +33,6 @@ from gyaradax.operators.sbp_parallel import (
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve
 from gyaradax.solver.stability import free_energy_metric
-from gyaradax.solver.stages import stage_carry
 from tests.support.cases import noisy_case
 from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
 from tests.support.solver import run_stages
@@ -62,7 +61,7 @@ def test_cuda_upwind_factors(model, nv, quadrature):
     register_ffi()
     _, params, pre, _ = _grid_case(model, nv, quadrature, nmu=3, damping="upwind")
     g = _state(pre)
-    _, (phi, apar, bpar) = sbp_stage_fields(g, params, pre)
+    _, (phi, apar, bpar) = stage_fields(g, params, pre)
     psi = sbp._gyro_field(phi, bpar, pre)
     bessel = pre.species.bessel if apar is not None else None
     vfac = pre.fields.apar_chi_vfac if apar is not None else None
@@ -202,7 +201,7 @@ def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed)
         initial = sharding.shard_df(df, ops.mesh, grid)
         plan = ops.plan(initial, p)
         if p.backend == "cuda":
-            assert plan.rk is RKStrategy.SBP
+            assert plan.rk is RKStrategy.VOLUME
         if explicit:
             plan = replace(plan, rk=RKStrategy.EXPLICIT)
 
@@ -262,9 +261,9 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
     plan = ops.plan(g, params)
-    assert plan.rk is RKStrategy.SBP
+    assert plan.rk is RKStrategy.VOLUME
     assert plan.collisions is (CollisionStrategy.FUSED if conserve else CollisionStrategy.OFF)
-    moments, fields = sbp_stage_fields(g, params, pre)
+    moments, fields = stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
     rhs = ref.linear_stage(g, geom, params)[0]
@@ -277,7 +276,7 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
     empty, half, carry, _ = ops.rk_stage(g, fields, params, g, None, None, 0.03, moments, plan=plan)
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)
-    second_moments, second_fields = sbp_stage_fields(half, params, pre, carry)
+    second_moments, second_fields = stage_fields(half, params, pre, carry)
     second = ref.linear_stage(half, geom, params)[0]
     if params.non_linear:
         phi2, apar2, bpar2 = second_fields
@@ -295,7 +294,7 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
             assert stage is None
         else:
             _assert_close(stage, g + 0.03 * rhs, 5e-14)
-        expected = sbp_carry(acc if prev is None else stage, params, pre)
+        expected = stage_carry(acc if prev is None else stage, params, pre)
         assert jax.tree.structure(sums) == jax.tree.structure(expected)
         for actual, reference in zip(jax.tree.leaves(sums), jax.tree.leaves(expected)):
             _assert_close(actual, reference, 5e-14)
@@ -323,21 +322,21 @@ def test_cuda_sbp_volume_layouts(model, ns, nv, damping, collisions):
     pre = stage_coefficients(geom, params)
     register_ffi()
     g = _state(pre)
-    moments, fields = sbp_stage_fields(g, params, pre)
+    moments, fields = stage_fields(g, params, pre)
     for rk in (None, (g, 2 * g, None, 0.01, 0.03)):
         outputs = [
-            _sbp.volume(
+            sweep.volume(
                 g,
                 fields,
                 moments,
                 params,
                 pre,
                 mixed=True,
-                collision=dispatch.sbp_collisions(params, pre),
+                collision=dispatch.volume_collisions(params, pre),
                 rk=rk,
                 layout=layout,
             )
-            for layout in _sbp.VolumeLayout
+            for layout in sweep.VolumeLayout
         ]
         reference = jax.tree.leaves(outputs[0])
         for output in outputs[1:]:
@@ -448,7 +447,7 @@ def test_cuda_sbp_scan(nonlinear, damping, ns):
 @pytest.mark.parametrize("damping", ["curvature", "upwind"])
 @pytest.mark.parametrize("em,conserve", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("fused", [False, True])
-def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
+def test_cuda_volume_collisions_and_mask(damping, em, conserve, fused):
     """The collision contribution shares the linear mask, including at a partial tile."""
 
     g, geom, params, _ = noisy_case(
@@ -472,7 +471,7 @@ def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
     pre = stage_coefficients(geom, params)
     ops = create_ops(pre, replace(params, backend="auto"))
     plan = ops.plan(g, params)
-    assert plan.rk is RKStrategy.SBP
+    assert plan.rk is RKStrategy.VOLUME
     expected = CollisionStrategy.FUSED if fused else CollisionStrategy.JAX
     assert plan.collisions is expected
     ref = create_ops(pre, replace(params, backend="jax"))

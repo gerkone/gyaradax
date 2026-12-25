@@ -186,29 +186,3 @@ def test_sbp_profile_counts_measured_and_ordinary_sweeps(trials):
     assert result["families"][0]["activity_ns"] == 55
     with pytest.raises(ValueError, match="block mismatch"):
         summarize(result, [{**ordinary, "block": [64, 1, 1]}, *trial[1:]])
-
-
-def test_final_field_solve_separated_only_for_complete_native_steps():
-    fields = Work("field_moments_kernel (phi)", {"F": 3}, {"g": 8}, {"p": 8})
-    sweep = Work("linear_rhs_es_kernel", {"F": 1}, {"p": 8}, {"g_out": 8})
-    result = {
-        "composition": _composition(),
-        "device": asdict(PEAKS["h100"]),
-        "manifest": {"kernel": sweep.name, "fields": "moments"},
-        "apar": False,
-        "stages": [stage([fields, sweep], PEAKS["h100"])] * 4,
-    }
-    field = {
-        "name": "field_moments_kernel",
-        "duration_ns": 7,
-        "path": "trace",
-        "timing_source": "jax_activity",
-    }
-    records = [field, {**field, "name": sweep.name}] * 4
-    final = {**field, "duration_ns": 50}
-    summarize(result, (records + [final]) * 2)
-    assert result["evidence"]["output_field_launches"] == [final, final]
-    assert result["families"][0]["activity_ns"] == 28
-    summarize(result, [final, *records])
-    assert result["evidence"]["warnings"]
-    assert not result["evidence"]["output_field_launches"]

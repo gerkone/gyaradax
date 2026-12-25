@@ -415,7 +415,7 @@ def velocity_pairs(df):
 
 def even_moment(df, pre, speed=None):
     """Integrate the masked field quadrature, optionally weighted by absolute speed."""
-    paired = pre.sbp.paired_vp
+    paired = pre.sbp.paired_vp if pre.sbp is not None else None
     if paired is None:
         weight = pre.fields.field_vp
         return parallel_moment(df, weight if speed is None else weight * speed)
@@ -481,7 +481,7 @@ def calculate_phi(
     if params is not None and params.physics.nlbpar:
         if isinstance(geometry, GeometryTensors) or df.ndim != 6:
             raise ValueError("B_parallel requires kinetic electrons and full geometry")
-        if pre is None or (pre.fields.bpar_weight is None and pre.fields.bpar_mu_weight is None):
+        if pre is None or pre.fields.bpar_mu_weight is None:
             raise ValueError("B_parallel potential requires precomputed compression coefficients")
     if pre is None and params is not None and params.constrained_origin:
         from gyaradax.operators.precompute import stage_coefficients
@@ -489,7 +489,7 @@ def calculate_phi(
         if isinstance(geometry, GeometryTensors):
             raise ValueError("A constrained origin requires the full geometry or prepared coefficients")
         pre = stage_coefficients(geometry, params)
-    if pre is not None and pre.fields.field_vp is not None:
+    if pre is not None:
         return phi_from_moment(even_moment(df, pre), df, params, pre)
 
     if isinstance(geometry, GeometryTensors):
@@ -497,8 +497,5 @@ def calculate_phi(
 
     adiabatic = params.physics.adiabatic_electrons if params is not None else (df.ndim == 5)
     if adiabatic:
-        gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
-        return _phi_adiabatic(gt, df)
-    pw = pre.fields.phi_weight if pre is not None else None
-    pd = pre.fields.phi_diag if pre is not None else None
-    return calculate_phi_kinetic(geometry, df, pw, pd)
+        return _phi_adiabatic(geom_tensors(geometry, params=params), df)
+    return calculate_phi_kinetic(geometry, df)

@@ -2,21 +2,6 @@
 
 namespace stencil {
 
-struct Fields {
-    bool apar, bpar;
-};
-
-struct ParallelTerms {
-    Fields fields;
-    bool conservative, rk, collisions;
-};
-
-struct ElectrostaticTerms {
-    bool double_single, collisions, rk;
-
-    consteval bool compact() const { return double_single && !collisions; }
-};
-
 struct VolumeTerms {
     int upwind_rank;
     bool has_apar, rk, collisions;
@@ -24,13 +9,21 @@ struct VolumeTerms {
     bool conserve = false;
     // accumulates the quadratic forms of the adaptive step
     bool measured = false;
+    // upwinded differences without face lifts
+    bool native = false;
+    // removes the damping of the field sources, native only
+    bool projected = false;
 
+    consteval bool sbp() const { return !native; }
     consteval bool upwind() const { return upwind_rank != 0; }
-    consteval int stream_width() const { return upwind() ? 10 : 8; }
+    consteval bool curvature() const { return sbp() && !upwind(); }
+    // carries the charge weighted by a function of the velocity
+    consteval bool speed() const { return curvature() || projected; }
+    consteval int stream_width() const { return native ? 6 : upwind() ? 10 : 8; }
     // weights of both magnetic moment neighbours, then their maxwellian for the reconstruction
     consteval int neighbour_width() const { return 6 + 2 * has_apar; }
     // velocity moments carried to the next stage
-    consteval int moments() const { return rk ? 2 + !upwind() + has_apar + 2 * conserve : 0; }
+    consteval int moments() const { return rk ? 1 + sbp() + speed() + has_apar + 2 * conserve : 0; }
 };
 
 template <class Run>

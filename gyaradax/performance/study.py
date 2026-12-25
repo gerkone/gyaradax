@@ -1,30 +1,12 @@
 """Build the four stage descriptions once, independently of numerical execution."""
 
-import math
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 from gyaradax.core.config import LinearArithmetic
 
 from .composition import explore
 from .model import Device, stage
-from .native import native_plan
-from .sbp import sbp_plan
-
-
-def _native_stages(shape, params, pre, device):
-    manifest, work, notes = native_plan(shape, params, pre, device)
-    kernel = work[-1]
-    first = dict(kernel.reads)
-    previous = first.pop("prev")
-    accumulator = first.pop("acc")
-    extra = dict(kernel.extra_reads, prev_alias=previous, acc_alias=accumulator)
-    initial = replace(kernel, reads=first, extra_reads=extra)
-    last = dict(kernel.reads)
-    del last["prev"]
-    flops = dict(kernel.flops)
-    flops["RK updates"] = 4 * math.prod(shape)
-    final = replace(kernel, reads=last, flops=flops, writes={"acc_out": kernel.writes["acc_out"]})
-    return manifest, [[*work[:-1], initial], work, work, [*work[:-1], final]], notes
+from .sbp import volume_plan
 
 
 def analyze(
@@ -37,13 +19,8 @@ def analyze(
     if params.physics.non_linear or ex.linear_arith != LinearArithmetic.FP64:
         raise ValueError("Analysis requires a linear FP64 case")
     shape = tuple(map(int, shape))
-    if pre.sbp is not None:
-        manifest, works, notes, sweep = sbp_plan(shape, params, pre, device)
-        scheme = pre.sbp.damping.value
-    else:
-        manifest, works, notes = _native_stages(shape, params, pre, device)
-        scheme = "native"
-        sweep = None
+    manifest, works, notes, sweep = volume_plan(shape, params, pre, device)
+    scheme = "native" if pre.sbp is None else pre.sbp.damping.value
     stages = [stage(w, device) for w in works]
     if any(k["tensor_ceiling_missing"] for s in stages for k in s["kernels"]):
         notes.append("Tensor rate missing. Timing models omit the FP64 tensor constraint.")
@@ -58,7 +35,6 @@ def analyze(
             device,
             shape,
             bool(params.nlapar),
-            bool(params.nlbpar),
             sweep=sweep,
             compiler=compiler,
             min_blocks=min_blocks,

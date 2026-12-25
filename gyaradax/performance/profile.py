@@ -89,8 +89,7 @@ def _resources(records):
 
 
 def _check_geometry(name, manifest, variants):
-    key = "schedule" if name == manifest.get("kernel") else _SBP_PLANS.get(name)
-    plan = manifest.get(key, {})
+    plan = manifest.get(_SBP_PLANS.get(name), {})
     for launch in variants:
         for attr in ("grid", "block", "dynamic_shared_bytes"):
             expected = plan.get("shared_bytes" if attr == "dynamic_shared_bytes" else attr)
@@ -116,43 +115,13 @@ def _plan_resources(name, manifest, records):
     return variants
 
 
-def _family(name):
-    return name.split(" (")[0] if not name.startswith("JAX ") else name
-
-
-def _final_moments(launches, activity, anchor, steps, stage_calls, final_calls):
-    """Recognize _rk_step's output solve after every fourth native sweep.
-
-    Scans may eliminate this solve. A partial capture or a different interleaving
-    must still trigger the usual count warning instead of trimming blindly.
-    """
-    moments = activity["field_moments_kernel"]
-    if len(moments) != (4 * stage_calls + final_calls) * steps:
-        return []
-    roles = {id(record): "sweep" for record in activity[anchor]}
-    roles.update({id(record): "field" for record in moments})
-    order = [roles[id(record)] for record in launches if id(record) in roles]
-    sequence = (["field"] * stage_calls + ["sweep"]) * 4 + ["field"] * final_calls
-    if order != sequence * steps:
-        return []
-    width = 4 * stage_calls + final_calls
-    activity["field_moments_kernel"] = [
-        r for i, r in enumerate(moments) if i % width < 4 * stage_calls
-    ]
-    return [r for i, r in enumerate(moments) if i % width >= 4 * stage_calls]
-
-
 def summarize(result, launches=(), counters=()):
     """Combine only complete activity captures. Counter means remain per launch."""
     groups = defaultdict(list)
     for s in result["stages"]:
         for k in s["kernels"]:
-            groups[_family(k["name"])].append(k)
-    patterns = {
-        name: re.compile(r"\b" + re.escape(name) + r"\b")
-        for name in groups
-        if not name.startswith("JAX ")
-    }
+            groups[k["name"]].append(k)
+    patterns = {name: re.compile(r"\b" + re.escape(name) + r"\b") for name in groups}
     warnings = []
 
     def match(records):
@@ -174,12 +143,13 @@ def summarize(result, launches=(), counters=()):
         return matches
 
     activity, evidence = match(launches), match(counters)
-    anchor = result["manifest"].get("kernel", "sbp_volume")
-    count = len(activity[anchor])
-    sweeps = "".join("m" if _MEASURED_VOLUME.search(r["name"]) else "s" for r in activity[anchor])
+    count = len(activity["sbp_volume"])
+    sweeps = "".join(
+        "m" if _MEASURED_VOLUME.search(r["name"]) else "s" for r in activity["sbp_volume"]
+    )
     adaptive = _MEASURED_TRIALS.fullmatch(sweeps) is not None
     if launches and not adaptive and (not count or count % 4 or "m" in sweeps):
-        raise ValueError(f"Expected whole RK4 steps with four {anchor} launches each")
+        raise ValueError("Expected whole RK4 steps with four sbp_volume launches each")
     if any(r["timing_source"] == "ncu_replay" for r in launches):
         raise ValueError("Replay timings cannot be used as activity durations")
     steps = sweeps.count("m") if adaptive else count // 4
@@ -188,10 +158,6 @@ def summarize(result, launches=(), counters=()):
             "Each RK4 trial counts as one step, including retries. "
             "The fixed-step model excludes fused measurement work."
         )
-    final = []
-    if steps and "field_moments_kernel" in groups and result["manifest"].get("fields") == "moments":
-        calls = sum(k["launches"] for k in groups["field_moments_kernel"]) // 4
-        final = _final_moments(launches, activity, anchor, steps, calls, 1 + result["apar"])
     rows = []
     observed = {}
     for name, kernels in groups.items():
@@ -253,5 +219,4 @@ def summarize(result, launches=(), counters=()):
         "warnings": warnings,
         "activity_source": launches[0]["path"] if launches else None,
         "counters": list(counters),
-        "output_field_launches": final,
     }

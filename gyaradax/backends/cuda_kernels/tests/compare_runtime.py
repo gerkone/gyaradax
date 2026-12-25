@@ -19,7 +19,7 @@ from jax import ffi
 from gyaradax.backends import create_ops
 from gyaradax.backends.cuda import library
 from gyaradax.backends.planning import CollisionStrategy, RKStrategy
-from gyaradax.operators.fields import sbp_stage_fields
+from gyaradax.operators.fields import stage_fields
 from gyaradax.operators.precompute import stage_coefficients
 
 
@@ -95,7 +95,6 @@ def measure(label, functions, inputs, pairs, tolerance):
 
 
 def compare(case, libraries, grid, args):
-    sbp = case in ("curvature", "upwind")
     from solver_cases import benchmark_case
 
     g, geom, params, _ = benchmark_case(case, shape=grid, collisions=args.collisions)
@@ -108,14 +107,11 @@ def compare(case, libraries, grid, args):
     baseline = plan
     if args.separate_collisions:
         if plan.collisions is not CollisionStrategy.FUSED:
-            raise RuntimeError("The candidate must fuse the SBP collision stencil")
+            raise RuntimeError("The candidate must fuse the collision stencil")
         baseline = replace(plan, collisions=CollisionStrategy.JAX)
 
     def stage(x, acc, ops, *, plan):
-        if sbp:
-            moments, fields = sbp_stage_fields(x, params, ops.pre)
-        else:
-            moments, fields = None, ops.compute_fields(x, geom, params)
+        moments, fields = stage_fields(x, params, ops.pre)
         return ops.rk_stage(x, fields, params, x, acc, 0.01, 0.03, moments, plan=plan)
 
     inputs = (g, 2 * g, ops)
@@ -164,7 +160,7 @@ def main():
     parser.add_argument(
         "--separate-collisions",
         action="store_true",
-        help="compare a separate JAX collision pass with fused SBP collisions",
+        help="compare a separate JAX collision pass with fused collisions",
     )
     parser.add_argument(
         "--tolerance",
@@ -176,8 +172,8 @@ def main():
     if not np.isfinite(args.tolerance) or args.tolerance < 0:
         parser.error("tolerance must be finite and nonnegative")
     if args.separate_collisions:
-        if args.isolated or set(args.cases) - {"curvature", "upwind"}:
-            parser.error("--separate-collisions requires whole SBP stages")
+        if args.isolated or "ds" in args.cases:
+            parser.error("--separate-collisions requires whole stages of the volume sweep")
         args.collisions = True
     if any(min(grid) < 1 for grid in args.grid or []):
         parser.error("grid dimensions must be positive")

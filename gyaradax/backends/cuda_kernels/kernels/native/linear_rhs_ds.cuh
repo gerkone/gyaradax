@@ -7,7 +7,6 @@
 #include <gyaradax/ops/native/rk_stage.cuh>
 #include <gyaradax/ops/native/tables.cuh>
 #include <gyaradax/ops/complex.cuh>
-#include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/velocity.cuh>
 
 namespace electrostatic {
@@ -17,8 +16,8 @@ using stencil::end_tap;
 using stencil::parallel_width;
 using stencil::collision_width;
 
-template <class Scalar>
 struct Args {
+    using Scalar = DoubleSingle::Scalar;
     const double2* df;        // (nsp, nv, nmu, ns, nkx, nky)
     const double2* phi;       // (ns, nkx, nky)
     const Scalar* bessel;     // (nsp, nmu, ns, nkx, nky)
@@ -48,10 +47,10 @@ constexpr int off_kx = 1 << 30;
 // One block per (species, mu, kx, vpar chunk, ky tile), marching along vpar.
 template <class Op, class Schedule>
 __global__ __launch_bounds__(Schedule::threads, Schedule::blocks)
-void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
-    using Math = typename Op::Math;
-    using Scalar = typename Math::Scalar;
-    using Value = typename Math::Value;
+void linear_rhs_ds_kernel(const Args a) {
+    using Math = DoubleSingle;
+    using Scalar = Math::Scalar;
+    using Value = Math::Value;
     constexpr int ring_size = Velocity5::size;
     const auto& g = a.grid;
     const int ns = g.ns, nky = g.nky, nv = g.nv, nmu = g.nmu, nkx = g.nkx, kyt = g.modes.width;
@@ -97,8 +96,8 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     const Scalar ky_val = Math::load(a.ky_vals + ky);
     const Scalar hyper_val = Math::load(&a.hyper[kx * nky + ky]);
     const Scalar* w = a.wvp + ((sp * nmu + mu) * ns + s) * ring_size;
-    const double c_acc = Op::terms.rk ? __ldg(&a.rk.coef[0]) : 0.0;
-    const double c_stage = Op::terms.rk ? __ldg(&a.rk.coef[1]) : 0.0;
+    const double c_acc = Op::rk ? __ldg(&a.rk.coef[0]) : 0.0;
+    const double c_stage = Op::rk ? __ldg(&a.rk.coef[1]) : 0.0;
 
     auto load_plane = [&](int v, bool inside) {
         if (inside) return Math::read(a.df, base0 + v * plane);
@@ -155,7 +154,7 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
             ring((v + 2) % ring_size, tid)
         }};
         stencil::velocity_stencil(rhs, fv, stencil::velocity_weights<Math>{w});
-        if constexpr (Op::terms.collisions) {
+        if constexpr (Op::collisions) {
             // same-mu shifts reuse the ring, the remaining six need global loads
             const int cstride = nv * nmu * ns;
             const Scalar* cs = a.coll + ((sp * collision_width * nv + v) * nmu + mu) * ns + s;
@@ -178,7 +177,7 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
 
         double2 k = rhs.finish(a, row_vms, row_vms * nky + ky, kx_val, ky_val, hyper_val, my_df, my_gyro);
         if (!live) continue;
-        if constexpr (!Op::terms.rk) {
+        if constexpr (!Op::rk) {
             a.out[field] = k;
         } else {
             a.rk.add(field, k.x, k.y);
@@ -192,17 +191,16 @@ void linear_rhs_es_kernel(const Args<typename Op::Math::Scalar> a) {
     }
 }
 
-template <bool DS, bool Collisions, bool RK, bool Sharded, int Chunk, bool Tall>
+template <bool Collisions, bool RK, bool Sharded, int Chunk, bool Tall>
 struct Electrostatic {
     static constexpr auto name = "electrostatic::Electrostatic";
-    static constexpr stencil::ElectrostaticTerms terms{DS, Collisions, RK};
-    using Math = std::conditional_t<terms.double_single, DoubleSingle, Fp64>;
+    static constexpr bool collisions = Collisions, rk = RK;
     static constexpr Boundary edges = Sharded ? Boundary::sharded : Boundary::zero;
-    using Family = SweepFamily<terms.compact(), edges>;
+    using Family = SweepFamily<!Collisions, edges>;
     using Bounds = std::conditional_t<Tall, TallBounds, typename Family::Bounds>;
     using Schedule = Sweep<Chunk, edges, Bounds>;
-    using Argument = Args<typename Math::Scalar>;
-    static auto kernel() { return linear_rhs_es_kernel<Electrostatic, Schedule>; }
+    using Argument = Args;
+    static auto kernel() { return linear_rhs_ds_kernel<Electrostatic, Schedule>; }
 };
 
 } // namespace electrostatic

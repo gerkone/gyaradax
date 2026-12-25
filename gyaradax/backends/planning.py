@@ -8,22 +8,14 @@ from gyaradax.core.config import SBP, Backend, Execution, LinearArithmetic, Nati
 
 class RKStrategy(Enum):
     EXPLICIT = auto()
-    NATIVE = auto()
-    SBP = auto()
+    DS = auto()
+    VOLUME = auto()
 
 
 class LinearStrategy(Enum):
     JAX = auto()
-    GENERAL = auto()
-    ES = auto()
     DS = auto()
-    SBP = auto()
-
-
-class FieldStrategy(Enum):
-    JAX = auto()
-    MOMENTS = auto()
-    SBP = auto()
+    VOLUME = auto()
 
 
 class CollisionStrategy(Enum):
@@ -56,7 +48,6 @@ class BracketPlan:
 class ExecutionPlan:
     rk: RKStrategy
     linear: LinearStrategy
-    fields: FieldStrategy
     collisions: CollisionStrategy
     bracket: BracketPlan
     parallel: Native | SBP
@@ -86,7 +77,6 @@ class ExecutionPlan:
         return (
             f"backend={self.backend.value}  parallel={scheme}  mesh={'x'.join(map(str, self.mesh))}\n"
             f"  linear={self.linear.name.lower()} ({self.precision.value})  "
-            f"fields={self.fields.name.lower()}  rk={self.rk.name.lower()}  "
-            f"collisions={self.collisions.name.lower()}  bracket={bracket}"
+            f"rk={self.rk.name.lower()}  collisions={self.collisions.name.lower()}  bracket={bracket}"
             + "".join(f"\n  {reason}" for reason in self.diagnostics)
         )

@@ -89,9 +89,7 @@ def test_frozen_sbp_growth_window_uses_the_coupled_stage_potential():
     start = solver.initialize(seed=8)
     df, _, history = gk_init(geometry, params, seed=8)
     np.testing.assert_array_equal(df, start.df)
-    phi, _, _ = solver.ops.compute_fields(
-        df, solver.geometry, params, strategy=solver.plan.fields
-    )
+    phi, _, _ = solver.ops.compute_fields(df, solver.geometry, params)
     expected = mode_amplitude(phi, solver.geometry, params.integration.norm_eps)
     for state in (start.time_state, history):
         np.testing.assert_allclose(
@@ -110,7 +108,7 @@ def test_coefficient_metadata_and_gradient_are_independent():
 
     def loss(rlt):
         p = replace(params, rlt=rlt)
-        return stage_coefficients(geometry, p).species.dmaxwel_fm_ek.sum()
+        return stage_coefficients(geometry, p).species.drive_per_ky.sum()
 
     grad = jax.jit(jax.grad(loss))(params.rlt)
     assert np.isfinite(grad).all() and np.any(grad)
@@ -119,10 +117,10 @@ def test_coefficient_metadata_and_gradient_are_independent():
 @pytest.mark.parametrize(
     "options, strategy",
     [
-        ({"fused_linear": True}, LinearStrategy.ES),
+        ({"fused_linear": True}, LinearStrategy.VOLUME),
         ({"linear_arith": "ds", "fused_linear": True}, LinearStrategy.DS),
-        ({"nlapar": True, "beta": 0.01, "non_linear": True}, LinearStrategy.GENERAL),
-        ({"parallel_closure": "sbp_4_2_linked", "sbp_damping": "upwind"}, LinearStrategy.SBP),
+        ({"nlapar": True, "beta": 0.01, "non_linear": True}, LinearStrategy.VOLUME),
+        ({"parallel_closure": "sbp_4_2_linked", "sbp_damping": "upwind"}, LinearStrategy.VOLUME),
     ],
     ids=["native-fp64", "native-ds", "electromagnetic", "sbp-upwind"],
 )

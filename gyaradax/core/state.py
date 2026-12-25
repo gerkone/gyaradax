@@ -51,18 +51,22 @@ class SpeciesCoefficients:
     abs_dum2_vp: Array
     tmp0: Array
     signz0: Array
-    dmaxwel_fm_ek: Array | None = None
-    drive_per_ky: Array | None = None
+    drive_per_ky: Array
 
 
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True, slots=True)
 class Projection:
+    """Part of the parallel dissipation removed to keep the field sources.
+
+    The charge and its moment with ``speed`` are summed over mu with ``gyro_weight``.
+    """
+
     s_disp_par_tab: Array
-    dproj_w0: Array
-    dproj_w1: Array
-    dproj_e0: Array
-    dproj_e1: Array
+    speed: Array
+    gyro_weight: Array
+    density: Array | None
+    current: Array
 
 
 @jax.tree_util.register_dataclass
@@ -81,6 +85,8 @@ class NativeCoefficients:
     kx_shift: Array
     valid_shift: Array
     streaming: StreamingTables
+    # velocity moments of the factor of A_parallel in f, in the order of the stage moments
+    skin: tuple[Array | None, ...] | None = None
 
 
 @jax.tree_util.register_dataclass
@@ -97,10 +103,9 @@ class CollisionCoefficients:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True, slots=True)
 class FieldCoefficients:
-    """Native fields contract full velocity weights, SBP fields contract mu after vp."""
+    """Weights contract v_parallel with ``field_vp`` first, then mu."""
 
     field_vp: Array | None = None
-    phi_weight: Array | None = None
     phi_mu_weight: Array | None = None
     phi_diag: Array | None = None
     phi_corr_weight: Array | None = None
@@ -113,10 +118,8 @@ class FieldCoefficients:
     phi_has_zonal: Array | None = None
     phi_ixzero: Array | None = None
     phi_iyzero: Array | None = None
-    bpar_weight: Array | None = None
     bpar_mu_weight: Array | None = None
     bpar_chi_factor: Array | None = None
-    apar_weight: Array | None = None
     apar_v_weight: Array | None = None
     apar_gyro_weight: Array | None = None
     apar_diag: Array | None = None

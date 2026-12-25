@@ -35,6 +35,25 @@ class StencilTable:
         return self.tab[..., s_idx, self.par_class, i]
 
 
+def apply_parallel(native, field: jnp.ndarray, coeffs: jnp.ndarray | StencilTable) -> jnp.ndarray:
+    """Apply a 9-point parallel stencil along the connected field lines.
+
+    Args:
+        native: Native coefficients with the shift maps.
+        field: Samples, (..., ns, nkx, nky).
+        coeffs: Weights indexed by the shift.
+
+    Returns:
+        The weighted sum, same shape as ``field``.
+    """
+    out = jnp.zeros_like(field)
+    ky = jnp.arange(field.shape[-1], dtype=jnp.int32)
+    for i in stencils.PARALLEL_TAPS:
+        near = field[..., native.s_shift[i], native.kx_shift[i], ky]
+        out = out + _mul_real(coeffs[i], jnp.where(native.valid_shift[i], near, 0.0))
+    return out
+
+
 class LinearStencils:
     pre: GKPre
     mesh: jax.sharding.Mesh | None
@@ -82,23 +101,6 @@ class LinearStencils:
 
         spec = PartitionSpec(*vel)
         return sharding.velocity_map(local, self.mesh, (df,), (vel,), (spec, spec))
-
-    def _apply_parallel(
-        self, field: jnp.ndarray, coeffs: jnp.ndarray | StencilTable
-    ) -> jnp.ndarray:
-        """Apply 9-point parallel stencil using precomputed shift maps."""
-        out = jnp.zeros_like(field)
-        nky = field.shape[-1]
-        ky_idx = jnp.reshape(jnp.arange(nky, dtype=jnp.int32), (1, 1, -1))
-        assert self.pre.native is not None
-        for i in stencils.PARALLEL_TAPS:
-            s_map = self.pre.native.s_shift[i]
-            kx_map = self.pre.native.kx_shift[i]
-            valid = self.pre.native.valid_shift[i]
-            valid_mask = valid[None, None, :, :, :]
-            shifted = jnp.where(valid_mask, field[:, :, s_map, kx_map, ky_idx], 0.0)
-            out = out + _mul_real(coeffs[i], shifted)
-        return out
 
     def _apply_parallel_dual(
         self,

@@ -102,8 +102,8 @@ class GKParams(_ConfigViews):
         sbp_damping: SBP volume form ("curvature" by default, or "upwind"), scaled by sbp_disp.
         sbp_origin: Fourier origin evolution of the SBP closure ("constrained" if unset, or "frozen").
         backend: ``"cuda"`` (default), ``"jax"`` or ``"auto"``.
-        fused_linear: Fuse the native CUDA stencil with RK4 or local collisions
-            with the SBP volume sweep.
+        fused_linear: Evaluate collisions in the CUDA stencil. With ``linear_arith="ds"``
+            also fuse the RK4 update.
         fused_bracket: Use cuFFT callbacks for the mixed-precision CUDA bracket.
             The default packs and unpacks explicitly. FP64 always uses callbacks.
         linear_arith: ``"fp64"`` or ``"ds"`` (double-single electrostatic linear RHS, CUDA).

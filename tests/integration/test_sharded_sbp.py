@@ -13,7 +13,7 @@ import pytest
 
 from gyaradax import sharding
 from gyaradax.backends import create_ops
-from gyaradax.backends.planning import CollisionStrategy, FieldStrategy, RKStrategy
+from gyaradax.backends.planning import CollisionStrategy, RKStrategy
 from gyaradax.core.params import GKParams
 from gyaradax.diagnostics.fluxes import state_integrals
 from gyaradax.geometry import compute_geometry
@@ -151,7 +151,6 @@ def test_sharded_matches_single_device(model, mesh):
 
     df_s, sharded, pre_s = _distribute(df, geom, params, mesh)
     ops = create_ops(pre_s, sharded)
-    assert ops.plan(df_s, sharded).fields is FieldStrategy.SBP
     assert (pre_s.origin is not None) == params.constrained_origin
     local = df_s.addressable_shards[0].data.shape
     assert pre_s.sbp.mass.addressable_shards[0].data.shape[:-2] == local[:-2]
@@ -284,7 +283,7 @@ def test_cuda_sharded_matches_single_device(model, nmu, mesh):
 
     df_s, sharded, pre_s = _distribute(df, geom, params, mesh)
     ops = create_ops(pre_s, sharded)
-    assert ops.plan(df_s, sharded).rk is RKStrategy.SBP
+    assert ops.plan(df_s, sharded).rk is RKStrategy.VOLUME
     stage_s = jax.jit(lambda d: ops.linear_stage(d, geom, sharded))(df_s)
     out = jax.jit(lambda d, s, p: gksolve(d, geom, sharded, s, n_steps=3, pre=p))(
         df_s, state, pre_s

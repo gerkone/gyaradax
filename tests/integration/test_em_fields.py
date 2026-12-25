@@ -17,6 +17,7 @@ from gyaradax.diagnostics.fluxes import calculate_em_fluxes
 from gyaradax.geometry import compute_geometry_from_input
 from gyaradax.operators.ampere import precompute_apar, precompute_bpar
 from gyaradax.operators.fields import _compute_fields, g_to_f
+from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.sharding import grid_shape_from
 from gyaradax.solver.initialization import init_f
@@ -39,6 +40,13 @@ def _field_setup(name, **changes):
     grid = grid_shape_from(params, geometry)
     shape = grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons)
     return geometry, params, linear_precompute(geometry, params), shape
+
+
+def _velocity_weight(fields, name):
+    """Weight over both velocities from its shared vpar quadrature and its mu factor."""
+    if name == "apar":
+        return fields.apar_v_weight * fields.apar_gyro_weight
+    return fields.field_vp * getattr(fields, f"{name}_mu_weight")
 
 
 class TestEMInputs:
@@ -107,7 +115,8 @@ class TestEMPrecompute:
         geometry, params = em_setup
         assert params.nlapar is True
         pre = linear_precompute(geometry, params)
-        assert pre.fields.apar_weight is not None
+        assert pre.fields.apar_v_weight is not None
+        assert pre.fields.apar_gyro_weight is not None
         assert pre.fields.apar_diag is not None
 
     def test_precompute_has_g2f_factor(self, em_setup):
@@ -138,7 +147,7 @@ class TestEMPrecompute:
         geometry, params = em_case("em_bpar_waltz")
         params = replace(params, nlapar=False, nlbpar=False, beta=0.0)
         pre = linear_precompute(geometry, params)
-        assert pre.fields.apar_weight is None
+        assert pre.fields.apar_v_weight is None
         assert pre.fields.apar_diag is None
 
     def test_bpar_helper_matches_linear_precompute(self, em_setup):
@@ -148,13 +157,16 @@ class TestEMPrecompute:
         pre = linear_precompute(geometry, params)
         direct = precompute_bpar(geometry, params, pre.species.bessel)
 
-        for key in ("phi_weight", "phi_diag", "bpar_weight", "bpar_chi_factor"):
-            field = getattr(pre.fields, key)
-            assert field is not None
-            assert key in direct
+        actual = {
+            "phi_weight": _velocity_weight(pre.fields, "phi"),
+            "bpar_weight": _velocity_weight(pre.fields, "bpar"),
+            "phi_diag": pre.fields.phi_diag,
+            "bpar_chi_factor": pre.fields.bpar_chi_factor,
+        }
+        for key, field in actual.items():
             assert direct[key].shape == field.shape
             assert jnp.all(jnp.isfinite(direct[key]))
-            np.testing.assert_allclose(np.asarray(direct[key]), np.asarray(field))
+            np.testing.assert_allclose(np.asarray(direct[key]), np.asarray(field), rtol=1e-12)
 
     def test_adiabatic_bpar_guard(self):
         """Adiabatic-electron B_parallel is rejected until its field solve is implemented."""
@@ -171,11 +183,11 @@ class TestEMPrecompute:
 
         pre = linear_precompute(geometry, params)
 
-        for key in ("phi_weight", "phi_diag", "bpar_weight", "bpar_chi_factor"):
+        for key in ("phi_mu_weight", "phi_diag", "bpar_mu_weight", "bpar_chi_factor"):
             field = getattr(pre.fields, key)
             assert field is not None
             assert jnp.all(jnp.isfinite(field))
-        assert pre.fields.apar_weight is None
+        assert pre.fields.apar_v_weight is None
         assert pre.fields.apar_diag is None
         assert pre.fields.g2f_factor is None
 
@@ -228,9 +240,8 @@ class TestAmpereSolve:
         phi, apar, bpar = _compute_fields(dg, geometry, params, pre)
         v_weight, gyro_weight, diag, _ = precompute_apar(geometry, params)
         weight = v_weight * gyro_weight
-        assert pre.fields.apar_v_weight is None
-        assert pre.fields.apar_gyro_weight is None
-        np.testing.assert_array_equal(weight, pre.fields.apar_weight)
+        np.testing.assert_array_equal(v_weight, pre.fields.apar_v_weight)
+        np.testing.assert_array_equal(gyro_weight, pre.fields.apar_gyro_weight)
         np.testing.assert_array_equal(diag, pre.fields.apar_diag)
         direct_apar = jnp.einsum("avmjkl,avmjkl->jkl", weight, dg) / diag
 
@@ -238,7 +249,7 @@ class TestAmpereSolve:
         assert bpar is None
         assert float(jnp.max(jnp.abs(phi))) > 1e-10
         assert float(jnp.max(jnp.abs(apar))) > 1e-10
-        np.testing.assert_array_equal(apar, direct_apar)
+        np.testing.assert_allclose(apar, direct_apar, rtol=1e-12)
 
     def test_apar_from_physical_f_differs_from_mixed_g_source(self):
         """Passing physical f into Ampere double-counts g2f and changes A_parallel."""
@@ -257,8 +268,6 @@ class TestAmpereSolve:
     @pytest.mark.parametrize("case_name", ["em_adiabat_apar", "em_cbc_apar"])
     def test_phi_from_g_equals_phi_from_f_for_a_only_symmetric_vpar(self, case_name):
         """A-only g2f correction is odd in v_parallel and cancels from phi."""
-        from gyaradax.operators.fields import _compute_phi
-
         geometry, params, pre, shape = self._a_only_setup(case_name)
         dg = _random_complex(shape, seed=303)
         _phi_fields, apar, bpar = _compute_fields(dg, geometry, params, pre)
@@ -266,8 +275,8 @@ class TestAmpereSolve:
         assert bpar is None
 
         df = g_to_f(dg, apar, params, pre)
-        phi_from_g = _compute_phi(dg, geometry, params, pre)
-        phi_from_f = _compute_phi(df, geometry, params, pre)
+        phi_from_g = calculate_phi(geometry, dg, params, pre)
+        phi_from_f = calculate_phi(geometry, df, params, pre)
 
         assert float(jnp.max(jnp.abs(phi_from_g))) > 1e-10
         np.testing.assert_allclose(
@@ -343,13 +352,13 @@ class TestBParallel:
         assert params.nlbpar is True
 
         phi_coupling = jnp.einsum(
-            "avmjkl,avmjkl->jkl", pre.fields.phi_weight, pre.fields.g2f_factor
+            "avmjkl,avmjkl->jkl", _velocity_weight(pre.fields, "phi"), pre.fields.g2f_factor
         )
         bpar_coupling = jnp.einsum(
-            "avmjkl,avmjkl->jkl", pre.fields.bpar_weight, pre.fields.g2f_factor
+            "avmjkl,avmjkl->jkl", _velocity_weight(pre.fields, "bpar"), pre.fields.g2f_factor
         )
         apar_coupling = jnp.einsum(
-            "avmjkl,avmjkl->jkl", pre.fields.apar_weight, pre.fields.g2f_factor
+            "avmjkl,avmjkl->jkl", _velocity_weight(pre.fields, "apar"), pre.fields.g2f_factor
         )
 
         np.testing.assert_allclose(np.asarray(phi_coupling), 0.0, rtol=0.0, atol=1e-12)
@@ -361,8 +370,6 @@ class TestBParallel:
 
     def test_bpar_coupled_fields_same_from_g_and_physical_f_for_supported_case(self):
         """Current Waltz Bpar phi/Bpar solve is invariant to g->f by parity."""
-        from gyaradax.operators.poisson import calculate_phi
-
         geometry, params, pre, shape = _field_setup("em_bpar_waltz")
         dg = _random_complex(shape, seed=404)
         apar = _compute_fields(dg, geometry, params, pre)[1]
@@ -370,12 +377,9 @@ class TestBParallel:
 
         phi_from_g = calculate_phi(geometry, dg, params=params, pre=pre)
         phi_from_f = calculate_phi(geometry, df, params=params, pre=pre)
-        bpar_from_g = (
-            -jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, dg) / pre.fields.phi_diag
-        )
-        bpar_from_f = (
-            -jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df) / pre.fields.phi_diag
-        )
+        weight = _velocity_weight(pre.fields, "bpar")
+        bpar_from_g = -jnp.einsum("avmjkl,avmjkl->jkl", weight, dg) / pre.fields.phi_diag
+        bpar_from_f = -jnp.einsum("avmjkl,avmjkl->jkl", weight, df) / pre.fields.phi_diag
 
         assert float(jnp.max(jnp.abs(apar))) > 1e-10
         np.testing.assert_allclose(

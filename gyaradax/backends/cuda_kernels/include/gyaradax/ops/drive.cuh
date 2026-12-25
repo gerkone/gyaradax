@@ -4,8 +4,6 @@
 
 namespace stencil {
 
-struct Potential { double2 data; };
-
 struct Drift {
     double frequency;
 
@@ -15,15 +13,6 @@ struct Drift {
 
     __device__ __forceinline__ double2 operator()(Physical f) const {
         return {frequency * f.data.y, -frequency * f.data.x};
-    }
-};
-
-struct Drive {
-    double diamagnetic, curvature;
-
-    __device__ __forceinline__ double2 operator()(Potential psi, double2 chi) const {
-        return {-diamagnetic * chi.y + curvature * psi.data.y,
-                 diamagnetic * chi.x - curvature * psi.data.x};
     }
 };
 

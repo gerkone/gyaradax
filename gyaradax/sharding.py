@@ -235,7 +235,6 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
         abs_dum2_vp=layout(values.abs_dum2_vp, phase),
         tmp0=layout(values.tmp0, sp),
         signz0=layout(values.signz0, sp),
-        dmaxwel_fm_ek=layout(values.dmaxwel_fm_ek, phase),
         drive_per_ky=layout(values.drive_per_ky, phase),
     )
     result = jax.tree.map(lambda _: replicated, pre)
@@ -243,12 +242,9 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
     field_specs = replace(
         result.fields,
         field_vp=layout(fields.field_vp, ("vp",)),
-        phi_weight=layout(fields.phi_weight, phase),
         phi_mu_weight=layout(fields.phi_mu_weight, phase),
-        bpar_weight=layout(fields.bpar_weight, _KINETIC),
         bpar_mu_weight=layout(fields.bpar_mu_weight, _KINETIC),
         bpar_chi_factor=layout(fields.bpar_chi_factor, _KINETIC),
-        apar_weight=layout(fields.apar_weight, _KINETIC),
         apar_v_weight=layout(fields.apar_v_weight, _KINETIC),
         apar_gyro_weight=layout(fields.apar_gyro_weight, _KINETIC),
         apar_chi_vfac=layout(fields.apar_chi_vfac, phase),
@@ -258,7 +254,11 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
     native = result.native
     if pre.native is not None:
         streaming = jax.tree.map(lambda x: layout(x, phase), pre.native.streaming)
-        native = replace(native, streaming=streaming)
+        skin = pre.native.skin
+        if skin is not None:
+            *cells, conserved = skin
+            skin = (*(layout(x, phase) for x in cells), layout(conserved, (None, *sp)))
+        native = replace(native, streaming=streaming, skin=skin)
 
     collisions = pre.collisions
     if collisions is not None:
