@@ -34,7 +34,8 @@ def inputs(ns=47, nk=35, **changes):
         "face_paired": True,
         "upwind": True,
         "collisions": True,
-        "moments": 3,
+        "apar": True,
+        "conserve": False,
         "paired": True,
         "ke": 2,
         "ko": 1,
@@ -79,7 +80,7 @@ def check_sweep(sweep, ns, links, internal, exterior):
 )
 def test_spatial_census(ns, nk, up):
     trace = 4
-    args = inputs(ns, nk, upwind=up, rank=2 if up else 0)
+    args = inputs(ns, nk, upwind=up, apar=up, rank=2 if up else 0)
     result = sbp_manifest(**args)
     assert json.loads(json.dumps(result)) == result
     links = args["links"].reshape(2, nk)
@@ -102,7 +103,7 @@ def test_spatial_census(ns, nk, up):
     vol = result["volume"]
     check_sweep(vol, ns, links, (3, 3) if up else (2, 2), (trace, trace))
     assert vol["block"] == [16 * vol["rows"], 1, 1]
-    assert vol["grid"] == [ceil(nk / 16) * (5 if up else 1), vol["strips"], 2 if up else 10]
+    assert vol["grid"] == [ceil(nk / 16) * 5, vol["strips"], 2]
     assert vol["active_samples"] == (nk - 1) * ns
     assert vol["correction_samples"] == 2 * nk
     assert vol["closure_samples"] == 2 * nk * trace
@@ -111,7 +112,9 @@ def test_spatial_census(ns, nk, up):
     assert vol["synthesis_samples"] == 6 * trace
     # ring, held fields and moments, then two staged records per row
     cells = 5 + 4 + (0 if vol["wide"] else 3)
-    row = 256 * cells + 16 * (12 + 2 * (10 if up else 8) + trace) + 16
+    # the next samples of both magnetic moment neighbours, their fields and weights
+    cells += 2 + 2 * up
+    row = 256 * cells + 16 * (12 + 2 * (10 if up else 8) + trace + 6 + 2 * up) + 16
     skin = 256 + 2 * 16 if up else 0
     shared = vol["rows"] * row + 2 * trace * (2 * 256 + 128 + skin) + 32 + 16 * 32 + 2 * 64
     if not up:
@@ -202,6 +205,12 @@ def test_volume_choices_use_runtime_moment_storage(ns, shared_sm):
         # the planner falls back to one resident wide block, so every wide choice is valid
         assert "rejected" not in tile or not tile["wide"]
         assert "rejected" in tile or tile["rows"] <= tile["capacity"]
+
+
+def test_stored_moments_select_schedule():
+    for conserve in (False, True):
+        plan = sbp_manifest(**inputs(ns=16, upwind=False, rank=0, apar=False, conserve=conserve))
+        assert plan["volume"]["wide"] == conserve
 
 
 def test_wide_schedule_saves_strips():

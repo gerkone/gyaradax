@@ -6,13 +6,46 @@ import jax
 import jax.numpy as jnp
 
 from gyaradax.operators import stencils
-from gyaradax.operators.collisions import COLLISION_WIDTH
+from gyaradax.operators.collisions import _SHIFTS, COLLISION_WIDTH
 
 
 def collision_table(stencil, shape):
     nsp = shape[0] if len(shape) == 6 else 1
     nv, nmu, ns = shape[-5:-2]
     return jnp.broadcast_to(jnp.asarray(stencil, jnp.float64), (nsp, COLLISION_WIDTH, nv, nmu, ns))
+
+
+def collision_centre(stencil):
+    """Collision weights of the previous, own and next velocity at the same magnetic moment."""
+    taps = jnp.moveaxis(jnp.asarray(stencil, jnp.float64), -4, 0)
+    return [taps[_SHIFTS.index((dv, 0))][..., None, None] for dv in (-1, 0, 1)]
+
+
+def neighbour_table(stencil, maxwell, shape):
+    """Collision weights of both neighbouring magnetic moments, one velocity plane ahead.
+
+    Entry v holds the weights of plane v + 1 in the rates at v, v + 1 and v + 2, each for the
+    neighbour below and above. The table is cyclic, so the last entry holds the first plane.
+
+    Args:
+        stencil: Collision stencil, (9, nv, nmu, ns) with an optional species axis in front.
+        maxwell: Maxwellian that reconstructs mixed samples, (..., nv, nmu, ns, 1, 1), or None.
+        shape: Shape of the distribution with its species axis.
+
+    Returns:
+        Weights, then the maxwellian of both neighbours, along the last axis.
+    """
+    cells = shape[:-2]
+    taps = jnp.moveaxis(jnp.asarray(stencil, jnp.float64), -4, 0)
+    entries = [
+        jnp.roll(taps[_SHIFTS.index((1 - ahead, dmu))], -ahead, axis=-3)
+        for ahead in range(3)
+        for dmu in (-1, 1)
+    ]
+    if maxwell is not None:
+        plane = jnp.roll(maxwell[..., 0, 0], -1, axis=-3)
+        entries += [jnp.roll(plane, -dmu, axis=-2) for dmu in (-1, 1)]
+    return jnp.stack([jnp.broadcast_to(x, cells) for x in entries], axis=-1)
 
 
 def conservation_table(tables, shape):

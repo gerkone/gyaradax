@@ -138,6 +138,9 @@ using Upwind = sbp::VolumeTile<VolumeTerms{2, true, true, false}>;
 using Spare = sbp::VolumeTile<VolumeTerms{0, false, true, false}, 0, true>;
 static_assert(sizeof(Curved::Row) == row_bytes(5 + 4 + 3, 12 + 2 * 8 + 4));
 static_assert(sizeof(Upwind::Row) == row_bytes(5 + 4 + 3, 12 + 2 * 10 + 4));
+// two samples, two fields and the conserved pair, with 8 collision and 4 conservation entries
+using Colliding = sbp::VolumeTile<VolumeTerms{0, true, true, true, true}, 0, true>;
+static_assert(sizeof(Colliding::Row) == row_bytes(5 + 5 + 6, 12 + 2 * 8 + 4 + 8 + 4));
 static_assert(sizeof(Curved::Row) - sizeof(Spare::Row) == 3 * 16 * sizeof(double2));
 static_assert(Curved{13}.bytes() - Curved{12}.bytes() == sizeof(Curved::Row));
 static_assert(Upwind{14}.bytes() - Upwind{13}.bytes() == sizeof(Upwind::Row) + 2 * 16 * sizeof(double2));
@@ -212,8 +215,8 @@ constexpr bool valid_plans(SharedMemory shared) {
     }
     return true;
 }
-using Colliding = sbp::VolumeFamily<VolumeTerms{2, true, true, true}>;
-static_assert(valid_plans<Colliding>(hopper) && valid_plans<Colliding>(ga10x));
+using CollidingUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true}>;
+static_assert(valid_plans<CollidingUpwind>(hopper) && valid_plans<CollidingUpwind>(ga10x));
 static_assert(valid_plans<Schedules>(hopper) && valid_plans<Schedules>(ga10x));
 static_assert(valid_plans<Curvature>(hopper) && valid_plans<Curvature>(ga10x));
 

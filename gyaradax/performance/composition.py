@@ -113,7 +113,9 @@ def partitions(operators):
 def _collision(work, plan, n, nv, nm, skin):
     sbp = "volume" in plan
     neighbours = 2 * (nm - 1) * (n // nm)
-    reads = {"g": 16 * n, "collision_stencil": work.reads["collision_stencil"]}
+    # the sweep stores the taps of the neighbouring magnetic moments only
+    stencil = 72 * (work.reads["coeff"] // 48) if sbp else work.reads["collision_stencil"]
+    reads = {"g": 16 * n, "collision_stencil": stencil}
     extra = {"g": 16 * neighbours, "collision_stencil": 72 * n - reads["collision_stencil"]}
     live = (3 * nv - 2) * (3 * nm - 2) * (n // (nv * nm))
     flops = {"collision contraction": 4 * live}
@@ -132,7 +134,7 @@ def _collision(work, plan, n, nv, nm, skin):
     writes = {"collision_rhs": 16 * n}
     if "conservation" in work.reads:
         for key in ("conservation", "conserved"):
-            reads[key], extra[key] = work.reads[key], work.extra_reads[key]
+            reads[key], extra[key] = work.reads[key], 32 * n - work.reads[key]
         # a separate reduction forms the moments before the rate is corrected
         reads["conserved_input"] = 16 * n
         writes["conserved_out"] = work.reads["conserved"]

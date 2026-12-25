@@ -1,7 +1,6 @@
 #pragma once
 
 #include <gyaradax/ops/drive.cuh>
-#include <gyaradax/ops/collision.cuh>
 #include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
@@ -62,11 +61,19 @@ struct Conservation {
     view<const double, coeff_index, 4> table;
     view<const Z, species_field_index> momentum, energy;
     Z *__restrict__ next_momentum, *__restrict__ next_energy;
+};
 
-    __device__ __forceinline__ Z restore(coeff_index c, species_field_index i, Z y) const {
-        double2 factor = table.template read_pair<2>(c);
-        y = axpy(y, -factor.x, momentum.read(i));
-        return axpy(y, -factor.y, energy.read(i));
+// Rates of a plane and the one after it, from the planes read so far. Each plane of the two
+// magnetic moment neighbours adds to the previous, its own and the next rate.
+struct CollisionRates {
+    Z own{}, next{};
+
+    // returns the finished rate of the previous plane
+    __device__ __forceinline__ Z advance(const double *w, Z below, Z above) {
+        Z done = axpy(axpy(own, w[0], below), w[1], above);
+        own = axpy(axpy(next, w[2], below), w[3], above);
+        next = axpy(axpy({}, w[4], below), w[5], above);
+        return done;
     }
 };
 
@@ -119,16 +126,6 @@ template <VolumeTerms N> struct Volume {
 };
 
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
-
-template <VolumeTerms N>
-__device__ __forceinline__ Z physical(const Volume<N> &p, Z g, EmPoint point) {
-    if constexpr (N.has_apar) {
-        if (p.mixed.value)
-            return from_mixed(p, stencil::Mixed{g}, p.coeff, point,
-                              p.vfac.value).data;
-    }
-    return g;
-}
 
 template <VolumeTerms N>
 __device__ Z correction(const Volume<N> &p, int amu, int av, int pos, int next) {
@@ -227,8 +224,7 @@ struct LaneInputs {
 
 template <VolumeTerms N>
 __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, stencil::Physical f,
-                                        Z orbit, double psi_weight, const LaneInputs<N> &in,
-                                        Z collision) {
+                                        Z orbit, double psi_weight, const LaneInputs<N> &in) {
     using Field = HeldFields<N>;
     const double *cf = in.coeff;
     Z psi = in.field(Field::psi);
@@ -244,8 +240,9 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, ste
     y = iaxpy(y, __fma_rn(-drift.frequency, cf[0], drive), psi);
     if constexpr (N.has_apar) y = iaxpy(y, drive * in.step.skin, in.field(Field::skin));
     y = axpy(y, in.mode.hyper, f.data);
-    if constexpr (N.collisions) y = axpy(y, 1, collision);
-    else if (p.coll) y = axpy(y, 1, p.coll[cell.phase.offset]);
+    if constexpr (!N.collisions) {
+        if (p.coll) y = axpy(y, 1, p.coll[cell.phase.offset]);
+    }
     if (in.mode.active != 0) [[likely]]
         y = axpy(y, 1, parallel);
     else

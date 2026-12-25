@@ -81,16 +81,15 @@ const char* variant_name(SolveVariant variant) {
 } // namespace
 
 int main() try {
-    int ns, nk, na, nv, nm, rank, moments, ke, ko, poles, sm;
-    bool upwind, collisions, paired, face_paired;
+    int ns, nk, na, nv, nm, rank, ke, ko, poles, sm;
+    bool upwind, collisions, apar, conserve, paired, face_paired;
     int nf, face_rank;
     SharedMemory shared;
     require(bool(std::cin >> ns >> nk >> na >> nv >> nm >> rank >> upwind
-                 >> collisions >> moments >> paired >> ke >> ko >> poles >> sm
+                 >> collisions >> apar >> conserve >> paired >> ke >> ko >> poles >> sm
                  >> shared.per_sm >> shared.per_block >> shared.reserved
                  >> nf >> face_rank >> face_paired), "Invalid SBP parameters");
     require(ns >= sbp::min_cells && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
-            moments >= 0 && moments <= 6 &&
             int64_t(na) * nm <= SmResources::max_grid_yz &&
             int64_t(ns) * nk <= INT_MAX / (na * nm) &&
             int64_t(ns) * nv <= INT_MAX / (upwind ? 20 : 16) / (na * nm),
@@ -167,10 +166,9 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        // charge, adjoint and the conserved pair leave an odd count with a current
-        dispatch_volume(rank, upwind && rk && moments % 2, rk, coll, false, visit);
+        dispatch_volume(rank, apar, rk, coll, conserve, visit);
     };
-    with_terms(collisions, moments > 0, [&]<VolumeTerms N>() {
+    with_terms(collisions, true, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;
         std::visit([&]<class S>(Plan<S> plan) {
             require(bool(plan), "Unsupported SBP strip count or shared memory budget");
@@ -185,13 +183,12 @@ int main() try {
          << R"(,"synthesis_samples":)" << synthesis * closure_rows << '}';
     cout << R"(,"volume_choices":[)";
     bool comma = false;
-    auto choice = [&]<VolumeTerms N, class S>(int placement, bool large) {
-        int outputs = placement == 1 ? moments : 0;
+    auto choice = [&]<VolumeTerms N, class S>(bool large) {
         const int resident = large ? S::resident(ns, shared) : S::blocks;
         auto plan = S::plan(ns, shared, resident);
         if (comma) cout << ',';
         comma = true;
-        cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << outputs
+        cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << N.moments()
              << R"(,"register_floor":)" << S::register_floor
              << R"(,"launch_bound_threads":)" << S::threads
              << R"(,"launch_bound_blocks":)" << VolumePolicy<N, S>::launch_blocks(sm)
@@ -203,11 +200,11 @@ int main() try {
     };
     for (int coll = 0; coll <= int(collisions); ++coll) {
         for (bool large : {false, true}) {
-            for (int placement = 0; placement < (moments ? 2 : 1); ++placement) {
-                with_terms(coll, placement != 0, [&]<VolumeTerms N>() {
+            for (bool rk : {false, true}) {
+                with_terms(coll, rk, [&]<VolumeTerms N>() {
                     using Family = VolumeFamily<N>;
-                    if (large) choice.template operator()<N, typename Family::Wide>(placement, true);
-                    else choice.template operator()<N, typename Family::Compact>(placement, false);
+                    if (large) choice.template operator()<N, typename Family::Wide>(true);
+                    else choice.template operator()<N, typename Family::Compact>(false);
                 });
             }
         }

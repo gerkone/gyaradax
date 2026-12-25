@@ -128,7 +128,7 @@ def test_sbp_work_from_real_solver(model, scheme, nv, rule, conserve):
         assert (plan["solve"]["variant"] == "dmma_split") == (nv == 32)
         assert "ol" not in result["stages"][0]["fused_inputs"]
         if nv == 32:
-            device = replace(PEAKS["h200"], sm=86, shared_sm=100 * 1024, shared_block=48 * 1024)
+            device = replace(PEAKS["h200"], sm=86, shared_sm=100 * 1024, shared_block=64 * 1024)
             uncached = analyze(g.shape, params, pre, device)
             assert uncached["manifest"]["solve"]["variant"] == "scalar"
             scalar = uncached["stages"][0]["kernels"][1]
