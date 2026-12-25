@@ -4,7 +4,7 @@ import argparse
 
 import pytest
 
-from gyaradax.cli import _auto_mesh, _check_mesh, _mesh_request
+from gyaradax.cli import _auto_mesh, _check_mesh, _configure_env, _mesh_request
 
 KINETIC = dict(
     adiabatic=False,
@@ -62,3 +62,16 @@ def test_check_mesh_explains_the_problem():
     with pytest.raises(SystemExit, match="vpar points"):
         _check_mesh((1, 64, 1), KINETIC, None)
     _check_mesh((2, 2, 4), KINETIC, 16)
+
+
+def test_mesh_beyond_the_visible_gpus_spans_the_launched_processes(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1,2,3")
+    monkeypatch.setenv("XLA_FLAGS", "")
+    monkeypatch.setenv("JAX_COORDINATOR_ADDRESS", "host:1")
+    monkeypatch.setenv("JAX_NUM_PROCESSES", "2")
+    # a mesh that fits this process does not join the others
+    assert _configure_env(_args(device=None, n_gpus_vp=4), [KINETIC]) == (1, 4, 1)
+    with pytest.raises(SystemExit, match="only 8 are visible"):
+        _configure_env(_args(device=None, n_gpus=16), [KINETIC])
+    with pytest.raises(SystemExit, match="cannot be split over 2 nodes"):
+        _configure_env(_args(device=None, n_gpus_vp=8), [KINETIC])

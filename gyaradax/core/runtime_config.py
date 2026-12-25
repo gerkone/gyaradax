@@ -7,6 +7,7 @@ JAX import or package import that may import JAX.
 
 from __future__ import annotations
 
+import math
 import os
 import warnings
 
@@ -16,6 +17,38 @@ _MULTI_GPU_XLA_FLAGS = (
     "--xla_gpu_enable_pipelined_all_gather=true",
     "--xla_gpu_enable_while_loop_double_buffering=true",
 )
+
+
+def launched_processes() -> int:
+    """Tasks of the Slurm step, or ``JAX_NUM_PROCESSES`` when a coordinator is set."""
+    if os.environ.get("JAX_COORDINATOR_ADDRESS"):
+        return int(os.environ.get("JAX_NUM_PROCESSES") or 1)
+    if "SLURM_STEP_ID" in os.environ:
+        return int(os.environ.get("SLURM_STEP_NUM_TASKS") or os.environ.get("SLURM_NTASKS") or 1)
+    return 1
+
+
+def split_nodes(mesh: tuple[int, int, int], n_nodes: int) -> tuple[int, int, int]:
+    """Nodes along each mesh axis (species, vpar, mu).
+
+    Species are split across nodes first, then mu. The vpar axis stays inside a
+    node, so its halo exchange never crosses the network.
+
+    Args:
+        mesh: Devices per axis.
+        n_nodes: Nodes of the run.
+
+    Returns:
+        Nodes per axis. Raises ``ValueError`` when species and mu cannot hold them.
+    """
+    sp = math.gcd(n_nodes, mesh[0])
+    mu = math.gcd(n_nodes // sp, mesh[2])
+    if sp * mu != n_nodes:
+        raise ValueError(
+            f"a mesh of sp={mesh[0]}, vp={mesh[1]}, mu={mesh[2]} cannot be split over {n_nodes} "
+            "nodes: the node count must divide sp * mu"
+        )
+    return sp, 1, mu
 
 
 def configure_runtime_env(
