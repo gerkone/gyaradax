@@ -12,6 +12,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.diag import phi_spectra
 from gyaradax.diagnostics.fluxes import _compute_em_fluxes_arr
+from gyaradax.sharding import is_writer, to_host
 
 
 def load_run(run, fields=("fluxes", "ky_spec", "kx_spec", "growth")):
@@ -92,8 +93,11 @@ def save_dumps(
 
     ky_spec, kx_spec = phi_spectra(phi, geometry)
 
-    fluxes_arr = np.asarray(fluxes)
+    fluxes_arr = to_host(fluxes)
     em_fluxes_arr = _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_arr.shape)
+    df_out = to_host(df) if save_dumps else None
+    if not is_writer():
+        return
     common = {"step": np.asarray(state.step)[None], "time": np.asarray(state.time)[None]}
     for name, key, value in (
         ("fluxes", "fluxes", fluxes_arr),
@@ -128,7 +132,6 @@ def save_dumps(
         ckpt_name = f"step_{int(state.step):06d}.npz"
         path = os.path.join(output_dir, ckpt_name)
         # halve on-disk size: 5D df/phi to complex64, diagnostics stay f64
-        df_out = np.asarray(df)
         phi_out = np.asarray(phi)
         if snapshot_f32:
             df_out = df_out.astype(np.complex64)

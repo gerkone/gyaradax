@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 from omegaconf import DictConfig, OmegaConf
 
-from gyaradax.core.runtime_config import configure_runtime_env
+from gyaradax.core.runtime_config import configure_runtime_env, launched_processes, split_nodes
 
 # ---------------------------------------------------------------------------
 # config inspection (must stay JAX-free, runs before backend init)
@@ -127,7 +127,9 @@ def _mesh_request(args: argparse.Namespace, facts: ConfigFacts) -> tuple[int, in
     return 1, 1, 1
 
 
-def _check_mesh(mesh: tuple[int, int, int], facts: ConfigFacts, visible: int | None) -> None:
+def _check_mesh(
+    mesh: tuple[int, int, int], facts: ConfigFacts, visible: int | None, nodes: int = 1
+) -> None:
     """Fail early, with the fix, when a mesh cannot shard the grid or the GPUs are missing."""
     sp, vp, mu = mesh
     n = sp * vp * mu
@@ -140,10 +142,15 @@ def _check_mesh(mesh: tuple[int, int, int], facts: ConfigFacts, visible: int | N
         problems.append(
             f"n_gpus_vp={vp} must divide nvpar={facts['nvpar']} and leave >= 2 vpar points per GPU"
         )
-    if visible is not None and n > visible:
+    if visible is not None and n > visible * nodes:
+        found = visible * nodes
         problems.append(
-            f"the mesh needs {n} GPUs but only {visible} {'is' if visible == 1 else 'are'} visible"
+            f"the mesh needs {n} GPUs but only {found} {'is' if found == 1 else 'are'} visible"
         )
+    try:
+        split_nodes(mesh, nodes)
+    except ValueError as exc:
+        problems.append(str(exc))
     if problems:
         hint = ""
         if n > 1 and facts["nvpar"] and facts["nmu"]:
@@ -155,12 +162,18 @@ def _check_mesh(mesh: tuple[int, int, int], facts: ConfigFacts, visible: int | N
 
 
 def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) -> tuple[int, ...]:
-    """Set device visibility and XLA flags before JAX initialises its backend."""
+    """Set device visibility and XLA flags before JAX initialises its backend.
+
+    A mesh that needs more GPUs than this process sees spans all processes of the
+    launch. Only process 0 then prints.
+    """
     meshes = [_mesh_request(args, f) for f in facts_list]
-    for m, f in zip(meshes, facts_list):
-        _check_mesh(m, f, _visible_gpus(args))
     mesh = max(meshes, key=lambda m: m[0] * m[1] * m[2])
     n_devices = mesh[0] * mesh[1] * mesh[2]
+    visible = _visible_gpus(args)
+    nodes = launched_processes() if visible is not None and n_devices > visible else 1
+    for m, f in zip(meshes, facts_list):
+        _check_mesh(m, f, visible, nodes)
 
     if n_devices > 1 and args.device is not None and args.device >= 0:
         raise SystemExit(
@@ -177,6 +190,12 @@ def _configure_env(args: argparse.Namespace, facts_list: Sequence[ConfigFacts]) 
         n_gpus_vp=mesh[1],
         n_gpus_mu=mesh[2],
     )
+    if nodes > 1:
+        from gyaradax import sharding
+
+        sharding.initialize()
+        if not sharding.is_writer():
+            sys.stdout = open(os.devnull, "w")
     return mesh
 
 
@@ -555,6 +574,8 @@ def _write_run_record(setup: RunSetup) -> None:
     """config.yaml and geometry.pkl for the run, and one line per invocation in run_info.jsonl."""
     import socket
 
+    import jax
+
     from gyaradax.diagnostics.telemetry import _git_revision
     from gyaradax.io.rundir import save_run_metadata
 
@@ -573,6 +594,7 @@ def _write_run_record(setup: RunSetup) -> None:
         "backend": setup["solver"].plan.backend.value,
         "execution_plan": str(setup["solver"].plan),
         "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
+        "nodes": jax.process_count(),
     }
     with open(os.path.join(out, "run_info.jsonl"), "a") as fh:
         fh.write(json.dumps(record) + "\n")
@@ -603,8 +625,8 @@ def _describe(setup: RunSetup, config_path: str) -> None:
         gib = math.prod(local) * 16 / 2**30
         print(
             f"  sharding: sp={params.n_gpus_sp} vp={params.n_gpus_vp} mu={params.n_gpus_mu} "
-            f"over {math.prod(mesh.devices.shape)} device(s); df block {local} "
-            f"({gib:.2f} GiB) per device"
+            f"over {math.prod(mesh.devices.shape)} device(s) on "
+            f"{jax.process_count()} node(s); df block {local} ({gib:.2f} GiB) per device"
         )
     else:
         print(f"  sharding: none (single device {jax.devices()[0]})")
@@ -650,7 +672,7 @@ def _run_telemetry(setup: RunSetup) -> Any:
 
     params = setup["solver"].params
     mesh = setup["solver"].ops.mesh
-    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
+    devices = list(mesh.local_devices) if mesh is not None else [jax.devices()[0]]
     return RunTelemetry(
         setup["output_dir"],
         {
@@ -665,6 +687,7 @@ def _run_telemetry(setup: RunSetup) -> Any:
             "fused_bracket": bool(params.fused_bracket),
             "linear_arith": setup["solver"].plan.precision.value,
             "mesh": [params.n_gpus_sp, params.n_gpus_vp, params.n_gpus_mu],
+            "nodes": jax.process_count(),
             "start_step": setup["start_step"],
             "n_steps": setup["n_steps"],
             "block_size": setup["block_size"],
@@ -675,6 +698,14 @@ def _run_telemetry(setup: RunSetup) -> Any:
 
 
 def _start_run(setup: RunSetup) -> Any:
+    from jax.experimental.multihost_utils import sync_global_devices
+
+    from gyaradax.sharding import is_writer
+
+    # process 0 changes the directory only after the others have read it
+    sync_global_devices("run directory read")
+    if not is_writer():
+        return None
     for path in setup["stale"]:
         if os.path.isdir(path):
             shutil.rmtree(path)
@@ -689,10 +720,12 @@ def _start_run(setup: RunSetup) -> Any:
 
 def _finish_run(setup: RunSetup) -> int:
     """Reference report; exit code 2 when the run diverged."""
+    from gyaradax.sharding import agree, is_writer
+
     print(f"output: {setup['output_dir']}")
-    if setup["data_dir"]:
+    if setup["data_dir"] and is_writer():
         _report(setup["output_dir"], setup["data_dir"], setup["name"], not setup["solver"].params.adiabatic_electrons)
-    if os.path.exists(os.path.join(setup["output_dir"], "DIVERGED")):
+    if agree(os.path.exists(os.path.join(setup["output_dir"], "DIVERGED"))):
         print("exit 2: run diverged (see DIVERGED marker)")
         return 2
     return 0
@@ -872,7 +905,10 @@ def _cmd_bench(args: argparse.Namespace) -> int:
 
     from gyaradax.diagnostics.benchmark import benchmark_components, gkw_timings
     from gyaradax.diagnostics.telemetry import _git_revision, device_memory
+    from gyaradax.sharding import is_writer
 
+    if args.component and jax.process_count() > 1:
+        raise SystemExit("--component runs on one node")
     reference = gkw_timings(args.gkw_dir) if args.gkw_dir else None
     args.from_scratch = True
     start = time.perf_counter()
@@ -882,7 +918,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     setup_s = time.perf_counter() - start
     _describe(setup, args.configs[0])
     mesh = solver.ops.mesh
-    devices = list(mesh.devices.flat) if mesh is not None else [jax.devices()[0]]
+    devices = list(mesh.local_devices) if mesh is not None else [jax.devices()[0]]
     if args.component:
         results = {"components": benchmark_components(solver, state, args)}
     else:
@@ -891,7 +927,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     memory = device_memory(devices)
     peak = max(memory["process_peak_gib"])
     print(f"  VRAM/device : {peak:.2f} GiB peak since start (busiest of {len(devices)} device(s))")
-    if args.report:
+    if args.report and is_writer():
         results.update(
             revision=_git_revision(), jax=jax.__version__, setup_s=setup_s,
             backend=type(solver.ops).__name__, devices=[d.device_kind for d in devices],

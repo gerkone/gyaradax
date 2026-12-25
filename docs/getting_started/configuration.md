@@ -226,6 +226,8 @@ When a GKW deck includes additional collision partners, `gyaradax convert` write
 | `n_gpus` | number of GPUs, layout chosen from the grid |
 | `n_gpus_sp`, `n_gpus_vp`, `n_gpus_mu` | explicit layout over species, $v_\parallel$ and $\mu$ |
 
+The counts are totals over all nodes of the run ({doc}`running`, Several nodes).
+
 ## `debug`
 
 | Key | Meaning |

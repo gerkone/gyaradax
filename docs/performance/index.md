@@ -292,6 +292,10 @@ With upwinding, the volume solve couples all species and parallel velocities at 
 
 Each projected direction in the tiled pole solve occupies $16 N_{\rm sp} N_v r N_s N_{kx} N_{ky}/P$ bytes per device in FP64 for basis rank $r$. The solve reuses its inputs for the corrections when the kernel reads each input once. On the kinetic electrostatic grid with linked upwinding, the four-device solve operates on 26.86 MiB per direction. The largest exchanged array is 53.72 MiB. Gathering both species before the solve would require 107.44 MiB per direction.
 
+### Several nodes
+
+One JAX process runs per node and holds a contiguous block of the mesh ({doc}`../getting_started/running`). Only species and $\mu$ are split across nodes, so the field reductions and the $\mu$ plane of the collision stencil cross the network and the $v_\parallel$ halo does not. The SBP tables are built whole on one GPU of every node before each node places its blocks. A snapshot is gathered in slices of about 1 GiB along $k_y$, which every device holds for a moment. The order of the reductions depends on the device layout, so runs on different node counts agree at round-off, not bitwise.
+
 ### Estimating JAX SBP scaling
 
 On a fixed grid, start with the one-device step time divided by the device count $P$. The bracket transforms only the last two axes, so the FFTs and most volume work run on local blocks. Add four sets of field reductions and open-face communication per RK4 step. For a split in $v_\parallel$, add one exchange of two planes with each neighbour per stage. The skew derivative and fourth difference share that halo. The velocity moments use signed weights on each device, so reflected velocities need only meet in the reduced solves. Fluxes reduce over local velocities before combining species results at the end of a block.
