@@ -363,7 +363,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         reads.update(conservation=32 * rows, conserved=32 * g.na * spatial)
         extra.update(conservation=32 * (n - rows), conserved=32 * (n - g.na * spatial))
         flops["conservation correction"] = 8 * n
-    elif g.collision is CollisionStrategy.JAX:
+    if g.collision is CollisionStrategy.JAX:
         reads["collision_rhs"] = 16 * n
         flops["add collisions"] = 2 * n
     reloads = sum(halo.values()) // 16 + neighbours
@@ -508,7 +508,13 @@ def sbp_plan(shape, params, pre, device):
     def sweep(tile, number):
         grid = g
         if g.collision is CollisionStrategy.FUSED and not tile["collisions"]:
-            grid = replace(g, collision=CollisionStrategy.JAX)
+            # the separate collision pass owns the conserved moments and their correction
+            grid = replace(
+                g,
+                collision=CollisionStrategy.JAX,
+                conserve=False,
+                moments=g.moments - 2 * g.conserve,
+            )
         variant = dict(plan, volume={**plan["volume"], **tile})
         return _volume(grid, data, rank, variant, stream_rows, number)
 

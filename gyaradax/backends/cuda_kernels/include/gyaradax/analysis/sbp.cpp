@@ -90,7 +90,7 @@ int main() try {
                  >> shared.per_sm >> shared.per_block >> shared.reserved
                  >> nf >> face_rank >> face_paired), "Invalid SBP parameters");
     require(ns >= sbp::min_cells && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
-            moments >= 0 && moments <= 4 &&
+            moments >= 0 && moments <= 6 &&
             int64_t(na) * nm <= SmResources::max_grid_yz &&
             int64_t(ns) * nk <= INT_MAX / (na * nm) &&
             int64_t(ns) * nv <= INT_MAX / (upwind ? 20 : 16) / (na * nm),

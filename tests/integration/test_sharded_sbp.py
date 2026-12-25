@@ -333,8 +333,6 @@ def test_cuda_sbp_local_collisions(axis):
         nmu=4,
         backend="cuda",
         fused_linear=True,
-        coll_mom_conservation=False,
-        coll_ene_conservation=False,
     )
     ref = gksolve(df, geom, params, state, 3, pre=pre)
     local, distributed, tables = _distribute(df, geom, params, {f"n_gpus_{axis}": 2})
@@ -358,8 +356,6 @@ def test_cuda_prepared_sbp_mesh(nky):
         backend="cuda",
         mixed_precision=True,
         fused_linear=True,
-        coll_mom_conservation=False,
-        coll_ene_conservation=False,
     )
     single = prepare_solver(geom, params)
     ref = single.run(single.initialize(), steps=3)
