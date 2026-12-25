@@ -460,7 +460,7 @@ void sbp_volume(Volume<N> p) {
 }
 
 template <VolumeTerms N, class Schedule>
-__global__ __maxnreg__((VolumePolicy<N, Schedule>::measured_registers(target_sm)))
+__global__ __maxnreg__((VolumePolicy<N, Schedule>::measured_registers))
 void sbp_volume_measured(Volume<N> p) {
     sweep<N, Schedule>(p);
 }

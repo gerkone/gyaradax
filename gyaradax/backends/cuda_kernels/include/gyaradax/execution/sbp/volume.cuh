@@ -164,12 +164,8 @@ struct VolumePolicy {
         return Schedule::blocks - int(sm == 103 && N.collisions);
     }
 
-    // colliding measured sweeps keep the register budget of the fixed sweep
-    static constexpr int measured_registers(int sm) {
-        using Compact = typename VolumeFamily<N>::Compact;
-        if (!N.collisions || N.upwind()) return 255;
-        return stencil::SmResources::reg_cap(Compact::threads, VolumePolicy<N, Compact>::launch_blocks(sm));
-    }
+    // measured sweeps keep two blocks of six warps resident
+    static constexpr int measured_registers = stencil::SmResources::reg_cap(6 * stencil::SmResources::warp, 2);
 };
 
 } // namespace sbp
