@@ -422,7 +422,7 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
     assert [e.outvars[-1].aval.shape for e in calls] == (partials if measured else [(0,)] * 4)
     for call in calls:
         collision = call.invars[7].aval
-        assert collision.shape == ((1, 9, 8, 4, 16) if collisions else (0,))
+        assert collision.shape == ((1, 8, 4, 16, 6) if collisions else (0,))
         assert collision.dtype == (jnp.float64 if collisions else jnp.complex128)
     assert [dict(e.params["input_output_aliases"]) for e in calls] == [
         {10: 1},
