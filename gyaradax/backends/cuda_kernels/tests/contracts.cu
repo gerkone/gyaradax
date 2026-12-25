@@ -135,11 +135,11 @@ constexpr size_t row_bytes(int cells, int entries) {
 }
 using Curved = sbp::VolumeTile<VolumeTerms{0, false, true, false}>;
 using Upwind = sbp::VolumeTile<VolumeTerms{2, true, true, false}>;
-using Spare = sbp::VolumeTile<VolumeTerms{0, false, true, false}, 0, true>;
+using Spare = sbp::VolumeTile<VolumeTerms{0, false, true, false}, true>;
 static_assert(sizeof(Curved::Row) == row_bytes(5 + 4 + 3, 12 + 2 * 8 + 4));
 static_assert(sizeof(Upwind::Row) == row_bytes(5 + 4 + 3, 12 + 2 * 10 + 4));
 // two samples, two fields and the conserved pair, with 8 collision and 4 conservation entries
-using Colliding = sbp::VolumeTile<VolumeTerms{0, true, true, true, true}, 0, true>;
+using Colliding = sbp::VolumeTile<VolumeTerms{0, true, true, true, true}, true>;
 static_assert(sizeof(Colliding::Row) == row_bytes(5 + 5 + 6, 12 + 2 * 8 + 4 + 8 + 4));
 static_assert(sizeof(Curved::Row) - sizeof(Spare::Row) == 3 * 16 * sizeof(double2));
 static_assert(Curved{13}.bytes() - Curved{12}.bytes() == sizeof(Curved::Row));
@@ -151,15 +151,11 @@ using Family = Schedules::Plans;
 constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
 constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
 
-using Measured = Schedules::Measured<3>;
-static_assert(Measured::tile_type::extra == 6);
-static_assert(!Measured::plan(18, hopper, 7 * sbp::strip_modes));
-static_assert(!Measured::plan(18, {}, 512));
-static_assert(Measured::plan(18, hopper, 256).strips() == 2);
-static_assert(Measured::plan(18, hopper, 512).strips() == 1);
-static_assert(Measured::bytes(Measured::plan(18, hopper, 512)) ==
-              Measured::tile_type{18}.bytes());
-static_assert(Measured::bytes(Measured::plan(64, ga10x, 1024)) <= ga10x.budget(1));
+// five forms and the two moments of the change, the two fields of the slope and the weights
+constexpr VolumeTerms measured{0, true, true, false, false, true};
+using Measuring = sbp::VolumeFamily<measured>;
+static_assert(sizeof(sbp::VolumeTile<measured, true>::Row) == row_bytes(5 + 5 + 2 + 7, 12 + 2 * 8 + 4 + 2));
+static_assert(Measuring::Plans::select(18, hopper).index() == 1);
 static_assert(sbp::mode_groups(sbp::strip_modes + 1) == 2);
 
 template <class Choice> constexpr bool is_wide(Choice choice) { return choice.index() == 1; }
@@ -217,6 +213,9 @@ constexpr bool valid_plans(SharedMemory shared) {
 }
 using CollidingUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true}>;
 static_assert(valid_plans<CollidingUpwind>(hopper) && valid_plans<CollidingUpwind>(ga10x));
+static_assert(valid_plans<Measuring>(hopper) && valid_plans<Measuring>(ga10x));
+using MeasuringUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true, true}>;
+static_assert(valid_plans<MeasuringUpwind>(hopper));
 static_assert(valid_plans<Schedules>(hopper) && valid_plans<Schedules>(ga10x));
 static_assert(valid_plans<Curvature>(hopper) && valid_plans<Curvature>(ga10x));
 

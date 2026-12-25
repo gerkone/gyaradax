@@ -33,19 +33,17 @@ _RADII = ray_radius(np.exp(1j * _ANGLES))
 
 
 class StepWork(NamedTuple):
-    """Largest mode rate of a step and its free-energy bookkeeping.
+    """Largest mode rate of a step.
 
     Attributes:
         load: Largest ratio of ``|z|`` to the RK4 boundary along its ray.
         gain: Largest RK4 amplification factor ``|R(z)|``.
-        damping: Free energy removed per unit time by the integrator.
-        drive: Free energy injected per unit time by the background gradients.
+        interior: Part of the integrator work that the first three slopes determine.
     """
 
     load: Array
     gain: Array
-    damping: Array
-    drive: Array
+    interior: Array
 
 
 class Metric(NamedTuple):
@@ -92,33 +90,22 @@ class RateSums(NamedTuple):
 
 
 class StageSums(NamedTuple):
-    """Reductions over the RK buffers before the final field solve.
+    """Reductions over the RK buffers after the third stage.
 
     Attributes:
         blocks: Mode sums at fixed species and mu with the level weight.
         total: Global mode sums with the mass weight.
-        last: Squared norm of V with the mass weight.
-        curvature_moments: Moments of D2 conjugate to the fields.
-        last_moments: Moments of V conjugate to the fields.
-        drive: Power of the background gradients.
+        moments: Moments of D2 conjugate to the fields.
     """
 
     blocks: RateSums
     total: RateSums
-    last: Array
-    curvature_moments: tuple[Array, ...]
-    last_moments: tuple[Array, ...]
-    drive: Array
+    moments: tuple[Array, ...]
 
 
-def producer_sums(first, third, fourth) -> StageSums:
-    """Combine the level and mass forms accumulated by the three RK producers."""
-    (level, mass, drive), _ = first
-    forms, moments = third
-    (last,), last_moments = fourth
-    blocks = RateSums(*forms[::2], level)
-    total = RateSums(*(x.sum() for x in forms[1::2]), mass.sum())
-    return StageSums(blocks, total, last.sum(), moments, last_moments, drive.sum())
+def producer_sums(forms, moments) -> StageSums:
+    """Split the alternating level and mass forms accumulated by the third RK producer."""
+    return StageSums(RateSums(*forms[::2]), RateSums(*(x.sum() for x in forms[1::2])), moments)
 
 
 def free_energy_metric(geometry, params, pre) -> Metric:
@@ -161,27 +148,31 @@ def _chi_factors(fields, pre):
     return tuple(factors)
 
 
-def _segments(*operands):
-    """Split arrays that end in (s, kx, ky) along the field line, which no mesh divides."""
+def _along_field_line(reduce, *operands):
+    """Reduce pieces of the field line, which no mesh divides, one after the other.
+
+    ``reduce`` returns sums, which are added, and field moments, which are joined. The
+    operands are cut where they end in (s, kx, ky).
+    """
     ns = max(x.shape[-3] for x in jax.tree.leaves(operands) if jnp.ndim(x) > 2)
     edges = np.linspace(0, ns, min(_SEGMENTS, ns) + 1, dtype=int)
+    pieces = []
+    for start, stop in pairwise(edges):
 
-    def part(start, stop):
-        def take(x):
-            return x if jnp.ndim(x) < 3 or x.shape[-3] == 1 else x[..., start:stop, :, :]
+        def take(x, cut=slice(start, stop)):
+            return x if jnp.ndim(x) < 3 or x.shape[-3] == 1 else x[..., cut, :, :]
 
-        return jax.tree.map(take, operands)
-
-    return [part(start, stop) for start, stop in pairwise(edges)]
+        # one piece at a time keeps its temporaries small
+        operands, pieces = jax.lax.optimization_barrier((operands, pieces))
+        pieces.append(reduce(*jax.tree.map(take, operands)))
+    sums, moments = zip(*pieces, strict=True)
+    joined = jax.tree.map(lambda *x: jnp.concatenate(x), *moments)
+    return jax.tree.map(lambda *x: sum(x), *sums), joined
 
 
 def _moments(weight, x, factors):
     axes = tuple(range(x.ndim - 3))
     return tuple(jnp.sum(weight * c * x, axis=axes) for c in factors)
-
-
-def _join(moments):
-    return jax.tree.map(lambda *x: jnp.concatenate(x), *moments)
 
 
 def _work(moments, fields):
@@ -197,18 +188,17 @@ def drive_power(df, fields, params, pre, metric):
     else:
         drive = species.drive_per_ky * pre.grid.ky_b
     weight = params.physics.drive_scale * metric.mass * drive
-    moments = [_moments(*part) for part in _segments(weight, df, _chi_factors(fields, pre))]
-    return _work(_join(moments), jax.tree.map(lambda f: 1j * f, fields))
+    _, moments = _along_field_line(
+        lambda *part: ((), _moments(*part)), weight, df, _chi_factors(fields, pre)
+    )
+    return _work(moments, jax.tree.map(lambda f: 1j * f, fields))
 
 
-def curvature_sums(df, y3, y4, accumulator, fields, pre, metric):
+def curvature_sums(df, y3, y4, accumulator, fields, pre, metric) -> StageSums:
     """Sums available after stage three, from the buffers its update leaves behind.
 
     ``accumulator`` includes the third slope, so ``D1 = Y3 - accumulator + (Y4 - u) / 3``.
     ``fields`` are those of the first three stages.
-
-    Returns:
-        Block and global rate sums, followed by the field moments of D2.
     """
     d1_fields = [(c - b) / 3 for b, c in zip(fields[1], fields[2], strict=True) if c is not None]
 
@@ -233,21 +223,8 @@ def curvature_sums(df, y3, y4, accumulator, fields, pre, metric):
         return (blocks, total), _moments(metric.mass * metric.maxwell, d2, factors)
 
     factors = _chi_factors(fields[0], pre)
-    parts = _segments(df, y3, y4, accumulator, d1_fields, metric, factors)
-    sums, moments = zip(*(reduce(*part) for part in parts), strict=True)
-    return jax.tree.map(lambda *x: sum(x), *sums), _join(moments)
-
-
-def remainder_sums(y4, end, fields, pre, metric):
-    """Sums of the last difference, from stage four and the end of the step."""
-
-    def reduce(y4, end, metric, factors):
-        v = end - y4
-        return _dot(metric.mass, v, v), _moments(metric.mass * metric.maxwell, v, factors)
-
-    parts = _segments(y4, end, metric, _chi_factors(fields, pre))
-    sums, moments = zip(*(reduce(*part) for part in parts), strict=True)
-    return sum(sums), _join(moments)
+    sums, moments = _along_field_line(reduce, df, y3, y4, accumulator, d1_fields, metric, factors)
+    return StageSums(*sums, moments)
 
 
 def _rates(slope, cross, curvature):
@@ -261,14 +238,34 @@ def _rates(slope, cross, curvature):
     return jnp.sqrt(size2) / radius, jnp.abs(rk4_factor(z))
 
 
-def step_work(sums: StageSums, stages, end, dt, params) -> StepWork:
-    """Evaluate the stage sums with the fields of the four stages and of the end state."""
+def step_damping(work: StepWork, y4, end, fields, end_fields, dt, pre, metric):
+    """Free energy removed per unit time by the integrator.
+
+    Args:
+        work: Measured rates of the step.
+        y4: Fourth stage state.
+        end: State at the end of the step.
+        fields: Fields of ``y4``.
+        end_fields: Fields at the end of the step.
+        dt: Timestep.
+        pre: Precomputed coefficients.
+        metric: Free-energy weights.
+    """
+
+    def reduce(y4, end, metric, factors):
+        v = end - y4
+        return _dot(metric.mass, v, v), _moments(metric.mass * metric.maxwell, v, factors)
+
+    last, moments = _along_field_line(reduce, y4, end, metric, _chi_factors(fields, pre))
+    last += _work(moments, jax.tree.map(jnp.subtract, end_fields, fields))
+    return -0.5 * (last - work.interior) / dt
+
+
+def step_work(sums: StageSums, stages, params) -> StepWork:
+    """Evaluate the stage sums with the fields of the four stages."""
     first, _, third, fourth = stages
     d2 = jax.tree.map(lambda a, c, d: d - 2 * c + a, first, third, fourth)
-    v = jax.tree.map(lambda d, e: e - d, fourth, end)
-    total = sums.total._replace(curvature=sums.total.curvature + _work(sums.curvature_moments, d2))
-    last = sums.last + _work(sums.last_moments, v)
-    damping = -0.5 * (last - total.curvature / 3 - 2 * total.cross) / dt
+    total = sums.total._replace(curvature=sums.total.curvature + _work(sums.moments, d2))
 
     eps = np.finfo(np.float64).eps
     eps_slope = np.finfo(np.float32 if params.execution.mixed_precision else np.float64).eps
@@ -284,4 +281,4 @@ def step_work(sums: StageSums, stages, end, dt, params) -> StepWork:
     block_load, block_gain = measured(sums.blocks)
     wave_load, wave_gain = measured(total)
     load, gain = jnp.maximum(block_load, wave_load), jnp.maximum(block_gain, wave_gain)
-    return StepWork(load, gain, damping, sums.drive)
+    return StepWork(load, gain, total.curvature / 3 + 2 * total.cross)

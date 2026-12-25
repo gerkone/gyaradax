@@ -568,15 +568,13 @@ def volume(
     partial_shape = ()
     if measure is not None:
         metric = measure.metric
-        partial_shape = library.sbp_partials(nx * ny, measure.stage)
+        partial_shape = library.sbp_partials(nx * ny)
         weights = jnp.stack((metric.cell_mass, metric.cell_level), axis=-1)
         parseval = jnp.broadcast_to(metric.parseval.reshape(1, ny), (nx, ny))
-        if measure.stage == 3:
-            dphi, dapar, dbpar = jax.tree.map(
-                lambda b, c: (c - b) / 3, tuple(measure.second_fields), tuple(fields)
-            )
-            dpsi = sbp._gyro_field(dphi, dbpar, pre)
-    delta = measure is not None and not defer
+        dphi, dapar, dbpar = jax.tree.map(
+            lambda b, c: (c - b) / 3, tuple(measure.second_fields), tuple(fields)
+        )
+        dpsi = sbp._gyro_field(dphi, dbpar, pre)
     operands = inputs + (
         (_complex(acc), cell),
         (_complex(bracket), cell),
@@ -622,8 +620,8 @@ def volume(
         rk is not None,
         rk is not None and speed_q is not None,
         rk is not None and has_apar,
-        delta,
-        delta and has_apar,
+        measure is not None,
+        measure is not None and has_apar,
         rk is not None and conserve,
         rk is not None and conserve,
     )
@@ -667,14 +665,12 @@ def volume(
     measurement = None
     if partial_shape:
         rates = jnp.moveaxis(partials.sum(axis=(-3, -2)), -1, 0)
-        conjugates = []
-        if delta:
-            axes = tuple(range(g.ndim - 3))
-            conjugates.append(jnp.sum(pre.species.bessel * density, axis=axes))
-            if has_apar:
-                conjugates.append(jnp.sum(bessel * flow, axis=axes))
-            if bpar is not None:
-                conjugates.append(jnp.sum(pre.fields.bpar_chi_factor * density, axis=axes))
+        axes = tuple(range(g.ndim - 3))
+        conjugates = [jnp.sum(pre.species.bessel * density, axis=axes)]
+        if has_apar:
+            conjugates.append(jnp.sum(bessel * flow, axis=axes))
+        if bpar is not None:
+            conjugates.append(jnp.sum(pre.fields.bpar_chi_factor * density, axis=axes))
         measurement = rates, tuple(conjugates)
     return (
         None if defer else total,

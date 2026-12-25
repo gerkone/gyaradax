@@ -228,11 +228,11 @@ class JAXOps(LinearStencils, SolverOps):
             "collisions": term_collisions,
         }
 
-    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
+    def linear_stage(self, dg, geometry, params, *, solved=None, plan=None):
         pre = self.pre
         if pre.sbp is None:
-            return super().linear_stage(dg, geometry, params)
-        moments, (phi, apar, bpar) = sbp_stage_fields(dg, params, pre, carry)
+            return super().linear_stage(dg, geometry, params, solved=solved)
+        moments, (phi, apar, bpar) = solved or sbp_stage_fields(dg, params, pre)
         df = g_to_f(dg, apar, params, pre)
         slope = self.linear_rhs(df, phi, params, apar, bpar, moments=moments)
         return slope, phi, apar, bpar

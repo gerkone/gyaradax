@@ -178,17 +178,20 @@ class CUDAOps(SolverOps):
             m0, m1 = m0[None], m1[None]
         return m0, m1
 
-    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
+    def linear_stage(self, dg, geometry, params, *, solved=None, plan=None):
         pre = self.pre
         if pre.sbp is None:
             strategy = plan.fields if plan is not None else None
-            fields = self.compute_fields(dg, geometry, params, strategy=strategy)
-            phi, apar, bpar = fields
+            phi, apar, bpar = (
+                solved[1]
+                if solved
+                else self.compute_fields(dg, geometry, params, strategy=strategy)
+            )
             slope = self._native_rhs(
                 dg, phi, params, apar, bpar, df_is_g=apar is not None, plan=plan
             )
             return slope, phi, apar, bpar
-        moments, fields = sbp_stage_fields(dg, params, pre, carry)
+        moments, fields = solved or sbp_stage_fields(dg, params, pre)
         collision = plan.collisions if plan is not None else dispatch.sbp_collisions(params, pre)
         slope = _sbp.volume(
             dg, fields, moments, params, pre, mixed=True, collision=collision, mesh=self.mesh

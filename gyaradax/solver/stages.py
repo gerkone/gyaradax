@@ -26,21 +26,37 @@ class StageFields(NamedTuple):
 
 
 class StageMeasure(NamedTuple):
-    """Quadrature requested from an RK producer and the fields needed for D1."""
+    """Quadrature requested from the third RK producer and the fields needed for D1."""
 
-    stage: int
     metric: stability.Metric
-    second_fields: StageFields | None = None
+    second_fields: StageFields
 
 
 class StageResult(NamedTuple):
-    """Outgoing buffers and incoming fields. SBP defers the first accumulator."""
+    """Outgoing buffers. SBP defers the first accumulator."""
 
     accumulator: Array | None
     stage: Array | None
     carry: StageCarry
-    fields: StageFields
     measurement: tuple[Array, tuple[Array, ...]] | None = None
+
+
+class LastStage(NamedTuple):
+    """Inputs of the fourth stage, which does not read the initial distribution.
+
+    Attributes:
+        df: Fourth stage state.
+        accumulator: Running sum of the first three slopes.
+        moments: SBP moments of ``df``, or None.
+        fields: Fields of the four stage states.
+        sums: Quadratic forms of the first three slopes, or None without a metric.
+    """
+
+    df: Array
+    accumulator: Array
+    moments: Moments | None
+    fields: tuple[StageFields, StageFields, StageFields, StageFields]
+    sums: stability.StageSums | None
 
 
 class RKResult(NamedTuple):
@@ -61,9 +77,22 @@ class _Stages:
     ops: SolverOps
     plan: ExecutionPlan
 
-    def explicit(self, dg, acc, carry, c_acc, c_stage, prev, *, measure=None) -> StageResult:
+    def solve(self, dg, carry) -> tuple[Moments | None, StageFields]:
+        if carry is None:
+            fields = self.ops.compute_fields(
+                dg, self.geometry, self.params, strategy=self.plan.fields
+            )
+            return None, StageFields(*fields)
+        moments, fields = sbp_stage_fields(dg, self.params, self.ops.pre, carry)
+        return moments, StageFields(*fields)
+
+    def update(self, dg, acc, solved, c_acc, c_stage, prev, *, measure=None) -> StageResult:
+        step = self.explicit if self.plan.rk is RKStrategy.EXPLICIT else self.fused
+        return step(dg, acc, solved, c_acc, c_stage, prev, measure=measure)
+
+    def explicit(self, dg, acc, solved, c_acc, c_stage, prev, *, measure=None) -> StageResult:
         slope, phi, apar, bpar = self.ops.linear_stage(
-            dg, self.geometry, self.params, carry=carry, plan=self.plan
+            dg, self.geometry, self.params, solved=solved, plan=self.plan
         )
         if self.params.physics.non_linear:
             # free the linear work arrays before the bracket
@@ -71,37 +100,86 @@ class _Stages:
             slope = slope + self.ops.nonlinear_term_iii(
                 dg, phi, apar=apar, bpar=bpar, plan=self.plan.bracket
             )
-        fields = StageFields(phi, apar, bpar)
         if prev is None:
-            return StageResult(acc + c_acc * slope, None, None, fields)
+            return StageResult(acc + c_acc * slope, None, None)
 
         stage = prev + c_stage * slope
         # shared producer for both reductions before the stage barrier
         sums = stage_carry(stage, self.params, self.ops.pre)
-        acc, stage, sums = jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums))
-        return StageResult(acc, stage, sums, fields)
+        return StageResult(*jax.lax.optimization_barrier((acc + c_acc * slope, stage, sums)))
 
-    def fused(self, dg, acc, carry, c_acc, c_stage, prev, *, measure=None) -> StageResult:
-        if carry is None:
-            moments = None
-            fields = self.ops.compute_fields(
-                dg, self.geometry, self.params, strategy=self.plan.fields
+    def fused(self, dg, acc, solved, c_acc, c_stage, prev, *, measure=None) -> StageResult:
+        moments, fields = solved
+        return StageResult(
+            *self.ops.rk_stage(
+                dg,
+                fields,
+                self.params,
+                prev,
+                acc,
+                c_acc,
+                c_stage,
+                moments,
+                plan=self.plan,
+                measure=measure,
             )
-        else:
-            moments, fields = sbp_stage_fields(dg, self.params, self.ops.pre, carry)
-        acc, stage, sums, measurement = self.ops.rk_stage(
-            dg,
-            fields,
-            self.params,
-            prev,
-            acc,
-            c_acc,
-            c_stage,
-            moments,
-            plan=self.plan,
-            measure=measure,
         )
-        return StageResult(acc, stage, sums, StageFields(*fields), measurement)
+
+
+def first_stages(
+    df: Array,
+    geometry: dict[str, Array],
+    params: GKParams,
+    ops: SolverOps,
+    dt: Array,
+    carry: StageCarry,
+    plan: ExecutionPlan,
+    metric: stability.Metric | None = None,
+) -> LastStage:
+    """Advance to the fourth stage state, keeping the initial distribution aliased throughout.
+
+    With a free-energy ``metric`` the result carries the sums that measure the mode rates.
+    """
+    stages = _Stages(geometry, params, ops, plan)
+    # SBP recovers the first increment from the stage-two half-step
+    initial, weight = (None, None) if plan.rk is RKStrategy.SBP else (df, dt / 6.0)
+    fused = metric is not None and plan.rk is RKStrategy.SBP
+
+    first = stages.solve(df, carry)
+    a = stages.update(df, initial, first, weight, 0.5 * dt, df)
+    second = stages.solve(a.stage, a.carry)
+    b = stages.update(a.stage, a.accumulator, second, dt / 3.0, 0.5 * dt, df)
+    third = stages.solve(b.stage, b.carry)
+    measure = StageMeasure(metric, second[1]) if fused else None
+    c = stages.update(b.stage, b.accumulator, third, dt / 3.0, dt, df, measure=measure)
+    sums = None
+    if fused:
+        assert c.measurement is not None
+        sums = stability.producer_sums(*c.measurement)
+    elif metric is not None:
+        buffers = (df, b.stage, c.stage, c.accumulator, (first[1], second[1], third[1]))
+        sums = stability.curvature_sums(*jax.lax.stop_gradient(buffers), ops.pre, metric)
+        # finish the sums while the third stage is live
+        sums, c = jax.lax.optimization_barrier((sums, c))
+    moments, fourth = stages.solve(c.stage, c.carry)
+    fields = (first[1], second[1], third[1], fourth)
+    return LastStage(c.stage, c.accumulator, moments, fields, jax.lax.stop_gradient(sums))
+
+
+def last_stage(
+    state: LastStage,
+    geometry: dict[str, Array],
+    params: GKParams,
+    ops: SolverOps,
+    dt: Array,
+    plan: ExecutionPlan,
+) -> tuple[Array, StageCarry]:
+    """Finish the step and return its outgoing carry."""
+    stages = _Stages(geometry, params, ops, plan)
+    solved = state.moments, state.fields[-1]
+    end = stages.update(state.df, state.accumulator, solved, dt / 6.0, 0.0, None)
+    assert end.accumulator is not None
+    return end.accumulator, end.carry
 
 
 def run_stages(
@@ -114,49 +192,7 @@ def run_stages(
     plan: ExecutionPlan,
     metric: stability.Metric | None = None,
 ) -> RKResult:
-    """Trace one RK4 schedule, keeping the initial distribution aliased throughout.
-
-    With a free-energy ``metric`` the result carries the sums that measure the mode rates.
-    """
-    stages = _Stages(geometry, params, ops, plan)
-    dt6 = dt / 6.0
-    dt3 = dt / 3.0
-    match plan.rk:
-        case RKStrategy.EXPLICIT:
-            update, initial, weight = stages.explicit, df, dt6
-        case RKStrategy.NATIVE:
-            update, initial, weight = stages.fused, df, dt6
-        case RKStrategy.SBP:
-            # recover the first increment from the stage-two half-step
-            update, initial, weight = stages.fused, None, None
-        case _:
-            raise ValueError(f"Unknown RK strategy {plan.rk!r}")
-
-    fused = metric is not None and plan.rk is RKStrategy.SBP
-
-    def measure(stage, second_fields=None):
-        return StageMeasure(stage, metric, second_fields) if fused else None
-
-    a = update(df, initial, carry, weight, 0.5 * dt, df, measure=measure(1))
-    b = update(a.stage, a.accumulator, a.carry, dt3, 0.5 * dt, df)
-    c = update(b.stage, b.accumulator, b.carry, dt3, dt, df, measure=measure(3, b.fields))
-    if metric is not None and not fused:
-        buffers = (df, b.stage, c.stage, c.accumulator, (a.fields, b.fields, c.fields))
-        curvature = stability.curvature_sums(*jax.lax.stop_gradient(buffers), ops.pre, metric)
-        # finish the sums while the third stage is live
-        curvature, c = jax.lax.optimization_barrier((curvature, c))
-    d = update(c.stage, c.accumulator, c.carry, dt6, 0.0, None, measure=measure(4))
-    assert d.accumulator is not None
-    fields = (a.fields, b.fields, c.fields, d.fields)
-    if metric is None:
-        return RKResult(d.accumulator, d.carry, fields)
-    if fused:
-        assert a.measurement is not None and c.measurement is not None and d.measurement is not None
-        sums = stability.producer_sums(a.measurement, c.measurement, d.measurement)
-    else:
-        (blocks, total), moments = curvature
-        first, fourth, end = jax.lax.stop_gradient(((df, a.fields), c.stage, d.accumulator))
-        last, last_moments = stability.remainder_sums(fourth, end, a.fields, ops.pre, metric)
-        drive = stability.drive_power(*first, params, ops.pre, metric)
-        sums = stability.StageSums(blocks, total, last, moments, last_moments, drive)
-    return RKResult(d.accumulator, d.carry, fields, jax.lax.stop_gradient(sums))
+    """Trace one whole RK4 schedule."""
+    state = first_stages(df, geometry, params, ops, dt, carry, plan, metric)
+    end, final = last_stage(state, geometry, params, ops, dt, plan)
+    return RKResult(end, final, state.fields, state.sums)

@@ -52,7 +52,7 @@ struct Measurement {
     gyro_view<const Z> psi;
     stencil::field_view<const Z> apar;
     double *partials;
-    stencil::gyro_view<Z> density, current;
+    Z *__restrict__ density, *__restrict__ current;
 };
 
 // momentum and energy of the self-collisions, summed over mu and equal labels
@@ -118,7 +118,7 @@ template <VolumeTerms N> struct Volume {
     // points of one velocity plane, alone and three planes ahead, and its cells
     size_t plane, ahead;
     int plane_cells;
-    [[no_unique_address]] OptionalField<rk, Measurement> measure;
+    [[no_unique_address]] OptionalField<N.measured, Measurement> measure;
     [[no_unique_address]] OptionalField<N.conserve, Conservation> conserve;
 
     // charge, adjoint, speed-weighted charge, current, then the conserved pair
@@ -252,55 +252,25 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, ste
 
 __device__ inline double dot(Z x, Z y) { return x.x * y.x + x.y * y.y; }
 
-template <VolumeTerms N>
-__device__ inline Z potential(const Volume<N> &p, EmPoint point, gyro_view<const Z> psi,
-                              stencil::field_view<const Z> apar) {
-    Z chi = psi.read(point);
-    if constexpr (N.has_apar) {
-        auto factor = stencil::factored_view{p.vfac.value, p.bessel.value};
-        chi = axpy(chi, factor[point], apar.read(point));
-    }
-    return chi;
-}
+// States of one RK update.
+struct RkUpdate {
+    Z base, sum, next;
+};
 
-template <class Tile, VolumeTerms N, class Slot>
-__device__ inline void measure(const Volume<N> &p, VolumeCell cell, Slot slot,
-                               Z g, Z initial, Z sum, Z next) {
-    auto [point, mode, phase] = cell;
-    auto &m = p.measure.value;
-    auto weights = m.weights.template read_pair<0>(point);
-    double factor = m.parseval.read(mode);
-    double mass = weights.x * factor, level = weights.y * factor;
-    if constexpr (Tile::stage == 1) {
-        double norm = dot(initial, initial);
-        slot(0) = axpy(slot(0), norm, {level, mass});
-        stencil::field_view<const Z> apar{};
-        if constexpr (N.has_apar) apar = p.apar.value;
-        Z chi = potential(p, point, p.psi, apar);
-        double drive = p.coeff.read(point, 3) * p.ky.read(mode);
-        slot(1).x += mass * drive * (initial.y * chi.x - initial.x * chi.y);
-    } else {
-        double maxwell = p.coeff.read(point);
-        Z delta;
-        if constexpr (Tile::stage == 3) {
-            Z inc = diff(next, initial);
-            Z d1 = axpy(diff(g, sum), 1.0 / 3.0, inc);
-            delta = axpy(inc, -2, diff(g, initial));
-            slot(3) = axpy(slot(3), dot(inc, inc), {level, mass});
-            slot(2) = axpy(slot(2), dot(delta, delta), {level, mass});
-            Z chi = potential(p, point, m.psi, m.apar);
-            Z h = axpy(d1, maxwell, chi);
-            slot(0) = axpy(slot(0), 1, {level * dot(h, h), mass * dot(d1, h)});
-            slot(1) = axpy(slot(1), dot(h, delta), {level, mass});
-        } else {
-            delta = diff(next, g);
-            slot(0).x += mass * dot(delta, delta);
-        }
-        constexpr int h = Tile::pairs;
-        slot(h) = axpy(slot(h), mass * maxwell, delta);
-        if constexpr (N.has_apar)
-            slot(h + 1) = axpy(slot(h + 1), mass * maxwell * p.vfac.value.read(point), delta);
-    }
+// Adds the forms of D1 and D2 at one point and returns D2. ``chi`` holds the fields of D1.
+template <class Slot>
+__device__ __forceinline__ Z measure(Slot slot, const MeasureRecord &w, double maxwell, Z chi,
+                                     Z g, const RkUpdate &rk) {
+    Z inc = diff(rk.next, rk.base);
+    Z d1 = axpy(diff(g, rk.sum), 1.0 / 3.0, inc);
+    Z d2 = axpy(inc, -2, diff(g, rk.base));
+    Z h = axpy(d1, maxwell, chi);
+    slot(0) = axpy(slot(0), 1, {w.level * dot(h, h), w.mass * dot(d1, h)});
+    slot(1) = axpy(slot(1), dot(h, d2), {w.level, w.mass});
+    slot(2) = axpy(slot(2), dot(d2, d2), {w.level, w.mass});
+    slot(3) = axpy(slot(3), dot(inc, inc), {w.level, w.mass});
+    slot(4) = axpy(slot(4), dot(rk.base, rk.base), {w.level, w.mass});
+    return d2;
 }
 
 // Phase-space inputs of the RK update, read together so they share one wait.
@@ -319,19 +289,13 @@ struct RkInputs {
     }
 };
 
-template <class Tile, VolumeTerms N, class Slot> requires (N.rk)
-__device__ __forceinline__ Z advance(const Volume<N> &p, VolumeCell cell, Z f, Z y,
-                                     const RkInputs &in, const double *scalars, Slot slot) {
-    size_t i = cell.phase.offset;
-    constexpr int stage = Tile::stage;
-    Z g0{};
-    if constexpr (stage == 1 && !N.has_apar) g0 = f;
-    else if constexpr (stage == 1 || stage == 3) g0 = in.base;
-    else if constexpr (stage == 0) g0 = in.base;
+template <VolumeTerms N> requires (N.rk)
+__device__ __forceinline__ RkUpdate advance(const Volume<N> &p, size_t i, Z f, Z y,
+                                            const RkInputs &in, const double *scalars) {
     Z sum{};
-    if (stage == 3 || stage == 4 || (stage == 0 && p.out)) {
+    if (p.out) {
         Z a;
-        if (stage || p.acc.value) {
+        if (p.acc.value) {
             a = in.sum;
         } else {
             // reconstruct g0 + dt*k1/6 from the mixed half-step
@@ -339,22 +303,17 @@ __device__ __forceinline__ Z advance(const Volume<N> &p, VolumeCell cell, Z f, Z
             if constexpr (N.has_apar) {
                 if (p.mixed.value) mixed = in.sum;
             }
-            a = axpy(g0, 1.0 / 3.0, diff(mixed, g0));
+            a = axpy(in.base, 1.0 / 3.0, diff(mixed, in.base));
         }
         sum = stencil::axpy(a, scalars[accumulate_step.offset], y);
         p.out[i] = sum;
     }
     Z next = sum;
-    if (stage == 1 || stage == 3 || (stage == 0 && p.stage.value)) {
-        next = stencil::axpy(g0, scalars[stage_step.offset], y);
+    if (p.stage.value) {
+        next = stencil::axpy(in.base, scalars[stage_step.offset], y);
         p.stage.value[i] = next;
     }
-    if constexpr (stage != 0) {
-        Z g = f;
-        if constexpr (N.has_apar && stage != 1) g = p.g[i];
-        measure<Tile>(p, cell, slot, g, g0, sum, next);
-    }
-    return next;
+    return {in.base, sum, next};
 }
 
 } // namespace sbp

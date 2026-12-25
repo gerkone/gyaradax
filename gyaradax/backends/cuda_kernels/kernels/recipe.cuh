@@ -9,8 +9,8 @@ namespace stencil {
 cudaError_t resolve_kernel(std::string recipe, cudaKernel_t& kernel);
 #endif
 
-template <template <auto...> class Family, auto... Options, class PlanLaunch, class Bind>
-static cudaError_t prepare_recipe(Submit& submit, PlanLaunch launch, Family<Options...>, Bind bind,
+template <template <auto...> class Family, auto... Options, class Bind>
+static cudaError_t prepare_recipe(Submit& submit, Launch launch, Family<Options...>, Bind bind,
                                   int64_t batch = 1) {
     using Recipe = Family<Options...>;
     using Arg = typename Recipe::Argument;
@@ -27,16 +27,7 @@ static cudaError_t prepare_recipe(Submit& submit, PlanLaunch launch, Family<Opti
 #else
     auto kernel = Recipe::kernel();
 #endif
-    if constexpr (std::is_same_v<PlanLaunch, Launch>) {
-        return prepare(submit, launch, kernel, bind, batch);
-    } else {
-        cudaFuncAttributes attr{};
-        auto result = cudaFuncGetAttributes(&attr, kernel);
-        if (result != cudaSuccess) return result;
-        Launch plan = launch(attr.maxThreadsPerBlock);
-        if (!plan.block.x) return cudaErrorInvalidConfiguration;
-        return prepare(submit, plan, kernel, bind, batch);
-    }
+    return prepare(submit, launch, kernel, bind, batch);
 }
 
 } // namespace stencil

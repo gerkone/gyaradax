@@ -124,6 +124,7 @@ __device__ inline void sweep(const Volume<N> &p) {
         constexpr int taps = volume_taps / 2, coeffs = taps + volume_coeffs / 2;
         constexpr int linked = coeffs + Record::width / 2, peers = linked + Record::width / 2;
         constexpr int neighbours = peers + closure_rows / 2, conserved = neighbours + N.neighbour_width() / 2;
+        constexpr int weights = parts - sizeof(MeasureRecord) / sizeof(Z);
         int m = lane + h * modes, width = Record::width;
         const double *table = nullptr;
         if (s >= stop || m >= parts || (m >= peers && m < neighbours && dist >= closure_rows)) {
@@ -141,6 +142,9 @@ __device__ inline void sweep(const Volume<N> &p) {
         } else if (m < neighbours) {
             table = &p.peer[{c}] + 2 * (m - peers);
             width = closure_rows;
+        } else if (N.measured && m >= weights) {
+            if constexpr (N.measured) table = &p.measure.value.weights[{c}];
+            width = sizeof(MeasureRecord) / sizeof(double);
         } else if constexpr (N.collisions) {
             if (m < conserved) {
                 width = N.neighbour_width();
@@ -220,6 +224,8 @@ __device__ inline void sweep(const Volume<N> &p) {
         async_copy::issue(own.cell[Row::held + Fields::adjoint][lane], p.adjoint.data + u, true);
         if constexpr (!N.upwind())
             async_copy::issue(own.cell[Row::held + Fields::projected][lane], p.cur.value.projected.data + u, true);
+        if constexpr (N.measured)
+            async_copy::issue(own.cell[Row::held + Fields::slope][lane], p.measure.value.psi.data + u, true);
         own.cell[3][lane] = {};
         own.cell[4][lane] = {};
 #pragma unroll
@@ -228,6 +234,10 @@ __device__ inline void sweep(const Volume<N> &p) {
             double factor = p.bessel.value.read({u});
             Z apar = p.apar.value.read({j});
             own.cell[Row::held + Fields::skin][lane] = {factor * apar.x, factor * apar.y};
+            if constexpr (N.measured) {
+                Z change = p.measure.value.apar.read({j});
+                own.cell[Row::held + Fields::slope + 1][lane] = {factor * change.x, factor * change.y};
+            }
         }
     }
     if constexpr (N.has_apar) {
@@ -427,7 +437,20 @@ __device__ inline void sweep(const Volume<N> &p) {
                 p.out[i] = y;
             } else {
                 y = axpy(y, 1, previous.bracket);
-                Z next = advance<Tile>(p, point, f, y, previous, block.scalars, slot);
+                RkUpdate update = advance<N>(p, i, f, y, previous, block.scalars);
+                Z next = update.next;
+                if constexpr (N.measured) {
+                    const MeasureRecord &w = record.measure.value;
+                    Z g = f, chi = own.cell[Row::held + Fields::slope][lane];
+                    if constexpr (N.has_apar) {
+                        if (mixed) g = axpy(f, -(step.skin * cf[0]), own.cell[Row::held + Fields::skin][lane]);
+                        chi = axpy(chi, step.skin, own.cell[Row::held + Fields::slope + 1][lane]);
+                    }
+                    Z change = measure(slot, w, cf[0], chi, g, update);
+                    slot(measured_pairs) = axpy(slot(measured_pairs), w.mass * cf[0], change);
+                    if constexpr (N.has_apar)
+                        slot(measured_pairs + 1) = axpy(slot(measured_pairs + 1), w.mass * cf[0] * step.skin, change);
+                }
                 moment(0) = axpy(moment(0), step.weight, next);
                 moment(1) = axpy(moment(1), sp[7], next);
                 if constexpr (!N.upwind()) moment(2) = axpy(moment(2), step.weight * step.speed, next);
@@ -470,22 +493,26 @@ __device__ inline void sweep(const Volume<N> &p) {
             }
         }
     }
-    if constexpr (Tile::stage != 0) {
+    if constexpr (N.measured) {
         auto &m = p.measure.value;
-        if constexpr (Tile::stage != 1) {
-            if (live) {
-                m.density[{u}] = slot(Tile::pairs);
-                if constexpr (N.has_apar) m.current[{u}] = slot(Tile::pairs + 1);
+        double parseval = 0;
+        if (live) {
+            parseval = m.parseval.read({k});
+            Z change = slot(measured_pairs);
+            m.density[u] = {parseval * change.x, parseval * change.y};
+            if constexpr (N.has_apar) {
+                change = slot(measured_pairs + 1);
+                m.current[u] = {parseval * change.x, parseval * change.y};
             }
         }
         namespace cg = cooperative_groups;
         auto group = cg::tiled_partition<modes>(cg::this_thread_block());
         size_t index = size_t(u / p.nk) * mode_groups(p.nk) + (u % p.nk) / modes;
-        for (int h = 0; h < Tile::forms; ++h) {
+        for (int h = 0; h < measured_forms; ++h) {
             double x = h % 2 ? slot(h / 2).y : slot(h / 2).x;
-            double sum = cg::reduce(group, x, cg::plus<double>{});
+            double sum = cg::reduce(group, parseval * x, cg::plus<double>{});
             if (group.thread_rank() == 0 && live)
-                m.partials[index * Tile::forms + h] = sum;
+                m.partials[index * measured_forms + h] = sum;
         }
     }
 }
@@ -497,24 +524,23 @@ void sbp_volume(Volume<N> p) {
 }
 
 template <VolumeTerms N, class Schedule>
-__global__ __maxnreg__((VolumePolicy<N, Schedule>::measured_registers))
+__global__ __launch_bounds__(Schedule::threads, (VolumePolicy<N, Schedule>::launch_blocks(target_sm)))
 void sbp_volume_measured(Volume<N> p) {
     sweep<N, Schedule>(p);
 }
 
-template <int Rank, bool Apar, bool RK, bool Collisions, bool Conserve, bool Wide, int Stage>
+template <int Rank, bool Apar, bool RK, bool Collisions, bool Conserve, bool Wide, bool Measured>
 struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
     static_assert(Rank >= 0 && Rank <= 2);
-    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve};
+    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve, Measured};
+    static_assert(RK || !Measured);
     using Family = VolumeFamily<terms>;
-    static_assert(!Stage || (RK && !Wide));
-    using Fixed = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
-    using Schedule = std::conditional_t<Stage == 0, Fixed, typename Family::template Measured<Stage>>;
+    using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;
     using Argument = Volume<terms>;
     static auto kernel() {
-        if constexpr (Stage == 0) return sbp_volume<terms, Schedule>;
-        else return sbp_volume_measured<terms, Schedule>;
+        if constexpr (Measured) return sbp_volume_measured<terms, Schedule>;
+        else return sbp_volume<terms, Schedule>;
     }
 };
 

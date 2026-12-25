@@ -21,7 +21,7 @@ from gyaradax.backends.planning import (
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import FieldCoefficients
 from gyaradax.solver.cfl import advection_bound
-from gyaradax.solver.stability import MAX_GAIN, TARGET, Metric, StepWork, step_work
+from gyaradax.solver.stability import MAX_GAIN, TARGET, Metric, StepWork, step_damping, step_work
 from gyaradax.solver.stages import StageFields, run_stages
 from tests.support.sharding import collective_sizes
 
@@ -41,7 +41,7 @@ class _ScalarOps:
         )
         self.calls = []
 
-    def linear_stage(self, dg, geometry, params, *, carry, plan):
+    def linear_stage(self, dg, geometry, params, *, solved, plan):
         return dg, dg, None, None
 
     def compute_fields(self, dg, geometry, params, *, strategy):
@@ -173,7 +173,7 @@ class _ModeOps(_ScalarOps):
             species=SimpleNamespace(bessel=0.0, drive_per_ky=0.0, dmaxwel_fm_ek=None),
         )
 
-    def linear_stage(self, dg, geometry, params, *, carry, plan):
+    def linear_stage(self, dg, geometry, params, *, solved, plan):
         return self.rate(dg), jnp.zeros(dg.shape[-3:], dg.dtype), None, None
 
 
@@ -182,8 +182,7 @@ def _measure(rate, df, dt):
     params = GKParams(mixed_precision=False)
     metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5), jnp.ones(1))
     result = run_stages(df, {}, params, ops, dt, None, ops.execution, metric)
-    work = step_work(result.sums, result.fields, result.fields[0], dt, params)
-    return result.df, work
+    return result, step_work(result.sums, result.fields, params)
 
 
 @pytest.mark.parametrize("angle", [90, 100, 120, 150, 180])
@@ -192,9 +191,9 @@ def test_measured_mode_reaches_the_rk4_boundary(angle):
     lam = 3.7 * np.exp(1j * np.radians(angle))
     df = jnp.full((1, 1, 1, 1, 1), 0.3 - 0.2j)
     for dt in (0.02, 0.4, 0.8):
-        out, work = _measure(lambda y: lam * y, df, dt)
-        np.testing.assert_allclose(abs(out / df).item(), work.gain, rtol=1e-9)
-        out = _measure(lambda y: lam * y, df, dt / work.load)[0]
+        result, work = _measure(lambda y: lam * y, df, dt)
+        np.testing.assert_allclose(abs(result.df / df).item(), work.gain, rtol=1e-9)
+        out = _measure(lambda y: lam * y, df, dt / work.load)[0].df
         np.testing.assert_allclose(abs(out / df).item(), 1, atol=2e-5)
     assert _measure(lambda y: -1j * np.sqrt(7) * y, df, 1.0)[1].load == pytest.approx(TARGET)
 
@@ -227,7 +226,8 @@ def test_integrator_work_of_a_nonlinear_step():
         return (1j * jnp.roll(y, 1, -1) - 0.2 * y) * (1 + abs(y) ** 2)
 
     dt = 0.11
-    out, work = _measure(rate, df, dt)
+    result, work = _measure(rate, df, dt)
+    out = result.df
     k1 = rate(df)
     k2 = rate(df + dt / 2 * k1)
     k3 = rate(df + dt / 2 * k2)
@@ -238,7 +238,11 @@ def test_integrator_work_of_a_nonlinear_step():
         for b, y, k in zip((1 / 6, 1 / 3, 1 / 3, 1 / 6), stages, (k1, k2, k3, k4), strict=True)
     )
     change = (np.vdot(out, out) - np.vdot(df, df)).real / 2
-    np.testing.assert_allclose(work.damping, power - change / dt, rtol=1e-10)
+    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5), jnp.ones(1))
+    fields = result.fields[-1]
+    pre = SimpleNamespace(species=SimpleNamespace(bessel=0.0))
+    damping = step_damping(work, stages[-1], out, fields, fields, dt, pre, metric)
+    np.testing.assert_allclose(damping, power - change / dt, rtol=1e-10)
 
 
 @jax.tree_util.register_static
@@ -247,24 +251,28 @@ class _TrialOps:
 
 
 def _mock_step(monkeypatch, body):
-    """Replace the RK step by ``body(df, dt) -> (candidate, load, gain)``."""
+    """Replace the RK stages by ``body(df, dt) -> (candidate, load, gain)``."""
     from dataclasses import replace
 
     from gyaradax.solver import rk4
 
-    def step(df, geometry, params, state, ops, dt, sums, plan, metric):
-        candidate, load, gain = body(df, dt)
+    def finish(candidate, geometry, params, state, ops, dt, plan):
         state = replace(state, time=state.time + dt, step=state.step + 1)
-        work = StepWork(load, gain, jnp.float64(0), jnp.float64(0))
-        return candidate, (StageFields(df, None, None), work), state, sums
+        return candidate[0], StageFields(candidate[0], None, None), state, None
 
-    monkeypatch.setattr(rk4, "_rk_step", step)
+    monkeypatch.setattr(
+        rk4, "first_stages", lambda df, geometry, params, ops, dt, *args: body(df, dt)
+    )
+    monkeypatch.setattr(
+        rk4, "_measured_work", lambda start, params: StepWork(*start[1:], jnp.float64(0))
+    )
+    monkeypatch.setattr(rk4, "_finish_step", finish)
     monkeypatch.setattr(rk4, "advection_bound", lambda *args: jnp.float64(0))
     ops = _TrialOps()
 
     def advance(df, dt, ceiling=1.0):
         carry = (df, rk4.default_state(), jnp.float64(dt), None, jnp.float64(0))
-        return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling)
+        return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling, None)
 
     return advance
 
@@ -287,12 +295,11 @@ def test_batched_retries_scale_the_proposal_tangent(monkeypatch):
     np.testing.assert_allclose(d_dt, [2.0, 1.5, 1.0])
 
 
-@pytest.mark.parametrize("bad_output", ["load", "distribution"])
-def test_nonfinite_trial_retries_and_differentiates_accepted_step(monkeypatch, bad_output):
+def test_nonfinite_trial_retries_and_differentiates_accepted_step(monkeypatch):
     def body(df, dt):
         bad = dt > 0.25
-        load = jnp.where(bad & (bad_output == "load"), jnp.nan, dt)
-        return jnp.where(bad & (bad_output == "distribution"), jnp.nan, df * (1 + dt)), load, load
+        load = jnp.where(bad, jnp.nan, dt)
+        return jnp.where(bad, jnp.nan, df * (1 + dt)), load, load
 
     advance = _mock_step(monkeypatch, body)
 

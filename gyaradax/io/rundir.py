@@ -71,7 +71,7 @@ def save_dumps(
     Appends to ``fluxes.npz``, ``kyspec.npz``, ``kxspec.npz``, ``growth.npz`` and
     ``fluxes_em.npz`` (zeros for electrostatic runs). With ``dt_info`` it also appends the
     per-step ``dt_history.npz`` (step, time, dt_used, dt_edge, damping, drive, retries,
-    dt_lin, dt_input).
+    dt_lin, dt_input). ``damping`` and ``drive`` are NaN before the last step of the block.
 
     Args:
         output_dir: Run directory.

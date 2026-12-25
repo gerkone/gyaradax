@@ -11,27 +11,23 @@ using stencil::VolumeTerms;
 inline constexpr int volume_taps = stencil::Velocity5::size + 1, volume_coeffs = 6;
 
 template <class Run>
-auto dispatch_volume(int rank, bool apar, bool rk, bool collisions, bool conserve, Run run) {
-    return stencil::specialize([&]<bool Apar, bool RK, bool Coll, bool Conserve>() {
-        constexpr bool conserving = Coll && Conserve;
-        if (rank == 2) return run.template operator()<VolumeTerms{2, Apar, RK, Coll, conserving}>();
-        if (rank == 1) return run.template operator()<VolumeTerms{1, Apar, RK, Coll, conserving}>();
-        return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving}>();
-    }, apar, rk, collisions, conserve);
+auto dispatch_volume(VolumeTerms terms, Run run) {
+    return stencil::specialize([&]<bool Apar, bool RK, bool Coll, bool Conserve, bool Measured>() {
+        constexpr bool conserving = Coll && Conserve, measuring = RK && Measured;
+        if (terms.upwind_rank == 2)
+            return run.template operator()<VolumeTerms{2, Apar, RK, Coll, conserving, measuring}>();
+        if (terms.upwind_rank == 1)
+            return run.template operator()<VolumeTerms{1, Apar, RK, Coll, conserving, measuring}>();
+        return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring}>();
+    }, terms.has_apar, terms.rk, terms.collisions, terms.conserve, terms.measured);
 }
 
-constexpr int measurement_forms(int stage) {
-    switch (stage) {
-        case 1: return 3;
-        case 3: return 8;
-        case 4: return 1;
-        default: return 0;
-    }
-}
+// level and mass sums of the slope, cross, curvature, increment and state forms
+inline constexpr int measured_pairs = 5, measured_forms = 2 * measured_pairs;
 
 // quadratic forms, then the velocity moments of the measured change
-constexpr int measurement_slots(int stage, bool apar) {
-    return (measurement_forms(stage) + 1) / 2 + (stage > 1 ? 1 + apar : 0);
+constexpr int measurement_slots(VolumeTerms terms) {
+    return terms.measured ? measured_pairs + 1 + terms.has_apar : 0;
 }
 
 __host__ __device__ constexpr int mode_groups(int nk) {
@@ -42,11 +38,13 @@ __host__ __device__ constexpr int mode_groups(int nk) {
 template <VolumeTerms N>
 struct HeldFields {
     static constexpr int stream = 0, psi = 1, adjoint = 2, skin = 3, projected = 3 + N.has_apar;
-    // the next plane of both magnetic moment neighbours, their fields and the conserved rates
+    // the next plane of both magnetic moment neighbours, their fields and the conserved rates,
+    // then the gyroaveraged fields of the measured slope
     static constexpr int neighbours = projected + !N.upwind();
     static constexpr int neighbour_skins = neighbours + 2 * N.collisions;
     static constexpr int conserved = neighbour_skins + 2 * (N.collisions && N.has_apar);
-    static constexpr int size = conserved + 2 * N.conserve;
+    static constexpr int slope = conserved + 2 * N.conserve;
+    static constexpr int size = slope + N.measured * (1 + N.has_apar);
 };
 
 struct ConservationRecord {
@@ -60,6 +58,10 @@ struct CollisionRecord {
     [[no_unique_address]] std::conditional_t<N.conserve, ConservationRecord, Empty> conserve;
 };
 
+struct MeasureRecord {
+    double mass, level;
+};
+
 // Table entries of one spatial row and velocity, shared by its Fourier lanes. Each lane copies
 // one 16-byte part, in the order of the members.
 template <VolumeTerms N>
@@ -68,6 +70,7 @@ struct alignas(16) RowRecord {
     // the last entry is the maxwellian two planes ahead
     double taps[volume_taps], coeff[volume_coeffs], stream[2][width], peer[closure_rows];
     [[no_unique_address]] std::conditional_t<N.collisions, CollisionRecord<N>, Empty> collision;
+    [[no_unique_address]] OptionalField<N.measured, MeasureRecord> measure;
 };
 
 // Velocity factors of one plane. The skin factor is kept for the next two planes as well,
@@ -88,11 +91,11 @@ struct HaloSkin {
 
 // Shared memory of one block. Every value has a fixed offset from its row, so the sweep
 // addresses it with immediates. Schedules with spare registers keep the moments there.
-template <VolumeTerms N, int Stage, bool Spare>
+template <VolumeTerms N, bool Spare>
 struct alignas(16) RowState {
     static constexpr int ring = 0, held = stencil::Velocity5::size;
     static constexpr int sums = held + HeldFields<N>::size;
-    static constexpr int moments = sums + measurement_slots(Stage, N.has_apar);
+    static constexpr int moments = sums + measurement_slots(N);
     static constexpr int cells = moments + (Spare ? 0 : N.moments());
     Z cell[cells][strip_modes];
     RowRecord<N> record[2];
@@ -118,19 +121,14 @@ struct alignas(16) BlockState {
 };
 
 // spatial rows, linked or internal halo rows and optional upwind correction planes
-template <VolumeTerms N, int Stage = 0, bool Spare = false> struct VolumeTile {
+template <VolumeTerms N, bool Spare = false> struct VolumeTile {
     using Stream = std::conditional_t<N.upwind(), stencil::Stream7, stencil::Stream5>;
     using Correction = stencil::Correct4;
     static constexpr int modes = strip_modes, halo_rows = closure_rows;
     static constexpr int min_rows = 2 * halo_rows, min_extent = min_cells;
 
-    static_assert(Stage == 0 || (N.rk && (Stage == 1 || Stage == 3 || Stage == 4)));
-    static constexpr int stage = Stage;
     static constexpr bool spare = Spare;
-    static constexpr int forms = measurement_forms(Stage);
-    static constexpr int pairs = (forms + 1) / 2;
-    static constexpr int extra = measurement_slots(Stage, N.has_apar);
-    using Row = RowState<N, Stage, Spare>;
+    using Row = RowState<N, Spare>;
     using Halo = HaloState<N>;
     // blocks that read each other's magnetic moments run together to share them in L2
     static constexpr bool grouped = N.upwind() || N.collisions;
@@ -160,13 +158,12 @@ struct VolumeFamily {
     static constexpr int columns = N.collisions ? 2 * int(sizeof(Z) / sizeof(int)) : 0;
     static constexpr int registers = 72;
     using Compact = stencil::Schedule<VolumeTile<N>, registers + columns, 3>;
-    using Wide = stencil::Schedule<VolumeTile<N, 0, true>, registers + columns + 3 * warp_unit, 2>;
-    template <int Stage>
-    using Measured = stencil::CompiledSchedule<VolumeTile<N, Stage, true>>;
-    // shared memory carries this many moments before their traffic outweighs a third block
-    static constexpr int stored_moments = 3;
+    using Wide = stencil::Schedule<VolumeTile<N, true>, registers + columns + 3 * warp_unit, 2>;
+    // shared memory carries this many sums before their traffic outweighs a third block
+    static constexpr int stored_sums = 3;
     using Plans = stencil::TileFamily<Compact, Wide,
-        N.moments() <= stored_moments ? stencil::TileLayout::compact : stencil::TileLayout::wide>;
+        N.moments() + measurement_slots(N) <= stored_sums ? stencil::TileLayout::compact
+                                                          : stencil::TileLayout::wide>;
 };
 
 #ifdef __CUDA_ARCH__
@@ -180,9 +177,6 @@ struct VolumePolicy {
     static constexpr int launch_blocks(int sm) {
         return Schedule::blocks - int(sm == 103 && N.collisions);
     }
-
-    // measured sweeps keep two blocks of six warps resident
-    static constexpr int measured_registers = stencil::SmResources::reg_cap(6 * stencil::SmResources::warp, 2);
 };
 
 } // namespace sbp

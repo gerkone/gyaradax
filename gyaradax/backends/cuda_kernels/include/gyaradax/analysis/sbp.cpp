@@ -166,7 +166,7 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        dispatch_volume(rank, apar, rk, coll, conserve, visit);
+        dispatch_volume({rank, apar, rk, coll, conserve}, visit);
     };
     with_terms(collisions, true, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;
