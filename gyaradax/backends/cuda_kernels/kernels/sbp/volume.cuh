@@ -23,7 +23,7 @@ __device__ inline void sweep(const Volume<N> &p) {
     extern __shared__ __align__(16) char smem[];
     int lane = threadIdx.x % modes, row = threadIdx.x / modes;
     int kb = blockIdx.x, a = blockIdx.z / p.nm, mu = blockIdx.z % p.nm, amu = blockIdx.z;
-    if constexpr (N.upwind()) {
+    if constexpr (Tile::grouped) {
         kb = blockIdx.x / p.nm;
         mu = blockIdx.x - kb * p.nm;
         a = blockIdx.z;
@@ -38,7 +38,6 @@ __device__ inline void sweep(const Volume<N> &p) {
     int cell = amu * p.ns + s, j = s * p.nk + k;
     int u = cell * p.nk + k;
     bool live = s < stop && k < p.nk;
-    EmLayout layout{p.nm, p.ns, p.nk};
 
     auto rows = reinterpret_cast<Row *>(smem);
     auto halos = reinterpret_cast<Halo *>(rows + tile);
@@ -117,16 +116,17 @@ __device__ inline void sweep(const Volume<N> &p) {
     }();
 
     // each lane stages the 16-byte parts of the row record that match its index
-    constexpr int turns = divide_up(Record::parts, modes);
+    constexpr int parts = sizeof(Record) / sizeof(Z), turns = divide_up(parts, modes);
     const double *part[turns];
     int part_step[turns];
 #pragma unroll
     for (int h = 0; h < turns; ++h) {
         constexpr int taps = volume_taps / 2, coeffs = taps + volume_coeffs / 2;
         constexpr int linked = coeffs + Record::width / 2, peers = linked + Record::width / 2;
+        constexpr int neighbours = peers + closure_rows / 2, conserved = neighbours + N.neighbour_width() / 2;
         int m = lane + h * modes, width = Record::width;
         const double *table = nullptr;
-        if (s >= stop || m >= Record::parts || (m >= peers && dist >= closure_rows)) {
+        if (s >= stop || m >= parts || (m >= peers && m < neighbours && dist >= closure_rows)) {
             width = 0;
         } else if (m < taps) {
             table = &p.taps[{c}] + 2 * m;
@@ -138,9 +138,17 @@ __device__ inline void sweep(const Volume<N> &p) {
             table = &p.stream[stream_row_index{c}] + 2 * (m - coeffs);
         } else if (m < peers) {
             table = &p.stream[stream_row_index{p.count + c}] + 2 * (m - linked);
-        } else {
+        } else if (m < neighbours) {
             table = &p.peer[{c}] + 2 * (m - peers);
             width = closure_rows;
+        } else if constexpr (N.collisions) {
+            if (m < conserved) {
+                width = N.neighbour_width();
+                table = p.coll + size_t(c) * width + 2 * (m - neighbours);
+            } else if constexpr (N.conserve) {
+                table = &p.conserve.value.table[{c}] + 2 * (m - conserved);
+                width = sizeof(ConservationRecord) / sizeof(double);
+            }
         }
         part[h] = table;
         part_step[h] = width * p.plane_cells;
@@ -155,6 +163,15 @@ __device__ inline void sweep(const Volume<N> &p) {
         }
     };
     auto stage_sample = [&](Z &x, int v, size_t at) { async_copy::issue(x, p.g + at, v < p.nv); };
+    // the magnetic moments below and above, absent at the ends of the grid
+    const bool present[2] = {mu > 0, mu + 1 < p.nm};
+    auto across = [&](int h) { return ptrdiff_t(h ? 1 : -1) * p.ns * p.nk; };
+    auto neighbour = [&](int h) -> Z & { return own.cell[Row::held + Fields::neighbours + h][lane]; };
+    auto stage_neighbours = [&](int v, size_t at) {
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+            async_copy::issue(neighbour(h), p.g + at + across(h), v < p.nv && present[h]);
+    };
     auto stage_halo = [&](int v) {
         if (edge) async_copy::issue(own_halo.plane[v & 1][lane], halo_source, halo_live);
         halo_source += halo_step;
@@ -231,17 +248,40 @@ __device__ inline void sweep(const Volume<N> &p) {
     stage_step(0);
     async_copy::commit();
 
-    auto neighbour = [&](int v, int m) -> Z {
-        if (m < 0 || m >= p.nm || v >= p.nv) return {};
-        int at = a * p.nv + v;
-        return physical<N>(p, p.g[size_t(at * p.nm + m) * p.ns * p.nk + j], layout.at(a, at, m, s, j));
+    // converts the mixed sample of a neighbour with its own gyro average and maxwellian
+    auto reconstruct = [&](Z x, int h, double factor, const double *w) -> Z {
+        if constexpr (N.has_apar) {
+            if (mixed) return axpy(x, factor * w[6 + h], own.cell[Row::held + Fields::neighbour_skins + h][lane]);
+        }
+        return x;
     };
-    using Column = register_window<Z, CollisionVelocity>;
-    Column lower{}, upper{};
+    CollisionRates rates{};
     if constexpr (N.collisions) {
         if (live) {
-            lower.values[1] = neighbour(0, mu - 1);
-            upper.values[1] = neighbour(0, mu + 1);
+            if constexpr (N.has_apar) {
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    double factor = present[h] ? p.bessel.value.read({int(u + across(h))}) : 0;
+                    Z apar = p.apar.value.read({j});
+                    own.cell[Row::held + Fields::neighbour_skins + h][lane] = {factor * apar.x, factor * apar.y};
+                }
+            }
+            if constexpr (N.conserve) {
+                species_field_index at{a * p.ns * p.nk + j};
+                own.cell[Row::held + Fields::conserved][lane] = p.conserve.value.momentum.read(at);
+                own.cell[Row::held + Fields::conserved + 1][lane] = p.conserve.value.energy.read(at);
+            }
+            // the table is cyclic in velocity, its last entry holds the first plane
+            double w[N.neighbour_width()];
+            auto table = p.coll + size_t(c + (p.nv - 1) * p.plane_cells) * N.neighbour_width();
+#pragma unroll
+            for (int h = 0; h < N.neighbour_width(); ++h) w[h] = table[h];
+            double factor = 0;
+            if constexpr (N.has_apar) factor = p.vfac.value.read({av});
+            auto first = [&](int h) { return present[h] ? reconstruct(p.g[i + across(h)], h, factor, w) : Z{}; };
+            rates.advance(w, first(0), first(1));
+            stage_neighbours(1, i + p.plane);
+            async_copy::commit();
         }
     }
     // Prime the correction buffers before the first velocity barrier.
@@ -331,25 +371,22 @@ __device__ inline void sweep(const Volume<N> &p) {
             }
             Z f = sample(0);
             auto fv = make_window<Velocity5>([&](int d) { return d ? sample(d) : f; });
-            Z collision{};
-            if constexpr (N.collisions) {
-                lower.values[2] = neighbour(v + 1, mu - 1);
-                upper.values[2] = neighbour(v + 1, mu + 1);
-                int pitch = p.nv * p.nm * p.ns;
-                auto weights = p.coll + (collision_width - 1) * a * pitch + c;
-                CollisionStencil<fp64, int> op{weights, pitch};
-                fp64 sum{};
-                op.apply(sum, fv, [&](int2 delta) {
-                    const auto& column = delta.y < 0 ? lower : upper;
-                    return column.values[delta.x - CollisionVelocity::lower];
-                });
-                collision = sum.value;
-                if constexpr (N.conserve)
-                    collision = p.conserve.value.restore({c}, {a * p.ns * p.nk + j}, collision);
-                lower = {{lower.values[1], lower.values[2], {}}};
-                upper = {{upper.values[1], upper.values[2], {}}};
-            }
             fp64 velocity{};
+            // the velocity weights include the collisions at the same magnetic moment
+            if constexpr (N.collisions) {
+                const double *w = record.collision.neighbour;
+                double factor = 0;
+                if constexpr (N.has_apar) factor = step.next;
+                Z below = reconstruct(neighbour(0), 0, factor, w), above = reconstruct(neighbour(1), 1, factor, w);
+                stage_neighbours(v + 2, i + 2 * p.plane);
+                velocity.value = rates.advance(w, below, above);
+                if constexpr (N.conserve) {
+                    const double *restore = record.collision.conserve.factor;
+#pragma unroll
+                    for (int h = 0; h < 2; ++h)
+                        velocity.add(own.cell[Row::held + Fields::conserved + h][lane], -restore[h]);
+                }
+            }
             velocity_stencil(velocity, fv, staged_weights{record.taps});
             // the oldest plane is free once the velocity stencil has read it
             stage_sample(sample(-2), v + 3, i + p.ahead);
@@ -385,7 +422,7 @@ __device__ inline void sweep(const Volume<N> &p) {
             LaneInputs<N> inputs{cf, block.scalars, block.mode[lane], step, own.cell + Row::held, lane};
             RkInputs previous{};
             if constexpr (rk) previous = RkInputs::read(p, i);
-            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, sp[6], inputs, collision);
+            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, sp[6], inputs);
             if constexpr (!rk) {
                 p.out[i] = y;
             } else {
@@ -397,9 +434,9 @@ __device__ inline void sweep(const Volume<N> &p) {
                 if constexpr (N.has_apar)
                     moment(p.current_slot) = axpy(moment(p.current_slot), step.current, next);
                 if constexpr (N.conserve) {
-                    double2 w = p.conserve.value.table.template read_pair<0>({c});
-                    moment(p.conserved_slot) = axpy(moment(p.conserved_slot), w.x, next);
-                    moment(p.conserved_slot + 1) = axpy(moment(p.conserved_slot + 1), w.y, next);
+                    const double *w = record.collision.conserve.weight;
+                    moment(p.conserved_slot) = axpy(moment(p.conserved_slot), w[0], next);
+                    moment(p.conserved_slot + 1) = axpy(moment(p.conserved_slot + 1), w[1], next);
                 }
             }
         }

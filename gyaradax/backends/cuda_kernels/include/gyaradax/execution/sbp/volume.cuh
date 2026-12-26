@@ -2,7 +2,6 @@
 
 #include <gyaradax/execution/sbp/strip.cuh>
 #include <gyaradax/execution/schedule.cuh>
-#include <gyaradax/ops/collision.cuh>
 #include <gyaradax/types/physics.cuh>
 #include <gyaradax/types/sbp.cuh>
 #include <gyaradax/types/windows.cuh>
@@ -43,7 +42,22 @@ __host__ __device__ constexpr int mode_groups(int nk) {
 template <VolumeTerms N>
 struct HeldFields {
     static constexpr int stream = 0, psi = 1, adjoint = 2, skin = 3, projected = 3 + N.has_apar;
-    static constexpr int size = projected + !N.upwind();
+    // the next plane of both magnetic moment neighbours, their fields and the conserved rates
+    static constexpr int neighbours = projected + !N.upwind();
+    static constexpr int neighbour_skins = neighbours + 2 * N.collisions;
+    static constexpr int conserved = neighbour_skins + 2 * (N.collisions && N.has_apar);
+    static constexpr int size = conserved + 2 * N.conserve;
+};
+
+struct ConservationRecord {
+    double weight[2], factor[2];
+};
+
+template <VolumeTerms N>
+struct CollisionRecord {
+    static constexpr int width = N.neighbour_width();
+    double neighbour[width];
+    [[no_unique_address]] std::conditional_t<N.conserve, ConservationRecord, Empty> conserve;
 };
 
 // Table entries of one spatial row and velocity, shared by its Fourier lanes. Each lane copies
@@ -53,7 +67,7 @@ struct alignas(16) RowRecord {
     static constexpr int width = N.stream_width();
     // the last entry is the maxwellian two planes ahead
     double taps[volume_taps], coeff[volume_coeffs], stream[2][width], peer[closure_rows];
-    static constexpr int parts = (volume_taps + volume_coeffs + 2 * width + closure_rows) / 2;
+    [[no_unique_address]] std::conditional_t<N.collisions, CollisionRecord<N>, Empty> collision;
 };
 
 // Velocity factors of one plane. The skin factor is kept for the next two planes as well,
@@ -118,6 +132,8 @@ template <VolumeTerms N, int Stage = 0, bool Spare = false> struct VolumeTile {
     static constexpr int extra = measurement_slots(Stage, N.has_apar);
     using Row = RowState<N, Stage, Spare>;
     using Halo = HaloState<N>;
+    // blocks that read each other's magnetic moments run together to share them in L2
+    static constexpr bool grouped = N.upwind() || N.collisions;
     int tile;
 
     __host__ __device__ static constexpr int correction_rows(int tile) {
@@ -131,25 +147,26 @@ template <VolumeTerms N, int Stage = 0, bool Spare = false> struct VolumeTile {
         return corrections_begin() + buffers * correction_rows(tile) * modes * sizeof(Z);
     }
 
-    // Group mu blocks per (a, strip, k-tile) on upwind for correction reuse in L2.
     static dim3 grid(int na, int nm, int nk, int strips) {
         int nk_blocks = mode_groups(nk);
-        return N.upwind() ? dim3(nk_blocks * nm, strips, na) : dim3(nk_blocks, strips, na * nm);
+        return grouped ? dim3(nk_blocks * nm, strips, na) : dim3(nk_blocks, strips, na * nm);
     }
 };
 
 template <VolumeTerms N>
 struct VolumeFamily {
     static constexpr int warp_unit = stencil::SmResources::allocation / stencil::SmResources::warp;
-    // the magnetic moment neighbours of the collision stencil
-    static constexpr int columns =
-        N.collisions ? 2 * stencil::CollisionVelocity::size * int(sizeof(Z) / sizeof(int)) : 0;
+    // the collision rates of the next two planes
+    static constexpr int columns = N.collisions ? 2 * int(sizeof(Z) / sizeof(int)) : 0;
     static constexpr int registers = 72;
     using Compact = stencil::Schedule<VolumeTile<N>, registers + columns, 3>;
     using Wide = stencil::Schedule<VolumeTile<N, 0, true>, registers + columns + 3 * warp_unit, 2>;
     template <int Stage>
     using Measured = stencil::CompiledSchedule<VolumeTile<N, Stage, true>>;
-    using Plans = stencil::TileFamily<Compact, Wide>;
+    // shared memory carries this many moments before their traffic outweighs a third block
+    static constexpr int stored_moments = 3;
+    using Plans = stencil::TileFamily<Compact, Wide,
+        N.moments() <= stored_moments ? stencil::TileLayout::compact : stencil::TileLayout::wide>;
 };
 
 #ifdef __CUDA_ARCH__

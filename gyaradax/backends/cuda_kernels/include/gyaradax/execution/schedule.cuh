@@ -139,7 +139,7 @@ struct Schedule : LaunchBounds<Registers, Blocks, Arch>,
 
 enum class TileLayout : int32_t { automatic, compact, wide };
 
-template <class Compact, class Wide>
+template <class Compact, class Wide, TileLayout Preferred = TileLayout::compact>
 struct TileFamily {
     static_assert(Compact::blocks > Wide::blocks);
     static_assert(Compact::rows_per_warp == Wide::rows_per_warp);
@@ -155,7 +155,8 @@ struct TileFamily {
         if (layout == TileLayout::compact) return compact;
         if (layout == TileLayout::wide) return wide;
         // every further strip repeats its halo rows
-        if (compact && (!wide || compact.strips() <= wide.strips())) return compact;
+        bool preferred = Preferred == TileLayout::compact && compact.strips() <= wide.strips();
+        if (compact && (!wide || preferred)) return compact;
         return wide;
     }
 };

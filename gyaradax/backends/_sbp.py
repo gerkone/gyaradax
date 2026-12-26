@@ -13,7 +13,7 @@ from jax.sharding import PartitionSpec
 from gyaradax import sharding
 from gyaradax.backends.cuda import library, native
 from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
-from gyaradax.backends.cuda.tables import collision_table, conservation_table
+from gyaradax.backends.cuda.tables import collision_centre, conservation_table, neighbour_table
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
@@ -423,7 +423,7 @@ class VolumeTables:
     ky: jax.Array
 
 
-def prepare_volume(shape, params, pre) -> VolumeTables:
+def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> VolumeTables:
     nx, ny = shape[-2:]
     data = pre.sbp
     # The open trace has three nonzero weights. CUDA shares its width with the linked halo.
@@ -435,11 +435,12 @@ def prepare_volume(shape, params, pre) -> VolumeTables:
 
     # cell coefficients omit both Fourier axes
     diss = params.numerics.disp_vp * pre.species.abs_dum2_vp / pre.grid.dvp
+    taps = [k + c * diss for k, c in zip(data.skew_taps, VPAR_D4)]
+    if collision is CollisionStrategy.FUSED:
+        own = collision_centre(pre.collisions.stencil)
+        taps[1:4] = [x + y for x, y in zip(taps[1:4], own, strict=True)]
     # The sweep reconstructs samples two planes ahead, so the taps carry that maxwellian.
-    ahead = jnp.roll(data.maxwell, -2, axis=-5)
-    taps = jnp.stack(
-        [*(k + c * diss for k, c in zip(data.skew_taps, VPAR_D4)), ahead], axis=-1
-    )
+    taps = jnp.stack([*taps, jnp.roll(data.maxwell, -2, axis=-5)], axis=-1)
     coeff = jnp.stack(
         [
             data.maxwell,
@@ -499,7 +500,7 @@ def volume(
     ``layout`` selects the strip layout; the default lets the dispatcher choose.
     """
     phi, apar, bpar = fields
-    tables = prepare_volume(g.shape, params, pre)
+    tables = prepare_volume(g.shape, params, pre, collision)
     data, links = tables.data, tables.links
     nv, nmu, ns, nx, ny = g.shape[-5:]
     origin = data.origin
@@ -517,7 +518,7 @@ def volume(
     skin_bessel = bessel if mixed and has_apar else None
     skin_vfac = vfac if mixed and has_apar else None
     if collision is CollisionStrategy.FUSED:
-        coll = collision_table(pre.collisions.stencil, g.shape)
+        coll = neighbour_table(pre.collisions.stencil, data.maxwell if has_apar else None, g6.shape)
     elif collision in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
         f = g_to_f(g, apar, params, pre) if mixed else g
         if collision is CollisionStrategy.CUDA:
@@ -559,7 +560,7 @@ def volume(
         (_complex(projected), cell),
         (_complex(apar), ()),
         (response, ("sp",)),
-        (coll, ("sp", None, "vp", "mu") if fused else cell),
+        (coll, full if fused else cell),
         (_complex(prev), cell),
     )
     aliases = rk_aliases(len(inputs), g, prev, acc, bracket)

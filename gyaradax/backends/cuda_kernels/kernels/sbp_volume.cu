@@ -96,7 +96,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(apar, N.has_apar ? ns * nk : 0);
         check(face, size_t(na) * nv * face_rank * nf);
         bool has_coll = false;
-        if constexpr (N.collisions) check(weights, collision_width * count);
+        if constexpr (N.collisions) check(weights, N.neighbour_width() * count);
         else has_coll = check(coll, n, true);
         check(prev, n, true);
         check(acc, n, true);

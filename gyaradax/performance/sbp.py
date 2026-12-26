@@ -349,12 +349,13 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     neighbours = 0
     if g.collision is CollisionStrategy.FUSED:
         neighbours = 2 * (g.nm - 1) * g.na * g.nv * spatial
-        reads["collision_stencil"] = 72 * rows
-        extra.update(mu_neighbours=16 * neighbours, collision_stencil=72 * (n - rows))
-        flops["collisions"] = 38 * n
+        reads["collision_stencil"] = 8 * (6 + 2 * g.skin) * rows
+        extra["mu_neighbours"] = 16 * neighbours
+        # the velocity weights include the taps at the same magnetic moment
+        flops["collisions"] = 24 * n
     if g.conserve:
         reads.update(conservation=32 * rows, conserved=32 * g.na * spatial)
-        extra.update(conservation=32 * (n - rows), conserved=32 * (n - g.na * spatial))
+        extra["conserved"] = 32 * (reduced - g.na * spatial)
         flops["conservation correction"] = 8 * n
     if g.collision is CollisionStrategy.JAX:
         reads["collision_rhs"] = 16 * n
@@ -364,13 +365,13 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     repeated = {"velocity zeros": 4 * holes}
     flops["velocity"] -= 4 * holes
     if g.collision is CollisionStrategy.FUSED:
-        live_taps = (3 * g.nv - 2) * (3 * g.nm - 2) * g.na * spatial
-        repeated["collision zeros"] = 4 * (9 * n - live_taps)
+        live_taps = (3 * g.nv - 2) * 2 * (g.nm - 1) * g.na * spatial
+        repeated["collision zeros"] = 4 * (6 * n - live_taps)
         flops["collisions"] -= repeated["collision zeros"]
     if g.skin:
         reads.update(ampere_v=8 * g.na * g.nv, ampere_gyro=8 * reduced)
         halo_rows = sum(halo.values()) // 16 // g.nv
-        loads = reduced + halo_rows + neighbours
+        loads = reduced + halo_rows + neighbours // g.nv
         extra.update(apar=16 * (loads - spatial), bessel=8 * (loads - reduced))
         flops.update(reconstruction=6 * n, apar_drive=6 * n, ampere_scaling=2 * reduced)
         repeated["halo and neighbour reconstruction"] = 6 * reloads
@@ -390,7 +391,9 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     flops["RK updates"] = (4 * ((stage > 1) + (stage < 4)) + 6 * (stage == 2)) * n
     if stage == 2 and g.skin:
         extra["mixed half step"] = 16 * n
-    held = 3 + (not rank) + g.skin
+    held = 3 + (not rank) + g.skin + 2 * g.conserve
+    if g.collision is CollisionStrategy.FUSED:
+        held += 4 + 2 * g.skin
     # wide tiles keep the moments in registers, and a split reduction leaves none
     stored = 0 if v["wide"] or v.get("moments") == 0 else 2 * g.moments
     shared = (1 + 5 + (6 if rank else 4) + held + stored) * n
@@ -442,7 +445,8 @@ def sbp_plan(shape, params, pre, device):
         nm=nm,
         upwind=upwind,
         collisions=g.collision is CollisionStrategy.FUSED,
-        moments=moments,
+        apar=skin,
+        conserve=conserve,
         sm=device.sm,
         shared_sm=device.shared_sm,
         shared_block=device.shared_block,
