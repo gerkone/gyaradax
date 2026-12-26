@@ -5,6 +5,7 @@ A case specifies initial conditions, an observable and a prediction derived from
 | Cases | Prediction |
 |---|---|
 | [Slab](../docs/numerics/sbp-upwind.md#two-analytic-slab-checks) | Electromagnetic propagation speeds and nonlinear recurrence amplitudes |
+| [CB1–CB5](#checkerboards-cb1-to-cb5) | Driven checkerboard, characteristic damping, near-Nyquist response, smooth contamination and open-chain energy |
 | [P1–P4, D1–D3, M1–M4 and T1](../docs/validation/orbits.md) | Characteristics, signed phases, orbit periods and cancellation identities |
 | [K1–K7, E1–E4, C2 and N1](../docs/validation/waves.md) | Dispersion roots, polarization, pitch scattering and nonlinear transfer |
 | [K1, E1, Z1–Z4, C1 and S1–S2](../notebooks/validation/README.md) | Wave, zonal and collision predictions for the four analytical notebooks |
@@ -26,3 +27,48 @@ python -m pytest -q tests/regression/test_orbit_wave.py
 [Theory scoring](theory.py) reports the reference, measurement and absolute error for each observable. The [registered regression cases](cases.py) apply strict error limits at specific grids and timesteps. An unresolved return peak counts as missing. Agreement with a limiting formula depends on the assumptions in the [case catalogue](../docs/validation/closed-form.md).
 
 Keep parameter tuning, comparisons against other solvers as the target, transport statistics and batch orchestration outside this package.
+
+## Checkerboards (CB1 to CB5)
+
+Run the [checkerboard suite](checkerboard.py) from the checkout root. It needs no archived distributions or CUDA library. Each output line is a JSON object for one resolution, including failed checks. Read `checks` and `refinement.checks` for the decisions. The CLI keeps going after a failed accuracy target. Use at least ten cells per block and increase the grids within each parity. Use `--damping curvature` or `--damping upwind` and set `--strength` explicitly when comparing different normalizations.
+
+```sh
+export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
+python -m verification.checkerboard --ns 16 17 32 33 64 65 128 129 --damping upwind --strength 0.1
+python -m verification.checkerboard --ns 16 32 --damping upwind --strength 0
+python -m pytest -q tests/regression/test_sbp_slab.py -k checkerboard
+```
+
+All cases use collisionless linked SBP, a frozen Fourier origin, FP64 and unit length per parallel block. The [reference](checkerboard_theory.py) constructs $Q=ND$ in NumPy. It solves for the minimum weighted norm skew correction using the polynomial moments and the [known cubic residual](../docs/numerics/index.md#sbp-linked-interfaces). The open ends use the prescribed one-sided coefficients. The production JAX stage never supplies the expected derivative, damping, speeds or null vectors.
+
+### CB1. Driven null mode
+
+On an even periodic block the real skew matrix $Q$ annihilates constants and has even nullity. Find the extra unit vector $q$ from $Qq=0$, $1^T Nq=0$, $q^T Nq=1$. The alternating vector alone need not solve these equations. On odd blocks there is no such extra mode in this family. CB1 applies only on even blocks.
+
+Launch the [K7 toroidal ITG](../docs/validation/waves.md) velocity eigenfunction separately on $1$ and $q$ to measure transfer in both directions. The undamped local drive and field solve are identical along the line. Thus the two projected complex potentials should agree at every sample, even with velocity quadrature and RK4 error. Require maximum relative disagreement below $10^{-10}$. Fit $\exp[(\gamma-i\omega)t]$ by linear regression on log amplitude and unwrapped phase over $2\leq t\leq8$ in $R_{ref}/v_{th,ref}$, with $32\times32$ velocity nodes extending to four thermal speeds. RK4 takes $\lceil n/32\rceil$ substeps per observation interval of $1/32$ at $n$ cells, with an optional integer `step_factor` multiplier in `driven`. The physical growth rate and frequency each have a 1% tolerance against the independent dispersion root. Record the single-pole misfit. A poor fit cannot establish an eigenvalue.
+
+Require transfer from the physical mode to the checkerboard, relative to the evolving physical amplitude, and the reverse transfer, relative to the initial checkerboard amplitude, to stay below $10^{-10}$. With damping, require both the projected checkerboard potential and total perturbation free energy of that launch to decrease from $t=0$ to $8$. The reported net rate is the log potential gain divided by eight. The energy includes the kinetic and polarization terms. The off-null gain is the final energy outside $q$ divided by initial energy. This is a finite-time suppression test. A small potential, shrinking share of a growing signal or negative slope alone cannot establish suppression.
+
+### CB2 to CB5. Electromagnetic slab
+
+Use the [P4](../docs/validation/orbits.md) two-species velocity grid with $v_\parallel=\pm1$ in species units, four magnetic moments, $m_e/m_i=0.04$, $\beta=0.01$ and $k_\perp=0.3$. Probe the production field solve and RHS on every cell and all four analytic polarizations. Verify closure of their span before propagating the measured matrix by exponential action. These cases isolate the spatial operator. Only CB1 time-steps with production RK4.
+
+In unit free-energy coordinates let $G$ collect the analytic waves, $M$ be the kinetic metric and $h=Hg$ include the field response. The columns obey $G^*MHG=I$. Characteristic damping uses $\mathrm{diag}(|c|)/64$. For curvature use $F^* U F/12$ with the weighted physical distributions $F=M^{1/2}f$ and second differences. Assemble the volume quadratic form $R$ with complete differences in chain order. The face form $B$ sums squared end traces weighted by $|c|$. Require maximum absolute errors below $10^{-10}$ in the norm-weighted central and damping matrices and below $10^{-11}$ in $NA+A^*N+2dR+B$ for the measured generator $A$ and strength $d$.
+
+| Case | Experiment | Measurement |
+|---|---|---|
+| CB2 | Launch $q$ or the highest odd-grid harmonic for ten cell crossings on each signed branch | Relative energy, peak transfer to other branches, final and peak field norms over 41 samples. Characteristic transfer must stay below $10^{-20}$ in energy. |
+| CB3 | Test every nonnegative discrete harmonic on one periodic block | Check the interior FD4 symbol and the initial projected damping $d n R_{v,ii}(2\sin(\theta/2))^{2p}$ for $n$ cells, velocity weight $R_{v,ii}$ and difference order $p$. Record the projected frequency and within-branch remainder. Fourier profiles need not be eigenvectors. |
+| CB4 | Propagate the fundamental once around one or two periodic blocks | Compare with exact translation. Require decreasing transit error and upper-band fractions on like-parity refinement for each branch. |
+| CB5 | Propagate fast and slow packets with and without an alternating carrier through an open pair | Integrate volume and face work separately by Simpson quadrature at eight samples per cell crossing. Require the remaining energy and both losses to sum to one within $10^{-6}$. |
+
+Refinement checks compare CB3 rates at the fundamental and highest available harmonic to the finite-grid ratios. At fixed physical wavenumber the projected damping scales asymptotically as $n^{-5}$ for sixth differences and $n^{-3}$ for curvature. At fixed grid-relative wavenumber it scales as $n$. Keep even and odd series separate. Two odd blocks together have an even cell count.
+
+### Diagnostics
+
+Pass a profile with cells in connected order on the last axis to `Chain.diagnostics`. For distributions supply free-energy coordinates on the leading axes. Use fields separately. Both slab fields are present, while K7 is electrostatic. Neither case has magnetic compression. The diagnostics are undefined on a zero profile.
+
+- `chi6` is the periodic squared third-difference norm divided by 64 times the squared Euclidean norm. It is $\sin^6(\theta/2)$ for a harmonic.
+- `chi6_sbp` uses the SBP norm and the largest generalized eigenvalue of the third-difference form. Open chains omit differences crossing physical ends.
+- `null` is the SBP energy fraction projected onto the nonconstant periodic kernel. Even a sampled smooth wave can have a small initial projection, so keep its initial value.
+- `high` is the unweighted Fourier power fraction at $|\theta|\geq3\pi/4$. It captures near-Nyquist content on both parities. It cannot alone identify an instability. Open chains omit all periodic projections.
