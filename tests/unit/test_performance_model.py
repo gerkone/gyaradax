@@ -170,18 +170,22 @@ def test_sbp_profile_counts_measured_and_ordinary_sweeps(trials):
         "dynamic_shared_bytes": 2048,
         "duration_ns": 30,
     }
-    trial = [measured, ordinary, measured, measured]
+    trial = [ordinary, ordinary, measured, ordinary]
     counters = [{**r, "timing_source": "ncu_replay"} for r in trial]
     summarize(result, trial * trials, counters)
     assert result["evidence"]["steps"] == trials
     (volume,) = result["families"]
-    assert volume["activity_ns"] == 100
+    assert volume["activity_ns"] == 60
     assert volume["counter_samples"] == 4
     assert len(volume["observed_launches"]) == 2
     with pytest.raises(ValueError, match="whole RK4"):
         summarize(result, trial[1:] + trial[:1])
+    # a rejected trial has no fourth stage
+    summarize(result, trial[:3] + trial)
+    assert result["evidence"]["steps"] == 2
+    assert result["families"][0]["activity_ns"] == 55
     with pytest.raises(ValueError, match="block mismatch"):
-        summarize(result, [measured, {**ordinary, "block": [64, 1, 1]}, measured, measured])
+        summarize(result, [{**ordinary, "block": [64, 1, 1]}, *trial[1:]])
 
 
 def test_final_field_solve_separated_only_for_complete_native_steps():

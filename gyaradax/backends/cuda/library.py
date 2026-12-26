@@ -89,7 +89,7 @@ def register_ffi() -> None:
             "gyaradax_sweep_rows",
             "gyaradax_upwind_in_place",
             "gyaradax_moment_chunks",
-            "gyaradax_sbp_partials",
+            "gyaradax_sbp_measured_forms",
             "gyaradax_cufftdx_archs",
             "gyaradax_cufftdx_sizes",
             "gyaradax_column_workspace",
@@ -142,17 +142,15 @@ def moment_chunks(rows: int, spatial: int) -> int:
 
 
 @functools.cache
-def sbp_partials(nk: int, stage: int) -> tuple[int, int]:
+def sbp_partials(nk: int) -> tuple[int, int]:
     """Return Fourier groups per row and quadratic forms per group."""
     fn = _probe(
-        "gyaradax_sbp_partials",
+        "gyaradax_sbp_measured_forms",
         ctypes.c_int,
-        (ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)),
+        (ctypes.c_int, ctypes.POINTER(ctypes.c_int)),
     )
     forms = ctypes.c_int()
-    groups = fn(nk, stage, ctypes.byref(forms))
-    if not forms.value:
-        raise ValueError(f"No SBP measurements at RK stage {stage}")
+    groups = fn(nk, ctypes.byref(forms))
     return groups, forms.value
 
 

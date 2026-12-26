@@ -29,7 +29,7 @@ from tests.support.matrix import pairwise_cases
 def cpu_only(monkeypatch, fft_strides):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     monkeypatch.setattr(library, "sweep_rows", lambda: 600)
-    monkeypatch.setattr(library, "sbp_partials", lambda nk, stage: (5, {1: 3, 3: 8, 4: 1}[stage]))
+    monkeypatch.setattr(library, "sbp_partials", lambda nk: (5, 10))
     monkeypatch.setattr(library, "moment_chunks", lambda rows, spatial: 1)
     monkeypatch.setattr(library, "device_sm", lambda: 900)
     monkeypatch.setattr(library, "cufftdx_build", lambda fp64, sm: ((900,), (16, 80, 96, 196)))
@@ -322,7 +322,7 @@ def test_native_ffi_trace(arith, target):
 @pytest.mark.parametrize("arith, em", [("fp64", False), ("ds", False), ("fp64", True)])
 @pytest.mark.parametrize("mixed", [False, True])
 def test_native_stage_reuses_bracket(arith, em, mixed):
-    from gyaradax.solver.stages import run_stages
+    from tests.support.solver import run_stages
 
     df, geometry, params, _ = noisy_case(
         "kinetic/nonlinear/benchmark.yaml",
@@ -376,7 +376,8 @@ def test_native_stage_reuses_bracket(arith, em, mixed):
 @pytest.mark.parametrize("measured", [False, True])
 def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixed, measured):
     from gyaradax.solver.stability import free_energy_metric
-    from gyaradax.solver.stages import run_stages, stage_carry
+    from gyaradax.solver.stages import stage_carry
+    from tests.support.solver import run_stages
 
     caplog.set_level("DEBUG", logger="gyaradax.backends._sbp")
     monkeypatch.setattr(library, "upwind_in_place", lambda *args: reuse)
@@ -418,7 +419,7 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
     else:
         assert "separate correction buffers" in caplog.text
     assert [len(e.invars) for e in calls] == [42] * 4
-    partials = [(4, 16, 5, 3), (0,), (4, 16, 5, 8), (4, 16, 5, 1)]
+    partials = [(0,), (0,), (4, 16, 5, 10), (0,)]
     assert [e.outvars[-1].aval.shape for e in calls] == (partials if measured else [(0,)] * 4)
     for call in calls:
         collision = call.invars[7].aval

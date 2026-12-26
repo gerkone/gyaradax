@@ -33,9 +33,10 @@ from gyaradax.operators.sbp_parallel import (
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve
 from gyaradax.solver.stability import free_energy_metric
-from gyaradax.solver.stages import run_stages, stage_carry
+from gyaradax.solver.stages import stage_carry
 from tests.support.cases import noisy_case
 from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
+from tests.support.solver import run_stages
 
 pytestmark = pytest.mark.cuda
 
@@ -223,7 +224,6 @@ def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed)
     _assert_close(actual, reference, 1e-6 if mixed else 5e-14)
     _assert_close(sums.blocks.state, expected.blocks.state, 5e-14)
     _assert_close(sums.total.state, expected.total.state, 5e-14)
-    _assert_close(sums.drive, expected.drive, 5e-11)
     if mixed:
         # hold the fp32 bracket fixed when differencing nearly equal stages
         explicit, expected = advance(params, pre, explicit=True)

@@ -32,7 +32,7 @@ Every run writes into its output directory (`--output-dir`, default `outputs_<ad
 |---|---|
 | `config.yaml` | the input config with the command-line choices folded in |
 | `geometry.pkl` | the geometry dict |
-| `fluxes.npz`, `fluxes_em.npz`, `kxspec.npz`, `kyspec.npz`, `growth.npz`, `dt_history.npz` | diagnostic histories, one entry per block (`dt_history`: one per step, with the step used, the measured limit `dt_edge`, the free energy removed by the integrator `damping`, the gradient `drive` and `retries`) |
+| `fluxes.npz`, `fluxes_em.npz`, `kxspec.npz`, `kyspec.npz`, `growth.npz`, `dt_history.npz` | diagnostic histories, one entry per block (`dt_history`: one per step, with the step used, the measured limit `dt_edge` and `retries`, and for the last step of each block the free energy removed by the integrator `damping` and the gradient `drive`) |
 | `step_NNNNNN.npz` | restart snapshot (df, phi, state), refreshed every `--snapshot-every` blocks and after the last |
 | `run_info.jsonl` | one line per invocation: command, host, git revision, start and target step |
 | `DIVERGED` | written when df turns non-finite; the run stops at that block |

@@ -136,17 +136,14 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(conserved, N.conserve ? 2 * na * ns * nk : 0);
         check(momentum, rk && N.conserve ? reduced : 0);
         check(energy, rk && N.conserve ? reduced : 0);
-        const bool measured = layout.size(metric);
-        const int sample = !measured ? 0 : defer ? 1 : has_prev ? 3 : 4;
-        if (measured && (!rk || (!defer && !has_acc))) valid = false;
-        check(metric, measured ? 2 * count : 0);
-        check(parseval, measured ? nk : 0);
-        check(dpsi, sample == 3 ? reduced : 0);
-        check(dapar, sample == 3 && N.has_apar ? ns * nk : 0);
-        check(density, sample > 1 ? reduced : 0);
-        check(flow, sample > 1 && N.has_apar ? reduced : 0);
-        check(partials, cells * mode_groups(nk) * measurement_forms(sample));
-        if (measured && tile_layout != TileLayout::automatic) valid = false;
+        if (N.measured && (!has_prev || !has_acc)) valid = false;
+        check(metric, N.measured ? 2 * count : 0);
+        check(parseval, N.measured ? nk : 0);
+        check(dpsi, N.measured ? reduced : 0);
+        check(dapar, N.measured && N.has_apar ? ns * nk : 0);
+        check(density, N.measured ? reduced : 0);
+        check(flow, N.measured && N.has_apar ? reduced : 0);
+        check(partials, N.measured ? cells * mode_groups(nk) * measured_forms : 0);
         if (!valid) return ffi::Error::InvalidArgument("inconsistent SBP volume buffers");
 
         if constexpr (N.has_apar) p.mixed.value = mixed;
@@ -179,18 +176,16 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 }
             }
             if constexpr (rk) {
-                if (measured) {
+                if constexpr (N.measured) {
                     auto &m = v.measure.value;
                     m.weights = {metric(b)};
                     m.parseval = {parseval(b)};
+                    m.psi = {dpsi(b)};
                     m.partials = partials(b);
-                    if (sample == 3) {
-                        m.psi = {dpsi(b)};
-                        if constexpr (N.has_apar) m.apar = {dapar(b)};
-                    }
-                    if (sample > 1) {
-                        m.density = {density(b)};
-                        if constexpr (N.has_apar) m.current = {flow(b)};
+                    m.density = density(b);
+                    if constexpr (N.has_apar) {
+                        m.apar = {dapar(b)};
+                        m.current = flow(b);
                     }
                 }
                 if (has_prev) {
@@ -242,34 +237,28 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
-            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, 0>;
-            static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
-            return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
+            if constexpr (N.measured && !wide) {
+                return ffi::Error::InvalidArgument("measured SBP sweeps use the wide layout");
+            } else {
+                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured>;
+                static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
+                return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
+            }
         };
-        if constexpr (rk) {
-            auto measure = [&]<int Stage>() -> ffi::Error {
-                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, false, Stage>;
-                auto compiled = [&](int threads) {
-                    return launch(Recipe::Schedule::plan(ns, shared, threads));
-                };
-                return launch_status(prepare_recipe(submit, compiled, Recipe{}, bind));
-            };
-            if (sample == 1) return measure.template operator()<1>();
-            if (sample == 3) return measure.template operator()<3>();
-            if (sample == 4) return measure.template operator()<4>();
-        }
         return std::visit(select, Family::Plans::select(ns, shared, tile_layout));
     };
     const bool conserve = layout.size(conservation);
     if (conserve && !fused) return ffi::Error::InvalidArgument("conservation needs fused collisions");
-    return dispatch_volume(upwind_rank, bool(layout.size(apar)), is_rk, fused, conserve, run);
+    const bool has_apar = layout.size(apar), measured = layout.size(metric);
+    if (measured && !is_rk) return ffi::Error::InvalidArgument("measurement needs an RK stage");
+    return dispatch_volume({upwind_rank, has_apar, is_rk, fused, conserve, measured}, run);
 }
 } // namespace
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(sbp_volume_ffi_initialize, initialize<volume>, bind_initialize());
 
 
-extern "C" int gyaradax_sbp_partials(int nk, int stage, int* forms) {
-    *forms = sbp::measurement_forms(stage);
+extern "C" int gyaradax_sbp_measured_forms(int nk, int* forms) {
+    *forms = sbp::measured_forms;
     return sbp::mode_groups(nk);
 }

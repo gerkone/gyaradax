@@ -38,8 +38,15 @@ from gyaradax.solver.cfl import (
     initial_timestep,
     next_timestep,
 )
-from gyaradax.solver.stability import MAX_GAIN, TARGET, free_energy_metric, step_work
-from gyaradax.solver.stages import StageFields, run_stages, stage_carry
+from gyaradax.solver.stability import (
+    MAX_GAIN,
+    TARGET,
+    drive_power,
+    free_energy_metric,
+    step_damping,
+    step_work,
+)
+from gyaradax.solver.stages import StageFields, first_stages, last_stage, stage_carry
 
 
 def default_state(nky: int = 1) -> GKState:
@@ -218,23 +225,30 @@ def gkstep_single(
 
     pre = ops.pre
     carry = stage_carry(prev_df, params, pre)
+    plan = ops.plan(prev_df, params)
     metric = free_energy_metric(geometry, params, pre) if params.physics.non_linear else None
-    next_df, (fields, work), next_state, _ = _rk_step(
-        prev_df, geometry, params, state, ops, dt, carry, ops.plan(prev_df, params), metric
-    )
-    edge = jnp.array(jnp.inf, dtype=jnp.float64) if work is None else dt / work.load
+    start = first_stages(prev_df, geometry, params, ops, dt, carry, plan, metric)
+    next_df, fields, next_state, _ = _finish_step(start, geometry, params, state, ops, dt, plan)
+    edge = jnp.array(jnp.inf, dtype=jnp.float64)
+    if metric is not None:
+        edge = dt / _measured_work(start, params).load
     return next_df, (fields.phi, edge), next_state
 
 
-def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan, metric=None):
-    """Advance the distribution and its private scan carry in lockstep.
+def _measured_work(start, params):
+    return step_work(start.sums, jax.lax.stop_gradient(start.fields), params)
 
-    Returns the end fields and, with a free-energy ``metric``, the measured StepWork.
-    """
 
+def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan):
+    """Advance the distribution and its private scan carry in lockstep."""
+    start = first_stages(prev_df, geometry, params, ops, dt, carry, plan)
+    return _finish_step(start, geometry, params, state, ops, dt, plan)
+
+
+def _finish_step(start, geometry, params, state, ops, dt, plan):
+    """Apply the fourth stage and return the end state, its fields, time state and carry."""
     pre = ops.pre
-    stages = run_stages(prev_df, geometry, params, ops, dt, carry, plan, metric)
-    next_df_raw, final_carry = stages.df, stages.carry
+    next_df_raw, final_carry = last_stage(start, geometry, params, ops, dt, plan)
 
     if not params.physics.adiabatic_electrons and pre.origin is not None:
         next_df_raw = project_origin(next_df_raw, params, pre.origin)
@@ -272,37 +286,67 @@ def _rk_step(prev_df, geometry, params, state, ops, dt, carry, plan, metric=None
     next_df, norm_factor, current_amp, fields, next_carry = result
 
     next_state = advance_state(state, params, is_window_end, current_amp, norm_factor, dt_used=dt)
-    work = None
-    if metric is not None:
-        end = jax.lax.stop_gradient(fields)
-        work = step_work(stages.sums, jax.lax.stop_gradient(stages.fields), end, dt, params)
-    return next_df, (fields, work), next_state, next_carry
+    return next_df, fields, next_state, next_carry
 
 
-def _trial(carry, geometry, params, ops, plan, metric, ceiling, count):
-    """Advance the whole carry on acceptance and only the timestep on rejection."""
+def _when(report, value):
+    """Evaluate a diagnostic only where ``report`` is set, NaN elsewhere."""
+    nan = jnp.float64(jnp.nan)
+    if report is None:
+        return nan
+
+    def evaluate():
+        # without a barrier xla turns a branch of reductions into a select
+        return jax.lax.optimization_barrier(jax.lax.stop_gradient(value()))
+
+    return jax.lax.cond(report, evaluate, lambda: nan)
+
+
+def _trial(carry, geometry, params, ops, plan, metric, ceiling, report, count):
+    """Advance the whole carry on acceptance and only the timestep on rejection.
+
+    The measurement ends with the third stage, so the fourth one runs only in accepted
+    steps and may overwrite the initial distribution.
+    """
     df, state, dt, sums, bracket = carry
-    next_df, (fields, work), next_state, next_sums = _rk_step(
-        df, geometry, params, state, ops, dt, sums, plan, metric
-    )
-    next_bracket = advection_bound(*fields, ops.pre)
-    advancing = (dt > 0) & (next_state.time > state.time) & jnp.isfinite(next_state.time)
-    accepted = advancing & (work.gain <= MAX_GAIN) & jnp.all(jnp.isfinite(next_df))
-    # a nonfinite stage supplies no usable rate
-    smaller = TARGET * dt / work.load
-    smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
-    grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, ops.pre))
-    info = jnp.stack([dt, dt / work.load, work.damping, work.drive, count])
-    result = jax.lax.cond(
-        accepted,
-        lambda: (next_df, next_state, grown, next_sums, next_bracket),
-        lambda: (df, state, smaller, sums, bracket),
-    )
-    return result, info, accepted
+    pre = ops.pre
+    start = first_stages(df, geometry, params, ops, dt, sums, plan, metric)
+    work = _measured_work(start, params)
+    end_time = state.time + dt
+    # nonfinite stages leave a nonfinite gain
+    stable = (dt > 0) & (end_time > state.time) & jnp.isfinite(end_time) & (work.gain <= MAX_GAIN)
+    drive = _when(report, lambda: drive_power(df, start.fields[0], params, pre, metric))
+
+    def accept():
+        next_df, fields, next_state, next_sums = _finish_step(
+            start, geometry, params, state, ops, dt, plan
+        )
+        next_bracket = advection_bound(*fields, pre)
+        grown = jnp.minimum(ceiling, next_timestep(dt, work.load, bracket, next_bracket, pre))
+        # the incoming distribution is gone, so a nonfinite result ends the retries
+        finite = jnp.isfinite(next_bracket)
+        grown = jnp.where(finite, grown, jnp.nan)
+        kept = jax.tree.map(lambda new, old: jnp.where(finite, new, old), next_state, state)
+        damping = _when(
+            report,
+            lambda: step_damping(
+                work, start.df, next_df, start.fields[-1], fields, dt, pre, metric
+            ),
+        )
+        return (next_df, kept, grown, next_sums, next_bracket), damping, finite
+
+    def reject():
+        # a nonfinite stage supplies no usable rate
+        smaller = TARGET * dt / work.load
+        smaller = jnp.where((smaller > 0) & (smaller < dt), smaller, 0.5 * dt)
+        return (df, state, smaller, sums, bracket), jnp.float64(jnp.nan), jnp.array(False)
+
+    result, damping, accepted = jax.lax.cond(stable, accept, reject)
+    return result, jnp.stack([dt, dt / work.load, damping, drive, count]), accepted
 
 
 @functools.partial(jax.custom_jvp, nondiff_argnums=(4,))
-def _retry(carry, geometry, params, ops, plan, metric, ceiling):
+def _retry(carry, geometry, params, ops, plan, metric, ceiling, report):
     """Keep one evolving state until the first acceptance or the eighth attempt."""
 
     def pending(item):
@@ -311,7 +355,9 @@ def _retry(carry, geometry, params, ops, plan, metric, ceiling):
 
     def attempt(item):
         i, (current, _, _) = item
-        return i + 1, _trial(current, geometry, params, ops, plan, metric, ceiling, jnp.float64(i))
+        return i + 1, _trial(
+            current, geometry, params, ops, plan, metric, ceiling, report, jnp.float64(i)
+        )
 
     nan = jnp.float64(jnp.nan)
     untried = jnp.stack([nan, nan, nan, nan, jnp.float64(0)])
@@ -327,8 +373,8 @@ def _retry_jvp(plan, primals, tangents):
     factor with zero tangent. The product of these factors is the ratio of
     the final trial step to the initial proposal.
     """
-    carry, geometry, params, ops, metric, ceiling = primals
-    result = _retry(carry, geometry, params, ops, plan, metric, ceiling)
+    carry, geometry, params, ops, metric, ceiling, report = primals
+    result = _retry(carry, geometry, params, ops, plan, metric, ceiling, report)
     _, info, _ = result
     dt, count = info[0], info[-1]
     proposed = carry[2]
@@ -350,10 +396,10 @@ def _retry_jvp(plan, primals, tangents):
         inputs = values.copy()
         for i, arg in zip(active, args, strict=True):
             inputs[i] = arg
-        current, geometry, params, ops, metric, ceiling = tree.unflatten(inputs)
+        current, geometry, params, ops, metric, ceiling, report = tree.unflatten(inputs)
         return jax.lax.cond(
             jnp.isfinite(proposed),
-            lambda: _trial(current, geometry, params, ops, plan, metric, ceiling, count),
+            lambda: _trial(current, geometry, params, ops, plan, metric, ceiling, report, count),
             lambda: (current, info, jnp.array(False)),
         )
 
@@ -361,9 +407,9 @@ def _retry_jvp(plan, primals, tangents):
     return result, tangent
 
 
-def _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling):
+def _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling, report):
     """Step at the measured stability edge, retrying what one normal step cannot damp."""
-    carry, info, ok = _retry(carry, geometry, params, ops, plan, metric, ceiling)
+    carry, info, ok = _retry(carry, geometry, params, ops, plan, metric, ceiling, report)
     nan = jnp.float64(jnp.nan)
 
     def failed():
@@ -400,10 +446,10 @@ def gksolve(
         n_steps: Number of steps (static).
         pre: Precomputed coefficients; built with ``linear_precompute`` when None.
         return_dt_info: Also return the timestep history: per-step ``dt_used``, the
-            measured limit ``dt_edge``, the free energy removed by the integrator and
-            injected by the gradients per unit time (``damping``, ``drive``) and
-            ``retries``, with the scalars ``dt_lin`` and ``dt_input``. Fixed steps are
-            not measured and report NaN.
+            measured limit ``dt_edge`` and ``retries``, with the scalars ``dt_lin`` and
+            ``dt_input``. The free energy removed by the integrator and injected by the
+            gradients per unit time (``damping``, ``drive``) is evaluated in the last step
+            only and NaN before. Fixed steps are not measured and report NaN.
 
     Returns:
         ``(df, (phi, fluxes), state)``, plus the ``dt_info`` dict when requested.
@@ -449,8 +495,8 @@ def _gksolve(
     if params.integration.adaptive_dt and params.physics.non_linear:
         metric = free_energy_metric(geometry, params, pre)
 
-        def _scan_body(carry, _):
-            return _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling)
+        def _scan_body(carry, report):
+            return _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling, report)
 
         if initial_carry is None:
             fields = ops.compute_fields(df, geometry, params, strategy=plan.fields)
@@ -459,8 +505,9 @@ def _gksolve(
         bracket = advection_bound(*fields, pre)
         proposed = jnp.where(state.next_dt > 0, state.next_dt, initial_timestep(bracket, pre))
         init = (df, state, jnp.minimum(ceiling, proposed), initial_carry, bracket)
+        last_step = jnp.arange(n_steps) == n_steps - 1 if return_dt_info else None
         (final_df, final_state, next_dt, _, _), history = jax.lax.scan(
-            _scan_body, init, None, length=n_steps
+            _scan_body, init, last_step, length=n_steps
         )
         final_state = replace(final_state, next_dt=next_dt)
         names = ("dt_used", "dt_edge", "damping", "drive", "retries")

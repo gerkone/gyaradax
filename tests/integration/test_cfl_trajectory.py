@@ -12,9 +12,9 @@ from gyaradax.backends import create_ops
 from gyaradax.backends.ops import em_chi_correction
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from gyaradax.solver import cfl
-from gyaradax.solver.rk4 import _rk_step, gksolve
-from gyaradax.solver.stability import free_energy_metric
-from gyaradax.solver.stages import stage_carry
+from gyaradax.solver.rk4 import _finish_step, gksolve
+from gyaradax.solver.stability import drive_power, free_energy_metric, step_damping, step_work
+from gyaradax.solver.stages import first_stages, stage_carry
 from tests.support.cases import noisy_case
 
 GRID = {"nvpar": 8, "nmu": 2, "ns": 9, "nkx": 11, "nky": 5}
@@ -86,6 +86,8 @@ def test_adaptive_steps_follow_the_measurement():
     assert np.all(dt[1:] <= np.maximum(1.05 * dt[:-1], 0) * (1 + 1e-14))
     np.testing.assert_allclose(final.time, dt.sum(), rtol=1e-14)
     assert final.next_dt > 0
+    for name in ("damping", "drive"):
+        assert np.isnan(info[name][:-1]).all() and np.isfinite(info[name][-1])
 
 
 def test_blocks_do_not_change_the_step_sequence():
@@ -208,28 +210,23 @@ def test_reported_work_closes_the_free_energy_balance(closure, fields):
         return np.vdot(a, b).real
 
     dt = 0.01
-    end, (_, work), _, _ = _rk_step(
-        df,
-        geometry,
-        params,
-        state,
-        ops,
-        dt,
-        stage_carry(df, params, pre),
-        ops.plan(df, params),
-        metric,
-    )
+    carry, plan = stage_carry(df, params, pre), ops.plan(df, params)
+    start = first_stages(df, geometry, params, ops, dt, carry, plan, metric)
+    end, fields, _, _ = _finish_step(start, geometry, params, state, ops, dt, plan)
+    work = step_work(start.sums, start.fields, params)
+    damping = step_damping(work, start.df, end, start.fields[-1], fields, dt, pre, metric)
     power, stage = 0, df
     for weight, step in ((1, dt / 2), (2, dt / 2), (2, dt), (1, 0)):
         slope = rhs(stage)
         power += weight / 6 * dot(conjugate(stage), slope)
         stage = df + step * slope
     change = (dot(conjugate(end), end) - dot(conjugate(df), df)) / 2
-    np.testing.assert_allclose(work.damping, power - change / dt, rtol=1e-9)
+    np.testing.assert_allclose(damping, power - change / dt, rtol=1e-9)
     flat = replace(
         params, rlt=0 * params.rlt, rln=0 * params.rln, uprim=0 * jnp.asarray(params.uprim)
     )
-    np.testing.assert_allclose(work.drive, dot(conjugate(df), rhs(df) - rhs(df, flat)), rtol=1e-9)
+    drive = drive_power(df, start.fields[0], params, pre, metric)
+    np.testing.assert_allclose(drive, dot(conjugate(df), rhs(df) - rhs(df, flat)), rtol=1e-9)
 
 
 @pytest.mark.parametrize("shape", ["density", "flow", "tail", "adiabatic"])
@@ -240,7 +237,7 @@ def test_measured_load_against_frozen_operator(fields, shape):
     The bound is exact for a skew mirror term and holds to its truncation error on a grid.
     """
     grid = {"nvpar": 48, "nmu": 4, "ns": 17, "nkx": 11, "nky": 5}
-    df, geometry, params, state = noisy_case(
+    df, geometry, params, _ = noisy_case(
         "em/nl_em_waltz_b01.yaml",
         grid,
         {"non_linear": True, "nlapar": fields != "es", "nlbpar": fields == "bpar"},
@@ -300,15 +297,6 @@ def test_measured_load_against_frozen_operator(fields, shape):
 
     start = (pre.species.fmaxwl * random(*df.shape)).at[..., 0].set(0)
     dt = 0.5 * cfl.SQRT8 / largest(start)
-    _, (_, work), _, _ = _rk_step(
-        df,
-        geometry,
-        params,
-        state,
-        ops,
-        dt,
-        stage_carry(df, params, pre),
-        ops.plan(df, params),
-        metric,
-    )
-    assert 0.25 < work.load < 0.5 * 1.1
+    carry, plan = stage_carry(df, params, pre), ops.plan(df, params)
+    start = first_stages(df, geometry, params, ops, dt, carry, plan, metric)
+    assert 0.25 < step_work(start.sums, start.fields, params).load < 0.5 * 1.1

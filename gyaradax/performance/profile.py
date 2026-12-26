@@ -64,6 +64,8 @@ _SBP_PLANS = {
 }
 
 _MEASURED_VOLUME = re.compile(r"\bsbp_volume_measured\b")
+# the third sweep is measured, and a rejected trial ends there
+_MEASURED_TRIALS = re.compile(r"(?:ssms?)+")
 
 
 def _resources(records):
@@ -174,22 +176,18 @@ def summarize(result, launches=(), counters=()):
     activity, evidence = match(launches), match(counters)
     anchor = result["manifest"].get("kernel", "sbp_volume")
     count = len(activity[anchor])
-    if launches and (not count or count % 4):
+    sweeps = "".join("m" if _MEASURED_VOLUME.search(r["name"]) else "s" for r in activity[anchor])
+    adaptive = _MEASURED_TRIALS.fullmatch(sweeps) is not None
+    if launches and not adaptive and (not count or count % 4 or "m" in sweeps):
         raise ValueError(f"Expected whole RK4 steps with four {anchor} launches each")
     if any(r["timing_source"] == "ncu_replay" for r in launches):
         raise ValueError("Replay timings cannot be used as activity durations")
-    steps = count // 4
-    if anchor == "sbp_volume" and count:
-        measured = [bool(_MEASURED_VOLUME.search(r["name"])) for r in activity[anchor]]
-        for i in range(0, count, 4):
-            trial = measured[i : i + 4]
-            if any(trial) and trial != [True, False, True, True]:
-                raise ValueError("Expected whole RK4 trials with measurements at stages 1, 3 and 4")
-        if any(measured):
-            warnings.append(
-                "Each RK4 trial counts as one step, including retries. "
-                "The fixed-step model excludes fused measurement work."
-            )
+    steps = sweeps.count("m") if adaptive else count // 4
+    if adaptive:
+        warnings.append(
+            "Each RK4 trial counts as one step, including retries. "
+            "The fixed-step model excludes fused measurement work."
+        )
     final = []
     if steps and "field_moments_kernel" in groups and result["manifest"].get("fields") == "moments":
         calls = sum(k["launches"] for k in groups["field_moments_kernel"]) // 4
@@ -206,6 +204,8 @@ def summarize(result, launches=(), counters=()):
             "requested_bytes": sum(k["requested_bytes"] for k in kernels),
         }
         calls = sum(k["launches"] for k in kernels)
+        # every stage launches the same kernels, and a rejected trial has three stages
+        expected = count * calls // 4
         if name in patterns:
             row["launches_per_step"] = calls
             variants = _resources(activity[name])
@@ -214,9 +214,9 @@ def summarize(result, launches=(), counters=()):
             observed[name] = _plan_resources(name, result["manifest"], activity[name])
         if name in patterns and launches:
             records = activity[name]
-            if len(records) != steps * calls or any(r["duration_ns"] is None for r in records):
+            if len(records) != expected or any(r["duration_ns"] is None for r in records):
                 warnings.append(
-                    f"{name} expected {steps * calls} complete activity records, got {len(records)}"
+                    f"{name} expected {expected} complete activity records, got {len(records)}"
                 )
             else:
                 ns = sum(r["duration_ns"] for r in records) / steps

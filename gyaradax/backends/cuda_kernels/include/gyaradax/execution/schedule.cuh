@@ -113,15 +113,6 @@ protected:
     }
 };
 
-template <class Tile, class Arch = SmResources>
-struct CompiledSchedule : StripSchedule<CompiledSchedule<Tile, Arch>, Tile, Arch> {
-    static constexpr int blocks = 1;
-
-    static constexpr Plan<CompiledSchedule> plan(int ns, SharedMemory shared, int threads) {
-        return CompiledSchedule::fit(ns, shared, threads);
-    }
-};
-
 template <class Tile, int Registers, int Blocks, class Arch = SmResources>
 struct Schedule : LaunchBounds<Registers, Blocks, Arch>,
                   StripSchedule<Schedule<Tile, Registers, Blocks, Arch>, Tile, Arch> {

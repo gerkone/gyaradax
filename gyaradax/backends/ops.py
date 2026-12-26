@@ -103,9 +103,12 @@ class SolverOps(ABC):
         pre = self.pre
         return _compute_fields(dg, geometry, params, pre)
 
-    def linear_stage(self, dg, geometry, params, *, carry=None, plan=None):
-        """Apply the field-coupled linear stage to the evolved distribution."""
-        phi, apar, bpar = self.compute_fields(dg, geometry, params)
+    def linear_stage(self, dg, geometry, params, *, solved=None, plan=None):
+        """Apply the field-coupled linear stage to the evolved distribution.
+
+        ``solved`` holds the SBP moments and the fields of ``dg`` when they are already known.
+        """
+        phi, apar, bpar = solved[1] if solved else self.compute_fields(dg, geometry, params)
         df = g_to_f(dg, apar, params, self.pre) if apar is not None else dg
         slope = self.linear_rhs(df, phi, params, apar=apar, bpar=bpar)
         return slope, phi, apar, bpar

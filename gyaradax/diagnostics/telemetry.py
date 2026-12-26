@@ -146,9 +146,9 @@ class RunTelemetry:
                 }
                 retries = np.asarray(dt_info["retries"])
                 record["dt"]["retries"] = int(retries.sum())
-                # gradient power that the integrator dissipated over the block
+                # gradient power that the integrator dissipated in the last step of the block
                 damping, drive = (
-                    float(np.sum(dt * np.asarray(dt_info[k]))) for k in ("damping", "drive")
+                    float(np.asarray(dt_info[k]).reshape(-1)[-1]) for k in ("damping", "drive")
                 )
                 if math.isfinite(damping) and math.isfinite(drive) and drive > 0:
                     record["time_step_damping"] = damping / drive

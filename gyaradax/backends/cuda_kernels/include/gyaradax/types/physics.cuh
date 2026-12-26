@@ -22,6 +22,8 @@ struct VolumeTerms {
     bool has_apar, rk, collisions;
     // restores the self-collision momentum and energy
     bool conserve = false;
+    // accumulates the quadratic forms of the adaptive step
+    bool measured = false;
 
     consteval bool upwind() const { return upwind_rank != 0; }
     consteval int stream_width() const { return upwind() ? 10 : 8; }
