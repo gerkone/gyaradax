@@ -352,6 +352,16 @@ def slab_cases(chain, method, strength, waves=None):
 CASES = tuple(f"CB{i}" for i in range(1, 10))
 
 
+def inapplicable(ns, closure):
+    """Return the cases without a reference on this grid and closure, with the reason."""
+    reasons = {}
+    if ns % 2:
+        reasons["CB1"] = "no extra null mode on odd grids"
+    if closure == "native":
+        reasons["CB5"] = "no open-end reference for the native closure"
+    return reasons
+
+
 def suite(
     ns,
     method,
@@ -378,6 +388,7 @@ def suite(
         raise ValueError("Expected a nonempty selection from CB1 through CB9")
     if min(me, kperp) <= 0 or not np.isfinite([me, kperp, shear]).all():
         raise ValueError("Expected positive mass and wavenumber and finite shear")
+    skipped = {k: v for k, v in inapplicable(ns, closure).items() if k in cases}
     rows = []
 
     def attempt(source, run, *args):
@@ -392,12 +403,12 @@ def suite(
         except FloatingPointError as error:
             rows.append({"case": "unresolved", "source": source, "reason": str(error)})
 
-    if "CB1" in cases and ns % 2 == 0:
+    if "CB1" in cases and "CB1" not in skipped:
         attempt("driven", lambda: [driven(ns, method, strength, closure=closure)])
     shapes = [(1, True)] if set(cases).intersection(("CB2", "CB3", "CB4")) else []
     if "CB4" in cases:
         shapes.append((2, True))
-    if "CB5" in cases and closure != "native":
+    if "CB5" in cases and "CB5" not in skipped:
         shapes.append((2, False))
     for chain in (Chain(ns, *shape, closure) for shape in shapes):
         attempt(_label(chain.blocks, chain.closed), slab_cases, chain, method, strength, waves)
@@ -411,11 +422,10 @@ def suite(
         attempt("CB8", kinetic.transfer, slab, method, strength)
     if "CB9" in cases:
         attempt("CB9", kinetic.connection, slab, method, strength, kperp, me, shear)
-    if not rows:
-        raise ValueError("No requested case applies to this closure and grid")
     return {
         "ns": ns,
         "cases": list(cases),
+        "skipped": skipped,
         "kinetic": {"me": me, "kperp": kperp, "shear": shear},
         "parallel_closure": closure,
         "damping": None if closure == "native" else method,
@@ -453,6 +463,8 @@ def assess(rows, strength):
             label = str(row.get("mode", row.get("parents", row.get("q", ""))))
             for key, error in row["errors"].items():
                 checks[f"{case} {key} {label}".strip()] = error < 1e-10
+            if "energy_growth" in row:
+                checks[f"{case} energy {label}".strip()] = row["energy_growth"] < 1e-10
         if case == "CB7":
             if label in ("edge", "null", "resolved"):
                 checks[f"CB7 carrier {label}"] = (
@@ -544,6 +556,8 @@ def main():
     args = parser.parse_args()
     if args.strength is None:
         args.strength = NATIVE_DISP if args.closure == "native" else SBP_DISP
+    if all(set(args.cases) <= inapplicable(ns, args.closure).keys() for ns in args.ns):
+        parser.error("No requested case applies to this closure on any grid")
     enable_x64()
     previous, passed = {}, True
     for ns in args.ns:

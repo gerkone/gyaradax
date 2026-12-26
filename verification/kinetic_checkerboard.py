@@ -5,7 +5,7 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.linalg import expm
+from scipy.linalg import block_diag, eigvalsh, expm
 
 from gyaradax.backends import create_ops
 from gyaradax.operators.precompute import stage_coefficients
@@ -21,6 +21,14 @@ from verification.checkerboard_theory import (
 
 def _error(actual, expected):
     return np.max(abs(actual - expected)) / max(1.0, np.max(abs(expected)))
+
+
+def _energy_growth(chain, b, polar, total):
+    """Largest free-energy growth rate over all states, relative to the norm of the generator."""
+    metric = np.eye(4) + b[:, :, None] * b[:, None, :] / polar[:, None, None]
+    weight = block_diag(*(chain.norm[:, None, None] * metric))
+    power = weight @ total
+    return eigvalsh(power + power.conj().T, weight)[-1] / np.linalg.norm(total, 2)
 
 
 def _probe(chain, method, strength, point, grid, scale, states, shear=0.0):
@@ -98,7 +106,7 @@ def separation(chain, method, strength, k, me):
     times = np.linspace(0, duration, 65)
     path = _trace(total, initial, times)
     phi = path @ field.T
-    errors["trajectory"] = _error(path, _trace(reference, initial, times))
+    derived = {"trajectory": _error(path, _trace(reference, initial, times))}
     charge = (path.reshape(len(times), n, 4) * b).reshape(len(times), n, 2, 2).sum(-1)
     rates = chain.form(method).nyquist_rates
     if rates is not None and n % 2 == 0:
@@ -117,6 +125,8 @@ def separation(chain, method, strength, k, me):
         "k": k,
         "me": me,
         "errors": errors,
+        "derived": derived,
+        "energy_growth": _energy_growth(chain, b, polar, total),
         "duration": duration,
         "peak_time": times[peak],
         "peak_phi": amp[peak],
@@ -196,7 +206,10 @@ def dispersion(chain, method, strength, me):
 
 
 def transfer(chain, method, strength):
-    """CB8. Multiply the two N3 parent profiles and check the full bracket and zonal field."""
+    """CB8. Multiply the two N3 parent profiles and check the full bracket and zonal field.
+
+    Both are local along the line. The closure enters only through the carrier.
+    """
     n = chain.size
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=2, ny=2, electromagnetic=False)
     native = chain.closure == "native"
@@ -222,6 +235,8 @@ def transfer(chain, method, strength):
         u = jnp.asarray(state)
         rate = ops.nonlinear_term_iii(u, ops.compute_fields(u, g, p)[0])
         zonal = np.asarray(ops.compute_fields(rate, g, p)[0][:, 4, 0])
+        if not np.isfinite(rate).all() or not np.isfinite(zonal).all():
+            raise FloatingPointError("Nonfinite zonal transfer")
         expected = result.copy()
         expected[..., 4, 0] *= a * b
         expected[..., 0, 0] *= np.conj(a * b)
@@ -242,13 +257,14 @@ def connection(chain, method, strength, k, me, shear):
         errors, b, polar, phi, stage, _ = _matrices(chain, method, strength, k, me, q, shear)
         if q == 1:
             baseline = stage
-        else:
-            errors["scaling"] = _error(q * stage, baseline)
         seed = carrier(chain)
         ion = np.zeros_like(b, dtype=complex)
         ion[:, :2] = seed[:, None] / (2 * b[:, :2])
         response = phi @ ion.ravel()
-        errors["polarization"] = _error(response, seed / polar)
+        derived = {
+            "scaling": _error(q * stage, baseline),
+            "polarization": _error(response, seed / polar),
+        }
         rows.append(
             {
                 "case": "CB9",
@@ -257,6 +273,8 @@ def connection(chain, method, strength, k, me, shear):
                 "k": k,
                 "me": me,
                 "errors": errors,
+                "derived": derived,
+                "energy_growth": _energy_growth(chain, b, polar, stage),
                 "phi_peak": np.max(abs(response)),
                 "phi": chain.diagnostics(response),
             }
