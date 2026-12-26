@@ -249,7 +249,6 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
         apar_gyro_weight=layout(fields.apar_gyro_weight, _KINETIC),
         apar_chi_vfac=layout(fields.apar_chi_vfac, phase),
         g2f_factor=layout(fields.g2f_factor, phase),
-        g2f_vfac=layout(fields.g2f_vfac, phase),
     )
     native = result.native
     if pre.native is not None:

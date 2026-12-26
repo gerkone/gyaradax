@@ -154,6 +154,9 @@ def _cut_update(work, number, plan, groups, n):
         for key in ("weight", "speed", "ampere_v", "ampere_gyro"):
             if key in base.reads:
                 moments.reads[key] = base.reads.pop(key)
+        if plan["projected"]:
+            # the odd part of the projected damping also needs the speed
+            base.reads["speed"] = moments.reads["speed"]
         if not plan["native"]:
             moments.reads["adjoint_weight"] = base.reads["spatial"] // (10 if plan["rank"] else 8)
             moments.reads["links"] = base.reads["links"]

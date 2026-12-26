@@ -118,12 +118,12 @@ def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> 
     taps.append(jnp.roll(maxwell, -2, axis=-5))
     taps = jnp.stack([jnp.broadcast_to(x, cells) for x in taps], axis=-1)
 
-    envelope = signz * species.upar[..., :1, :, :] * species.fmaxwl[..., :1, :1, :, :]
+    # the charge stays in the table, so a neutral species keeps both velocity signs
+    envelope = species.upar[..., :1, :, :] * species.fmaxwl[..., :1, :1, :, :]
     signs = _VelocitySigns(envelope)
     psi = gyro_field(phi, bpar, pre)
     streaming = signs.apply(native, native.streaming.s_t7_tab, envelope, (psi, psi))
     # the stencils treat a resting particle like a falling one
-    rest = jnp.where(signz < 0, 1e-300, -1e-300)
     speed = damping = None
     projection = native.streaming.projection
     if projection is not None:
@@ -134,7 +134,9 @@ def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> 
         coeff=coeff,
         taps=taps,
         stream=_stream_rows(native.streaming.s_upar_tab, g.shape),
-        streaming=SignedBasis(field=streaming, envelope=jnp.where(envelope == 0, rest, envelope)),
+        streaming=SignedBasis(
+            field=streaming, envelope=jnp.where(envelope == 0, -1e-300, envelope)
+        ),
         links=_links(native),
         speed=speed,
         projection=damping,

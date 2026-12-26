@@ -13,7 +13,7 @@ import numpy as np
 
 from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.jax.spectral import _pack_full_z2z, _z2z_inputs
-from gyaradax.backends.jax.stencils import StencilTable
+from gyaradax.backends.jax.stencils import StencilTable, apply_parallel
 from gyaradax.io.gkw import load_gkw_table
 from gyaradax.operators import stencils
 from gyaradax.operators.fields import g_to_f
@@ -74,7 +74,7 @@ def _stencil_cases(ops, df, component):
         def apply(x, streaming, y):
             first = StencilTable(streaming.s_upar_tab, tables.par_stencil_class)
             if y is None:
-                return op._apply_parallel(x, first)
+                return apply_parallel(tables, x, first)
             other = StencilTable(streaming.s_t7_tab, tables.par_stencil_class)
             return op._apply_parallel_dual(x, y, first, other)
 

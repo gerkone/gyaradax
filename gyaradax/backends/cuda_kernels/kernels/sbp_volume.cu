@@ -61,7 +61,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     int upwind_rank = 0;
     if (layout.size(up_basis)) {
         auto dims = layout.shape(up_basis);
-        if (dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
+        if (native || dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
             return ffi::Error::InvalidArgument("invalid SBP upwind basis");
         upwind_rank = dims[2];
     }

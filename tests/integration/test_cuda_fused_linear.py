@@ -76,7 +76,7 @@ def _run(name, fused, grid):
         ),
     ],
 )
-def test_fused_linear_matches_default(name, grid, record_property):
+def test_fused_collisions_match_separate_pass(name, grid, record_property):
     record_property("requested_plan", {"case": name, "grid": grid, "fused_linear": [False, True]})
     rhs_ref, out_ref, baseline = _run(name, False, grid)
     rhs, out, plan = _run(name, True, grid)

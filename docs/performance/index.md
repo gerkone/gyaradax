@@ -181,7 +181,7 @@ The compact schedule targets three blocks per SM with 72 registers and keeps the
 
 Each strip needs one thread row per halo slot, eight for SBP and four for the native closure. A compile-time check verifies that the minimum block size covers both halos.
 
-Conservative parallel dissipation removes the damping of the field part of $h$. Its correction needs a projection of the damped distribution over velocity, which the native closure derives from the density, speed-weighted charge and current of the carried moments. JAX solves for the reduced fields and the sweep adds them with a velocity factor per sign. When $v_\parallel$ is split, the native closure reads two velocity planes per side from an exchanged halo and the partial moments are summed over the devices.
+Conservative parallel dissipation removes the damping of the field part of $h$. Its correction needs a projection of the damped distribution over velocity, which the native closure derives from the carried charge and speed-weighted charge. JAX solves for the reduced fields and the sweep adds them with a velocity factor per sign. When $v_\parallel$ is split, the native closure reads two velocity planes per side from an exchanged halo and the partial moments are summed over the devices.
 
 The rest of this section applies to the SBP closure.
 

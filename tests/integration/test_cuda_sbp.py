@@ -161,6 +161,22 @@ def test_cuda_upwind_volume(model):
         ),
         *(
             pytest.param(
+                config,
+                ns,
+                7,
+                5,
+                {"parallel_closure": "native", **physics},
+                {},
+                id=f"native_{name}",
+            )
+            for config, ns, physics, name in (
+                ("adiabatic/nonlinear/itg_high_shear.yaml", 16, {}, "adiabatic"),
+                ("em/nl_em_apar.yaml", 19, {"nlbpar": True, "disp_par_conserve": 2}, "projected"),
+                ("em/nl_em_apar.yaml", 5, CONSERVING, "conserving"),
+            )
+        ),
+        *(
+            pytest.param(
                 "em/nl_em_apar.yaml",
                 19,
                 7,
@@ -179,7 +195,7 @@ def test_cuda_upwind_volume(model):
         ),
     ],
 )
-def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed):
+def test_cuda_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed):
     """Compare CUDA states with JAX and fused sums with explicit single-device reductions."""
     df, geom, params, _ = noisy_case(
         config,

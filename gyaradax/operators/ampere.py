@@ -143,7 +143,6 @@ def apar_response(geometry, params, bessel, fmax):
         "apar_diag": diag,
         "kperp_sq": kperp_sq,
         "g2f_factor": g2f,
-        "g2f_vfac": gfac,
         "apar_chi_vfac": vfac,
     }
 

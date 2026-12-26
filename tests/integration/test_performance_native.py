@@ -97,6 +97,9 @@ def test_electromagnetic_stage_and_update_candidates(conserve):
         moments = 3 + 2 * (conserve and row["groups"][0] != ["collision"])
         assert reduction["writes"] == {"moments_out": 16 * moments * g.size // 8}
         assert "adjoint_weight" not in reduction["reads"]
+        # both launches weigh by the speed, the sweep for its projected damping
+        volume = next(x for x in row["stages"][0]["launches"] if "damped" in x["reads"])
+        assert volume["reads"]["speed"] == reduction["reads"]["speed"]
 
 
 def test_unsupported_runs_are_rejected():

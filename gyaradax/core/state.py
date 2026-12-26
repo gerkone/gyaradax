@@ -125,7 +125,6 @@ class FieldCoefficients:
     apar_diag: Array | None = None
     apar_chi_vfac: Array | None = None
     g2f_factor: Array | None = None
-    g2f_vfac: Array | None = None
     kperp_sq: Array | None = None
 
 

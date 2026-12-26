@@ -57,6 +57,8 @@ def _outside(f, apar, bessel, vfac, coeff, n_vp):
         return jnp.concatenate((x[:, :2], x[:, -2:]), axis=1)
 
     nsp, nv, nmu, ns = f.shape[:4]
+    if nv < 2:
+        raise ValueError("the velocity sweep needs >= 2 local points along 'vp' on a split grid")
     planes = edges(f)
     if apar.size:
         maxwell = coeff[..., 0].reshape(nsp, nv, nmu, ns, 1, 1)

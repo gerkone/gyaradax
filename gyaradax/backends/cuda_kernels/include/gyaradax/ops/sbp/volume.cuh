@@ -1,6 +1,5 @@
 #pragma once
 
-#include <gyaradax/ops/drive.cuh>
 #include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
@@ -248,10 +247,10 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, ste
         parallel = axpy(parallel, -in.scalars[volume_damping.offset] * cf[0], in.field(Field::projected));
 
     double kx = in.mode.kx, ky = in.mode.ky;
-    auto drift = stencil::Drift::at(cf[4], cf[5], kx, ky);
+    const double drift = cf[4] * kx + cf[5] * ky;
     double drive = cf[3] * ky;
-    Z y = iaxpy({}, -drift.frequency, f.data);
-    y = iaxpy(y, __fma_rn(-drift.frequency, cf[N.native ? 1 : 0], drive), psi);
+    Z y = iaxpy({}, -drift, f.data);
+    y = iaxpy(y, __fma_rn(-drift, cf[N.native ? 1 : 0], drive), psi);
     if constexpr (N.has_apar) y = iaxpy(y, drive * in.step.skin, in.field(Field::skin));
     y = axpy(y, in.mode.hyper, f.data);
     if constexpr (!N.collisions) {
