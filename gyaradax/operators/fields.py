@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from gyaradax.operators.poisson import (
     calculate_phi,
     calculate_phi_adiabatic,
+    parallel_moment,
     phi_from_moment,
 )
 from gyaradax.operators.sbp_origin import origin_bpar
@@ -74,7 +75,7 @@ def sbp_carry(dg, params, pre):
     if params.physics.nlapar:
         g = dg[None] if dg.ndim == 5 else dg
         weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
-        current = jnp.einsum("avmjkl,avmjkl->jkl", weight, g)
+        current = parallel_moment(g, weight, axis=(0, 1, 2))[0, 0, 0]
     return sbp_moments(dg, pre), current
 
 

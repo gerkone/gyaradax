@@ -9,6 +9,7 @@ import pytest
 
 from gyaradax.operators.collisions import (
     _SHIFTS,
+    _build_stencil,
     _collision_pairs,
     collision_term,
     precompute_collisions,
@@ -92,11 +93,11 @@ def test_pitch_angle_free_energy_and_kernel(closed):
     basis = jnp.eye(nv * nr).reshape(nv, nr, 1, 1, nv * nr)
     basis = jnp.broadcast_to(basis, (nv, nr, ns, 1, nv * nr))
 
-    def matrix(params, tables):
-        action = collision_term(basis, params, tables)
+    def matrix(tables):
+        action = collision_term(basis, tables)
         return np.asarray(action).reshape(nv * nr, ns, -1).swapaxes(0, 1)
 
-    operator = matrix(p, pre)
+    operator = matrix(pre)
     weight = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * geom["bn"]
     scale = np.sqrt(weight / _fmax(geom)).reshape(-1, ns).T
     symmetric = operator * scale[:, :, None] / scale[:, None, :]
@@ -121,7 +122,7 @@ def test_pitch_angle_free_energy_and_kernel(closed):
 
     assert np.all(odd_spectrum(operator).real < -1e-12)
     restored = replace(p, coll_mom_conservation=True)
-    odd = odd_spectrum(matrix(restored, precompute_collisions(geom, restored)))
+    odd = odd_spectrum(matrix(precompute_collisions(geom, restored)))
     assert np.all(np.sum(abs(odd) < 1e-12, axis=1) == 1)
     assert np.all(odd.real < 1e-13)
 
@@ -138,7 +139,7 @@ def test_pitch_work_matches_bilinear_quadrature():
     rng = np.random.default_rng(42)
     h = rng.normal(size=fm.shape) + 1j * rng.normal(size=fm.shape)
     f = jnp.asarray((fm * h)[..., None, None])
-    rhs = collision_term(f, p, precompute_collisions(geom, p))
+    rhs = collision_term(f, precompute_collisions(geom, p))
     work = np.sum(r * h.conj() * np.asarray(rhs)[..., 0, 0], axis=(0, 1))
 
     x = (z[1:] + z[:-1]) / 2
@@ -200,8 +201,6 @@ def test_xu_conservation_zeroes_deltas():
     """With mom/ene conservation enabled, integrated Δp, ΔE go to zero."""
     import jax.numpy as jnp
 
-    from gyaradax.operators.collisions import conservation_correction
-
     geom = _geom(nvpar=32, nmu=8, ns=8)
     p = _base_params(
         coll_freq=0.1,
@@ -220,19 +219,12 @@ def test_xu_conservation_zeroes_deltas():
     ).astype(jnp.complex128)
 
     rhs_base = collision_rhs(df, out.stencil)
-    corr = conservation_correction(
-        rhs_base,
-        out.mom_factor,
-        out.ene_factor,
-        out.vpar_weight,
-        out.vsq_weight,
-    )
-    rhs = rhs_base + corr
+    rhs = collision_term(df, out)
+    d3v = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * bn
 
     def moments(r):
-        dp = float(jnp.abs(jnp.sum(out.vpar_weight[:, :, :, None, None] * r)))
-        de = float(jnp.abs(jnp.sum(out.vsq_weight[:, :, :, None, None] * r)))
-        return dp, de
+        weights = (vpgr[:, None, None] * d3v, energy * d3v)
+        return [float(jnp.abs(jnp.sum(w[..., None, None] * r))) for w in weights]
 
     (dp0, de0), (dp, de) = moments(rhs_base), moments(rhs)
     assert min(dp0, de0) > 1e-8
@@ -453,23 +445,32 @@ def test_kinetic_conservation_uses_self_collisions():
         te=0.8, coll_freq=0.1, coll_mom_conservation=True, coll_ene_conservation=True
     )
     pre = precompute_collisions(geom, p)
-    assert pre.self_stencil.shape == pre.stencil.shape
     vp = jnp.asarray(geom["vpgr"])[:, None, None]
     fm = _fmax(geom)
     df = jnp.stack([fm * (1.0 + 0.1 * vp + 0.05 * vp**2), fm * (1.0 - 0.2 * vp + 0.05 * vp**2)])
     df = (df[..., None, None] + 0j).astype(jnp.complex128)
-    total = collision_term(df, p, pre)
+    total = collision_term(df, pre)
+    targets, _, coefficients = _collision_pairs(p)
+    mu = jnp.asarray(geom["mugr"])
+    flags = (p.coll_pitch_angle, p.coll_en_scatter, p.coll_friction, p.coll_mass_conserve)
+    d3v = geom["intvp"][:, None, None] * geom["intmu"][None, :, None] * geom["bn"]
+    energy = vp**2 + 2 * mu[None, :, None] * geom["bn"]
     for sp in range(2):
-        self_part = collision_rhs(df[sp], pre.self_stencil[sp])
+        a = tuple(x[sp] for x in targets)
+        own = _build_stencil(
+            geom["vpgr"], mu, geom["bn"], geom["dvp"], 2 * jnp.sqrt(2 * mu[0]),
+            coefficients(a, a)[0], a[4], 1.0, 1.0, *flags,
+        )
+        self_part = collision_rhs(df[sp], own)
         conserved = self_part + total[sp] - collision_rhs(df[sp], pre.stencil[sp])
-        for key, weight in (("momentum", pre.vpar_weight), ("energy", pre.vsq_weight)):
+        for key, weight in (("momentum", vp * d3v), ("energy", energy * d3v)):
             w = weight[..., None, None]
             before = float(jnp.abs(jnp.sum(w * self_part)))
             after = float(jnp.abs(jnp.sum(w * conserved)))
             assert before > 1e-8
             assert after < 1e-12 * before, f"species {sp} {key}: {after:.3e} of {before:.3e}"
     # the inter-species momentum exchange (e-i friction) is kept
-    w = pre.vpar_weight[..., None, None]
+    w = (vp * d3v)[..., None, None]
     assert float(jnp.abs(jnp.sum(w * total[1]))) > 1e-6 * float(jnp.sum(jnp.abs(w * total[1])))
 
 
@@ -481,7 +482,7 @@ def test_pitch_unequal_temperatures_preserves_target_equilibria():
     fm = _fmax(geom)
     energy = geom["vpgr"][:, None, None] ** 2 + 2 * geom["mugr"][None, :, None] * geom["bn"]
     f = jnp.stack([fm, energy * fm], axis=-1)[..., None, :]
-    rhs = collision_term(jnp.stack([f, f]), p, pre)
+    rhs = collision_term(jnp.stack([f, f]), pre)
     np.testing.assert_allclose(rhs, 0, atol=1e-12)
 
 
@@ -579,8 +580,8 @@ def test_pitch_finite_time_relaxation():
         steps = int(np.ceil(time * bound))
 
         def step(_, f):
-            mid = f + (time / (2 * steps)) * collision_term(f, p, pre)
-            return f + (time / steps) * collision_term(mid, p, pre)
+            mid = f + (time / (2 * steps)) * collision_term(f, pre)
+            return f + (time / steps) * collision_term(mid, pre)
 
         final = jax.lax.fori_loop(0, steps, step, jnp.asarray(initial[..., None, :]))
         weight = geom["intmu"][None, :, None, None] * geom["bn"][None, None, :, None]

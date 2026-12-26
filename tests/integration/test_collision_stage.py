@@ -67,7 +67,7 @@ def test_stage_rhs_applies_collisions(closure, krhomax):
 
     rhs_on = ops_on.linear_rhs(df, phi, p_on, apar=apar, bpar=bpar)
     rhs_off = ops_off.linear_rhs(df, phi, p_off, apar=apar, bpar=bpar)
-    expected = collision_term(df, p_on, pre_on.collisions)
+    expected = collision_term(df, pre_on.collisions)
 
     assert float(jnp.max(jnp.abs(expected))) > 0
     if closure != "native" and krhomax == 0.0:

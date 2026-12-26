@@ -13,7 +13,7 @@ from gyaradax.core.state import GKPre
 from gyaradax.operators.fields import sbp_carry, sbp_stage_fields
 from gyaradax.solver import stability
 
-Moments = tuple[Array, Array, Array | None]
+Moments = tuple[Array, Array, Array | None, Array | None]
 StageCarry = tuple[Moments, Array | None] | None
 
 

@@ -17,6 +17,7 @@ from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients, SBPStencil, UpwindFactors
 from gyaradax.core.state import FieldCoefficients, GKPre
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
+from gyaradax.operators.collisions import conserved_moments
 from gyaradax.operators.poisson import (
     ADIABATIC_SURFACE_FLOOR,
     _adiabatic_charge_weight,
@@ -1315,8 +1316,10 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
     device = _volume_factors(geometry, params, pre, device, pair_moments)
     if params.physics.nlapar:
         # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
-        q, t, speed_q = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
-        device = replace(device, skin_q=q, skin_t=t, skin_speed_q=speed_q)
+        q, t, speed_q, conserved = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
+        device = replace(
+            device, skin_q=q, skin_t=t, skin_speed_q=speed_q, skin_conserved=conserved
+        )
     return device
 
 
@@ -1367,6 +1370,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
         skin_q=plane(sbp.skin_q),
         skin_t=plane(sbp.skin_t),
         skin_speed_q=plane(sbp.skin_speed_q),
+        skin_conserved=plane(sbp.skin_conserved),
         link_pairs=pairs,
         link_slot=link_slot,
         ky_face_indices=None,
@@ -1539,7 +1543,7 @@ def _project_lift(fields, pre):
 
 
 def sbp_moments(df, pre: GKPre):
-    """Contract the even field, odd adjoint and optional speed weights over velocity."""
+    """Contract the even field, odd adjoint, optional speed and conservation weights."""
     sbp = pre.sbp
     assert sbp is not None and sbp.t_link is not None and sbp.t_open is not None
     q = even_moment(df, pre)
@@ -1552,12 +1556,12 @@ def sbp_moments(df, pre: GKPre):
     weight = jnp.where(linked, sbp.t_link, sbp.t_open)
     t = parallel_moment(odd, weight)
     speed_q = even_moment(df, pre, sbp.speed_v) if sbp.speed_v is not None else None
-    return q, t, speed_q
+    return q, t, speed_q, conserved_moments(df, pre.collisions)
 
 
 def skin_moments(moments, apar, sbp: SBPCoefficients[jax.Array]):
     """Moments of physical f = g + K A_parallel from those of the evolved g."""
-    skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q)
+    skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q, sbp.skin_conserved)
     return tuple(None if m is None else m + k * apar for m, k in zip(moments, skin))
 
 
@@ -1710,7 +1714,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     assert sbp.skew_taps is not None and sbp.skew_lift is not None
     assert sbp.stream_v is not None and sbp.stream_gradient is not None
     assert sbp.inv_metric is not None and pre.fields.field_vp is not None
-    q, t, speed_q = moments
+    q, t, speed_q, _ = moments
     psi = _gyro_field(phi, bpar, pre)
     if sbp.damping is SBPDamping.UPWIND:
         x = sbp.amplitude * (df + sbp.maxwell * psi)

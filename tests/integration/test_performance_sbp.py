@@ -16,19 +16,20 @@ from tests.support.sbp import _grid_case, _state
 
 
 @pytest.mark.parametrize(
-    "model,scheme,nv,rule",
+    "model,scheme,nv,rule,conserve",
     [
-        ("adiabatic", "curvature", 8, None),
-        ("compressive", "upwind", 32, None),
-        ("bpar_only", "upwind", 9, "balanced"),
-        ("em", "upwind", 9, None),
+        ("adiabatic", "curvature", 8, None, False),
+        ("em", "curvature", 8, None, True),
+        ("compressive", "upwind", 32, None, True),
+        ("bpar_only", "upwind", 9, "balanced", False),
+        ("em", "upwind", 9, None, False),
     ],
 )
-def test_sbp_work_from_real_solver(model, scheme, nv, rule):
+def test_sbp_work_from_real_solver(model, scheme, nv, rule, conserve):
     geometry, params, _, _ = _grid_case(model, nv, rule, ns=19, nmu=3, damping=scheme)
     params = replace(
         params, non_linear=False, fused_linear=True, collisions=True, coll_freq=0.001,
-        coll_freq_override=True,
+        coll_freq_override=True, coll_mom_conservation=conserve, coll_ene_conservation=conserve,
     )
     pre = stage_coefficients(geometry, params)
     g = _state(pre)
@@ -76,7 +77,10 @@ def test_sbp_work_from_real_solver(model, scheme, nv, rule):
                 assert launches[-1]["reads"]["stage_out" if i < 3 else "acc_out"] == g.nbytes
             if row["groups"][0] == ["collision"]:
                 assert launches[0]["writes"]["collision_rhs"] == g.nbytes
-                assert "collision_stencil" not in launches[1]["reads"]
+                assert launches[1]["reads"]["collision_rhs"] == g.nbytes
+                assert not {"collision_stencil", "conserved"} & launches[1]["reads"].keys()
+            owners = [k for k in launches if "conservation" in k["reads"]]
+            assert owners == [k for k in launches if conserve and "collision_stencil" in k["reads"]]
             if row["groups"][-1] == ["RK", "moments"]:
                 assert "stage_out" not in launches[-1]["reads"]
                 if i == 1:

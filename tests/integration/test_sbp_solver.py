@@ -524,7 +524,7 @@ def test_compact_moments(model, idisp, nvpar, asymmetric):
     sbp = pre.sbp
     g = _state(pre)
     f, h, (phi, apar, bpar) = _stage(g, geom, params, pre, ops)
-    q, t, speed_q = sbp_moments(f, pre)
+    q, t, speed_q, _ = sbp_moments(f, pre)
     assert q.shape == t.shape == pre.fields.phi_mu_weight.shape
     assert q.shape[-5] == sbp.inverse_rows.shape[-5] == 1
     assert sbp.stream_gradient.shape == q.shape
@@ -657,7 +657,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     assert correction > 1e-4
 
     rhs, direct_phi, direct_apar, _ = _direct_stage(g, geom, params, pre, ops)
-    np.testing.assert_array_equal(apar, direct_apar)
+    _assert_close(apar, direct_apar, 2e-15)
     _assert_close(phi, direct_phi, 1e-14)
     slope = ops.linear_stage(g, geom, params)[0]
     _assert_close(slope, rhs, 2e-13)

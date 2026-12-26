@@ -266,11 +266,10 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
         collisions = replace(
             result.collisions,
             stencil=layout(collisions.stencil, stencil),
-            self_stencil=layout(collisions.self_stencil, stencil),
             mom_factor=layout(collisions.mom_factor, _VELOCITY),
             ene_factor=layout(collisions.ene_factor, _VELOCITY),
-            vpar_weight=layout(collisions.vpar_weight, _VELOCITY),
-            vsq_weight=layout(collisions.vsq_weight, _VELOCITY),
+            mom_weight=layout(collisions.mom_weight, (*sp, *_VELOCITY)),
+            ene_weight=layout(collisions.ene_weight, (*sp, *_VELOCITY)),
         )
 
     # packed CUDA tables retain the species axis and trailing hi/lo pair
@@ -321,6 +320,7 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
             skin_q=layout(table.skin_q, phase),
             skin_t=layout(table.skin_t, phase),
             skin_speed_q=layout(table.skin_speed_q, phase),
+            skin_conserved=layout(table.skin_conserved, (None, *sp)),
             mu_basis=layout(table.mu_basis, (None, "sp", "mu")),
             volume_basis=layout(table.volume_basis, ("sp", "mu")),
         )

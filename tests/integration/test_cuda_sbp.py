@@ -39,6 +39,14 @@ from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadratu
 
 pytestmark = pytest.mark.cuda
 
+CONSERVING = {
+    "collisions": True,
+    "coll_freq_override": True,
+    "coll_freq": 0.1,
+    "coll_mom_conservation": True,
+    "coll_ene_conservation": True,
+}
+
 
 @pytest.mark.parametrize(
     "model", ["adiabatic", "adiabatic_em", "kinetic", "em", "bpar_only", "compressive"]
@@ -151,6 +159,24 @@ def test_cuda_upwind_volume(model):
             {},
             id="compressive_collisions",
         ),
+        *(
+            pytest.param(
+                "em/nl_em_apar.yaml",
+                19,
+                7,
+                5,
+                {"sbp_damping": damping, **CONSERVING},
+                mesh,
+                marks=[pytest.mark.multi_device] if mesh else [],
+                id=f"conserving_{name}",
+            )
+            for damping, mesh, name in (
+                ("curvature", {}, "curvature"),
+                ("upwind", {}, "upwind"),
+                ("curvature", {"n_gpus_sp": 2}, "species"),
+                ("curvature", {"n_gpus_mu": 2}, "mu"),
+            )
+        ),
     ],
 )
 def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed):
@@ -208,31 +234,36 @@ def test_cuda_sbp_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed)
 
 
 @pytest.mark.parametrize(
-    "model,ns,nv,idisp,quadrature",
+    "model,ns,nv,idisp,quadrature,conserve",
     [
-        ("adiabatic", 8, 8, 2, None),
-        ("kinetic", 18, 12, 1, None),
-        ("kinetic", 19, 9, 2, None),
-        ("adiabatic", 24, 8, 2, None),
-        ("kinetic", 37, 8, 1, None),
-        ("compressive", 21, 8, 2, None),
-        ("compressive", 18, 8, 1, None),
-        ("em", 11, 9, 1, "balanced"),
-        ("compressive", 9, 9, 2, None),
-        ("compressive", 53, 9, 2, None),
+        ("adiabatic", 8, 8, 2, None, False),
+        ("kinetic", 18, 12, 1, None, False),
+        ("kinetic", 19, 9, 2, None, False),
+        ("adiabatic", 24, 8, 2, None, False),
+        ("kinetic", 37, 8, 1, None, False),
+        ("compressive", 21, 8, 2, None, False),
+        ("compressive", 18, 8, 1, None, False),
+        ("em", 11, 9, 1, "balanced", False),
+        ("compressive", 9, 9, 2, None, False),
+        ("compressive", 53, 9, 2, None, False),
+        ("kinetic", 18, 12, 1, None, True),
+        ("compressive", 21, 8, 2, None, True),
     ],
     ids=quadrature_id,
 )
-def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature):
+def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
     """Check physical and mixed inputs, both RK outputs and every carried contraction."""
     geom, params, _, _ = _grid_case(model, nv, quadrature, ns=ns)
     params = replace(params, backend="cuda", disp_vp=0.1, drive_scale=1.0, idisp=idisp)
+    if conserve:
+        params = replace(params, fused_linear=True, **CONSERVING)
     pre = stage_coefficients(geom, params)
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
     plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
+    assert plan.collisions is (CollisionStrategy.FUSED if conserve else CollisionStrategy.OFF)
     moments, fields = sbp_stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
@@ -442,7 +473,7 @@ def test_cuda_sbp_collisions_and_mask(damping, em, conserve, fused):
     ops = create_ops(pre, replace(params, backend="auto"))
     plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.SBP
-    expected = CollisionStrategy.FUSED if fused and not conserve else CollisionStrategy.JAX
+    expected = CollisionStrategy.FUSED if fused else CollisionStrategy.JAX
     assert plan.collisions is expected
     ref = create_ops(pre, replace(params, backend="jax"))
     rhs = ops.linear_stage(g, geom, params)[0]

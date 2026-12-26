@@ -91,8 +91,7 @@ def _boundaries(plan):
         )
     if plan["collisions"] == "separate":
         reasons["collisions → volume"] = (
-            "The volume sweep reads a separate collision RHS. Conservation terms require "
-            "global velocity moments."
+            "The volume sweep reads a separate collision RHS."
         )
     return reasons
 
@@ -130,7 +129,16 @@ def _collision(work, plan, n, nv, nm, skin):
         for key in ("apar", "bessel", "vfac", "maxwell"):
             extra[key] = (16 if key == "apar" else 8) * (n + neighbours) - reads[key]
         repeated["physical reconstruction"] = 6 * (n + neighbours)
-    return Work("collision", flops, reads, {"collision_rhs": 16 * n}, extra, extra_flops=repeated)
+    writes = {"collision_rhs": 16 * n}
+    if "conservation" in work.reads:
+        for key in ("conservation", "conserved"):
+            reads[key], extra[key] = work.reads[key], work.extra_reads[key]
+        # a separate reduction forms the moments before the rate is corrected
+        reads["conserved_input"] = 16 * n
+        writes["conserved_out"] = work.reads["conserved"]
+        flops["conservation correction"] = work.flops["conservation correction"]
+        flops["conserved moments"] = 8 * n
+    return Work("collision", flops, reads, writes, extra, extra_flops=repeated)
 
 
 def _detach_native(work, plan, n):

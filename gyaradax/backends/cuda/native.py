@@ -13,7 +13,7 @@ from gyaradax.backends.cuda import library
 from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
 from gyaradax.backends.cuda.tables import collision_table, electrostatic_tables
 from gyaradax.backends.planning import CollisionStrategy, ExecutionPlan, LinearStrategy
-from gyaradax.operators.collisions import conservation_correction
+from gyaradax.operators.collisions import conservation_correction, conserved_moments
 
 
 def pack_shift_maps(pre):
@@ -186,34 +186,22 @@ def _velocity_call(mesh, name, args, axes, attrs, results, with_mu, *, aliases=N
     return sharding.velocity_map(kernel, mesh, args, axes, specs)
 
 
-def collision_rhs(mesh, df, params, pre):
+def collision_rhs(mesh, df, pre, moments=None):
     """Collision RHS from the collision_rhs kernel, conservation correction in JAX."""
     ns, nkx, nky = df.shape[-3:]
-
-    def apply(stencil):
-        (out,) = _velocity_call(
-            mesh,
-            "gyaradax.stencil.collision_rhs",
-            (df.astype(jnp.complex128), collision_table(stencil, df.shape)),
-            (velocity_axes(df), ("sp", None, "vp", "mu")),
-            dict(ns=np.int32(ns), nxy=np.int32(nkx * nky)),
-            (True,),
-            True,
-        )
-        return out
-
-    term = apply(pre.collisions.stencil)
-    if (params.physics.coll_mom_conservation or params.physics.coll_ene_conservation) and (
-        pre.collisions.mom_factor is not None
-    ):
-        # the correction is taken from the self-collision part, as in collision_term
-        base = (
-            apply(pre.collisions.self_stencil) if pre.collisions.self_stencil is not None else term
-        )
-        term = term + conservation_correction(
-            base, *pre.collisions.weights, pre.collisions.self_groups
-        )
-    return term
+    tables = pre.collisions
+    (term,) = _velocity_call(
+        mesh,
+        "gyaradax.stencil.collision_rhs",
+        (df.astype(jnp.complex128), collision_table(tables.stencil, df.shape)),
+        (velocity_axes(df), ("sp", None, "vp", "mu")),
+        dict(ns=np.int32(ns), nxy=np.int32(nkx * nky)),
+        (True,),
+        True,
+    )
+    if moments is None:
+        moments = conserved_moments(df, tables)
+    return term if moments is None else term + conservation_correction(moments, tables)
 
 
 def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):

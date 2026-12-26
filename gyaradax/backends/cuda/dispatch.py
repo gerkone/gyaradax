@@ -66,11 +66,7 @@ def _ineligible(df, pre, has_em, devices) -> str | None:
 def sbp_collisions(params, pre) -> CollisionStrategy:
     if not collisions_on(params, pre):
         return CollisionStrategy.OFF
-    if (
-        not params.execution.fused_linear
-        or params.physics.coll_mom_conservation
-        or params.physics.coll_ene_conservation
-    ):
+    if not params.execution.fused_linear:
         return CollisionStrategy.JAX
     # the fused SBP sweep can only read local mu neighbours
     if params.execution.n_gpus_mu > 1:

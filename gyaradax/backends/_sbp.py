@@ -13,12 +13,12 @@ from jax.sharding import PartitionSpec
 from gyaradax import sharding
 from gyaradax.backends.cuda import library, native
 from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
-from gyaradax.backends.cuda.tables import collision_table
+from gyaradax.backends.cuda.tables import collision_table, conservation_table
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
-from gyaradax.operators.collisions import collision_term
+from gyaradax.operators.collisions import collision_term, conserved_moments, group_moments
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
@@ -505,7 +505,7 @@ def volume(
         rate = origin_rate(g, params, origin, landau=_landau)
     nsp = g.shape[0] if g.ndim == 6 else 1
     g6 = _complex(g).reshape(nsp, nv, nmu, ns, nx, ny)
-    q, t, speed_q = moments
+    q, t, speed_q, conserved = moments
     psi = sbp._gyro_field(phi, bpar, pre)
     has_apar = apar is not None
     bessel = pre.species.bessel if has_apar else None
@@ -517,9 +517,9 @@ def volume(
     elif collision in (CollisionStrategy.JAX, CollisionStrategy.CUDA):
         f = g_to_f(g, apar, params, pre) if mixed else g
         if collision is CollisionStrategy.CUDA:
-            coll = native.collision_rhs(mesh, f, params, pre)
+            coll = native.collision_rhs(mesh, f, pre, conserved)
         else:
-            coll = collision_term(f, params, pre.collisions, mesh)
+            coll = collision_term(f, pre.collisions, mesh, conserved)
     elif collision is CollisionStrategy.OFF:
         coll = _complex(None)
     else:
@@ -546,6 +546,7 @@ def volume(
     cell = velocity_axes(g)
     full = velocity_axes(g6)
     fused = collision is CollisionStrategy.FUSED
+    conserve = fused and conserved is not None
     inputs = (
         (g6, full),
         (_complex(psi), cell),
@@ -603,6 +604,11 @@ def volume(
         (_real(parseval), ()),
         (_complex(dpsi), cell),
         (_complex(dapar), ()),
+        (_real(conservation_table(pre.collisions, g.shape) if conserve else None), full),
+        (
+            _complex(conserved.reshape(2, nsp, ns, nx, ny) if conserve else None),
+            (None, "sp"),
+        ),
     )
     enabled = (
         not defer,
@@ -613,6 +619,8 @@ def volume(
         rk is not None and has_apar,
         delta,
         delta and has_apar,
+        rk is not None and conserve,
+        rk is not None and conserve,
     )
 
     def sweep(*args):
@@ -636,12 +644,18 @@ def volume(
     specs = tuple(PartitionSpec(*cell) if on else PartitionSpec() for on in enabled)
     partial_axes = tuple(a for a in cell if a != "vp") if partial_shape else ()
     specs += (PartitionSpec(*partial_axes),)
-    total, stage, charge, dual, speed, current, density, flow, partials = _map_blocks(
-        sweep, mesh, operands, specs
+    total, stage, charge, dual, speed, current, density, flow, momentum, energy, partials = (
+        _map_blocks(sweep, mesh, operands, specs)
     )
     if rk is None:
         return total
-    sums = (charge, dual, speed if speed_q is not None else None)
+    if conserved is not None:
+        if conserve:
+            totals = jnp.stack((momentum, energy)).sum(axis=-4, keepdims=True)
+            conserved = group_moments(totals, pre.collisions.self_groups)
+        else:
+            conserved = conserved_moments(total if prev is None else stage, pre.collisions)
+    sums = (charge, dual, speed if speed_q is not None else None, conserved)
     ampere = (
         jnp.sum(current.reshape(nsp, nmu, ns, nx, ny), axis=(0, 1)) if apar is not None else None
     )

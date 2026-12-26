@@ -34,9 +34,12 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     auto up_left = layout.input<Z>(), up_next = layout.input<Z>();
     auto metric = layout.input<double>(), parseval = layout.input<double>();
     auto dpsi = layout.input<Z>(), dapar = layout.input<Z>();
+    auto conservation = layout.input<double>();
+    auto conserved = layout.input<Z>();
     auto out = layout.output(), stage = layout.output(), q = layout.output(), t = layout.output();
     auto speed_q = layout.output(), current = layout.output();
     auto density = layout.output(), flow = layout.output();
+    auto momentum = layout.output(), energy = layout.output();
     auto partials = layout.output<double>();
     if (!layout.complete()) return ffi::Error::InvalidArgument("invalid SBP volume arguments");
     auto shape = layout.shape(g);
@@ -126,6 +129,10 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         moments += check(t, rk ? reduced : 0);
         moments += check(speed_q, rk && has_speed ? reduced : 0);
         moments += check(current, rk && N.has_apar ? reduced : 0);
+        check(conservation, N.conserve ? 4 * count : 0);
+        check(conserved, N.conserve ? 2 * na * ns * nk : 0);
+        moments += check(momentum, rk && N.conserve ? reduced : 0);
+        moments += check(energy, rk && N.conserve ? reduced : 0);
         const bool measured = layout.size(metric);
         const int sample = !measured ? 0 : defer ? 1 : has_prev ? 3 : 4;
         if (measured && (!rk || (!defer && !has_acc))) valid = false;
@@ -193,6 +200,17 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 v.q.value = q(b);
                 v.t.value = t(b);
             }
+            if constexpr (N.conserve) {
+                auto &m = v.conserve.value;
+                const Z *rates = conserved(b);
+                m.table = {conservation(b)};
+                m.momentum = {rates};
+                m.energy = {rates + na * ns * nk};
+                if constexpr (rk) {
+                    m.next_momentum = momentum(b);
+                    m.next_energy = energy(b);
+                }
+            }
             v.coeff = {coeff(b)};
             v.taps = {taps(b)};
             v.stream = {spatial(b)};
@@ -221,13 +239,13 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
             constexpr bool wide = std::is_same_v<Schedule, typename Family::Wide>;
-            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, wide, 0>;
+            using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, 0>;
             static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
             return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
         };
         if constexpr (rk) {
             auto measure = [&]<int Stage>() -> ffi::Error {
-                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, false, Stage>;
+                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, false, Stage>;
                 auto compiled = [&](int threads) {
                     return launch(Recipe::Schedule::plan(ns, moments, shared, threads));
                 };
@@ -239,7 +257,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         }
         return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
     };
-    return dispatch_volume(upwind_rank, bool(layout.size(apar)), is_rk, fused, run);
+    const bool conserve = layout.size(conservation);
+    if (conserve && !fused) return ffi::Error::InvalidArgument("conservation needs fused collisions");
+    return dispatch_volume(upwind_rank, bool(layout.size(apar)), is_rk, fused, conserve, run);
 }
 } // namespace
 

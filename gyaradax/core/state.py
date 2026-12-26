@@ -87,16 +87,11 @@ class NativeCoefficients:
 @dataclass(frozen=True, slots=True)
 class CollisionCoefficients:
     stencil: Array
-    self_stencil: Array | None = None
     self_groups: Array | None = None
     mom_factor: Array | None = None
     ene_factor: Array | None = None
-    vpar_weight: Array | None = None
-    vsq_weight: Array | None = None
-
-    @property
-    def weights(self):
-        return self.mom_factor, self.ene_factor, self.vpar_weight, self.vsq_weight
+    mom_weight: Array | None = None
+    ene_weight: Array | None = None
 
 
 @jax.tree_util.register_dataclass

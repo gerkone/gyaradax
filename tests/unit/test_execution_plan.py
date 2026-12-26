@@ -115,7 +115,7 @@ def test_collision_and_field_selection(caplog):
     caplog.set_level("DEBUG", logger="gyaradax.backends._cuda")
     params = GKParams(adiabatic_electrons=False, fused_linear=True, collisions=True)
     features = dict(
-        shape=(2, 8, 2, 8, 7, 4), collisions=SimpleNamespace(self_stencil=None), phi_weight=True
+        shape=(2, 8, 2, 8, 7, 4), collisions=SimpleNamespace(), phi_weight=True
     )
     plan = _plan(params, **features)
     assert plan.fields is FieldStrategy.MOMENTS
@@ -132,7 +132,7 @@ def test_collision_and_field_selection(caplog):
     assert sbp.fields is FieldStrategy.SBP and sbp.linear is LinearStrategy.SBP
     assert sbp.rk is RKStrategy.SBP and sbp.collisions is CollisionStrategy.FUSED
     conservative = _plan(replace(params, coll_ene_conservation=True), sbp=object(), **features)
-    assert conservative.collisions is CollisionStrategy.JAX
+    assert conservative.collisions is CollisionStrategy.FUSED
 
 
 @pytest.mark.parametrize("sp,mu", [(2, 1), (1, 2), (2, 2)])
@@ -152,7 +152,7 @@ def test_cuda_sbp_collision_halos(sp, mu):
         (2, 8, 4, 9, 7, 4),
         mesh,
         sbp=SimpleNamespace(mu_basis=jax.ShapeDtypeStruct((4, 2, 4, 2), jnp.float64)),
-        collisions=SimpleNamespace(self_stencil=None),
+        collisions=SimpleNamespace(),
     )
     assert plan.rk is RKStrategy.SBP
     assert plan.collisions is (CollisionStrategy.CUDA if mu > 1 else CollisionStrategy.FUSED)
@@ -417,7 +417,7 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
         assert "separate correction buffers" not in caplog.text
     else:
         assert "separate correction buffers" in caplog.text
-    assert [len(e.invars) for e in calls] == [40] * 4
+    assert [len(e.invars) for e in calls] == [42] * 4
     partials = [(4, 16, 5, 3), (0,), (4, 16, 5, 8), (4, 16, 5, 1)]
     assert [e.outvars[-1].aval.shape for e in calls] == (partials if measured else [(0,)] * 4)
     for call in calls:
@@ -461,7 +461,7 @@ def test_supported_plan(case, record_property):
         spectral=SimpleNamespace(mrad=16, mphi=16),
         phi_weight=True if kinetic else None,
         sbp=True if sbp else None,
-        collisions=SimpleNamespace(self_stencil=None) if params.collisions else None,
+        collisions=SimpleNamespace() if params.collisions else None,
         ds=True if case.arithmetic == "ds" else None,
     )
     record_property("requested_plan", case.id)

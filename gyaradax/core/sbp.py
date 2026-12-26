@@ -146,4 +146,5 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     skin_q: T | None = None
     skin_t: T | None = None
     skin_speed_q: T | None = None
+    skin_conserved: T | None = None  # leading (momentum, energy) axis
     origin: OriginFactors | None = None
