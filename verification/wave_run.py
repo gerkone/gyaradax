@@ -13,7 +13,17 @@ from verification.sbp_slab import evolve, periodic_geometry
 from verification.wave_theory import COLLISION_MODES
 
 
-def setup(point, grid, damping, strength, substeps, closure="sbp_4_2_linked"):
+def setup(
+    point,
+    grid,
+    damping,
+    strength,
+    substeps,
+    closure="sbp_4_2_linked",
+    *,
+    ffun=1 / (2 * np.pi),
+    shear=0.0,
+):
     nonlinear = point.case == "N1"
     nx, ny = (5, 3) if nonlinear else (1, 1)
     g = periodic_geometry(
@@ -25,11 +35,14 @@ def setup(point, grid, damping, strength, substeps, closure="sbp_4_2_linked"):
         grid["nvpar"],
         grid["nmu"],
         grid["vpmax"],
-        1 / (2 * np.pi),
+        ffun,
     )
     # The circular geometry builder converts k_theta to ky before we set the unit metric.
     g["krho"] = jnp.arange(ny) * point.k if nonlinear else jnp.array([point.k])
     g["kymax"] = g["krho"][-1]
+    if shear:
+        tilt = 2 * np.pi * shear * g["sgrid"]
+        g["little_g"] = jnp.stack((1 + tilt**2, tilt, jnp.ones_like(tilt)), axis=1)
     g["kthnorm"] = jnp.array(1.0)
     if not nonlinear:
         g["efun"] = jnp.ones_like(g["efun"])

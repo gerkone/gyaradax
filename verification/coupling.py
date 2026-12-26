@@ -10,9 +10,9 @@ from verification.wave_theory import gyro
 SPECIES = ((1.0, 1.0, 1.0), (0.16, -1.0, 1.5))
 
 
-def kinetic_slab(nv, nmu, *, width=1, ny=3, electromagnetic=True):
+def kinetic_slab(nv, nmu, *, ns=8, width=1, ny=3, electromagnetic=True):
     """Unit magnetic field and metric, distinct radial and binormal spacings."""
-    g = periodic_geometry(8, 2 * width + 1, ny, 0.6 * width, 0.8, nv, nmu, 5.0, 1.0)
+    g = periodic_geometry(ns, 2 * width + 1, ny, 0.6 * width, 0.8, nv, nmu, 5.0, 1.0)
     g.update(krho=jnp.linspace(0, 0.8, ny), kymax=0.8, kthnorm=1.0)
     p = kinetic_params(electromagnetic)
     g.update(mas=p.mas, signz=p.signz, tmp=p.tmp, vthrat=p.vthrat, de=p.de)
@@ -101,9 +101,9 @@ def zonal_triad(g):
     return initial, potential, rhs
 
 
-def triad_spectrum(f):
+def triad_spectrum(f, ns=8):
     """Pack the independent amplitudes into the full production slab."""
-    result = np.zeros((*f.shape[1:], 8, 5, 2), complex)
+    result = np.zeros((*f.shape[1:], ns, 5, 2), complex)
     for (x, y), mode in zip(
         ((3, 1), (1, 1), (4, 0), (0, 0)), (f[0], f[1].conj(), f[2], f[2].conj())
     ):
