@@ -1,10 +1,11 @@
-"""Finite-grid references for parallel operators on constant-coefficient chains."""
+"""Finite-grid references for parallel operators on linked chains."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
-from scipy.linalg import eigvalsh, null_space
+from scipy.linalg import block_diag, eigh, eigvalsh, null_space
 
 from verification import orbit_theory as ot
 
@@ -72,6 +73,9 @@ class Chain:
             idx = (start + np.arange(-4, 4)) % self.size
             q[np.ix_(idx, idx)] += correction
         return q
+
+    def form(self, method):
+        return VOLUME_FORMS["native" if self.closure == "native" else method]
 
     def difference(self, order):
         eye = np.eye(self.size)
@@ -149,18 +153,7 @@ class Polarizations:
         self.f = root * (even + odd).reshape(g.shape) / scale
         self.physical = self.f / root
 
-    def dissipation(self, method):
-        """Return difference order and the power form for unit strength."""
-        if method == "upwind":
-            return 3, np.diag(abs(self.c)) / 64
-        if method == "curvature":
-            return 2, self.f.T @ (self.speed * self.f) / 12
-        if method == "native":
-            # acts on f in the equation for g, so the form need not be symmetric
-            return 2, self.project @ (self.speed * self.physical) / 12
-        raise ValueError(method)
-
-    def matrices(self, chain, method):
+    def matrices(self, chain, form):
         """Return the norm-weighted central stage with SAT, volume loss and face loss."""
         c = self.c
         left, right = chain.trace
@@ -168,6 +161,133 @@ class Polarizations:
         central = -np.kron(np.diag(c), chain.q)
         central -= np.kron(np.diag(c.clip(min=0)), a)
         central += np.kron(np.diag(c.clip(max=0)), b)
-        order, matrix = self.dissipation(method)
-        d = chain.difference(order)
+        matrix = form.wave_power(self)
+        d = chain.difference(form.order)
         return central, np.kron(matrix, d.T @ d), np.kron(np.diag(abs(c)), a + b)
+
+
+def carrier(chain):
+    """Use the exact extra null vector when present, otherwise the highest harmonic."""
+    if chain.spurious.shape[1]:
+        return chain.spurious[:, 0]
+    return np.exp(2j * np.pi * (chain.size // 2) * np.arange(chain.size) / chain.size)
+
+
+def kinetic_modes(chain):
+    """Select the fundamental and highest non-null carrier by overlap in the block norm."""
+
+    yield "constant", 0.0, np.ones(chain.size)
+    if chain.spurious.shape[1]:
+        yield "null", 0.0, carrier(chain)
+    k, basis = eigh(-1j * chain.q, np.diag(chain.norm))
+    for label, harmonic in (("resolved", 1), ("edge", (chain.size - 1) // 2)):
+        target = np.exp(2j * np.pi * harmonic * np.arange(chain.size) / chain.size)
+        index = np.argmax(abs(basis.conj().T @ (chain.norm * target)) * (abs(k) > 1e-10))
+        yield label, k[index], basis[:, index]
+
+
+def charge_response(k, me, nv, nm, vmax):
+    """Independent velocity quadrature, polarization and charge in kinetic energy coordinates."""
+    from scipy.special import i0e, j0
+
+    v = (2 * (np.arange(nv) + 0.5) / nv - 1) * vmax
+    u = (np.arange(nm) + 0.5) * vmax / nm
+    fm = np.exp(-(v[:, None] ** 2) - u**2) / np.pi**1.5
+    weight = 4 * np.pi * u * vmax**2 / (nv * nm)
+    mass = np.array([1.0, me])
+    b = 0.5 * np.asarray(k)[..., None] ** 2 * mass
+    polar = (1 - i0e(b)).sum(axis=-1)
+    gyro = j0(np.sqrt(2 * b[..., None]) * u) * np.array([[1], [-1]])
+    charge = gyro[..., None, :] * np.sqrt(fm * weight)
+    return v, u, np.sqrt(fm / weight), charge, polar
+
+
+def electrostatic_stage(chain, form, k, me, scale, strength):
+    """CB6 and CB9. Return field and RHS matrices in cell-major kinetic coordinates.
+
+    The two signs of parallel velocity share one perpendicular node per species.
+    The local energy Hessian is I + b b^T / P, with charge row b and polarization P.
+    """
+
+    n = chain.size
+    _, _, _, b, polar = charge_response(k, me, 2, 1, 2.0)
+    b = b.reshape(n, 4)
+    h = np.eye(4) + b[:, :, None] * b[:, None, :] / polar[:, None, None]
+    v = np.array([-1, 1, -1 / np.sqrt(me), 1 / np.sqrt(me)])
+    metric = block_diag(*h)
+    field = block_diag(*(b / polar[:, None]))
+    central = -np.kron(chain.q, np.diag(v)) @ metric
+    volume = form.electrostatic(chain.difference(form.order), h, v)
+    factor = scale / np.repeat(chain.norm, 4)[:, None]
+    return b, polar, field, factor * central, factor * strength * volume
+
+
+def _raw(d, h, v):
+    return np.kron(d.T @ d, np.diag(abs(v))) / 12
+
+
+def _curvature(d, h, v):
+    return block_diag(*np.linalg.inv(h)) @ _raw(d, h, v)
+
+
+def _characteristic(d, h, v):
+    """Average adjacent absolute flux matrices in kinetic coordinates at each midpoint."""
+    flux = []
+    for local in h:
+        w, u = np.linalg.eigh(local)
+        root = (u * np.sqrt(w)) @ u.T
+        inv = (u / np.sqrt(w)) @ u.T
+        lam, basis = np.linalg.eigh((root * v) @ root)
+        lift = inv @ basis
+        flux.append((lift * abs(lam)) @ lift.T)
+    # forward third differences have their midpoint between cells i+1 and i+2
+    average = (np.roll(flux, -1, axis=0) + np.roll(flux, -2, axis=0)) / 2
+    d = np.kron(d, np.eye(len(v)))
+    return d.T @ block_diag(*average) @ d @ block_diag(*h) / 64
+
+
+@dataclass(frozen=True)
+class VolumeForm:
+    """Unit-strength weak forms on P4 polarizations and electrostatic kinetic coordinates."""
+
+    order: int
+    wave_power: Callable
+    electrostatic: Callable
+    nyquist_rates: Callable | None = None
+
+
+VOLUME_FORMS = {
+    "native": VolumeForm(
+        2,
+        lambda w: w.project @ (w.speed * w.physical) / 12,
+        _raw,
+        lambda n, me, d: (4 / 3) * d * n / (2 * np.pi) * np.array([1, 1 / np.sqrt(me)]),
+    ),
+    "curvature": VolumeForm(2, lambda w: w.f.T @ (w.speed * w.f) / 12, _curvature),
+    "upwind": VolumeForm(3, lambda w: np.diag(abs(w.c)) / 64, _characteristic),
+}
+
+
+def kinetic_root(point, grid, kpar, guess):
+    """CB7 discrete growing root and unit-potential distribution."""
+    from verification.common import dispersion_zero
+
+    me = point.species[1][0]
+    v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
+    z = np.array([1, -1])[:, None, None]
+    energy = v[:, None] ** 2 + u**2
+    drift = point.k * point.drift * z * (v[:, None] ** 2 + u**2 / 2)
+    resonance = drift + kpar * v[None, :, None] / np.sqrt(np.array([1, me]))[:, None, None]
+    drive = point.k * z * np.array([s[5] for s in point.species])[:, None, None] * (energy - 1.5)
+
+    def state(w):
+        return b * (resonance - drive) / (w - resonance)
+
+    def equation(pair):
+        residual = np.sum(b * state(complex(*pair))) / polar - 1
+        return residual.real, residual.imag
+
+    w = complex(*dispersion_zero(equation, [guess.real, guess.imag]))
+    if w.imag <= 0:
+        raise FloatingPointError("Expected the growing kinetic drift branch")
+    return w, lift * state(w)

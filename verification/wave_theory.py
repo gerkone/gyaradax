@@ -120,7 +120,7 @@ def quadrature(order):
     return y, wy, u, wu / np.sqrt(np.pi)
 
 
-def response(model, w, order=48):
+def response(model, w, order=48, *, drift_kpar=0.0):
     """Field residual and gyroaveraged physical f moments, one column per field.
 
     Landau-contour integration in x=v_parallel/v_Ts, Laguerre in y. For K7
@@ -137,8 +137,12 @@ def response(model, w, order=48):
         a = model.k * t / z
         if model.drift:
             d = model.k * model.drift * t / z * (u[:, None] + y / 2)
-            h = (w - a * (rn + rt * (u[:, None] + y - 1.5))) / (w - d)
-            integrals = [wu @ h, np.zeros_like(y), (u * wu) @ h]
+            numerator = w - a * (rn + rt * (u[:, None] + y - 1.5))
+            shift = drift_kpar * v * np.sqrt(u[:, None])
+            plus = numerator / (w - d - shift)
+            minus = numerator / (w - d + shift)
+            h = (plus + minus) / 2
+            integrals = [wu @ h, (np.sqrt(u) * wu) @ ((plus - minus) / 2), (u * wu) @ h]
         else:
             xi = w / v
             # L_p = <x^p/(w-v*x)>, using polynomial division.
@@ -169,9 +173,9 @@ def response(model, w, order=48):
     return matrix, np.array(moments)
 
 
-def root(model, guess, order=48):
+def root(model, guess, order=48, *, drift_kpar=0.0):
     def residual(pair):
-        matrix, _ = response(model, complex(*pair), order)
+        matrix, _ = response(model, complex(*pair), order, drift_kpar=drift_kpar)
         det = np.linalg.det(matrix) / (model.k**2 if model.beta else 1)
         return det.real, det.imag
 

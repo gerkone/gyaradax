@@ -1,4 +1,4 @@
-"""Checkerboard verification on the production JAX stage and K7 RK4 path."""
+"""Checkerboard verification on the JAX linear, nonlinear and RK4 paths."""
 
 import argparse
 import json
@@ -17,8 +17,9 @@ from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import NATIVE_DISP, SBP_DISP
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import stage_coefficients
+from verification import kinetic_checkerboard as kinetic
 from verification import orbit_run, orbit_theory, wave_run, wave_theory
-from verification.checkerboard_theory import Chain, Polarizations
+from verification.checkerboard_theory import Chain, Polarizations, carrier
 from verification.sbp_slab import evolve, relink
 
 
@@ -180,13 +181,13 @@ def _path(generator, mode, seed, duration, count):
     return values.reshape(count + 1, 4, size)
 
 
-def _spectrum(chain, waves, central, total, method, strength):
+def _spectrum(chain, waves, central, total, form, strength):
     """CB3. Record the complex Rayleigh quotient and non-Fourier remainder."""
     n = chain.size
     k = np.arange(n // 2 + 1)
     theta = 2 * np.pi * k / n
     modes = np.exp(1j * theta[:, None] * np.arange(n))
-    order, matrix = waves.dissipation(method)
+    order, matrix = form.order, form.wave_power(waves)
     rows = []
     for i, c in enumerate(waves.c):
         sl = slice(i * n, (i + 1) * n)
@@ -219,7 +220,7 @@ def _periodic(chain, waves, generator):
     if chain.spurious.shape[1] != int(n % 2 == 0):
         raise AssertionError("Unexpected periodic nullity")
     harmonic = np.exp(2j * np.pi * np.arange(n) / n)
-    seed = chain.spurious[:, 0] if n % 2 == 0 else harmonic ** (n // 2)
+    seed = carrier(chain)
     rows = []
     for i, c in enumerate(waves.c):
         if chain.blocks == 1:
@@ -315,7 +316,7 @@ def slab_cases(chain, method, strength, waves=None):
     """Compare the full reduced operator with theory before measuring trajectories."""
     waves = Polarizations() if waves is None else waves
     central, total, probe = _probe(chain, waves, method, strength)
-    form = "native" if chain.closure == "native" else method
+    form = chain.form(method)
     ref, volume, faces = waves.matrices(chain, form)
     weight = np.tile(chain.norm, 4)[:, None]
     stage = weight * total
@@ -324,7 +325,7 @@ def slab_cases(chain, method, strength, waves=None):
         "damping": np.max(abs(weight * (central - total) - strength * volume)),
         "balance": np.max(abs(stage + stage.T + faces + strength * (volume + volume.T))),
     }
-    mixing = strength * waves.dissipation(form)[1]
+    mixing = strength * form.wave_power(waves)
     decoupled = not np.any(mixing - np.diag(np.diag(mixing)))
     rows = [
         dict(
@@ -348,7 +349,21 @@ def slab_cases(chain, method, strength, waves=None):
     return rows
 
 
-def suite(ns, method, strength, waves=None, *, closure="sbp_4_2_linked"):
+CASES = tuple(f"CB{i}" for i in range(1, 10))
+
+
+def suite(
+    ns,
+    method,
+    strength,
+    waves=None,
+    *,
+    closure="sbp_4_2_linked",
+    cases=CASES,
+    me=0.04,
+    kperp=0.1,
+    shear=1.0,
+):
     """Run one resolution with separate mathematical and suppression checks.
 
     The native closure has no damping variants and no reference for open ends.
@@ -359,21 +374,49 @@ def suite(ns, method, strength, waves=None, *, closure="sbp_4_2_linked"):
         raise ValueError("Checkerboard verification requires FP64")
     if ns < 10 or strength < 0 or not np.isfinite(strength):
         raise ValueError("Expected ns >= 10 and a finite nonnegative strength")
+    if not cases or not set(cases) <= set(CASES):
+        raise ValueError("Expected a nonempty selection from CB1 through CB9")
+    if min(me, kperp) <= 0 or not np.isfinite([me, kperp, shear]).all():
+        raise ValueError("Expected positive mass and wavenumber and finite shear")
     rows = []
 
     def attempt(source, run, *args):
         try:
-            rows.extend(run(*args))
+            result = run(*args)
+            for row in result:
+                if not all(
+                    np.isfinite(v).all() for v in jax.tree.leaves(row) if not isinstance(v, str)
+                ):
+                    raise FloatingPointError(f"Nonfinite {row['case']} result")
+            rows.extend(result)
         except FloatingPointError as error:
             rows.append({"case": "unresolved", "source": source, "reason": str(error)})
 
-    if ns % 2 == 0:
+    if "CB1" in cases and ns % 2 == 0:
         attempt("driven", lambda: [driven(ns, method, strength, closure=closure)])
-    shapes = [(1, True), (2, True)] + [(2, False)] * (closure != "native")
+    shapes = [(1, True)] if set(cases).intersection(("CB2", "CB3", "CB4")) else []
+    if "CB4" in cases:
+        shapes.append((2, True))
+    if "CB5" in cases and closure != "native":
+        shapes.append((2, False))
     for chain in (Chain(ns, *shape, closure) for shape in shapes):
         attempt(_label(chain.blocks, chain.closed), slab_cases, chain, method, strength, waves)
+    rows = [r for r in rows if r["case"] in (*cases, "operator", "unresolved")]
+    slab = Chain(ns, closure=closure)
+    if "CB6" in cases:
+        attempt("CB6", lambda: [kinetic.separation(slab, method, strength, kperp, me)])
+    if "CB7" in cases:
+        attempt("CB7", kinetic.dispersion, slab, method, strength, me)
+    if "CB8" in cases:
+        attempt("CB8", kinetic.transfer, slab, method, strength)
+    if "CB9" in cases:
+        attempt("CB9", kinetic.connection, slab, method, strength, kperp, me, shear)
+    if not rows:
+        raise ValueError("No requested case applies to this closure and grid")
     return {
         "ns": ns,
+        "cases": list(cases),
+        "kinetic": {"me": me, "kperp": kperp, "shear": shear},
         "parallel_closure": closure,
         "damping": None if closure == "native" else method,
         "strength": strength,
@@ -406,6 +449,18 @@ def assess(rows, strength):
             checks["support " + label] = row["leakage"] < 1e-12
         if case == "unresolved":
             checks["resolved " + row["source"]] = False
+        if case in ("CB6", "CB7", "CB8", "CB9"):
+            label = str(row.get("mode", row.get("parents", row.get("q", ""))))
+            for key, error in row["errors"].items():
+                checks[f"{case} {key} {label}".strip()] = error < 1e-10
+        if case == "CB7":
+            if label in ("edge", "null", "resolved"):
+                checks[f"CB7 carrier {label}"] = (
+                    row["high"] < 0.5 if label == "resolved" else row["high"] > 0.5
+                )
+            checks[f"CB7 shielding {label}"] = row["shielding_error"] < 0.01
+            for key in ("gamma", "omega"):
+                checks[f"CB7 {key} {label}"] = abs(row[key] / row[key + "_ref"] - 1) < 0.01
         if case == "CB3":
             for branch in row["branches"]:
                 checks[f"symbol {branch['c']}"] = branch["symbol_error"] < 1e-11
@@ -436,21 +491,26 @@ def assess(rows, strength):
 
 
 def refinement(coarse, fine):
-    """Compare smooth transits and packets on two grids of like parity."""
+    """Compare smooth transits, packets and kinetic parallel wavenumbers on like grids."""
     a, b = coarse["ns"], fine["ns"]
-    settings = ("parallel_closure", "damping", "strength", "variant", "poles")
+    settings = (coarse.keys() | fine.keys()) - {"ns", "rows", "checks", "refinement"}
     if (
         a >= b
         or a % 2 != b % 2
         or any(not np.array_equal(coarse.get(k), fine.get(k)) for k in settings)
     ):
-        raise ValueError("Expected increasing grids of like parity with the same damping")
+        raise ValueError("Expected increasing grids of like parity and matching settings")
     if [r["case"] for r in coarse["rows"]] != [r["case"] for r in fine["rows"]]:
         return {"comparable cases": False}
     # decoupled branches give both fields the profile of g
     decoupled = any(r["case"] == "operator" and r["decoupled"] for r in coarse["rows"])
     checks = {}
     for first, last in zip(coarse["rows"], fine["rows"], strict=True):
+        if first["case"] == "CB7" and first["mode"] == "resolved":
+            target = 0.1 * np.sqrt(coarse["kinetic"]["me"])
+            checks["CB7 resolved wavenumber"] = abs(last["kpar"] / target - 1) < max(
+                abs(first["kpar"] / target - 1), 1e-12
+            )
         if first["case"] == "CB4":
             label = f"{first['blocks']} blocks c={first['c']}"
             checks["transit " + label] = last["transit_error"] < first["transit_error"]
@@ -473,13 +533,30 @@ def main():
     )
     parser.add_argument("--damping", choices=[*SBPDamping], default=SBPDamping.CURVATURE)
     parser.add_argument("--strength", type=float, help="Production default of the closure if unset")
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    parser.add_argument(
+        "--me", type=float, default=0.04, help="Electron to ion mass ratio in CB6, CB7 and CB9"
+    )
+    parser.add_argument(
+        "--kperp", type=float, default=0.1, help="CB6 wavenumber and CB9 central wavenumber"
+    )
+    parser.add_argument("--shear", type=float, default=1.0, help="CB9 metric shear")
     args = parser.parse_args()
     if args.strength is None:
         args.strength = NATIVE_DISP if args.closure == "native" else SBP_DISP
     enable_x64()
     previous, passed = {}, True
     for ns in args.ns:
-        result = suite(ns, args.damping, args.strength, closure=args.closure)
+        result = suite(
+            ns,
+            args.damping,
+            args.strength,
+            closure=args.closure,
+            cases=args.cases,
+            me=args.me,
+            kperp=args.kperp,
+            shear=args.shear,
+        )
         if ns % 2 in previous:
             coarse = previous[ns % 2]
             result["refinement"] = {"from_ns": coarse["ns"], "checks": refinement(coarse, result)}

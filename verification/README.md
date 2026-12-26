@@ -5,7 +5,7 @@ A case specifies initial conditions, an observable and a prediction derived from
 | Cases | Prediction |
 |---|---|
 | [Slab](../docs/numerics/sbp-upwind.md#two-analytic-slab-checks) | Electromagnetic propagation speeds and nonlinear recurrence amplitudes |
-| [CB1–CB5](#checkerboards-cb1-to-cb5) | Driven checkerboard, characteristic damping, near-Nyquist response, smooth contamination and open-chain energy |
+| [CB1 to CB9](#checkerboards-cb1-to-cb9) | Driven checkerboards, characteristic damping, wave and packet accuracy, charge separation, kinetic response, zonal transfer and shear |
 | [P1–P4, D1–D3, M1–M4 and T1](../docs/validation/orbits.md) | Characteristics, signed phases, orbit periods and cancellation identities |
 | [K1–K7, E1–E4, C2 and N1](../docs/validation/waves.md) | Dispersion roots, polarization, pitch scattering and nonlinear transfer |
 | [K1, E1, Z1–Z4, C1 and S1–S2](../notebooks/validation/README.md) | Wave, zonal and collision predictions for the four analytical notebooks |
@@ -28,7 +28,7 @@ python -m pytest -q tests/regression/test_orbit_wave.py
 
 Keep parameter tuning, comparisons against other solvers as the target, transport statistics and batch orchestration outside this package.
 
-## Checkerboards (CB1 to CB5)
+## Checkerboards (CB1 to CB9)
 
 Run the [checkerboard suite](checkerboard.py) from the checkout root. It needs no archived distributions or CUDA library. Each output line is a JSON object for one resolution, including failed checks. Read `checks` and `refinement.checks` for the decisions. The CLI runs every grid, records a nonfinite case as a failed `resolved` check, and exits with status one if any check fails. It defaults to the production closure, damping and strength. Select the operator with `--closure` and `--damping`. Use at least ten cells per block and increase the grids within each parity. Use `--damping curvature` or `--damping upwind` and set `--strength` explicitly when comparing different normalizations.
 
@@ -40,7 +40,7 @@ python -m verification.checkerboard --ns 16 32 --closure native
 python -m pytest -q tests/regression/test_sbp_slab.py -k checkerboard
 ```
 
-The cases, observables and checks are the same for every parallel operator. An operator enters through its norm, derivative and damping form in the reference. A new one needs these three. The native closure is centred FD4 with a uniform norm on periodic lines. It adds the fourth difference of $f$ to the equation for $g$, which gives the form $(MHG)^* U f/12$. This form need not be symmetric. Its open ends have no discrete energy balance, so it skips CB5. All cases are collisionless and use a frozen Fourier origin with SBP, FP64 and unit length per parallel block. The [reference](checkerboard_theory.py) constructs $Q=ND$ in NumPy. For linked SBP it solves for the minimum weighted norm skew correction using the polynomial moments and the [known cubic residual](../docs/numerics/index.md#sbp-linked-interfaces). The open ends use the prescribed one-sided coefficients. The production JAX stage never supplies the expected derivative, damping, speeds or null vectors. The norm, end coefficients and cubic residual are those of the documented scheme, so these cases verify its implementation and not the choice of coefficients.
+The cases, observables and checks are the same for every parallel operator. An operator enters through its norm, derivative and damping forms in the reference. The native closure is centred FD4 with a uniform norm on periodic lines. It adds the fourth difference of $f$ to the equation for $g$, which gives the form $(MHG)^* U f/12$. This form need not be symmetric. Its open ends have no discrete energy balance, so it skips CB5. All cases are collisionless and use a frozen Fourier origin with SBP, FP64 and unit length per parallel block. The [reference](checkerboard_theory.py) constructs $Q=ND$ in NumPy. For linked SBP it solves for the minimum weighted norm skew correction using the polynomial moments and the [known cubic residual](../docs/numerics/index.md#sbp-linked-interfaces). The open ends use the prescribed one-sided coefficients. The production JAX stage never supplies the expected derivative, damping, speeds or null vectors. The norm, end coefficients and cubic residual are those of the documented scheme, so these cases verify its implementation and not the choice of coefficients.
 
 ### CB1. Driven null mode
 
@@ -65,9 +65,40 @@ In unit free-energy coordinates let $G$ collect the analytic waves, $M$ be the k
 
 Refinement checks require smaller CB4 transit errors, CB4 upper-band fractions (or fractions below $10^{-24}$, which is roundoff) and CB5 smooth packet energy errors on the finer grid. If the damping does not couple the branches the fields repeat the profile of $g$, so only $g$ is checked. CB3 is checked on each grid. At fixed physical wavenumber the projected damping scales asymptotically as $n^{-5}$ for sixth differences and $n^{-3}$ for curvature. At fixed grid-relative wavenumber it scales as $n$. Keep even and odd series separate. Two odd blocks together have an even cell count.
 
+### Kinetic electrostatic cases (CB6 to CB9)
+
+Run the [kinetic cases](kinetic_checkerboard.py) separately with `--cases` or omit the selection for the entire family. CB1 applies only on even grids and CB5 requires a closure with an open-end reference. Selecting only inapplicable cases is an error.
+
+```sh
+export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
+python -m verification.checkerboard --cases CB6 CB7 CB8 CB9 --ns 16 17 32 33
+python -m verification.checkerboard --cases CB6 CB9 --ns 16 32 --closure native --me 0.0002724486 --kperp 0.05
+python -m verification.checkerboard --cases CB6 CB9 --ns 16 32 --damping upwind --shear 0.35
+```
+
+Use `--me` for $m_e/m_i$ in CB6, CB7 and CB9 (default 0.04), `--kperp` for the central wavenumber in CB6 and CB9 (default 0.1) and `--shear` for CB9 (default 1). The kinetic checks require maximum absolute error divided by $\max(1,\max|\mathrm{reference}|)$ below $10^{-10}$ unless stated otherwise. The reference checks verify the implementation. A passing result can include transient amplification or a growing numerical mode. The reported initial damped rates and finite-window maxima are diagnostics.
+
+**CB6. Charge separation.** Take a uniform, periodic, undriven slab with unit temperatures and densities, opposite unit charges, two parallel velocities $\pm1$ in each species' thermal units and one magnetic moment at $\mu=1/2$. This discrete velocity model isolates the parallel stage. Start with signed gyroaveraged ion and electron charges $+u$ and $-u$ on the same carrier $u$, so $\phi(0)=0$. Use the actual extra derivative null vector on even grids and the highest harmonic on odd grids. Quasineutrality is $P\phi=\rho_i+\rho_e$ with $P=\sum_s[1-\Gamma_0(m_s k_\perp^2/2)]$.
+
+For the periodic native stencil on an even grid, the derivative annihilates $u=(-1)^j$ up to normalization and sign. At strength $d$ the two charges decay independently with $\nu_i=4dn/(3\cdot2\pi)$ and $\nu_e=\nu_i/\sqrt{m_e}$. Verify the entire signed response $P\phi=(e^{-\nu_i t}-e^{-\nu_e t})u$. For unequal speeds and positive strength the peak is at $t_*=\log(\nu_e/\nu_i)/(\nu_e-\nu_i)$. Increasing $d$ moves that peak earlier without reducing its height.
+
+For every operator probe all $4n$ columns of the production field solve and central and damped RHS. Independently construct the matrices in coordinates $x=\sqrt{w/F_M}f$, where $w$ is velocity quadrature weight, $b=ZJ_0\sqrt{wF_M}$ and $H=I+bb^T/P$. With $a=1/(2\pi q)$ and signed velocities $V$, the central generator is $-a(D\otimes V)H$. Compare the two exponential trajectories at 65 times from zero to $2t_*$ at $q=1$, using the equal-speed limit for equal masses and one ion cell transit for zero strength. These are sampled peaks over a common window at fixed strength. A maximum at the endpoint can still be growing. Report the potential norm, signed species projections at peak potential as real and imaginary pairs, constant leakage, and the gain and initial logarithmic derivative of $\|x\|_N^2+\|\sqrt P\phi\|_N^2$.
+
+**CB7. Driven kinetic response.** Add kinetic electrons without gradients to the K7 constant-curvature model, with $R/L_{Ti}=8$, $k_\perp=0.25$, unit temperatures and densities. Set $a=0.1\sqrt{m_e}/(2\pi)$ to hold the fundamental electron transit frequency fixed as the mass changes. Test the constant mode, the extra null mode where present, and the non-null derivative eigenvectors of greatest norm-weighted overlap with the fundamental and highest non-Nyquist harmonic. Require a majority of Fourier power in the upper band for the grid-scale modes and outside it for the fundamental. On refinement check convergence of the fundamental effective wavenumber to $2\pi a$.
+
+For $Du=i\kappa u$ use $k_\parallel=a\kappa$. Find the growing root from the [wave response](wave_theory.py) by integrating both signs of $v_\parallel$ at 48 Gaussian nodes in each squared velocity. Independently solve the finite quadrature dispersion relation on $32\times64$ velocity cells extending to four thermal speeds. Launch its unit-potential eigenfunction and require the complete undamped RHS to equal $-i\omega f$ and the potential to equal $u$. Compare the measured complex electron charge per unit potential, growth and signed frequency against the continuum predictions to 1% each. With damping report the initial projected rate, departure from the launch profile and fractional free-energy rate contributed by damping. These slopes do not establish an asymptotic eigenvalue.
+
+**CB8. Zonal transfer.** Give the two parents in the [N3 triad](../docs/validation/coupling.md) profiles $(1,1)$, $(1,u)$ and $(u,u)$. The local bracket predicts the product of those profiles times the independent N3 convolution. Check every distribution coefficient, its conjugate and the complex zonal potential derivative. The square of the SBP null vector can vary along the line. On odd grids the product of the two highest harmonics is a resolved harmonic. This checks instantaneous transfer, without inferring nonlinear saturation.
+
+**CB9. Connection length and shear.** Prescribe $k_\perp^2=k_0^2(1+\hat s^2\theta^2)$ at cell centres on one periodic turn. Check the local response $u/P(\theta)$ to a unit ion charge carrier and the complete two-velocity matrices, including spatially varying gyroaverages. Holding the metric fixed, require $qA(q)=A(1)$ for the full generator at $q=4$. This separates connection length from the metric. It does not model twist-and-shift across a toroidal chain or assert a monotonic dependence of banding on shear.
+
+### Adding an operator
+
+Supply the production closure and its independent norm and derivative in `Chain`. Register the unit-strength difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. The optional `nyquist_rates` supplies a further closed-form charge check when the even carrier decays independently by species. A new damping form on an existing closure does not require changing the cases or their thresholds. Keep the references independent of production coefficients.
+
 ### Diagnostics
 
-Pass a profile with cells in connected order on the last axis to `Chain.diagnostics`. For distributions supply free-energy coordinates on the leading axes. Use fields separately. Both slab fields are present, while K7 is electrostatic. Neither case has magnetic compression. The diagnostics are undefined on a zero profile.
+Pass a profile with cells in connected order on the last axis to `Chain.diagnostics`. For distributions supply free-energy coordinates on the leading axes. Use fields separately. CB2 to CB5 include both slab fields. CB1 and CB6 to CB9 are electrostatic. None has magnetic compression. The diagnostics are undefined on a zero profile.
 
 - `chi6` is the periodic squared third-difference norm divided by 64 times the squared Euclidean norm. It is $\sin^6(\theta/2)$ for a harmonic.
 - `chi6_sbp` uses the SBP norm and the largest generalized eigenvalue of the third-difference form. Open chains omit differences crossing physical ends.

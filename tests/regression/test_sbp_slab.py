@@ -1,13 +1,14 @@
 """Analytic discrete-velocity checks, independent of archived simulations."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from gyaradax.core.params import SBP_DISP
 from verification import checkerboard as cb
-from verification.checkerboard_theory import Chain, Polarizations
+from verification.checkerboard_theory import VOLUME_FORMS, Chain, Polarizations
 from verification.sbp_slab import check, recurrence
 
 pytestmark = pytest.mark.verification
@@ -134,7 +135,7 @@ def test_checkerboard_detects_damping_error():
     central, total, _ = cb._probe(chain, waves, "upwind", SBP_DISP)
     for scale, passes in ((1.0, True), (1 + 1e-6, False)):
         rate = central + scale * (total - central)
-        row = cb._spectrum(chain, waves, central, rate, "upwind", SBP_DISP)
+        row = cb._spectrum(chain, waves, central, rate, chain.form("upwind"), SBP_DISP)
         checks = cb.assess([row], SBP_DISP)
         assert all(checks[f"projected damping {c}"] == passes for c in waves.c)
 
@@ -155,9 +156,61 @@ def test_checkerboard_reports_failures(monkeypatch, capsys):
         raise FloatingPointError("nonfinite")
 
     monkeypatch.setattr(cb, "driven", unresolved)
-    monkeypatch.setattr(cb, "slab_cases", lambda *args: [])
-    monkeypatch.setattr("sys.argv", ["checkerboard", "--ns", "16", "32"])
+    monkeypatch.setattr("sys.argv", ["checkerboard", "--ns", "16", "32", "--cases", "CB1"])
     assert cb.main() == 1
     reports = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["ns"] for r in reports] == [16, 32]
     assert not any(r["checks"]["resolved driven"] for r in reports)
+
+
+@pytest.mark.parametrize("closure,method", OPERATORS)
+def test_checkerboard_kinetic_cases(closure, method):
+    result = cb.suite(16, method, 0.1, closure=closure, cases=("CB6", "CB7", "CB8", "CB9"))
+    assert all(result["checks"].values()), result["checks"]
+    rows = result["rows"]
+    (separation,) = [r for r in rows if r["case"] == "CB6"]
+    if closure == "native":
+        assert separation["peak_charge"] == pytest.approx(0.8 * 5 ** (-0.25))
+        assert separation["peak_energy_gain"] > 1
+    else:
+        assert separation["peak_energy_gain"] <= 1 + 1e-10
+    modes = {r["mode"]: r for r in rows if r["case"] == "CB7"}
+    assert modes["null"]["gamma"] == pytest.approx(modes["constant"]["gamma"])
+    assert modes["edge"]["high"] > 0.9 and modes["resolved"]["high"] < 0.01
+    triads = {r["parents"]: r["zonal"] for r in rows if r["case"] == "CB8"}
+    assert triads["mixed"]["null"] == pytest.approx(1)
+    assert triads["smooth"]["high"] < 1e-24
+    assert triads["pair"]["null"] < 1e-24
+    assert [r["q"] for r in rows if r["case"] == "CB9"] == [1, 4]
+
+
+def test_checkerboard_kinetic_odd_and_equal_masses():
+    control = cb.suite(
+        17, "curvature", 0.0, cases=("CB6", "CB7", "CB8", "CB9"), me=1.0, kperp=0.2, shear=0.0
+    )
+    assert all(control["checks"].values()), control["checks"]
+    assert control["rows"][0]["peak_charge"] < 1e-10
+    assert not any(row.get("mode") == "null" for row in control["rows"])
+    pair = next(r for r in control["rows"] if r.get("parents") == "pair")
+    assert pair["zonal"]["high"] < 1e-24
+    assert pair["zonal"]["chi6"] == pytest.approx(np.sin(np.pi / 17) ** 6)
+
+
+def test_checkerboard_kinetic_failure(monkeypatch):
+    def invalid(*args):
+        return {"case": "CB6", "peak_phi": np.nan}
+
+    monkeypatch.setattr(cb.kinetic, "separation", invalid)
+    result = cb.suite(16, "curvature", 0.1, cases=("CB6",))
+    assert result["checks"] == {"resolved CB6": False}
+    for case in ("CB6", "CB8", "CB9"):
+        assert not all(cb.assess([{"case": case, "errors": {"field": 1e-5}}], 0.1).values())
+
+
+def test_checkerboard_rejects_mismatched_volume(monkeypatch):
+    form = VOLUME_FORMS["curvature"]
+    wrong = replace(form, electrostatic=lambda *args: 1.01 * form.electrostatic(*args))
+    monkeypatch.setitem(VOLUME_FORMS, "curvature", wrong)
+    checks = cb.suite(12, "curvature", 0.1, cases=("CB6",))["checks"]
+    assert checks["CB6 central"] and checks["CB6 field"]
+    assert not checks["CB6 damping"] and not checks["CB6 trajectory"]
