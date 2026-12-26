@@ -117,5 +117,5 @@ def test_two_processes_match_one(tmp_path, axes, closure):
     assert one.keys() == two.keys()
     assert np.any(one["step_000006.df"]) and one["dt_history.retries"][4] >= 1
     for key, value in one.items():
-        atol = 1e-12 * np.max(np.abs(value), initial=0.0)
+        atol = 1e-12 * np.nanmax(np.abs(value), initial=0.0)
         np.testing.assert_allclose(two[key], value, rtol=0, atol=atol, err_msg=key)
