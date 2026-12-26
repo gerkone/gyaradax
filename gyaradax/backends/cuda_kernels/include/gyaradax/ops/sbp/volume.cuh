@@ -6,6 +6,7 @@
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
 #include <gyaradax/types/sbp.cuh>
+#include <gyaradax/execution/sbp/volume.cuh>
 
 namespace sbp {
 using stencil::diff;
@@ -88,8 +89,8 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.has_apar && rk, VelocityFactor, 2> ampere_v;
     [[no_unique_address]] OptionalField<N.has_apar && rk, GyroFactor, 3> ampere_gyro;
     [[no_unique_address]] OptionalField<N.has_apar, bool> mixed;
-    view<const double, coeff_index, 6> coeff;
-    view<const double, coeff_index, stencil::Velocity5::size> taps;
+    view<const double, coeff_index, volume_coeffs> coeff;
+    view<const double, coeff_index, volume_taps> taps;
     view<const double, stream_row_index, N.stream_width()> stream;
     VelocityFactor envelope;
     view<const double, boundary_index> trace;
@@ -107,40 +108,26 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<rk, Z *__restrict__, 2> t;
     [[no_unique_address]] OptionalField<N.has_apar && rk, Z *__restrict__, 3> current;
     int nv, nm, ns, nk, count, nf, face_rank, na, reduced;
+    // points of one velocity plane, alone and three planes ahead, and its cells
+    size_t plane, ahead;
+    int plane_cells;
     [[no_unique_address]] OptionalField<rk, Measurement> measure;
     [[no_unique_address]] OptionalField<N.conserve, Conservation> conserve;
 
-    __host__ __device__ int current_slot() const {
-        if constexpr (N.upwind())
-            return 2;
-        else
-            return 2 + (cur.value.speed_q != nullptr);
-    }
-
-    __host__ __device__ int conserved_slot() const { return current_slot() + N.has_apar; }
-
-    // Derive storage from the bound outputs. Making the RK count static
-    // increases register spills in the upwind sweep.
-    __host__ __device__ int moment_count() const {
-        if constexpr (!N.rk)
-            return 0;
-        else
-            return q.value ? conserved_slot() + 2 * N.conserve : 0;
-    }
+    // charge, adjoint, speed-weighted charge, current, then the conserved pair
+    static constexpr int current_slot = 2 + !N.upwind(), conserved_slot = current_slot + N.has_apar;
 };
 
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
 
 template <VolumeTerms N>
-__device__ __forceinline__ Z physical(const Volume<N> &p, size_t i,
-                                      EmPoint point) {
-    auto g = stencil::load_physical(p.g, stencil::phase_index<size_t>{i});
+__device__ __forceinline__ Z physical(const Volume<N> &p, Z g, EmPoint point) {
     if constexpr (N.has_apar) {
         if (p.mixed.value)
-            return from_mixed(p, stencil::Mixed{g.data}, p.coeff, point,
+            return from_mixed(p, stencil::Mixed{g}, p.coeff, point,
                               p.vfac.value).data;
     }
-    return g.data;
+    return g;
 }
 
 template <VolumeTerms N>
@@ -165,56 +152,57 @@ struct FoldedStream {
     double correction_weight;
 };
 
-template <class Table, stencil::WindowFor<stencil::Stream5> Window>
-__device__ __forceinline__ FoldedStream folded_stream(Table sp, stream_row_index c, Window field) {
+template <stencil::WindowFor<stencil::Stream5> Window>
+__device__ __forceinline__ FoldedStream folded_stream(const double* sp, Window field, Z orbit) {
     Z f = field.template get<0>();
-    double2 sp01 = sp.template read_pair<0>(c);
-    Z orbit = axpy({}, sp01.x, f);
+    double2 sp01{sp[0], sp[1]};
+    orbit = axpy(orbit, sp01.x, f);
     orbit = axpy(orbit, sp01.y, diff(field.template get<-2>(), f));
-    double2 sp23 = sp.template read_pair<2>(c);
+    double2 sp23{sp[2], sp[3]};
     orbit = axpy(orbit, sp23.x, diff(field.template get<-1>(), f));
     orbit = axpy(orbit, sp23.y, diff(field.template get<1>(), f));
-    double2 sp45 = sp.template read_pair<4>(c);
+    double2 sp45{sp[4], sp[5]};
     orbit = axpy(orbit, sp45.x, diff(field.template get<2>(), f));
     return {orbit, sp45.y};
 }
 
-template <VolumeTerms N, stencil::WindowFor<stencil::Stream7> Field,
+template <stencil::WindowFor<stencil::Stream7> Field,
           stencil::WindowFor<stencil::Correct4> Flux>
-__device__ __forceinline__ Z upwind_stream(const Volume<N> &p, Z orbit, double2 sp89, Field field,
-                                           Flux corr, coeff_index c) {
+__device__ __forceinline__ Z upwind_stream(Z orbit, double2 sp89, double damping, Field field,
+                                           Flux corr) {
     orbit = axpy(orbit, sp89.x, field.template get<-3>());
     orbit = axpy(orbit, sp89.y, field.template get<3>());
     Z flux = axpy(diff(corr.template get<-2>(), corr.template get<1>()), 3,
                   diff(corr.template get<0>(), corr.template get<-1>()));
-    return axpy(orbit, -p.scalars.read(volume_damping) * p.coeff.read(c, 1), flux);
+    return axpy(orbit, -damping, flux);
 }
 
 struct FaceCell {
-    int link, side, mode, distance, species_mu, species_v, coeff_row, rows;
+    int link, slot, distance, side, species_mu, species_v, rows;
 };
 
-template <VolumeTerms N, class Peer>
-__device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell, Peer peer) {
-    auto [link, side, k, dist, amu, av, c, nrows] = cell;
+// Halo reads a linked row or a rank of the open face, and Basis the weight of that rank.
+template <VolumeTerms N, class Halo, class Basis>
+__device__ __forceinline__ Z face_lift(const Volume<N> &p, Z orbit, FaceCell cell, const double *peer,
+                                       double scale, Halo halo, Basis basis) {
+    auto [link, slot, dist, side, amu, av, nrows] = cell;
+    auto outside = [=](int d) { return side ? nrows + d : -1 - d; };
     if (dist < closure_rows) [[unlikely]] {
         if (link >= 0) {
 #pragma unroll
-            for (int d = 0; d < closure_rows; ++d) {
-                int h = side ? nrows + d : -1 - d;
-                orbit = axpy(orbit, p.peer.read({c}, d), peer(h));
+            for (int d = 0; d < closure_rows; ++d) orbit = axpy(orbit, peer[d], halo(outside(d)));
+        } else if (slot >= 0) {
+            Z correction{};
+#pragma unroll 1
+            for (int r = 0; r < min(p.face_rank, closure_rows); ++r)
+                correction = axpy(correction, basis(outside(r)), halo(outside(r)));
+#pragma unroll 1
+            for (int r = closure_rows; r < p.face_rank; ++r) {
+                size_t b = (size_t(slot) * p.na * p.nm + amu) * p.face_rank + r;
+                correction = axpy(correction, p.basis.read({b}),
+                                  p.face.read({size_t(av * p.face_rank + r) * p.nf + slot}));
             }
-        } else {
-            int slot = p.slots.read({side * p.nk + k});
-            if (slot >= 0) {
-                Z correction{};
-                for (int r = 0; r < p.face_rank; ++r) {
-                    size_t b = (size_t(slot) * p.na * p.nm + amu) * p.face_rank + r;
-                    correction = axpy(correction, p.basis.read({b}),
-                                      p.face.read({size_t(av * p.face_rank + r) * p.nf + slot}));
-                }
-                orbit = axpy(orbit, -p.trace.read({dist}) * p.coeff.read({c}, 1), correction);
-            }
+            orbit = axpy(orbit, -scale, correction);
         }
     }
     return orbit;
@@ -227,35 +215,41 @@ struct VolumeCell {
 };
 
 template <VolumeTerms N>
-__device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell,
-                                        stencil::Physical f, Z orbit, Z local, double psi_weight,
-                                        stencil::Potential psi, Z collision) {
-    auto [point, mode, phase] = cell;
-    Z parallel = axpy(axpy(orbit, 1, local), psi_weight, psi.data);
-    double2 cf01 = p.coeff.template read_pair<0>(point);
-    double2 cf23 = p.coeff.template read_pair<2>(point);
-    parallel = axpy(parallel, -0.5 * cf23.x, p.adjoint.read(point));
-    if constexpr (!N.upwind())
-        parallel = axpy(parallel, -p.scalars.read(volume_damping) * cf01.x,
-                        p.cur.value.projected.read(point));
+struct LaneInputs {
+    const double *coeff, *scalars;
+    const ModeRecord &mode;
+    const StepRecord &step;
+    const Z (*held)[strip_modes];
+    int lane;
 
-    double2 cf45 = p.coeff.template read_pair<4>(point);
-    double ky_k = p.ky.read(mode);
-    auto drift = stencil::Drift::at(cf45.x, cf45.y, p.kx.read(mode), ky_k);
-    double drive = cf23.y * ky_k;
+    __device__ __forceinline__ Z field(int h) const { return held[h][lane]; }
+};
+
+template <VolumeTerms N>
+__device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, stencil::Physical f,
+                                        Z orbit, double psi_weight, const LaneInputs<N> &in,
+                                        Z collision) {
+    using Field = HeldFields<N>;
+    const double *cf = in.coeff;
+    Z psi = in.field(Field::psi);
+    Z parallel = axpy(orbit, psi_weight, psi);
+    parallel = axpy(parallel, -0.5 * cf[2], in.field(Field::adjoint));
+    if constexpr (!N.upwind())
+        parallel = axpy(parallel, -in.scalars[volume_damping.offset] * cf[0], in.field(Field::projected));
+
+    double kx = in.mode.kx, ky = in.mode.ky;
+    auto drift = stencil::Drift::at(cf[4], cf[5], kx, ky);
+    double drive = cf[3] * ky;
     Z y = iaxpy({}, -drift.frequency, f.data);
-    y = iaxpy(y, __fma_rn(-drift.frequency, cf01.x, drive), psi.data);
-    if constexpr (N.has_apar) {
-        auto chi = stencil::factored_view{p.vfac.value, p.bessel.value};
-        y = iaxpy(y, drive * chi[point], p.apar.value.read(point));
-    }
-    y = axpy(y, p.hyper.read(mode), f.data);
+    y = iaxpy(y, __fma_rn(-drift.frequency, cf[0], drive), psi);
+    if constexpr (N.has_apar) y = iaxpy(y, drive * in.step.skin, in.field(Field::skin));
+    y = axpy(y, in.mode.hyper, f.data);
     if constexpr (N.collisions) y = axpy(y, 1, collision);
-    else if (p.coll) y = axpy(y, 1, p.coll[phase.offset]);
-    if (p.active.read(mode)) [[likely]]
+    else if (p.coll) y = axpy(y, 1, p.coll[cell.phase.offset]);
+    if (in.mode.active != 0) [[likely]]
         y = axpy(y, 1, parallel);
     else
-        y = p.origin.data ? p.origin.read(point) : Z{};
+        y = p.origin.data ? p.origin.read(cell.point) : Z{};
     return y;
 }
 
@@ -312,33 +306,50 @@ __device__ inline void measure(const Volume<N> &p, VolumeCell cell, Slot slot,
     }
 }
 
+// Phase-space inputs of the RK update, read together so they share one wait.
+struct RkInputs {
+    Z bracket, base, sum;
+
+    template <VolumeTerms N>
+    __device__ __forceinline__ static RkInputs read(const Volume<N> &p, size_t i) {
+        auto load = [=](const Z *x) { return x ? x[i] : Z{}; };
+        // the first accumulation rebuilds its sum from the mixed half-step
+        const Z *sum = p.acc.value;
+        if constexpr (N.has_apar) {
+            if (!sum && p.out && p.mixed.value) sum = p.g;
+        }
+        return {load(p.bracket.value), load(p.prev.value), load(sum)};
+    }
+};
+
 template <class Tile, VolumeTerms N, class Slot> requires (N.rk)
-__device__ __forceinline__ Z advance(const Volume<N> &p, VolumeCell cell, Z f, Z y, Slot slot) {
+__device__ __forceinline__ Z advance(const Volume<N> &p, VolumeCell cell, Z f, Z y,
+                                     const RkInputs &in, const double *scalars, Slot slot) {
     size_t i = cell.phase.offset;
     constexpr int stage = Tile::stage;
     Z g0{};
     if constexpr (stage == 1 && !N.has_apar) g0 = f;
-    else if constexpr (stage == 1 || stage == 3) g0 = p.prev.value[i];
-    else if constexpr (stage == 0) g0 = p.prev.value ? p.prev.value[i] : Z{};
+    else if constexpr (stage == 1 || stage == 3) g0 = in.base;
+    else if constexpr (stage == 0) g0 = in.base;
     Z sum{};
     if (stage == 3 || stage == 4 || (stage == 0 && p.out)) {
         Z a;
         if (stage || p.acc.value) {
-            a = p.acc.value[i];
+            a = in.sum;
         } else {
             // reconstruct g0 + dt*k1/6 from the mixed half-step
             Z mixed = f;
             if constexpr (N.has_apar) {
-                if (p.mixed.value) mixed = p.g[i];
+                if (p.mixed.value) mixed = in.sum;
             }
             a = axpy(g0, 1.0 / 3.0, diff(mixed, g0));
         }
-        sum = stencil::axpy(a, p.scalars.read(accumulate_step), y);
+        sum = stencil::axpy(a, scalars[accumulate_step.offset], y);
         p.out[i] = sum;
     }
     Z next = sum;
     if (stage == 1 || stage == 3 || (stage == 0 && p.stage.value)) {
-        next = stencil::axpy(g0, p.scalars.read(stage_step), y);
+        next = stencil::axpy(g0, scalars[stage_step.offset], y);
         p.stage.value[i] = next;
     }
     if constexpr (stage != 0) {

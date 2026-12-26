@@ -25,6 +25,14 @@ struct velocity_weights {
     }
 };
 
+// weights already copied out of global memory
+struct staged_weights {
+    const double* data;
+
+    template <int D> requires Velocity5::contains<D>
+    __device__ __forceinline__ double get() const { return data[D - Velocity5::lower]; }
+};
+
 enum class VelocitySum { accumulate, first_derivative, fourth_derivative };
 
 // The caller selects the initial sum and the rounding policy. In particular,

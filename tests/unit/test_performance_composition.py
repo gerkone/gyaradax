@@ -52,7 +52,7 @@ def test_chain_checks():
 
 def test_ptxas_arch_and_template_match(tmp_path):
     path = tmp_path / "build.log"
-    symbol = "_ZN3sbp10sbp_volumeIXtlN7stencil11VolumeTermsELi2ELb1ELb1ELb1EEENS1_8ScheduleINS_10VolumeTileIXtlS2_Li2ELb1ELb1ELb1EEELi5EEELi96ELi2ENS1_11SmResourcesEEEEEvNS_6VolumeIXT_EEE"
+    symbol = "_ZN3sbp10sbp_volumeIXtlN7stencil11VolumeTermsELi2ELb1ELb1ELb1ELb0EEENS1_8ScheduleINS_10VolumeTileIXtlS2_Li2ELb1ELb1ELb1ELb0EEELi0ELb1EEELi96ELi2ENS1_11SmResourcesEEEEEvNS_6VolumeIXT_EEE"
     path.write_text(
         "".join(
             f"ptxas info : Compiling entry function '{symbol}' for 'sm_{sm}'\n"
@@ -64,7 +64,7 @@ def test_ptxas_arch_and_template_match(tmp_path):
     )
     records = read_ptxas(path, 90)
     prefix, suffix = specialization(
-        {"volume": {}, "rank": 2},
+        {"volume": {}, "rank": 2, "conserve": False},
         {"launch_bound_blocks": 2, "register_floor": 96},
         True,
         True,

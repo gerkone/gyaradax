@@ -89,23 +89,23 @@ struct StripSchedule {
     static_assert(Arch::warp % lanes == 0);
     static_assert(Tile::min_extent >= Tile::min_rows);
 
-    static constexpr int capacity(int moments, SharedMemory shared, int threads = S::threads) {
-        size_t shared_bytes = shared.budget(S::blocks);
-        size_t fixed = Tile{0, moments}.bytes();
-        size_t stride = Tile{1, moments}.bytes() - fixed;
+    static constexpr int capacity(SharedMemory shared, int threads = S::threads, int resident = S::blocks) {
+        size_t shared_bytes = shared.budget(resident);
+        size_t fixed = Tile{0}.bytes();
+        size_t stride = Tile{1}.bytes() - fixed;
         if (shared_bytes < fixed) return 0;
         size_t rows = (shared_bytes - fixed) / stride;
         return rows < threads / lanes ? int(rows) : threads / lanes;
     }
 
-    static constexpr size_t bytes(Plan<S> plan, int moments) {
-        return Tile{plan.rows(), moments}.bytes();
+    static constexpr size_t bytes(Plan<S> plan) {
+        return Tile{plan.rows()}.bytes();
     }
 
 protected:
-    static constexpr StripPlan fit(int ns, int moments, SharedMemory shared, int threads) {
+    static constexpr StripPlan fit(int ns, SharedMemory shared, int threads, int resident = S::blocks) {
         constexpr int max_strips = Arch::max_grid_yz;
-        int rows = capacity(moments, shared, threads);
+        int rows = capacity(shared, threads, resident);
         if (ns < Tile::min_extent || rows < Tile::min_rows) return {};
         auto plan = StripPlan::balance(ns, rows);
         if (plan.strips > max_strips || plan.rows < Tile::min_rows) return {};
@@ -117,8 +117,8 @@ template <class Tile, class Arch = SmResources>
 struct CompiledSchedule : StripSchedule<CompiledSchedule<Tile, Arch>, Tile, Arch> {
     static constexpr int blocks = 1;
 
-    static constexpr Plan<CompiledSchedule> plan(int ns, int moments, SharedMemory shared, int threads) {
-        return CompiledSchedule::fit(ns, moments, shared, threads);
+    static constexpr Plan<CompiledSchedule> plan(int ns, SharedMemory shared, int threads) {
+        return CompiledSchedule::fit(ns, shared, threads);
     }
 };
 
@@ -129,17 +129,12 @@ struct Schedule : LaunchBounds<Registers, Blocks, Arch>,
     using LaunchBounds<Registers, Blocks, Arch>::blocks;
     static_assert(threads / Tile::modes >= Tile::min_rows);
 
-    static constexpr Plan<Schedule> plan(int ns, int moments, SharedMemory shared) {
-        return Schedule::fit(ns, moments, shared, threads);
+    static constexpr Plan<Schedule> plan(int ns, SharedMemory shared, int resident = blocks) {
+        return Schedule::fit(ns, shared, threads, resident);
     }
 
-    static constexpr int resident_warps(int rows, int moments, SharedMemory shared) {
-        int warps = divide_up(rows * Tile::modes, Arch::warp);
-        int n = blocks;
-        while (Arch::reg_cap(rows * Tile::modes, n + 1) >= Registers &&
-               Tile{rows, moments}.bytes() <= shared.budget(n + 1)) ++n;
-        return n * warps;
-    }
+    // small devices hold one block of a short field line
+    static constexpr int resident(int ns, SharedMemory shared) { return plan(ns, shared) ? blocks : 1; }
 };
 
 enum class TileLayout : int32_t { automatic, compact, wide };
@@ -148,32 +143,19 @@ template <class Compact, class Wide>
 struct TileFamily {
     static_assert(Compact::blocks > Wide::blocks);
     static_assert(Compact::rows_per_warp == Wide::rows_per_warp);
-    static_assert(Compact::tile_type::internal_halos == Wide::tile_type::internal_halos);
     static_assert(Compact::min_rows == Wide::min_rows);
     static_assert(Compact::tile_type::min_extent == Wide::tile_type::min_extent);
 
     using Choice = std::variant<Plan<Compact>, Plan<Wide>>;
 
-    static constexpr Choice select(int ns, int moments, SharedMemory shared,
+    static constexpr Choice select(int ns, SharedMemory shared,
                                    TileLayout layout = TileLayout::automatic) {
-        auto compact = Compact::plan(ns, moments, shared);
-        auto wide = Wide::plan(ns, moments, shared);
+        auto compact = Compact::plan(ns, shared);
+        auto wide = Wide::plan(ns, shared, Wide::resident(ns, shared));
         if (layout == TileLayout::compact) return compact;
         if (layout == TileLayout::wide) return wide;
-        if (!wide) return Plan<Compact>{};
-        if (!compact) return wide;
-        if (compact.strips() == wide.strips()) return compact;
-
-        auto cost = [](int strips, int rows) {
-            constexpr int per_warp = Compact::rows_per_warp;
-            int aligned = (rows + per_warp - 1) / per_warp * per_warp;
-            return int64_t(strips) * (aligned + Compact::tile_type::internal_halos);
-        };
-        int64_t compact_cost = cost(compact.strips(), compact.rows());
-        int64_t wide_cost = cost(wide.strips(), wide.rows());
-        auto compact_warps = Compact::resident_warps(compact.rows(), moments, shared);
-        auto wide_warps = Wide::resident_warps(wide.rows(), moments, shared);
-        if (compact_warps * wide_cost > wide_warps * compact_cost) return compact;
+        // every further strip repeats its halo rows
+        if (compact && (!wide || compact.strips() <= wide.strips())) return compact;
         return wide;
     }
 };

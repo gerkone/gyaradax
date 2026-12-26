@@ -79,6 +79,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         p.ns = ns;
         p.nk = nk;
         p.count = count;
+        p.plane = size_t(nm) * ns * nk;
+        p.ahead = 3 * p.plane;
+        p.plane_cells = nm * ns;
         const int nf = p.nf, face_rank = p.face_rank;
         bool valid = true;
         auto check = [&](auto port, size_t size, bool optional = false) {
@@ -102,8 +105,8 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(vfac, N.has_apar ? size_t(na) * nv : 0);
         check(ampere_v, N.has_apar && rk ? size_t(na) * nv : 0);
         check(ampere_gyro, N.has_apar && rk ? reduced : 0);
-        check(coeff, 6 * count);
-        check(taps, Velocity5::size * count);
+        check(coeff, volume_coeffs * count);
+        check(taps, volume_taps * count);
         check(spatial, 2 * N.stream_width() * count);
         check(envelope, na * nv);
         const bool has_speed = check(speed, N.upwind() ? 0 : nv, !N.upwind());
@@ -125,14 +128,14 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         const bool defer = has_prev && !has_acc && !layout.size(out);
         check(out, defer ? 0 : n);
         check(stage, has_prev ? n : 0);
-        int moments = check(q, rk ? reduced : 0);
-        moments += check(t, rk ? reduced : 0);
-        moments += check(speed_q, rk && has_speed ? reduced : 0);
-        moments += check(current, rk && N.has_apar ? reduced : 0);
+        check(q, rk ? reduced : 0);
+        check(t, rk ? reduced : 0);
+        check(speed_q, rk && has_speed ? reduced : 0);
+        check(current, rk && N.has_apar ? reduced : 0);
         check(conservation, N.conserve ? 4 * count : 0);
         check(conserved, N.conserve ? 2 * na * ns * nk : 0);
-        moments += check(momentum, rk && N.conserve ? reduced : 0);
-        moments += check(energy, rk && N.conserve ? reduced : 0);
+        check(momentum, rk && N.conserve ? reduced : 0);
+        check(energy, rk && N.conserve ? reduced : 0);
         const bool measured = layout.size(metric);
         const int sample = !measured ? 0 : defer ? 1 : has_prev ? 3 : 4;
         if (measured && (!rk || (!defer && !has_acc))) valid = false;
@@ -234,7 +237,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         if (status != cudaSuccess) return launch_status(status);
         auto launch = [&]<class Schedule>(Plan<Schedule> plan) {
             dim3 grid = Schedule::tile_type::grid(na, nm, nk, plan.strips());
-            return Launch{grid, unsigned(plan.threads()), Schedule::bytes(plan, moments), shared.per_block};
+            return Launch{grid, unsigned(plan.threads()), Schedule::bytes(plan), shared.per_block};
         };
         auto select = [&]<class Schedule>(Plan<Schedule> plan) -> ffi::Error {
             if (!plan) return ffi::Error::InvalidArgument("unsupported SBP strip count");
@@ -247,7 +250,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             auto measure = [&]<int Stage>() -> ffi::Error {
                 using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, false, Stage>;
                 auto compiled = [&](int threads) {
-                    return launch(Recipe::Schedule::plan(ns, moments, shared, threads));
+                    return launch(Recipe::Schedule::plan(ns, shared, threads));
                 };
                 return launch_status(prepare_recipe(submit, compiled, Recipe{}, bind));
             };
@@ -255,7 +258,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             if (sample == 3) return measure.template operator()<3>();
             if (sample == 4) return measure.template operator()<4>();
         }
-        return std::visit(select, Family::Plans::select(ns, moments, shared, tile_layout));
+        return std::visit(select, Family::Plans::select(ns, shared, tile_layout));
     };
     const bool conserve = layout.size(conservation);
     if (conserve && !fused) return ffi::Error::InvalidArgument("conservation needs fused collisions");

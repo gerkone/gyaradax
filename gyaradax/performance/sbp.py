@@ -285,7 +285,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         field=32 * reduced,
         adjoint=16 * reduced,
         coeff=48 * rows,
-        taps=40 * rows,
+        taps=48 * rows,
         spatial=8 * stream,
         envelope=8 * g.na * g.nv,
         weight=8 * g.nv,
@@ -297,14 +297,8 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         correction_row=4 * g.ns,
         **g.skin_arrays(spatial),
     )
-    extra = dict(
-        **halo,
-        psi=16 * (n - reduced),
-        adjoint=16 * (n - reduced),
-        coeff=48 * (n - rows),
-        taps=40 * (n - rows),
-        spatial=8 * (n * width - stream),
-    )
+    # one lane copies each table entry of a row, for both link classes
+    extra = dict(**halo, spatial=8 * (2 * width * rows - stream))
     flops = {
         "folded stream": 26 * n,
         "boundary closure": 6 * v["correction_samples"] * g.column,
@@ -322,7 +316,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
             np.any(np.asarray(data.plus) >= 0)
         )
         reads["peer"] = 8 * linked_sides * g.column * CLOSURE_ROWS**2
-        extra["peer"] = 8 * v["peer_taps"] * g.column - reads["peer"]
+        extra["peer"] = 8 * (2 * CLOSURE_ROWS**2 * g.column) - reads["peer"]
     face_rank = data.mu_basis.shape[-1]
     nf = plan["topology"]["synthesis_faces"]
     if v["synthesis_samples"]:
@@ -333,8 +327,8 @@ def _volume(g, data, rank, plan, stream_rows, stage):
             trace=8 * CLOSURE_ROWS,
         )
         extra.update(
-            face_response=16 * lifts * face_rank - reads["face_response"],
-            face_basis=8 * lifts * face_rank - reads["face_basis"],
+            face_response=16 * lifts * max(face_rank - CLOSURE_ROWS, 0),
+            face_basis=8 * lifts * max(face_rank - CLOSURE_ROWS, 0),
         )
         flops["open face lift"] = (4 * face_rank + 5) * lifts
     if rank:
@@ -348,7 +342,6 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         )
     else:
         reads["curvature_lift"] = 16 * reduced
-        extra["curvature_lift"] = 16 * (n - reduced)
         flops["curvature lift"] = 5 * n
         if data.speed_v is not None:
             reads["speed"] = 8 * g.nv
@@ -376,7 +369,9 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         flops["collisions"] -= repeated["collision zeros"]
     if g.skin:
         reads.update(ampere_v=8 * g.na * g.nv, ampere_gyro=8 * reduced)
-        extra.update(apar=16 * (n + reloads - spatial), bessel=8 * (n + reloads - reduced))
+        halo_rows = sum(halo.values()) // 16 // g.nv
+        loads = reduced + halo_rows + neighbours
+        extra.update(apar=16 * (loads - spatial), bessel=8 * (loads - reduced))
         flops.update(reconstruction=6 * n, apar_drive=6 * n, ampere_scaling=2 * reduced)
         repeated["halo and neighbour reconstruction"] = 6 * reloads
     if rank:
@@ -395,7 +390,10 @@ def _volume(g, data, rank, plan, stream_rows, stage):
     flops["RK updates"] = (4 * ((stage > 1) + (stage < 4)) + 6 * (stage == 2)) * n
     if stage == 2 and g.skin:
         extra["mixed half step"] = 16 * n
-    shared = (1 + 5 + (6 if rank else 4) + 2 * g.moments) * n
+    held = 3 + (not rank) + g.skin
+    # wide tiles keep the moments in registers, and a split reduction leaves none
+    stored = 0 if v["wide"] or v.get("moments") == 0 else 2 * g.moments
+    shared = (1 + 5 + (6 if rank else 4) + held + stored) * n
     shared += sum(halo.values()) // 16 + (v["correction_samples"] + v["peer_taps"]) * g.column
     if rank:
         shared += corrections + 4 * n
@@ -407,7 +405,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         extra,
         shared_bytes=16 * shared,
         extra_flops=repeated,
-        notes=("Logical ring traffic excludes padding, initialization and compiler reuse.",),
+        notes=("Shared traffic excludes row tables, padding and initialization.",),
     )
 
 
