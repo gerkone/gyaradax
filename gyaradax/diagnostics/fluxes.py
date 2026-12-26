@@ -13,6 +13,7 @@ from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.poisson import calculate_phi, geom_tensors
 from gyaradax.operators.prepare.species import species_geometry
+from gyaradax.sharding import to_host
 
 
 @partial(jax.jit, static_argnames=("reduce",))
@@ -284,4 +285,4 @@ def _compute_em_fluxes_arr(df, geometry, params, pre, fluxes_shape):
     _, apar, bpar = _compute_fields(df, geometry, params, pre)
     f = g_to_f(df, apar, params, pre)
     fluxes = calculate_em_fluxes(geometry, f, apar, params=params, bpar=bpar, pre=pre)
-    return np.asarray(fluxes, dtype=np.float64).reshape(fluxes_shape)
+    return to_host(fluxes).astype(np.float64).reshape(fluxes_shape)

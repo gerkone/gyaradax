@@ -5,15 +5,25 @@ moment. The upwind solve can redistribute the projected traces over Fourier mode
 while the distribution and its FFTs stay on the velocity mesh.
 The SBP closure's Fourier origin plane is gathered and solved whole on every
 device with ``replicated``.
+
+On several nodes one JAX process runs per node (``initialize``) and process 0
+(``is_writer``) writes the output. Every process must call ``to_host``, which gathers an
+array, and ``agree``, which returns process 0's value.
 """
 
+import atexit
+import math
+import os
 from dataclasses import replace
 from typing import NamedTuple
 
 import jax
+import numpy as np
+from jax.experimental import multihost_utils
 from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 from gyaradax.core.config import Execution
+from gyaradax.core.runtime_config import launched_processes, split_nodes
 from gyaradax.core.state import GKPre
 
 
@@ -37,8 +47,31 @@ _AXIS_VP = "vp"
 _AXIS_MU = "mu"
 
 
+def initialize() -> None:
+    """Start JAX's multi-process runtime for a launch of one process per node.
+
+    Call it before anything uses JAX's devices. Each process takes every GPU in
+    ``CUDA_VISIBLE_DEVICES``. The processes find each other through Slurm, or through
+    ``JAX_COORDINATOR_ADDRESS``, ``JAX_NUM_PROCESSES`` and ``JAX_PROCESS_ID``.
+    """
+    if launched_processes() == 1 or jax.distributed.is_initialized():
+        return
+    count, index = os.environ.get("JAX_NUM_PROCESSES"), os.environ.get("JAX_PROCESS_ID")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    jax.distributed.initialize(
+        num_processes=int(count) if count else None,
+        process_id=int(index) if index else None,
+        # slurm detection would keep only the gpu of the local task id
+        local_device_ids=range(len(visible.split(","))) if visible else None,
+    )
+    atexit.register(jax.distributed.shutdown)
+
+
 def build_mesh(execution: Execution) -> Mesh | None:
     """Device mesh with axes (sp, vp, mu) from ``execution.n_gpus_{sp,vp,mu}``.
+
+    Each process holds a contiguous block of the mesh, laid out by
+    :func:`~gyaradax.core.runtime_config.split_nodes`.
 
     Args:
         execution: Device partition settings.
@@ -47,22 +80,62 @@ def build_mesh(execution: Execution) -> Mesh | None:
         The mesh, or None when all three are 1. Raises when more devices are
         requested than JAX sees.
     """
-    p_sp = int(execution.n_gpus_sp)
-    p_vp = int(execution.n_gpus_vp)
-    p_mu = int(execution.n_gpus_mu)
-    total = p_sp * p_vp * p_mu
+    shape = (int(execution.n_gpus_sp), int(execution.n_gpus_vp), int(execution.n_gpus_mu))
+    total = math.prod(shape)
     if total == 1:
         return None
-    devices = jax.devices()
+    nodes = split_nodes(shape, jax.process_count())
+    local = tuple(n // k for n, k in zip(shape, nodes))
+    devices = [
+        d for p in range(jax.process_count()) for d in jax.local_devices(p)[: math.prod(local)]
+    ]
     if total > len(devices):
         raise RuntimeError(
-            f"requested {total} devices ({p_sp}×{p_vp}×{p_mu}) but "
+            f"requested {total} devices ({shape[0]}×{shape[1]}×{shape[2]}) but "
             f"only {len(devices)} are visible to JAX"
         )
-    import numpy as np
-
-    dev_np = np.asarray(devices[:total], dtype=object).reshape((p_sp, p_vp, p_mu))
+    blocks = np.asarray(devices, dtype=object).reshape(nodes + local)
+    dev_np = blocks.transpose(0, 3, 1, 4, 2, 5).reshape(shape)
     return Mesh(dev_np, (_AXIS_SP, _AXIS_VP, _AXIS_MU))
+
+
+def is_writer() -> bool:
+    return jax.process_index() == 0
+
+
+def agree(value: bool) -> bool:
+    return bool(multihost_utils.broadcast_one_to_all(value))
+
+
+def to_host(x, chunk_bytes: int = 1 << 30) -> np.ndarray:
+    """A numpy copy of ``x`` on every process, gathered when it spans several.
+
+    The gather replicates its slice on every device, so a large array goes in
+    slices along the last axis.
+
+    Args:
+        x: Array.
+        chunk_bytes: Target size of a slice.
+
+    Returns:
+        The whole array.
+    """
+    if not isinstance(x, jax.Array) or x.is_fully_addressable or x.is_fully_replicated:
+        return np.asarray(x)
+    out = np.empty(x.shape, x.dtype)
+    step = max(1, x.shape[-1] * chunk_bytes // x.nbytes)
+    for start in range(0, x.shape[-1], step):
+        part = (..., slice(start, start + step))
+        out[part] = multihost_utils.process_allgather(x[part], tiled=True)
+    return out
+
+
+def _place(x, sharding: NamedSharding):
+    """Put ``x`` on the mesh, each process the blocks of its own devices."""
+    if sharding.is_fully_addressable or (isinstance(x, jax.Array) and not x.is_fully_addressable):
+        return jax.device_put(x, sharding)
+    host = np.asarray(x)
+    return jax.make_array_from_callback(host.shape, sharding, lambda index: host[index])
 
 
 def velocity_map(fn, mesh: Mesh, args, axes, out_specs):
@@ -186,7 +259,7 @@ def shard_df(df, mesh: Mesh | None, grid: GridShape | None):
         return df
     if grid is None:
         raise ValueError("shard_df requires a grid on a device mesh")
-    return jax.device_put(df, distribution_sharding(mesh, grid, df.shape))
+    return _place(df, distribution_sharding(mesh, grid, df.shape))
 
 
 def distribution_sharding(mesh: Mesh, grid: GridShape, shape: tuple[int, ...]) -> NamedSharding:
@@ -351,7 +424,7 @@ def shard_coefficients(pre: GKPre, mesh: Mesh, grid: GridShape) -> GKPre:
     for axis, size in zip(_KINETIC, grid[:3], strict=True):
         if size % mesh.shape[axis]:
             raise ValueError(f"{axis} length {size} must be divisible by {mesh.shape[axis]}")
-    return jax.device_put(pre, _coefficient_shardings(pre, mesh, grid))
+    return jax.tree.map(_place, pre, _coefficient_shardings(pre, mesh, grid))
 
 
 def sharded_coefficients(geometry, params, mesh: Mesh) -> GKPre:

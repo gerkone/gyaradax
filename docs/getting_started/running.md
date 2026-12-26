@@ -19,7 +19,7 @@ gyaradax info                          # devices, backends, versions
 | adiabatic or kinetic electrons | `grid.adiabatic_electrons` |
 | electromagnetic $A_\parallel$ / $B_\parallel$ | `solver.nlapar` / `solver.nlbpar` |
 | collisions | a `collisions:` section |
-| multi-GPU layout | `sharding.n_gpus` or `sharding.n_gpus_{sp,vp,mu}` |
+| multi-GPU and multi-node layout | `sharding.n_gpus` or `sharding.n_gpus_{sp,vp,mu}` |
 | backend | `solver.backend` (`jax`, `cuda`, `auto`) |
 | run length | `solver.n_steps` |
 | checkpoint cadence | `solver.dump_interval` x `solver.naverage` steps |
@@ -87,6 +87,21 @@ sharding:
 ```
 
 The automatic layout fills species first, then mu, then vpar (8 GPUs on a two-species grid with `nmu = 16` give `sp = 2, mu = 4`). Before JAX starts the CLI checks that every axis divides its grid dimension and that enough GPUs are visible, and suggests a valid layout otherwise. Per-axis flags `--n-gpus-{sp,vp,mu}` override the config. {doc}`../performance/index` discusses when sharding pays off.
+
+### Several nodes
+
+Ask for more GPUs than one node has and start one process per node, each with all GPUs of its node. On Slurm:
+
+```bash
+#SBATCH -N 2
+#SBATCH --gres=gpu:4
+#SBATCH --ntasks-per-node=1
+srun --gpu-bind=none gyaradax run configs/my_big_case.yaml --n-gpus 8
+```
+
+The config keys and flags are the same as on one node. The run spans the processes of the launch when its mesh needs more GPUs than `CUDA_VISIBLE_DEVICES` lists for one of them. A mesh that fits one process stays a separate run in each process, as before. Outside Slurm set `JAX_COORDINATOR_ADDRESS` (`host:port`), `JAX_NUM_PROCESSES` and `JAX_PROCESS_ID` for each process.
+
+Species are split across nodes first, then $\mu$, so the node count must divide `n_gpus_sp * n_gpus_mu`. The $v_\parallel$ axis stays inside a node. All nodes need the same GPU type and must see the run directory. Process 0 prints the log and writes the run directory. Snapshots hold the whole distribution, so a run can resume on a different number of nodes. Scripts call `gyaradax.sharding.initialize()` before anything uses JAX's devices.
 
 ## Debug output
 

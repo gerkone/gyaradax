@@ -43,7 +43,7 @@ The documentation is a Sphinx site in `docs/`, written in Markdown (MyST). Build
 
 - **Documentation:** worked examples and notebooks that run from the dataset.
 - **Electromagnetic testing:** long nonlinear $A_\parallel$ and $B_\parallel$ runs against GKW, and electromagnetic cases in the dataset.
-- **Bigger runs:** grids that do not fit on one node, and strong scaling past a few GPUs.
+- **Bigger runs:** strong scaling past a few GPUs, on one node and on several.
 - **Optimisation:** sharding along $s$, as in GKW.
 - **Quasilinear:** calibrating the saturation rules on more nonlinear references, with kinetic electrons and electromagnetic cases.
 - **Transport:** coupling to a transport solver, quasilinear or with nonlinear runs in the loop.
