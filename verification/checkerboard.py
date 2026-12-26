@@ -470,9 +470,17 @@ def assess(rows, strength):
                 checks[f"CB7 carrier {label}"] = (
                     row["high"] < 0.5 if label == "resolved" else row["high"] > 0.5
                 )
-            checks[f"CB7 shielding {label}"] = row["shielding_error"] < 0.01
-            for key in ("gamma", "omega"):
-                checks[f"CB7 {key} {label}"] = abs(row[key] / row[key + "_ref"] - 1) < 0.01
+            for comparison, reference in (
+                ("velocity", row["gaussian_effective"]),
+                ("spatial", row["physical"]),
+                ("combined", row["gaussian_physical"]),
+            ):
+                for key in ("gamma", "omega", "electron_charge"):
+                    actual, target = row[key], reference[key]
+                    if key == "electron_charge":
+                        actual, target = complex(*actual), complex(*target)
+                    name = f"CB7 {comparison} {key} {label}"
+                    checks[name] = abs(actual - target) < 0.01 * abs(target)
         if case == "CB3":
             for branch in row["branches"]:
                 checks[f"symbol {branch['c']}"] = branch["symbol_error"] < 1e-11
@@ -520,8 +528,8 @@ def refinement(coarse, fine):
     for first, last in zip(coarse["rows"], fine["rows"], strict=True):
         if first["case"] == "CB7" and first["mode"] == "resolved":
             target = 0.1 * np.sqrt(coarse["kinetic"]["me"])
-            checks["CB7 resolved wavenumber"] = abs(last["kpar"] / target - 1) < max(
-                abs(first["kpar"] / target - 1), 1e-12
+            checks["CB7 resolved wavenumber"] = abs(last["kpar_effective"] / target - 1) < max(
+                abs(first["kpar_effective"] / target - 1), 1e-12
             )
         if first["case"] == "CB4":
             label = f"{first['blocks']} blocks c={first['c']}"

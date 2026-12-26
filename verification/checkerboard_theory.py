@@ -174,16 +174,16 @@ def carrier(chain):
 
 
 def kinetic_modes(chain):
-    """Select the fundamental and highest non-null carrier by overlap in the block norm."""
+    """Pair each target harmonic with its derivative eigenvalue and normalized profile."""
 
-    yield "constant", 0.0, np.ones(chain.size)
+    yield "constant", 0, 0.0, np.ones(chain.size)
     if chain.spurious.shape[1]:
-        yield "null", 0.0, carrier(chain)
+        yield "null", chain.size // 2, 0.0, carrier(chain)
     k, basis = eigh(-1j * chain.q, np.diag(chain.norm))
     for label, harmonic in (("resolved", 1), ("edge", (chain.size - 1) // 2)):
         target = np.exp(2j * np.pi * harmonic * np.arange(chain.size) / chain.size)
         index = np.argmax(abs(basis.conj().T @ (chain.norm * target)) * (abs(k) > 1e-10))
-        yield label, k[index], basis[:, index]
+        yield label, harmonic, k[index], basis[:, index]
 
 
 def charge_response(k, me, nv, nm, vmax):
@@ -268,26 +268,90 @@ VOLUME_FORMS = {
 }
 
 
-def kinetic_root(point, grid, kpar, guess):
-    """CB7 discrete growing root and unit-potential distribution."""
+def growing_roots(poles, residues):
+    """Isolate competing roots of 1 - sum(residue / (w - pole)) with real poles.
+
+    Cover the upper half-plane in descending strips. The linear Taylor polynomial
+    on a disk enclosing each box either excludes zeros or isolates one by Rouché's
+    theorem. Subdivide inconclusive boxes. Keep all roots at least half as fast
+    as the fastest, independently of any initial guess.
+    """
     from verification.common import dispersion_zero
 
+    p, a = poles.ravel(), residues.ravel()
+    if not (a.min() < 0 < a.max()):
+        raise ValueError("No growing root for single-sign residues")
+    weights = abs(a)
+    bound = np.max(abs(p)) + weights.sum()
+    roots = []
+
+    def equation(pair):
+        residual = 1 - np.sum(a / (complex(*pair) - p))
+        return residual.real, residual.imag
+
+    def resolved(c, dx, dy):
+        """Exclude an empty box or record the sole zero of its enclosing disk."""
+        # inflate the disk so that roots on box corners lie strictly inside
+        radius = np.hypot(dx, dy) * 1.125
+        if radius >= c.imag:
+            distance = np.maximum(abs(c.real - p) - dx, c.imag - dy)
+            return np.sum(weights / distance) < 1
+
+        delta = c - p
+        term = a / delta
+        value = 1 - term.sum()
+        derivative = term / delta
+        slope = derivative.sum()
+        error = radius**2 * np.sum(abs(derivative)) / (c.imag - radius)
+        if abs(value) > radius * abs(slope) + error:
+            return True
+        if radius * abs(slope) <= abs(value) + error:
+            return False
+        if any(abs(w - c) <= radius for w in roots):
+            return True
+        guess = c - value / slope
+        w = complex(*dispersion_zero(equation, [guess.real, guess.imag]))
+        if abs(w - c) > radius:
+            return False
+        roots.append(w)
+        return True
+
+    upper = bound
+    remaining = 100_000
+    while True:
+        lower = upper / 2
+        boxes = [(0.75j * upper, bound, upper / 4)]
+        while boxes:
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Kinetic root search exhausted its subdivision budget")
+            c, dx, dy = boxes.pop()
+            if resolved(c, dx, dy):
+                continue
+            if max(dx, dy) < 1e-12 * bound:
+                raise ValueError("Unresolved kinetic root cluster")
+            if dx >= dy:
+                dx /= 2
+                offset = dx
+            else:
+                dy /= 2
+                offset = 1j * dy
+            boxes.extend([(c - offset, dx, dy), (c + offset, dx, dy)])
+        roots.sort(key=lambda w: -w.imag)
+        if roots and lower <= roots[0].imag / 2:
+            return [w for w in roots if w.imag >= roots[0].imag / 2]
+        upper = lower
+
+
+def kinetic_roots(point, kpar, v, u, b, polar):
+    """CB7 growing frequencies and the fastest unit-potential distribution."""
     me = point.species[1][0]
-    v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
     z = np.array([1, -1])[:, None, None]
     energy = v[:, None] ** 2 + u**2
     drift = point.k * point.drift * z * (v[:, None] ** 2 + u**2 / 2)
     resonance = drift + kpar * v[None, :, None] / np.sqrt(np.array([1, me]))[:, None, None]
     drive = point.k * z * np.array([s[5] for s in point.species])[:, None, None] * (energy - 1.5)
 
-    def state(w):
-        return b * (resonance - drive) / (w - resonance)
-
-    def equation(pair):
-        residual = np.sum(b * state(complex(*pair))) / polar - 1
-        return residual.real, residual.imag
-
-    w = complex(*dispersion_zero(equation, [guess.real, guess.imag]))
-    if w.imag <= 0:
-        raise FloatingPointError("Expected the growing kinetic drift branch")
-    return w, lift * state(w)
+    numerator = b * (resonance - drive)
+    roots = growing_roots(resonance, b * numerator / polar)
+    return roots, numerator / (roots[0] - resonance)

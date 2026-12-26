@@ -1,6 +1,7 @@
 """Kinetic checkerboards on the production electrostatic stage and nonlinear bracket."""
 
 from dataclasses import replace
+from functools import cache
 
 import jax
 import jax.numpy as jnp
@@ -15,7 +16,7 @@ from verification.checkerboard_theory import (
     charge_response,
     electrostatic_stage,
     kinetic_modes,
-    kinetic_root,
+    kinetic_roots,
 )
 
 
@@ -139,45 +140,76 @@ def separation(chain, method, strength, k, me):
     }
 
 
+def _branch(roots, electron):
+    """Report the dominant response and the other competing frequencies."""
+    return {
+        "omega": roots[0].real,
+        "gamma": roots[0].imag,
+        "electron_charge": [electron.real, electron.imag],
+        "competitors": [{"omega": w.real, "gamma": w.imag} for w in roots[1:]],
+    }
+
+
+def _gaussian(point, kpar):
+    """Find the dominant Gaussian root and check it against the independent wave response."""
+    y, wy, x, wx = wave_theory.quadrature(48)
+    v = np.r_[-np.sqrt(x), np.sqrt(x)]
+    gyro = np.array([s[1] * wave_theory.gyro(point.k, s, y)[0] for s in point.species])
+    b = gyro[:, None, :] * np.sqrt(np.tile(wx, 2)[:, None] * wy / 2)
+    roots, _ = kinetic_roots(point, kpar, v, np.sqrt(y), b, 2 - np.sum(b**2))
+    matrix, moments = wave_theory.response(point, roots[0], drift_kpar=kpar)
+    if not abs(matrix[0, 0]) < 1e-10:
+        raise ValueError("Gaussian dispersion root failed the wave response check")
+    return _branch(roots, -moments[len(wave_theory.MOMENTS), 0])
+
+
 def dispersion(chain, method, strength, me):
-    """CB7. Check the undamped kinetic drift eigenpairs and measure damped initial rates."""
+    """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
     point = wave_theory.model("K7", k=0.25)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
     grid = {"ns": chain.size, "nvpar": 32, "nmu": 64, "vpmax": 4.0}
-    scale = 0.1 * np.sqrt(me) / (2 * np.pi)
+    v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
+    fundamental = 0.1 * np.sqrt(me)
+    scale = fundamental / (2 * np.pi)
+
+    @cache
+    def references(kpar):
+        roots, velocity = kinetic_roots(point, kpar, v, u, b, polar)
+        branch = _branch(roots, np.sum(b[1] * velocity[1]))
+        return branch, _gaussian(point, kpar), lift * velocity
+
     modes = list(kinetic_modes(chain))
     states, rows = [], []
-    for label, k, profile in modes:
-        kpar = scale * k
+    for label, harmonic, k, profile in modes:
+        effective = scale * k
+        physical = fundamental * harmonic
         try:
-            root = wave_theory.root(point, 1 + 3j, drift_kpar=kpar)
-            w, velocity = kinetic_root(point, grid, kpar, root)
+            discrete, gaussian_effective, velocity = references(effective)
+            target, gaussian_physical, _ = references(physical)
         except ValueError as exc:
             raise FloatingPointError(f"Unresolved {label} dispersion root: {exc}") from exc
-        _, moments = wave_theory.response(point, root, drift_kpar=kpar)
-        electron = -moments[len(wave_theory.MOMENTS), 0]
         states.append(velocity[..., None] * profile)
         rows.append(
             {
                 "case": "CB7",
                 "mode": label,
-                "kpar": kpar,
+                "harmonic": harmonic,
+                "kpar_effective": effective,
+                "kpar_physical": physical,
                 "high": chain.diagnostics(profile)["high"],
-                "omega_discrete": w.real,
-                "gamma_discrete": w.imag,
-                "omega_ref": root.real,
-                "gamma_ref": root.imag,
-                "electron_ref": [electron.real, electron.imag],
+                "discrete": discrete,
+                "physical": target,
+                "gaussian_effective": gaussian_effective,
+                "gaussian_physical": gaussian_physical,
                 "grid": grid,
                 "me": me,
                 "k": point.k,
             }
         )
     phi, free, total = _probe(chain, method, strength, point, grid, scale, states)
-    _, _, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    for i, (_, _, profile) in enumerate(modes):
+    for i, (_, _, _, profile) in enumerate(modes):
         row = rows[i]
-        lam = row["gamma_discrete"] - 1j * row["omega_discrete"]
+        lam = row["discrete"]["gamma"] - 1j * row["discrete"]["omega"]
         row["errors"] = {
             "field": _error(phi[i], profile),
             "eigenpair": _error(free[i], lam * states[i]),
@@ -189,7 +221,6 @@ def dispersion(chain, method, strength, me):
         electron = np.einsum("vm,vms->s", b[1] / lift, free[i, 1]) / lam
         measured = np.vdot(projection, electron)
         row["electron_charge"] = [measured.real, measured.imag]
-        row["shielding_error"] = abs(measured / complex(*row["electron_ref"]) - 1)
         dphi = np.einsum("avm,avms->s", b / lift, total[i]) / polar
         rate = np.vdot(projection, dphi)
         x = states[i] / lift[..., None]
