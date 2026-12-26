@@ -14,7 +14,7 @@ from gyaradax.core.config import SBPDamping
 from gyaradax.core.params import GKParams, gkparams_from_config, gkparams_from_runtime, load_config
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
-from gyaradax.operators.fields import g_to_f, sbp_carry, sbp_projected_carry, sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, stage_carry, projected_carry, stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
 from gyaradax.operators.precompute import (
     _linear_coefficients,
@@ -610,7 +610,6 @@ def _direct_stage(g, geom, params, pre, ops):
     apar = None
     if params.nlapar:
         mixed = g[None] if g.ndim == 5 else g
-        assert pre.fields.apar_weight is None
         weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
         apar = jnp.einsum("avmjkl,avmjkl->jkl", weight, mixed) / pre.fields.apar_diag
     f = g_to_f(g, apar, params, pre)
@@ -643,7 +642,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     ops = create_ops(pre, params)
     sbp = pre.sbp
     g = _state(pre)
-    moments, (phi, apar, _) = sbp_stage_fields(g, params, pre)
+    moments, (phi, apar, _) = stage_fields(g, params, pre)
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
     assert (direct[2] is None) == (idisp != 1) == (sbp.skin_speed_q is None)
@@ -741,7 +740,7 @@ def test_sbp_scan_moments(model, nonlinear):
 
 
 @pytest.mark.parametrize("model,idisp", [("kinetic", 2), ("compressive", 1)])
-def test_sbp_projected_carry(model, idisp):
+def test_projected_carry(model, idisp):
     """Projecting the origin changes just one column of the carried contractions."""
     geom, params, _, _ = _case(model, ns=9, nvpar=8, compute=stage_coefficients)
     params = replace(params, sbp_origin="constrained", idisp=idisp)
@@ -750,11 +749,11 @@ def test_sbp_projected_carry(model, idisp):
     ix, iy = origin.ix, origin.iy
     noise = np.random.default_rng(42).standard_normal(origin.fm.shape)
     g = _state(pre).at[..., ix, iy].set(origin.fm * noise)
-    carry = sbp_carry(g, params, pre)
+    carry = stage_carry(g, params, pre)
     projected = project_origin(g, params, origin)
-    expected = sbp_carry(projected, params, pre)
+    expected = stage_carry(projected, params, pre)
     assert not np.array_equal(expected[0][0], carry[0][0])
-    updated = jax.jit(sbp_projected_carry)(projected, params, pre, carry)
+    updated = jax.jit(projected_carry)(projected, params, pre, carry)
     assert jax.tree.structure(updated) == jax.tree.structure(expected)
     for actual, ref, old in zip(*map(jax.tree.leaves, (updated, expected, carry))):
         _assert_close(actual[..., ix, iy], ref[..., ix, iy], 5e-14)

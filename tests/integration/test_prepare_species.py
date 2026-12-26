@@ -82,13 +82,17 @@ def test_projection_normalization_and_ky_cut(geometry, kinetic, mode):
     pre = _linear_coefficients(geometry, params)
     # Each active dual moment pairs to one with its basis on just the first finite ky.
     proj = pre.native.streaming.projection
-    for i, active in enumerate((mode != 1, mode != 3)):
-        for j in range(2):
-            gram = jnp.sum(
-                (proj.dproj_w0, proj.dproj_w1)[i] * (proj.dproj_e0, proj.dproj_e1)[j], axis=(-5, -4)
-            )
+    assert (proj.density is None) == (mode != 2)
+    weight = pre.fields.field_vp * proj.gyro_weight
+    response = pre.species.bessel * pre.species.fmaxwl
+    factors = [(proj.speed, proj.current)]
+    if proj.density is not None:
+        factors.append((1.0, proj.density))
+    for i, (left, _) in enumerate(factors):
+        for j, (right, norm) in enumerate(factors):
+            gram = jnp.sum(weight * left * response * right * norm, axis=(-5, -4))
             expected = jnp.zeros_like(gram)
-            if i == j and active:
+            if i == j:
                 expected = expected.at[..., 1].set(1.0)
             np.testing.assert_allclose(gram, expected, atol=1e-14, rtol=0)
 
@@ -99,14 +103,14 @@ def test_traced_ky_slice_and_rms_gradient(geometry):
     def prepare(iky, rms):
         block = slice_ky_geometry(geometry, iky)
         pre = _linear_coefficients(dict(block, vpgr_rms=rms), params)
-        return pre.native.streaming.projection.dproj_e1, pre.species.abs_dum2_par
+        return pre.native.streaming.projection.current, pre.species.abs_dum2_par
 
     (basis, damping), (_, tangent) = jax.jit(
         lambda iky, rms: jax.jvp(lambda r: prepare(iky, r), (rms,), (1.0,))
     )(1, 0.75)
     full = _linear_coefficients(geometry, params)
     np.testing.assert_allclose(
-        basis, full.native.streaming.projection.dproj_e1[..., 1:2], rtol=1e-13
+        basis, full.native.streaming.projection.current[..., 1:2], rtol=1e-13
     )
     np.testing.assert_allclose(tangent, damping / 0.75, rtol=1e-14)
 
@@ -127,8 +131,8 @@ def test_sbp_separates_velocity_weights_and_preserves_collisions(geometry, kinet
     assert np.any(native.collisions.stencil)
     for field in ("phi", "bpar") if bpar else ("phi",):
         np.testing.assert_allclose(
-            getattr(sbp.fields, f"{field}_mu_weight") * sbp.fields.field_vp,
-            getattr(native.fields, f"{field}_weight"),
+            getattr(sbp.fields, f"{field}_mu_weight"),
+            getattr(native.fields, f"{field}_mu_weight"),
             rtol=1e-13,
             atol=1e-15,
         )

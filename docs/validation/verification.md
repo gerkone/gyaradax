@@ -121,6 +121,6 @@ Every optimisation went through the loop of {doc}`development`.
 | adiabatic + $A_\parallel$ | 1.5e-16 | 1.1e-15 | 6.2e-7 |
 | conservative dissipation | 3.0e-16 | 2.2e-15 | 1.3e-6 |
 
-`fused_linear` and `linear_arith: ds` agree with the default kernel to about 1e-14 per RHS evaluation.
+Fused collisions and `linear_arith: ds` agree with the default kernels to about 1e-14 per RHS evaluation.
 
 **Over long runs, new code against old.** Changes that should not alter the numbers are checked bitwise: saturated turbulent runs, adiabatic and kinetic, are restarted from a snapshot and stepped with both versions, and the distribution functions must be identical at the end (thousands to tens of thousands of steps). The flux and $k_x$-spectrum diagnostics are not used for this, because their GPU reductions differ at 1e-14 between two runs of the same code. Changes that are not bitwise, such as a different FFT length or a new kernel arithmetic, must reproduce the time-averaged fluxes of the old code over long runs, for adiabatic and kinetic electrons. The pull requests on [GitHub](https://github.com/gerkone/gyaradax/pulls?q=is%3Apr) record these checks with their figures.

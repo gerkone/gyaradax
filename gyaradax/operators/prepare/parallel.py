@@ -48,41 +48,45 @@ def native_tables(geometry, params, layout, sp, term7_fac, sgr_dist, ky):
 
 
 def _projection(geometry, params: GKParams, layout: SpeciesLayout, sp, ky):
-    """Project onto field sources. Parity diagonalizes the Gram matrix in vpar."""
+    """Factors of the projection onto field sources.
+
+    Parity in vpar diagonalizes the Gram matrix, so the charge and its moment with ``speed``
+    project separately. The removed part is ``J0 F_M (density m0 + speed current m1)``.
+    """
     intmu = layout.mu(jnp.asarray(geometry["intmu"], dtype=jnp.float64))
     intvp = layout.vpar(jnp.asarray(geometry["intvp"], dtype=jnp.float64))
     bn = layout.along_s(jnp.asarray(geometry["bn"], dtype=jnp.float64))
     vp = layout.vpar(jnp.asarray(geometry["vpgr"], dtype=jnp.float64))
     bessel, fmax = sp.bessel, sp.fmaxwl
-    w = 2.0 * bn * intmu * intvp * bessel
+    gyro_weight = 2.0 * bn * intmu * bessel
+    norm = gyro_weight * intvp * bessel * fmax
     axes = layout.velocity_axes
     mode: DissipationProjection = params.numerics.disp_par_conserve
     match mode:
         case DissipationProjection.ABS_VELOCITY:
             # even |vpar|-weighted density moment from CGYRO cgyro_upwind.F90
-            av = jnp.abs(vp)
-            gaa = jnp.sum(w * av**2 * bessel * fmax, axis=axes, keepdims=True)
-            w0 = w * av
-            e0 = bessel * av * fmax / jnp.maximum(gaa, EPS)
-            w1 = jnp.zeros_like(w)
-            e1 = jnp.zeros_like(e0)
+            speed = jnp.abs(vp)
+            density = None
         case DissipationProjection.CURRENT | DissipationProjection.DENSITY_CURRENT:
-            g00 = jnp.sum(w * bessel * fmax, axis=axes, keepdims=True)
-            g11 = jnp.sum(w * vp**2 * bessel * fmax, axis=axes, keepdims=True)
-            gate = float(mode is DissipationProjection.DENSITY_CURRENT)
-            w0 = w
-            w1 = w * vp
-            e0 = gate * bessel * fmax / jnp.maximum(g00, EPS)
-            e1 = bessel * vp * fmax / jnp.maximum(g11, EPS)
-
+            speed = vp
+            density = None
+            if mode is DissipationProjection.DENSITY_CURRENT:
+                density = 1.0 / jnp.maximum(jnp.sum(norm, axis=axes, keepdims=True), EPS)
         case DissipationProjection.NONE:
             raise ValueError("Projection factors require a conservative dissipation mode")
 
+    current = 1.0 / jnp.maximum(jnp.sum(norm * speed**2, axis=axes, keepdims=True), EPS)
     kycut = float(params.numerics.disp_par_conserve_kycut)
     if kycut > 0.0:
         # unprojected dissipation for zonal modes
         kth = jnp.asarray(geometry.get("kthnorm", 1.0), dtype=jnp.float64)
         mask = ((ky * kth <= kycut) & (ky > 0.0)).astype(jnp.float64)
-        e0 = e0 * mask
-        e1 = e1 * mask
-    return {"dproj_w0": w0, "dproj_e0": e0, "dproj_w1": w1, "dproj_e1": e1}
+        density = None if density is None else density * mask
+        current = current * mask
+    nsp = fmax.shape[: len(layout.value)]
+    return {
+        "speed": jnp.broadcast_to(speed, nsp + speed.shape[-5:]),
+        "gyro_weight": gyro_weight,
+        "density": density,
+        "current": current,
+    }

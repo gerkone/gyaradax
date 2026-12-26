@@ -60,7 +60,7 @@ def feasible_cases():
         if case.arithmetic == "ds" or case.fusion == "fused":
             if (case.backend, case.closure) != ("cuda", "native"):
                 continue
-            if case.fields != "es" and (case.arithmetic == "ds" or case.mesh != "single"):
+            if case.fields != "es" and case.arithmetic == "ds":
                 continue
         yield case
 

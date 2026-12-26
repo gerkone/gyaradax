@@ -94,7 +94,7 @@ The command-line flags of the same names (`--block-size`, `--snapshot-every`, `-
 
 ### Parallel closure
 
-The default is `parallel_closure: sbp_4_2_linked` with `sbp_damping: curvature`. It requires at least eight parallel cells per block. Select `parallel_closure: native` for the GKW stencil, conservative dissipation projections or double-single linear arithmetic. Linked SBP supports species and magnetic moment splits with `backend: cuda` and `linear_arith: fp64`. Each GPU must retain at least as many magnetic moment points as the rank of the open-face basis. The CUDA backend always fuses the SBP volume update with RK4 and the outgoing velocity moments. The nonlinear bracket uses the usual precision setting. Use `backend: jax` for differentiation or to split SBP over species, parallel velocity and magnetic moment with `n_gpus_sp`, `n_gpus_vp` and `n_gpus_mu`.
+The default is `parallel_closure: sbp_4_2_linked` with `sbp_damping: curvature`. It requires at least eight parallel cells per block. Select `parallel_closure: native` for the GKW stencil, conservative dissipation projections or double-single linear arithmetic. Linked SBP supports species and magnetic moment splits with `backend: cuda` and `linear_arith: fp64`. Each GPU must retain at least as many magnetic moment points as the rank of the open-face basis. The CUDA backend always fuses the FP64 volume update of both closures with RK4 and the outgoing velocity moments. On CUDA the native closure requires at least four parallel cells. The nonlinear bracket uses the usual precision setting. Use `backend: jax` for differentiation or to split SBP over species, parallel velocity and magnetic moment with `n_gpus_sp`, `n_gpus_vp` and `n_gpus_mu`.
 
 For [characteristic upwinding](../numerics/sbp-upwind.md), set the following solver keys. The example uses the [optimized skew links](../numerics/index.md#sbp-linked-interfaces). Each SBP block requires at least eight parallel cells.
 
@@ -146,7 +146,7 @@ See {doc}`../performance/index` for when to use them.
 |---|---|---|
 | `backend` | `cuda` | Requires a GPU and compiled kernels. Choose `jax` for CPU runs or `auto` to use CUDA when available |
 | `mixed_precision` | true | FP32 FFTs in the nonlinear term |
-| `fused_linear` | false | Fuse the native CUDA stencil with RK4. Electromagnetic and projected updates require one device. On CUDA SBP, fuse local collisions into the volume sweep when the magnetic moment axis is local and momentum and energy corrections are off |
+| `fused_linear` | false | Evaluate collisions in the CUDA stencil when the velocity axes are local, otherwise in a separate CUDA pass. When off, JAX evaluates them. With `linear_arith: ds` it also fuses the RK4 update |
 | `linear_arith` | `fp64` | CUDA double-single arithmetic (`ds`) requires `parallel_closure: native` |
 | `fused_bracket` | false | CUDA mixed precision only. Pack and unpack inside the cuFFT callbacks. FP64 already uses callbacks. |
 

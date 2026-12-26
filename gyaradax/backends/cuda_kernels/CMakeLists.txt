@@ -24,15 +24,13 @@ include(cmake/CufftDx.cmake)
 add_library(gyaradax_cuda SHARED
     lto_callbacks/column_fatbins.cu
     kernels/plan.cu
-    kernels/linear_rhs_fused.cu
-    kernels/linear_rhs_es.cu
+    kernels/linear_rhs_ds.cu
     kernels/sbp_volume.cu
     kernels/sbp_upwind.cu
     kernels/sbp_faces.cu
     kernels/sbp_fields.cu
     kernels/sbp_landau.cu
-    kernels/collision_rhs.cu
-    kernels/field_moments.cu)
+    kernels/collision_rhs.cu)
 set_property(TARGET gyaradax_cuda PROPERTY CUDA_ARCHITECTURES "${GPU_ARCHITECTURES}")
 message(STATUS "CUDA architectures: ${GPU_ARCHITECTURES}")
 target_compile_options(gyaradax_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xptxas=-v>)
@@ -59,8 +57,8 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_codegen.py")
     get_filename_component(compiler_bin "${CMAKE_CUDA_COMPILER}" DIRECTORY)
     set(sweeps sbp_upwind_project)
-    if(NOT "es" IN_LIST SELECTIVE_STENCILS)
-        list(APPEND sweeps linear_rhs_es_kernel)
+    if(NOT "ds" IN_LIST SELECTIVE_STENCILS)
+        list(APPEND sweeps linear_rhs_ds_kernel)
     endif()
     if(NOT "sbp" IN_LIST SELECTIVE_STENCILS)
         list(APPEND sweeps sbp_volume sbp_volume_measured)

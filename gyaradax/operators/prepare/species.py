@@ -141,7 +141,6 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
     abs_par = jnp.where(use_abs, jnp.abs(upar), jnp.abs(ffun_b * vthrat * vp_rms))
     abs_vp = jnp.where(use_abs, jnp.abs(utrap), jnp.abs(vthrat * bn_b * gfun_b * mu_rms))
 
-    native = isinstance(params.numerics.parallel, Native)
     species = SpeciesCoefficients(
         bessel=bessel,
         fmaxwl=fmax,
@@ -153,8 +152,9 @@ def species_coefficients(geometry, params: GKParams, layout: SpeciesLayout, kx, 
         abs_dum2_vp=abs_vp,
         tmp0=jnp.asarray(tmp, dtype=jnp.float64).reshape(species_shape),
         signz0=jnp.asarray(signz, dtype=jnp.float64).reshape(species_shape),
-        dmaxwel_fm_ek=gradient * (efun_b * ky_b) if native else None,
-        drive_per_ky=None if native else gradient * efun_b,
+        drive_per_ky=gradient * efun_b,
     )
-    term7 = -signz * ffun_b * vthrat * vp * fmax / tmp if native else None
+    term7 = None
+    if isinstance(params.numerics.parallel, Native):
+        term7 = -signz * ffun_b * vthrat * vp * fmax / tmp
     return species, term7

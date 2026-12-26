@@ -341,13 +341,6 @@ svg .roof{stroke:#067463;stroke-width:3}circle{fill:#20568a}g:hover circle{fill:
                 comparison,
             )
         )
-    final = evidence["output_field_launches"]
-    if final and all(record["duration_ns"] is not None for record in final):
-        duration = sum(record["duration_ns"] for record in final) / evidence["steps"]
-        out.append(
-            f"<p>Native output field moments used {_ms(duration)} ms per step after the fourth sweep. "
-            "This time is separate from the four stage estimates.</p>"
-        )
     out.append(_roofline(result))
     observed = []
     for row in result["families"]:

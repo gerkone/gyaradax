@@ -1559,12 +1559,6 @@ def sbp_moments(df, pre: GKPre):
     return q, t, speed_q, conserved_moments(df, pre.collisions)
 
 
-def skin_moments(moments, apar, sbp: SBPCoefficients[jax.Array]):
-    """Moments of physical f = g + K A_parallel from those of the evolved g."""
-    skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q, sbp.skin_conserved)
-    return tuple(None if m is None else m + k * apar for m, k in zip(moments, skin))
-
-
 def _adjoint_response(t, psi, pre):
     """Velocity-independent part of the adjoint lift."""
     sbp = pre.sbp

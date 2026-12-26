@@ -9,12 +9,11 @@ from jax import Array
 from gyaradax.backends.ops import SolverOps
 from gyaradax.backends.planning import ExecutionPlan, RKStrategy
 from gyaradax.core.params import GKParams
-from gyaradax.core.state import GKPre
-from gyaradax.operators.fields import sbp_carry, sbp_stage_fields
+from gyaradax.operators.fields import stage_carry, stage_fields
 from gyaradax.solver import stability
 
-Moments = tuple[Array, Array, Array | None, Array | None]
-StageCarry = tuple[Moments, Array | None] | None
+Moments = tuple[Array, Array | None, Array | None, Array | None]
+StageCarry = tuple[Moments, Array | None]
 
 
 class StageFields(NamedTuple):
@@ -33,11 +32,11 @@ class StageMeasure(NamedTuple):
 
 
 class StageResult(NamedTuple):
-    """Outgoing buffers. SBP defers the first accumulator."""
+    """Outgoing buffers. The volume sweep defers the first accumulator."""
 
     accumulator: Array | None
     stage: Array | None
-    carry: StageCarry
+    carry: StageCarry | None
     measurement: tuple[Array, tuple[Array, ...]] | None = None
 
 
@@ -47,20 +46,16 @@ class LastStage(NamedTuple):
     Attributes:
         df: Fourth stage state.
         accumulator: Running sum of the first three slopes.
-        moments: SBP moments of ``df``, or None.
+        moments: Velocity moments of ``df``.
         fields: Fields of the four stage states.
         sums: Quadratic forms of the first three slopes, or None without a metric.
     """
 
     df: Array
     accumulator: Array
-    moments: Moments | None
+    moments: Moments
     fields: tuple[StageFields, StageFields, StageFields, StageFields]
     sums: stability.StageSums | None
-
-
-def stage_carry(df: Array, params: GKParams, pre: GKPre) -> StageCarry:
-    return sbp_carry(df, params, pre) if pre.sbp is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,13 +65,8 @@ class _Stages:
     ops: SolverOps
     plan: ExecutionPlan
 
-    def solve(self, dg, carry) -> tuple[Moments | None, StageFields]:
-        if carry is None:
-            fields = self.ops.compute_fields(
-                dg, self.geometry, self.params, strategy=self.plan.fields
-            )
-            return None, StageFields(*fields)
-        moments, fields = sbp_stage_fields(dg, self.params, self.ops.pre, carry)
+    def solve(self, dg, carry) -> tuple[Moments, StageFields]:
+        moments, fields = stage_fields(dg, self.params, self.ops.pre, carry)
         return moments, StageFields(*fields)
 
     def update(self, dg, acc, solved, c_acc, c_stage, prev, *, measure=None) -> StageResult:
@@ -134,9 +124,9 @@ def first_stages(
     With a free-energy ``metric`` the result carries the sums that measure the mode rates.
     """
     stages = _Stages(geometry, params, ops, plan)
-    # SBP recovers the first increment from the stage-two half-step
-    initial, weight = (None, None) if plan.rk is RKStrategy.SBP else (df, dt / 6.0)
-    fused = metric is not None and plan.rk is RKStrategy.SBP
+    # the volume sweep recovers the first increment from the stage-two half-step
+    initial, weight = (None, None) if plan.rk is RKStrategy.VOLUME else (df, dt / 6.0)
+    fused = metric is not None and plan.rk is RKStrategy.VOLUME
 
     first = stages.solve(df, carry)
     a = stages.update(df, initial, first, weight, 0.5 * dt, df)
@@ -166,7 +156,7 @@ def last_stage(
     ops: SolverOps,
     dt: Array,
     plan: ExecutionPlan,
-) -> tuple[Array, StageCarry]:
+) -> tuple[Array, StageCarry | None]:
     """Finish the step and return its outgoing carry."""
     stages = _Stages(geometry, params, ops, plan)
     solved = state.moments, state.fields[-1]

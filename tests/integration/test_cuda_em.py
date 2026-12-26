@@ -35,6 +35,9 @@ GRIDS = {
     "odd": dict(TILED_GRID, ns=19, nky=35),
     "tall": dict(TILED_GRID, ns=513, nky=3),
     "nky23": NKY23_GRID,
+    # one strip with overlapping boundary stencils, and a resting velocity
+    "short": dict(SMALL_GRID, nvpar=9, ns=4),
+    "short_odd": dict(SMALL_GRID, nvpar=9, ns=7),
     "nky32": dict(SMALL_GRID, nky=32),
 }
 
@@ -47,6 +50,10 @@ CASES = {
     "kinetic_apar_bpar": ("em/nl_em_waltz_b01.yaml", {"nlbpar": True}),
     "kinetic_bpar": ("em/nl_em_waltz_b01.yaml", {"nlapar": False, "nlbpar": True}),
     "kinetic_apar_dpc": ("em/nl_em_waltz_b01.yaml", {"disp_par_conserve": 1}),
+    "kinetic_neutral": (
+        "em/nl_em_waltz_b01.yaml",
+        {"nlapar": False, "beta": 0.0, "signz": np.array([1.0, 0.0]), "disp_par_conserve": 2},
+    ),
     "kinetic_apar_dpc3": ("em/nl_em_waltz_b01.yaml", {"disp_par_conserve": 3}),
     "adiabatic_apar": (
         "adiabatic/nonlinear/itg_high_shear.yaml",
@@ -101,6 +108,10 @@ def _per_backend(pre, mixed_precision, call, *arrays):
         ("kinetic_apar_bpar", "odd"),
         ("kinetic_apar", "tall"),
         ("kinetic_apar_dpc", "tall"),
+        ("kinetic_es", "short"),
+        ("kinetic_apar_bpar", "short_odd"),
+        ("kinetic_apar_dpc3", "short"),
+        ("adiabatic_collisions_cons", "short_odd"),
     ]
     + [
         (name, "tiled")
@@ -444,25 +455,15 @@ def test_bracket_rk_stage_matches_jax_update(
     record_property("requested_plan", {"bracket": "cufftdx", **opts})
     record_property("resolved_plan", str(plan))
     assert plan.bracket.strategy is BracketStrategy.CUFFTDX
-    assert plan.rk is (RKStrategy.NATIVE if closure == "native" else RKStrategy.SBP)
-    if closure == "sbp_4_2_linked":
-        assert plan.linear is LinearStrategy.SBP
-    elif physics.get("nlapar"):
-        assert plan.linear is LinearStrategy.GENERAL
-    else:
-        assert plan.linear is (LinearStrategy.DS if arith == "ds" else LinearStrategy.ES)
+    ds = arith == "ds"
+    assert plan.rk is (RKStrategy.DS if ds else RKStrategy.VOLUME)
+    assert plan.linear is (LinearStrategy.DS if ds else LinearStrategy.VOLUME)
 
     def step(d, backend):
         return gkstep_single(d, geometry, params, state, backend)[0]
 
     fused = jax.jit(step).lower(df, ops)
-    if plan.linear is LinearStrategy.GENERAL:
-        target = "gyaradax.stencil.linear_rhs_fused"
-    elif closure == "native":
-        precision = "ds" if arith == "ds" else "es"
-        target = f"gyaradax.stencil.linear_rhs_{precision}_rk"
-    else:
-        target = "gyaradax.stencil.sbp_volume"
+    target = "gyaradax.stencil." + ("linear_rhs_ds_rk" if ds else "sbp_volume")
     precision = "mixed" if mixed else "fp64"
     assert fused.as_text().count(f"@bracket_{precision}_ffi") == 4
     stages = [line for line in fused.as_text().splitlines() if f"@{target}" in line]
@@ -520,6 +521,8 @@ def test_term_iii_diagnostic_fusion(mixed_precision):
         ("kinetic_apar_bpar", "small", 0, True, True),
         ("kinetic_es", "tall", 2, False, False),
         ("adiabatic_apar", "small", 2, True, False),
+        ("kinetic_apar_bpar", "short", 2, True, True),
+        ("kinetic_apar", "short_odd", 3, False, False),
     ],
 )
 def test_native_projected_rk_matches_jax(name, grid, projection, collide, conserve):
@@ -539,9 +542,9 @@ def test_native_projected_rk_matches_jax(name, grid, projection, collide, conser
     )
     ops = create_ops(pre, params)
     plan = ops.plan(df, params)
-    assert plan.linear is LinearStrategy.GENERAL and plan.rk is RKStrategy.NATIVE
+    assert plan.linear is LinearStrategy.VOLUME and plan.rk is RKStrategy.VOLUME
     if collide:
-        assert plan.collisions is (CollisionStrategy.CUDA if conserve else CollisionStrategy.FUSED)
+        assert plan.collisions is CollisionStrategy.FUSED
 
     def advance(d, backend):
         return gkstep_single(d, geometry, params, state, backend, dt_override=1e-5)[0]

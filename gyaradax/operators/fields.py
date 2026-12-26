@@ -1,19 +1,16 @@
-"""Field wrapper solves and electromagnetic variable transforms."""
+"""Field solves from velocity moments and the electromagnetic variable transform."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 
-from gyaradax.operators.poisson import (
-    calculate_phi,
-    calculate_phi_adiabatic,
-    parallel_moment,
-    phi_from_moment,
-)
+from gyaradax.operators.collisions import conserved_moments
+from gyaradax.operators.poisson import even_moment, parallel_moment, phi_from_moment
 from gyaradax.operators.sbp_origin import origin_bpar
-from gyaradax.operators.sbp_parallel import sbp_moments, skin_moments
+from gyaradax.operators.sbp_parallel import sbp_moments
 
 
 def g_to_f(dg, apar, params, pre):
@@ -33,54 +30,52 @@ def g_to_f(dg, apar, params, pre):
     """
     if not params.physics.nlapar:
         return dg
-    g2f = pre.fields.g2f_factor
-    if dg.ndim == 5:
-        apar_b = apar[jnp.newaxis, jnp.newaxis, :, :, :]
-    else:
-        apar_b = apar[jnp.newaxis, jnp.newaxis, jnp.newaxis, :, :, :]
-    return dg + g2f * apar_b
+    return dg + pre.fields.g2f_factor * apar
 
 
-def _compute_phi(df, geometry, params, pre):
-    """Compute phi via the appropriate solver.
+def stage_moments(df, pre):
+    """Contract the distribution over vpar with every weight a stage needs.
 
-    The argument is the distribution supplied to the quasineutrality solve.  In
-    the current A_parallel-only Maxwellian cases, using mixed ``g`` or physical
-    ``f = g_to_f(g, A_parallel)`` gives the same phi to roundoff: the g2f
-    correction is odd in v_parallel while the phi weights are even.  B_parallel
-    uses a separate coupled solve and is not covered by that A-only cancellation.
+    Args:
+        df: Distribution, 5D or 6D.
+        pre: Precomputed coefficients.
+
+    Returns:
+        ``(charge, adjoint, speed, conserved)``: the charge, the SBP adjoint moment, the
+        charge weighted by the speed of the damping, and the rates of the conserving
+        collisions. Moments that the closure does not use are None.
     """
-    if params.physics.adiabatic_electrons:
-        return calculate_phi_adiabatic(
-            df,
-            phi_weight=pre.fields.phi_weight,
-            phi_corr_weight=pre.fields.phi_corr_weight,
-            tmp=pre.fields.phi_tmp,
-            de=pre.fields.phi_de,
-            tmp_e=pre.fields.phi_tmp_e,
-            de_e=pre.fields.phi_de_e,
-            signz=pre.fields.phi_signz,
-            gamma=pre.fields.phi_gamma,
-            has_zonal=pre.fields.phi_has_zonal,
-            ixzero=pre.fields.phi_ixzero,
-            iyzero=pre.fields.phi_iyzero,
-        )
+    if pre.sbp is not None:
+        return sbp_moments(df, pre)
+    projection = pre.native.streaming.projection
+    speed_q = None
+    if projection is not None:
+        speed_q = parallel_moment(df, pre.fields.field_vp * projection.speed)
+    return even_moment(df, pre), None, speed_q, conserved_moments(df, pre.collisions)
+
+
+def skin_moments(moments, apar, pre):
+    """Moments of physical f = g + K A_parallel from those of the evolved g."""
+    if pre.sbp is not None:
+        sbp = pre.sbp
+        skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q, sbp.skin_conserved)
     else:
-        return calculate_phi(geometry, df, params=params, pre=pre)
+        skin = pre.native.skin
+    return tuple(None if m is None else m + k * apar for m, k in zip(moments, skin, strict=True))
 
 
-def sbp_carry(dg, params, pre):
-    """Contract the evolved g once: SBP moments and, with A_parallel, the Ampère current."""
+def stage_carry(dg, params, pre):
+    """Contract the evolved g once: its moments and, with A_parallel, the Ampère current."""
     current = None
     if params.physics.nlapar:
         g = dg[None] if dg.ndim == 5 else dg
         weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
         current = parallel_moment(g, weight, axis=(0, 1, 2))[0, 0, 0]
-    return sbp_moments(dg, pre), current
+    return stage_moments(dg, pre), current
 
 
-def sbp_projected_carry(dg, params, pre, carry):
-    """Refresh only the Fourier plane changed by the kinetic projection."""
+def projected_carry(dg, params, pre, carry):
+    """Refresh only the Fourier plane changed by the kinetic projection at the SBP origin."""
     sbp = pre.sbp
     origin = sbp.origin
     ix, iy = origin.ix, origin.iy
@@ -93,7 +88,7 @@ def sbp_projected_carry(dg, params, pre, carry):
     if params.physics.nlapar:
         fields = replace(fields, apar_gyro_weight=plane(fields.apar_gyro_weight))
     coeff = replace(pre, sbp=local, fields=fields)
-    updated = sbp_carry(plane(dg), params, coeff)
+    updated = stage_carry(plane(dg), params, coeff)
 
     def update_plane(x, value):
         value = jnp.where(origin.present, value[..., 0, 0], x[..., ix, iy])
@@ -102,27 +97,28 @@ def sbp_projected_carry(dg, params, pre, carry):
     return jax.tree.map(update_plane, carry, updated)
 
 
-def sbp_stage_fields(dg, params, pre, carry=None):
+def stage_fields(dg, params, pre, carry=None):
     """Solve the stage fields from contractions of the evolved g.
 
     Ampère divides the current of g by the existing diagonal. With
-    f = g + K A_parallel and A_parallel constant in velocity, every SBP
+    f = g + K A_parallel and A_parallel constant in velocity, every
     contraction of f is M(g) + M(K) A_parallel, with M(K) precomputed.
 
     Args:
         dg: Evolved distribution g, 5D or 6D.
         params: Run parameters.
-        pre: Precomputed coefficients with ``sbp``.
-        carry: ``sbp_carry(dg, params, pre)`` when already formed.
+        pre: Precomputed coefficients.
+        carry: ``stage_carry(dg, params, pre)`` when already formed.
 
     Returns:
-        ``(moments, (phi, apar, bpar))`` with the moments of physical f.
+        ``(moments, (phi, apar, bpar))`` with the moments of physical f. The
+        electromagnetic fields are None when they are off.
     """
-    moments, current = sbp_carry(dg, params, pre) if carry is None else carry
+    moments, current = stage_carry(dg, params, pre) if carry is None else carry
     apar = None
     if params.physics.nlapar:
         apar = current / pre.fields.apar_diag
-        moments = skin_moments(moments, apar, pre.sbp)
+        moments = skin_moments(moments, apar, pre)
     q = moments[0]
     # The constrained origin has zero A_parallel, so g equals f there.
     phi = phi_from_moment(q, dg, params, pre)
@@ -139,43 +135,5 @@ def sbp_stage_fields(dg, params, pre, carry=None):
 
 
 def _compute_fields(dg, geometry, params, pre):
-    """Compute all field variables (phi, apar, bpar) from evolved mixed ``dg``.
-
-    When nlapar=True, Ampere's law is solved directly from mixed ``g``/``dg``;
-    the g2f contribution belongs in the Ampere diagonal, not in the source.
-    The code then forms physical ``f`` for the phi/RHS path.  GKW's field
-    routine solves the coupled phi/B_parallel system from mixed ``g``.  For the
-    currently supported kinetic Maxwellian cases on symmetric v_parallel grids,
-    this ``f`` path is equivalent to the GKW ordering for phi/B_parallel: the
-    g2f correction is odd in v_parallel while the phi and B_parallel weights
-    are even, so its contribution cancels to roundoff.  This parity argument is
-    not guaranteed for asymmetric grids or future non-Maxwellian/species models.
-    """
-    if pre.fields.field_vp is not None:
-        return sbp_stage_fields(dg, params, pre)[1]
-    if not params.physics.nlapar and not params.physics.nlbpar:
-        phi = _compute_phi(dg, geometry, params, pre)
-        return phi, None, None
-
-    # adiabatic + nlapar (GKW em_adiabat_apar): promote 5D dg to 6D so the
-    # (nsp-indexed) apar/bpar einsums work uniformly, restore to 5D for phi.
-    # Kinetic Bpar-only enters here with apar=None and df_6d == dg_6d: there is
-    # no mixed-variable A_parallel correction when nlapar=False.
-    adiabatic_5d = dg.ndim == 5
-    dg_6d = dg[jnp.newaxis] if adiabatic_5d else dg
-
-    apar = None
-    if params.physics.nlapar:
-        apar = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.apar_weight, dg_6d) / pre.fields.apar_diag
-        df_6d = g_to_f(dg_6d, apar, params, pre)
-    else:
-        df_6d = dg_6d
-
-    df = df_6d[0] if adiabatic_5d else df_6d
-    phi = _compute_phi(df, geometry, params, pre)
-
-    bpar = None
-    if params.physics.nlbpar:
-        bpar_num = jnp.einsum("avmjkl,avmjkl->jkl", pre.fields.bpar_weight, df_6d)
-        bpar = -bpar_num / pre.fields.phi_diag
-    return phi, apar, bpar
+    """Compute all field variables (phi, apar, bpar) from evolved mixed ``dg``."""
+    return stage_fields(dg, params, pre)[1]

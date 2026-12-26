@@ -63,7 +63,7 @@ def test_sharded_precompute_matches_single_device(kinetic):
         assert x.shape == y.shape
         np.testing.assert_allclose(x, y, rtol=1e-10, atol=1e-10, err_msg=jax.tree_util.keystr(path))
     assert actual.species.bessel.addressable_shards[0].data.shape[-4] == 2
-    assert actual.native.streaming.projection.dproj_w0.addressable_shards[0].data.shape[-4] == 2
+    assert actual.native.streaming.projection.gyro_weight.addressable_shards[0].data.shape[-4] == 2
     assert actual.collisions.stencil.addressable_shards[0].data.shape[-2] == 2
     assert actual.collisions.mom_factor.addressable_shards[0].data.shape[-2] == 2
 
@@ -118,6 +118,7 @@ def test_one_kinetic_species_keeps_its_axis():
     assert pre.species.fmaxwl.addressable_shards[0].data.shape[:3] == (1, 4, 4)
     assert pre.collisions.stencil.addressable_shards[0].data.shape[:4] == (1, 9, 4, 4)
     assert pre.native.streaming.s_upar_tab.addressable_shards[0].data.shape[:3] == (1, 4, 1)
-    assert pre.fields.phi_weight.addressable_shards[0].data.shape[:3] == (1, 4, 4)
+    assert pre.fields.phi_mu_weight.addressable_shards[0].data.shape[:3] == (1, 1, 4)
+    assert pre.fields.field_vp.addressable_shards[0].data.shape[0] == 4
     assert pre.species.bessel.sharding.is_fully_replicated
     assert pre.native.par_stencil_class.sharding.is_fully_replicated

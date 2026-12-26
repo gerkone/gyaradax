@@ -1,6 +1,5 @@
 #pragma once
 
-#include <gyaradax/ops/drive.cuh>
 #include <gyaradax/types/physics.cuh>
 #include <gyaradax/ops/sbp/em.cuh>
 #include <gyaradax/ops/velocity.cuh>
@@ -40,10 +39,16 @@ struct Upwind {
     view<const Z, upwind_flux_index> left, next;
 };
 
-struct Curvature {
-    gyro_view<const Z> projected;
+// velocity factor of the second charge, and the charge itself
+struct SpeedMoment {
     view<const double, velocity_index> speed;
-    Z *__restrict__ speed_q;
+    Z *__restrict__ charge;
+};
+
+// damping of the field sources for both velocity signs, and its velocity factor
+struct Projection {
+    view<const Z, signed_gyro_index> even, odd;
+    VelocityFactor damp;
 };
 
 struct Measurement {
@@ -80,7 +85,11 @@ struct CollisionRates {
 template <VolumeTerms N> struct Volume {
     static constexpr bool rk = N.rk;
     [[no_unique_address]] OptionalField<N.upwind(), Upwind> up;
-    [[no_unique_address]] OptionalField<!N.upwind(), Curvature> cur;
+    [[no_unique_address]] OptionalField<N.curvature(), gyro_view<const Z>> projected;
+    [[no_unique_address]] OptionalField<N.speed(), SpeedMoment> speed;
+    [[no_unique_address]] OptionalField<N.projected, Projection> projection;
+    // two planes of physical f below and above a block of a split velocity grid
+    [[no_unique_address]] OptionalField<N.native, const Z *> halo;
     const Z *__restrict__ g;
     gyro_view<const Z> psi, adjoint;
     view<const Z, signed_gyro_index> field;
@@ -122,7 +131,8 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.conserve, Conservation> conserve;
 
     // charge, adjoint, speed-weighted charge, current, then the conserved pair
-    static constexpr int current_slot = 2 + !N.upwind(), conserved_slot = current_slot + N.has_apar;
+    static constexpr int speed_slot = 1 + N.sbp(), current_slot = speed_slot + N.speed();
+    static constexpr int conserved_slot = current_slot + N.has_apar;
 };
 
 __device__ inline Z iaxpy(Z a, double c, Z b) { return {a.x - c * b.y, a.y + c * b.x}; }
@@ -228,16 +238,19 @@ __device__ __forceinline__ Z volume_rhs(const Volume<N> &p, VolumeCell cell, ste
     using Field = HeldFields<N>;
     const double *cf = in.coeff;
     Z psi = in.field(Field::psi);
-    Z parallel = axpy(orbit, psi_weight, psi);
-    parallel = axpy(parallel, -0.5 * cf[2], in.field(Field::adjoint));
-    if constexpr (!N.upwind())
+    Z parallel = orbit;
+    if constexpr (N.sbp()) {
+        parallel = axpy(parallel, psi_weight, psi);
+        parallel = axpy(parallel, -0.5 * cf[2], in.field(Field::adjoint));
+    }
+    if constexpr (N.curvature())
         parallel = axpy(parallel, -in.scalars[volume_damping.offset] * cf[0], in.field(Field::projected));
 
     double kx = in.mode.kx, ky = in.mode.ky;
-    auto drift = stencil::Drift::at(cf[4], cf[5], kx, ky);
+    const double drift = cf[4] * kx + cf[5] * ky;
     double drive = cf[3] * ky;
-    Z y = iaxpy({}, -drift.frequency, f.data);
-    y = iaxpy(y, __fma_rn(-drift.frequency, cf[0], drive), psi);
+    Z y = iaxpy({}, -drift, f.data);
+    y = iaxpy(y, __fma_rn(-drift, cf[N.native ? 1 : 0], drive), psi);
     if constexpr (N.has_apar) y = iaxpy(y, drive * in.step.skin, in.field(Field::skin));
     y = axpy(y, in.mode.hyper, f.data);
     if constexpr (!N.collisions) {

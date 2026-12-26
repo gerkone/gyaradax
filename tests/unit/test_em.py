@@ -205,10 +205,10 @@ class TestAmpereCandyMoment:
         )
 
         # the point of the Candy moment: the diagonal exactly cancels the
-        # discrete g2f source, i.e. apar_diag == kperp^2 - apar_weight.g2f
-        # identically on the grid (apar_weight.g2f == -beta*Z^2*de*gamma_num/mas)
+        # discrete g2f source, i.e. apar_diag == kperp^2 - w.g2f for the
+        # Ampere weight w, identically on the grid (w.g2f == -beta*Z^2*de*gamma_num/mas)
         for pre in (pre_5d, pre_6d):
-            weight = np.asarray(pre.fields.apar_weight)
+            weight = np.asarray(pre.fields.apar_v_weight * pre.fields.apar_gyro_weight)
             g2f = np.asarray(pre.fields.g2f_factor).reshape(weight.shape)
             corr = np.einsum("avmjkl,avmjkl->jkl", weight, g2f).reshape(diag_5d.shape)
             np.testing.assert_allclose(

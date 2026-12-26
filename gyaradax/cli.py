@@ -1053,7 +1053,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     prec.add_argument("--dp", action="store_true", help="full FP64")
     p.add_argument(
         "--fused-linear", action="store_true",
-        help="CUDA: fuse native RK4 stages or local SBP collisions",
+        help="CUDA: evaluate collisions in the stencil, and fuse RK4 with --linear-arith ds",
     )
     p.add_argument(
         "--fused-bracket", action="store_true",

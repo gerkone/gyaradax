@@ -30,12 +30,8 @@ _PLANNED = {
     f"gyaradax.stencil.{op}": f"{op}_ffi_initialize"
     for op in (
         "collision_rhs",
-        "field_moments",
         "linear_rhs_ds",
         "linear_rhs_ds_rk",
-        "linear_rhs_es",
-        "linear_rhs_es_rk",
-        "linear_rhs_fused",
         "sbp_faces",
         "sbp_fields",
         "sbp_landau",
@@ -88,7 +84,6 @@ def register_ffi() -> None:
         for probe in (
             "gyaradax_sweep_rows",
             "gyaradax_upwind_in_place",
-            "gyaradax_moment_chunks",
             "gyaradax_sbp_measured_forms",
             "gyaradax_cufftdx_archs",
             "gyaradax_cufftdx_sizes",
@@ -133,12 +128,6 @@ def upwind_in_place(na, nv, rank, ke, ko, paired, count) -> bool:
 @functools.cache
 def sweep_rows() -> int:
     return _probe("gyaradax_sweep_rows", ctypes.c_int, ())()
-
-
-@functools.cache
-def moment_chunks(rows: int, spatial: int) -> int:
-    fn = _probe("gyaradax_moment_chunks", ctypes.c_int, (ctypes.c_int, ctypes.c_int))
-    return fn(rows, spatial)
 
 
 @functools.cache

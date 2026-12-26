@@ -11,7 +11,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     Layout layout{args, rets, attrs};
     const bool mixed = layout.integer(attr::mixed);
     const int32_t layout_arg = layout.integer(attr::layout);
-    const bool fused = layout.integer(attr::has_coll);
+    const bool fused = layout.integer(attr::has_coll), native = layout.integer(attr::native);
     auto g = layout.input<Z>(), psi = layout.input<Z>(), field = layout.input<Z>(), adjoint = layout.input<Z>();
     auto projected = layout.input<Z>(), apar = layout.input<Z>(), face = layout.input<Z>();
     Port<const Z> coll{};
@@ -36,6 +36,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     auto dpsi = layout.input<Z>(), dapar = layout.input<Z>();
     auto conservation = layout.input<double>();
     auto conserved = layout.input<Z>();
+    auto damped = layout.input<Z>();
+    auto damp = layout.input<double>();
+    auto halo = layout.input<Z>();
     auto out = layout.output(), stage = layout.output(), q = layout.output(), t = layout.output();
     auto speed_q = layout.output(), current = layout.output();
     auto density = layout.output(), flow = layout.output();
@@ -47,18 +50,18 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     int na = shape[0], nv = shape[1], nm = shape[2], ns = shape[3], nx = shape[4], ny = shape[5];
     size_t nk = size_t(nx) * ny, cells = size_t(na) * nm * ns;
     size_t count = cells * nv, n = count * nk, reduced = cells * nk;
-    if (layout.size(trace) != closure_rows || ns < min_cells || nv < 1 ||
+    if (ns < (native ? 4 : min_cells) || nv < 1 ||
         nk == 0 || na * nm < 1 || na * nm > SmResources::max_grid_yz || reduced > INT_MAX || count > INT_MAX / 16)
         return ffi::Error::InvalidArgument("unsupported SBP volume extent");
 
     auto basis_shape = layout.shape(basis);
-    if (basis_shape.size() != 4 || basis_shape[0] > 2 * nk ||
-        basis_shape[1] != na || basis_shape[2] != nm || basis_shape[3] > nm)
+    if (!native && (layout.size(trace) != closure_rows || basis_shape.size() != 4 || basis_shape[0] > 2 * nk ||
+                    basis_shape[1] != na || basis_shape[2] != nm || basis_shape[3] > nm))
         return ffi::Error::InvalidArgument("invalid SBP face basis");
     int upwind_rank = 0;
     if (layout.size(up_basis)) {
         auto dims = layout.shape(up_basis);
-        if (dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
+        if (native || dims.size() != 6 || (dims[2] != 1 && dims[2] != 2) || count > INT_MAX / 20)
             return ffi::Error::InvalidArgument("invalid SBP upwind basis");
         upwind_rank = dims[2];
     }
@@ -72,8 +75,10 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         Volume<N> p{};
         p.reduced = reduced;
         p.na = na;
-        p.nf = basis_shape[0];
-        p.face_rank = basis_shape[3];
+        if constexpr (N.sbp()) {
+            p.nf = basis_shape[0];
+            p.face_rank = basis_shape[3];
+        }
         p.nv = nv;
         p.nm = nm;
         p.ns = ns;
@@ -91,8 +96,11 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         };
         check(psi, reduced);
         check(field, 2 * reduced);
-        check(adjoint, reduced);
-        check(projected, N.upwind() ? 0 : reduced);
+        check(adjoint, N.sbp() ? reduced : 0);
+        check(projected, N.curvature() ? reduced : 0);
+        check(damped, N.projected ? 4 * reduced : 0);
+        check(damp, N.projected ? size_t(na) * nv : 0);
+        const bool has_halo = check(halo, N.native ? 4 * cells * nk : 0, true);
         check(apar, N.has_apar ? ns * nk : 0);
         check(face, size_t(na) * nv * face_rank * nf);
         bool has_coll = false;
@@ -109,18 +117,18 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(taps, volume_taps * count);
         check(spatial, 2 * N.stream_width() * count);
         check(envelope, na * nv);
-        const bool has_speed = check(speed, N.upwind() ? 0 : nv, !N.upwind());
+        const bool has_speed = check(speed, N.speed() ? nv : 0, N.curvature());
         check(weight, rk ? nv : 0);
         check(kx, nk);
         check(ky, nk);
         check(hyper, nk);
         check(scalars, 3);
         check(links, 2 * nk);
-        check(active, nk);
-        check(correction_rows, ns);
-        check(peer, count * closure_rows);
-        const bool has_origin = check(origin, count, true);
-        check(slots, 2 * nk);
+        check(active, N.sbp() ? nk : 0);
+        check(correction_rows, N.sbp() ? ns : 0);
+        check(peer, N.sbp() ? count * closure_rows : 0);
+        const bool has_origin = check(origin, N.sbp() ? count : 0, true);
+        check(slots, N.sbp() ? 2 * nk : 0);
         size_t corrections = size_t(na) * nv * upwind_rank * ns * nk;
         check(up_basis, upwind_rank * reduced);
         check(up_left, corrections);
@@ -129,7 +137,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(out, defer ? 0 : n);
         check(stage, has_prev ? n : 0);
         check(q, rk ? reduced : 0);
-        check(t, rk ? reduced : 0);
+        check(t, rk && N.sbp() ? reduced : 0);
         check(speed_q, rk && has_speed ? reduced : 0);
         check(current, rk && N.has_apar ? reduced : 0);
         check(conservation, N.conserve ? 4 * count : 0);
@@ -152,18 +160,33 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             v.g = g(b);
             v.psi = {psi(b)};
             v.field = {field(b)};
-            v.adjoint = {adjoint(b)};
-            v.face = {face(b)};
+            if constexpr (N.sbp()) {
+                v.adjoint = {adjoint(b)};
+                v.face = {face(b)};
+                v.trace = {trace(b)};
+                v.active = {active(b)};
+                v.correction_row = {correction_rows(b)};
+                v.peer = {peer(b)};
+                v.basis = {basis(b)};
+                v.slots = {slots(b)};
+            } else if (has_halo) {
+                v.halo.value = halo(b);
+            }
             if constexpr (N.collisions) v.coll = weights(b);
             else if (has_coll) v.coll = coll(b);
             if (has_origin) v.origin = {origin(b)};
             if (!defer) v.out = out(b);
             if constexpr (N.upwind()) {
                 v.up.value = {{up_basis(b)}, {up_left(b)}, {up_next(b)}};
-            } else {
-                v.cur.value.projected = {projected(b)};
-                if (has_speed) v.cur.value.speed = {speed(b)};
-                if (rk && has_speed) v.cur.value.speed_q = speed_q(b);
+            }
+            if constexpr (N.curvature()) v.projected.value = {projected(b)};
+            if constexpr (N.speed()) {
+                if (has_speed) v.speed.value.speed = {speed(b)};
+                if (rk && has_speed) v.speed.value.charge = speed_q(b);
+            }
+            if constexpr (N.projected) {
+                const Z *fields = damped(b);
+                v.projection.value = {{fields}, {fields + 2 * reduced}, {damp(b)}};
             }
             if constexpr (N.has_apar) {
                 v.apar.value = {apar(b)};
@@ -196,7 +219,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 if (has_bracket) v.bracket.value = bracket(b);
                 v.weight.value = {weight(b)};
                 v.q.value = q(b);
-                v.t.value = t(b);
+                if constexpr (N.sbp()) v.t.value = t(b);
             }
             if constexpr (N.conserve) {
                 auto &m = v.conserve.value;
@@ -213,17 +236,11 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             v.taps = {taps(b)};
             v.stream = {spatial(b)};
             v.envelope = {envelope(b)};
-            v.trace = {trace(b)};
             v.kx = {kx(b)};
             v.ky = {ky(b)};
             v.hyper = {hyper(b)};
             v.scalars = {scalars(b)};
             v.links = {links(b)};
-            v.active = {active(b)};
-            v.correction_row = {correction_rows(b)};
-            v.peer = {peer(b)};
-            v.basis = {basis(b)};
-            v.slots = {slots(b)};
             return v;
         };
         using Family = VolumeFamily<N>;
@@ -240,7 +257,8 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
             if constexpr (N.measured && !wide) {
                 return ffi::Error::InvalidArgument("measured SBP sweeps use the wide layout");
             } else {
-                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured>;
+                using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured,
+                                           N.native, N.projected>;
                 static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
                 return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
             }
@@ -251,7 +269,8 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     if (conserve && !fused) return ffi::Error::InvalidArgument("conservation needs fused collisions");
     const bool has_apar = layout.size(apar), measured = layout.size(metric);
     if (measured && !is_rk) return ffi::Error::InvalidArgument("measurement needs an RK stage");
-    return dispatch_volume({upwind_rank, has_apar, is_rk, fused, conserve, measured}, run);
+    const bool project = native && layout.size(damp);
+    return dispatch_volume({upwind_rank, has_apar, is_rk, fused, conserve, measured, native, project}, run);
 }
 } // namespace
 

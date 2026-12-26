@@ -11,14 +11,13 @@ from jax.sharding import PartitionSpec
 import gyaradax.operators.stencils as stencils
 import gyaradax.sharding as sharding
 from gyaradax.backends.jax.spectral import bracket
-from gyaradax.backends.jax.stencils import LinearStencils, StencilTable
+from gyaradax.backends.jax.stencils import LinearStencils, StencilTable, apply_parallel
 from gyaradax.backends.ops import SolverOps, em_chi_correction
 from gyaradax.backends.planning import (
     BracketPlan,
     BracketStrategy,
     CollisionStrategy,
     ExecutionPlan,
-    FieldStrategy,
     LinearStrategy,
     RKStrategy,
 )
@@ -26,9 +25,9 @@ from gyaradax.core.config import LinearArithmetic
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GridCoefficients, SpeciesCoefficients, StreamingTables
 from gyaradax.operators.collisions import collision_term, collisions_on
-from gyaradax.operators.fields import g_to_f, sbp_stage_fields
+from gyaradax.operators.fields import g_to_f, stage_fields, stage_moments
 from gyaradax.operators.sbp_origin import origin_rate
-from gyaradax.operators.sbp_parallel import sbp_moments, sbp_parallel_rhs
+from gyaradax.operators.sbp_parallel import sbp_parallel_rhs
 
 
 @jax.tree_util.register_dataclass
@@ -53,7 +52,6 @@ class JAXOps(LinearStencils, SolverOps):
             diagnostics=tuple(diagnostics),
             rk=RKStrategy.EXPLICIT,
             linear=LinearStrategy.JAX,
-            fields=FieldStrategy.SBP if pre.sbp is not None else FieldStrategy.JAX,
             collisions=CollisionStrategy.JAX
             if collisions_on(params, pre)
             else CollisionStrategy.OFF,
@@ -114,6 +112,8 @@ class JAXOps(LinearStencils, SolverOps):
         coll_term=None,
         apar=None,
         bpar=None,
+        charge=None,
+        speed_charge=None,
     ) -> dict[str, jnp.ndarray]:
         """Return each linear-RHS term as a dict entry.
 
@@ -145,13 +145,7 @@ class JAXOps(LinearStencils, SolverOps):
         term_II_drift_df = -1j * kdotvd * df
 
         # term V: gradient drive on chi
-        if streaming is None:
-            assert sp.drive_per_ky is not None
-            drive = sp.drive_per_ky * ky
-        else:
-            assert sp.dmaxwel_fm_ek is not None
-            drive = sp.dmaxwel_fm_ek
-        term_V_drive_chi = 1j * params.physics.drive_scale * drive * gyro_chi
+        term_V_drive_chi = 1j * params.physics.drive_scale * sp.drive_per_ky * ky * gyro_chi
 
         # term VIII: curvature drift × F_M × phi (NOT chi -- verified vs GKW iphi_ga)
         # In the SBP energy the magnetic drift acts on h, even at zero gradient drive.
@@ -199,18 +193,23 @@ class JAXOps(LinearStencils, SolverOps):
         term_X_bpar_par = (
             jnp.zeros_like(df)
             if gyro_bpar_scaled is None
-            else self._apply_parallel(gyro_bpar_scaled, s_t7)
+            else apply_parallel(self.pre.native, gyro_bpar_scaled, s_t7)
         )
 
         # subtract the field-sourcing projection from parallel dissipation
         term_disp_proj = jnp.zeros_like(df)
         if streaming.projection is not None:
             projection = streaming.projection
-            m0 = jnp.sum(projection.dproj_w0 * df, axis=(0, 1), keepdims=True)
-            m1 = jnp.sum(projection.dproj_w1 * df, axis=(0, 1), keepdims=True)
-            proj = projection.dproj_e0 * m0 + projection.dproj_e1 * m1
-            term_disp_proj = -self._apply_parallel(
-                proj, StencilTable(projection.s_disp_par_tab, par_class)
+
+            def source(q):
+                return jnp.sum(projection.gyro_weight * q, axis=1, keepdims=True)
+
+            proj = projection.speed * projection.current * source(speed_charge)
+            if projection.density is not None:
+                proj = proj + projection.density * source(charge)
+            proj = sp.bessel * sp.fmaxwl * proj
+            term_disp_proj = -apply_parallel(
+                self.pre.native, proj, StencilTable(projection.s_disp_par_tab, par_class)
             )
 
         return {
@@ -230,9 +229,7 @@ class JAXOps(LinearStencils, SolverOps):
 
     def linear_stage(self, dg, geometry, params, *, solved=None, plan=None):
         pre = self.pre
-        if pre.sbp is None:
-            return super().linear_stage(dg, geometry, params, solved=solved)
-        moments, (phi, apar, bpar) = solved or sbp_stage_fields(dg, params, pre)
+        moments, (phi, apar, bpar) = solved or stage_fields(dg, params, pre)
         df = g_to_f(dg, apar, params, pre)
         slope = self.linear_rhs(df, phi, params, apar, bpar, moments=moments)
         return slope, phi, apar, bpar
@@ -253,15 +250,15 @@ class JAXOps(LinearStencils, SolverOps):
         vpar_d = None
         if pre.native is not None and self.mesh is not None and self.mesh.shape["vp"] > 1:
             vpar_d = self._vpar_dual_sharded(df)
-        if pre.sbp is not None and moments is None:
-            moments = sbp_moments(df, pre)
+        if moments is None:
+            moments = stage_moments(df, pre)
+        charge, _, speed_charge, conserved = moments
         coll_term = None
         if collisions_on(params, pre):
             assert pre.collisions is not None
-            conserved = moments[-1] if moments is not None else None
             coll_term = collision_term(df, pre.collisions, self.mesh, conserved)
 
-        def per_species(f, sp, streaming, af, bf, derivatives, collisions):
+        def per_species(f, sp, streaming, af, bf, derivatives, collisions, q, speed_q):
             terms = self._linear_rhs_terms(
                 f,
                 phi,
@@ -275,6 +272,8 @@ class JAXOps(LinearStencils, SolverOps):
                 coll_term=collisions,
                 apar=apar,
                 bpar=bpar,
+                charge=q,
+                speed_charge=speed_q,
             )
             # sum in insertion order before vmap sorts the keys
             return reduce(add, terms.values())
@@ -288,6 +287,8 @@ class JAXOps(LinearStencils, SolverOps):
             pre.fields.bpar_chi_factor if bpar is not None else None,
             vpar_d,
             coll_term,
+            charge,
+            speed_charge,
         )
         if pre.sbp is not None:
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments, mesh=self.mesh)

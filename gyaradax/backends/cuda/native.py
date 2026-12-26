@@ -1,6 +1,4 @@
-"""Native electrostatic, collision and moment kernel bindings."""
-
-from typing import overload
+"""Native closure of the velocity sweep, double-single stencil and collision kernels."""
 
 import jax
 import jax.numpy as jnp
@@ -9,11 +7,140 @@ from jax import ffi
 from jax.sharding import PartitionSpec
 
 from gyaradax import sharding
-from gyaradax.backends.cuda import library
+from gyaradax.backends.cuda.closure import Closure, ProjectedDamping, SignedBasis, gyro_field
 from gyaradax.backends.cuda.dispatch import rk_aliases, velocity_axes
-from gyaradax.backends.cuda.tables import collision_table, electrostatic_tables
-from gyaradax.backends.planning import CollisionStrategy, ExecutionPlan, LinearStrategy
+from gyaradax.backends.cuda.tables import collision_centre, collision_table
+from gyaradax.backends.jax.stencils import StencilTable, apply_parallel
+from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.operators.collisions import conservation_correction, conserved_moments
+from gyaradax.operators.stencils import VPAR_D1, VPAR_D4
+
+
+# the 9-point tables hold taps -4 to 4, with nonzero weights on -2 to 2
+_CENTRE = 4
+_NEAR = slice(_CENTRE - 2, _CENTRE + 3)
+
+
+def _links(native):
+    """Fourier point across the first and last row of every field line, -1 when open."""
+    ky = jnp.arange(native.kx_shift.shape[-1], dtype=jnp.int32)
+    ends = ((_CENTRE - 1, 0), (_CENTRE + 1, -1))
+    return jnp.stack(
+        [
+            jnp.where(native.valid_shift[end], native.kx_shift[end] * ky.size + ky, -1)
+            for end in ends
+        ]
+    ).astype(jnp.int32)
+
+
+def _stream_rows(table, shape):
+    """Weights of the open and linked rows as a sum and four differences, padded to six."""
+    ns = table.shape[-3]
+    row = jnp.arange(ns)
+    boundary = jnp.where(row < 2, row, jnp.where(row >= ns - 2, row - ns + 5, 2))
+    taps = table[..., _NEAR]
+
+    def rows(classes):
+        w = taps[..., row, classes, :]
+        order = (w.sum(axis=-1), *(w[..., i] for i in (0, 1, 3, 4)), jnp.zeros_like(w[..., 0]))
+        return jnp.broadcast_to(jnp.stack(order, axis=-1), (*shape[:-2], len(order)))
+
+    return jnp.stack((rows(boundary), rows(jnp.full(ns, 2))))
+
+
+class _VelocitySigns:
+    """Tables with a common velocity factor, reduced to one velocity of each sign.
+
+    The upwinded stencils depend on vpar through its sign and a factor that does not vary
+    along the field line, so the reduced fields need one evaluation per sign.
+    """
+
+    def __init__(self, envelope):
+        self.index = tuple(f(envelope, axis=-5, keepdims=True) for f in (jnp.argmax, jnp.argmin))
+
+    def sample(self, x):
+        return [jnp.take_along_axis(x, i, axis=-5) for i in self.index]
+
+    def apply(self, native, table, factor, sources):
+        """Parallel stencil of one source per sign, divided by the velocity factor."""
+        tables = zip(self.sample(table), self.sample(factor), sources, strict=True)
+        return jnp.stack(
+            [
+                apply_parallel(native, x, StencilTable(w / scale, native.par_stencil_class))
+                for w, scale, x in tables
+            ]
+        )
+
+
+def _projected_damping(moments, signs, species, native):
+    """Parallel damping of the projected charge and of its moment with the speed."""
+    projection = native.streaming.projection
+    maxwell = species.fmaxwl[..., :1, :1, :, :]
+    factor = species.abs_dum2_par[..., :1, :, :] * jnp.ones_like(projection.speed)
+    charge, _, speed_charge, _ = moments
+
+    def damped(gram, moment):
+        source = gram * jnp.sum(projection.gyro_weight * moment, axis=-4, keepdims=True)
+        shape = signs.sample(species.fmaxwl / maxwell)
+        sources = [-species.bessel * f * source for f in shape]
+        return signs.apply(native, projection.s_disp_par_tab, factor, sources)
+
+    odd = damped(projection.current, speed_charge)
+    even = jnp.zeros_like(odd)
+    if projection.density is not None:
+        even = damped(projection.density, charge)
+    return ProjectedDamping(fields=jnp.stack((even, odd)), factor=factor * maxwell)
+
+
+def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> Closure:
+    """Form the tables and streaming fields of the upwinded finite differences."""
+    phi, _, bpar = fields
+    species, native = pre.species, pre.native
+    cells = (*g.shape[:-2], 1, 1)
+
+    def scalar(x):
+        return x.reshape(x.shape + (1,) * (g.ndim - x.ndim))
+
+    signz = scalar(species.signz0)
+    maxwell = signz * species.fmaxwl / jnp.maximum(scalar(species.tmp0), 1e-15)
+    scale = params.physics.drive_scale
+    drive = scale * species.drive_per_ky
+    entries = (maxwell, scale * maxwell, 0.0, drive, species.drift_x, species.drift_y)
+    coeff = jnp.stack([jnp.broadcast_to(x, cells) for x in entries], axis=-1)
+
+    trap = species.utrap / pre.grid.dvp
+    diss = params.numerics.disp_vp * species.abs_dum2_vp / pre.grid.dvp
+    taps = [d1 * trap + d4 * diss for d1, d4 in zip(VPAR_D1, VPAR_D4, strict=True)]
+    if collision is CollisionStrategy.FUSED:
+        own = collision_centre(pre.collisions.stencil)
+        taps[1:4] = [x + y for x, y in zip(taps[1:4], own, strict=True)]
+    # the sweep reconstructs samples two planes ahead, so the taps carry that maxwellian
+    taps.append(jnp.roll(maxwell, -2, axis=-5))
+    taps = jnp.stack([jnp.broadcast_to(x, cells) for x in taps], axis=-1)
+
+    # the charge stays in the table, so a neutral species keeps both velocity signs
+    envelope = species.upar[..., :1, :, :] * species.fmaxwl[..., :1, :1, :, :]
+    signs = _VelocitySigns(envelope)
+    psi = gyro_field(phi, bpar, pre)
+    streaming = signs.apply(native, native.streaming.s_t7_tab, envelope, (psi, psi))
+    # the stencils treat a resting particle like a falling one
+    speed = damping = None
+    projection = native.streaming.projection
+    if projection is not None:
+        speed = projection.speed[0] if g.ndim == 6 else projection.speed
+        damping = _projected_damping(moments, signs, species, native)
+    return Closure(
+        maxwell=maxwell,
+        coeff=coeff,
+        taps=taps,
+        stream=_stream_rows(native.streaming.s_upar_tab, g.shape),
+        streaming=SignedBasis(
+            field=streaming, envelope=jnp.where(envelope == 0, -1e-300, envelope)
+        ),
+        links=_links(native),
+        speed=speed,
+        projection=damping,
+    )
 
 
 def pack_shift_maps(pre):
@@ -24,45 +151,27 @@ def pack_shift_maps(pre):
     return jnp.stack([s_map_jax, kx_map_jax], axis=-1).copy()
 
 
-@overload
-def electrostatic(
-    mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk: None = None
-) -> jax.Array: ...
+def double_single(mesh, df, phi, pre, collision: CollisionStrategy, *, rk=None):
+    """Bind the electrostatic double-single stencil and its optional RK suffix in ABI order.
 
+    Args:
+        mesh: Device mesh, or None.
+        df: Distribution, 5D or 6D.
+        phi: Electrostatic potential.
+        pre: Precomputed coefficients with ``ds``.
+        collision: Whether the sweep applies the collision stencil.
+        rk: ``(prev, acc, bracket, collision_rhs, c_acc, c_stage)`` of an RK stage, or None.
 
-@overload
-def electrostatic(
-    mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk: tuple
-) -> tuple[jax.Array, jax.Array | None, None]: ...
-
-
-def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
-    """Bind the common ES/DS prefix and the optional RK suffix in native ABI order."""
-    fuse = plan.collisions is CollisionStrategy.FUSED
-    match plan.linear:
-        case LinearStrategy.DS:
-            tables = pre.ds
-            assert tables is not None
-            name = "gyaradax.stencil.linear_rhs_ds"
-        case LinearStrategy.ES:
-            tables = electrostatic_tables(
-                pre,
-                df.shape,
-                float(params.numerics.disp_vp),
-                float(params.physics.drive_scale),
-                fuse,
-            )
-            name = "gyaradax.stencil.linear_rhs_es"
-        case _:
-            raise ValueError(f"Expected an electrostatic stencil, got {plan.linear}")
+    Returns:
+        The linear rate, or ``(accumulator, stage)`` with ``rk``.
+    """
+    fuse = collision is CollisionStrategy.FUSED
+    tables = pre.ds
+    name = "gyaradax.stencil.linear_rhs_ds"
     ns, nkx, nky = df.shape[-3:]
     coll = tables.coll_stencil if fuse else None
     if coll is None:
-        coll = (
-            jnp.zeros((1, 2), jnp.float32)
-            if plan.linear is LinearStrategy.DS
-            else jnp.zeros((1,), jnp.float64)
-        )
+        coll = jnp.zeros((1, 2), jnp.float32)
     attrs = dict(
         ns=np.int32(ns),
         nkx=np.int32(nkx),
@@ -123,7 +232,7 @@ def electrostatic(mesh, df, phi, pre, params, plan: ExecutionPlan, *, rk=None):
     out = _velocity_call(mesh, name, args, axes, attrs, results, fuse, aliases=aliases)
     if rk is None:
         return out[0]
-    return out[0], out[1] if prev is not None else None, None
+    return out[0], out[1] if prev is not None else None
 
 
 def _shard_halos(mesh, f, with_mu):
@@ -202,66 +311,3 @@ def collision_rhs(mesh, df, pre, moments=None):
     if moments is None:
         moments = conserved_moments(df, tables)
     return term if moments is None else term + conservation_correction(moments, tables)
-
-
-def field_moments(mesh, g, weights, g2f=None, apar=None, *, per_species=False):
-    """Sum w*f over velocity, optionally retaining the species dimension."""
-    ns, nkx, nky = g.shape[3:]
-    n_w = len(weights)
-    use_g2f = g2f is not None
-    if use_g2f and apar is None:
-        raise ValueError("Mixed-variable field moments require A_parallel")
-    if per_species and (mesh is not None or n_w != 2):
-        raise ValueError("Parallel projection requires two local moments per species")
-    w = [jnp.broadcast_to(x, g.shape).astype(jnp.float64) for x in weights]
-    args = (
-        g.astype(jnp.complex128),
-        w[0],
-        w[1] if n_w > 1 else jnp.zeros((1,), dtype=jnp.float64),
-        jnp.broadcast_to(g2f, g.shape).astype(jnp.float64)
-        if use_g2f
-        else jnp.zeros((1,), dtype=jnp.float64),
-        apar.astype(jnp.complex128)
-        if use_g2f and apar is not None
-        else jnp.zeros((1,), dtype=jnp.complex128),
-    )
-
-    def moments(g_l, w0, w1, g2f_l, apar_l):
-        batch = g_l.shape[:1] if per_species else ()
-        n_rows = int(np.prod(g_l.shape[1:3] if per_species else g_l.shape[:3]))
-        n_spatial = ns * nkx * nky
-        n_chunks = library.moment_chunks(n_rows, n_spatial)
-        outputs = (jax.ShapeDtypeStruct((*batch, n_chunks, n_w, n_spatial), jnp.complex128),)
-        (partial,) = ffi.ffi_call(
-            "gyaradax.stencil.field_moments",
-            outputs,
-            vmap_method="sequential" if per_species else "expand_dims",
-        )(
-            g_l,
-            w0,
-            w1,
-            g2f_l,
-            apar_l[None] if per_species else apar_l,
-            n_rows=np.int32(n_rows),
-            n_spatial=np.int32(n_spatial),
-            n_chunks=np.int32(n_chunks),
-            n_w=np.int32(n_w),
-            use_g2f=np.int32(use_g2f),
-        )
-        m = jnp.sum(partial, axis=-3)
-        if mesh is not None:
-            m = jax.lax.psum(m, axis_name=tuple(mesh.axis_names))
-        if per_species:
-            m = m.reshape(*batch, n_w, ns, nkx, nky)
-            return m[:, 0], m[:, 1]
-        return m
-
-    if mesh is None:
-        m = moments(*args)
-        if per_species:
-            return m
-    else:
-        vel = ("sp", "vp", "mu")
-        m = sharding.velocity_map(moments, mesh, args, (vel, vel, vel, vel, ()), PartitionSpec())
-    m = m.reshape(n_w, ns, nkx, nky)
-    return [m[k] for k in range(n_w)]

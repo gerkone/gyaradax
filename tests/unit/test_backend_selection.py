@@ -155,13 +155,12 @@ def test_sbp_cuda_selection(monkeypatch, backend):
         "gyaradax_plan_info",
         "gyaradax_plan_instantiate",
         "gyaradax_plan_execute",
-        "linear_rhs_es_rk_ffi_initialize",
+        "linear_rhs_ds_rk_ffi_initialize",
         "sbp_faces_ffi_initialize",
         "sbp_upwind_project_ffi_initialize",
         "sbp_upwind_zolotarev_ffi_initialize",
         "gyaradax_sweep_rows",
         "gyaradax_upwind_in_place",
-        "gyaradax_moment_chunks",
         "gyaradax_sbp_measured_forms",
         "gyaradax_cufftdx_archs",
         "gyaradax_cufftdx_sizes",
@@ -196,7 +195,7 @@ def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypa
         gyaradax_plan_instantiate=object(),
         gyaradax_plan_execute=object(),
         sbp_volume_ffi_initialize=object(),
-        linear_rhs_fused_ffi_initialize=object(),
+        linear_rhs_ds_ffi_initialize=object(),
         bracket_fp64_ffi=object(),
     )
     types, targets = [], {}
@@ -208,7 +207,7 @@ def test_stencil_targets_share_execution_and_keep_distinct_initializers(monkeypa
     monkeypatch.setattr(library, "_register_plan_type", lambda *args: types.append(args))
     monkeypatch.setattr(library.ffi, "pycapsule", lambda symbol: symbol)
     monkeypatch.setattr(library.ffi, "register_ffi_target", register)
-    stencils = ("gyaradax.stencil.sbp_volume", "gyaradax.stencil.linear_rhs_fused")
+    stencils = ("gyaradax.stencil.sbp_volume", "gyaradax.stencil.linear_rhs_ds")
     library.register_targets(lib, stencils + ("bracket_fp64_ffi",), "candidate_")
     assert types == [(1, 2)]
     for name in stencils:

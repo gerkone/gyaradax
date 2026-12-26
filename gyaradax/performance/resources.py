@@ -120,42 +120,12 @@ def read_ptxas(path, sm):
     return records
 
 
-def specialization(manifest, tile, apar, bpar, rk, collisions):
+def specialization(manifest, tile, apar, rk, collisions):
     """Match the complete template axes relevant to each production sweep."""
-
-    def fields(*args):
-        return ", ".join(str(a).lower() for a in args)
-
-    if "volume" in manifest:
-        conserve = collisions and manifest["conserve"]
-        terms = fields(manifest["rank"], apar, rk, collisions, conserve, False)
-        prefix = f"sbp::sbp_volume<stencil::VolumeTerms{{{terms}}}, "
-        suffix = (
-            f">, {tile['register_floor']}, {tile['launch_bound_blocks']}, stencil::SmResources> >"
-        )
-    elif manifest["kernel"] == "linear_rhs_es_kernel":
-        args = fields(
-            False,
-            collisions,
-            rk,
-            False,
-            tile["velocity_chunk"],
-            tile["launch_bound_blocks"] == 1,
-        )
-        prefix = f"electrostatic::linear_rhs_es_kernel<electrostatic::Electrostatic<{args}>, "
-        suffix = ">"
-    elif rk:
-        terms = fields(manifest["projection"], rk, collisions)
-        policy = (
-            "StageColumns"
-            if tile["launch_bound_blocks"] == 2
-            else "ParallelColumns<unsigned long, 1>"
-        )
-        prefix = (
-            f"native::linear_rhs_fused_kernel<stencil::ParallelTerms{{stencil::Fields{{{fields(apar, bpar)}}}, "
-            f"{terms}}}, stencil::{policy}, "
-        )
-        suffix = fields(False, tile["ky_tiles"] > 1) + ">"
-    else:
-        return None
+    conserve = collisions and manifest["conserve"]
+    measured = False
+    flags = (apar, rk, collisions, conserve, measured, manifest["native"], manifest["projected"])
+    terms = ", ".join([str(manifest["rank"]), *(str(bool(flag)).lower() for flag in flags)])
+    prefix = f"sbp::sbp_volume<stencil::VolumeTerms{{{terms}}}, "
+    suffix = f">, {tile['register_floor']}, {tile['launch_bound_blocks']}, stencil::SmResources> >"
     return prefix, suffix

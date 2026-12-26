@@ -14,7 +14,6 @@ from gyaradax.backends.planning import (
     BracketStrategy,
     CollisionStrategy,
     ExecutionPlan,
-    FieldStrategy,
     LinearStrategy,
     RKStrategy,
 )
@@ -34,14 +33,29 @@ from tests.support.sharding import collective_sizes
 from tests.support.solver import run_stages
 
 
+def _coefficients(charge, **features):
+    """Unit velocity quadrature whose potential is ``charge`` times the distribution."""
+    return SimpleNamespace(
+        **{
+            "sbp": None,
+            "origin": None,
+            "collisions": None,
+            "native": SimpleNamespace(streaming=SimpleNamespace(projection=None)),
+            "fields": FieldCoefficients(
+                field_vp=1.0, phi_mu_weight=jnp.full((1,) * 6, -charge), phi_diag=1.0
+            ),
+            **features,
+        }
+    )
+
+
 class _ScalarOps:
     """Apply y' = y and record the interface seen by a fused kernel."""
 
     def __init__(self, strategy):
         self.execution = ExecutionPlan(
             strategy,
-            LinearStrategy.SBP if strategy is RKStrategy.SBP else LinearStrategy.ES,
-            FieldStrategy.SBP if strategy is RKStrategy.SBP else FieldStrategy.JAX,
+            LinearStrategy.VOLUME if strategy is RKStrategy.VOLUME else LinearStrategy.DS,
             CollisionStrategy.OFF,
             BracketPlan(BracketStrategy.OFF),
             GKParams().numerics.parallel,
@@ -51,9 +65,6 @@ class _ScalarOps:
 
     def linear_stage(self, dg, geometry, params, *, solved, plan):
         return dg, dg, None, None
-
-    def compute_fields(self, dg, geometry, params, *, strategy):
-        return dg, None, None
 
     def rk_stage(
         self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
@@ -66,9 +77,9 @@ class _ScalarOps:
             acc = acc + c_acc * dg
         stage = prev + c_stage * dg if prev is not None else None
         sums = None
-        if moments is not None:
+        if stage is not None or plan.rk is RKStrategy.VOLUME:
             outgoing = acc if stage is None else stage
-            sums = ((outgoing, outgoing, None), None)
+            sums = ((outgoing, outgoing, None, None), None)
         return acc, stage, sums, None
 
 
@@ -77,14 +88,9 @@ def test_running_sum_and_buffers(strategy):
     ops = _ScalarOps(strategy)
     df = jnp.ones((1,) * 6)
     dt = jnp.array(0.75)
-    sbp = strategy is RKStrategy.SBP
-    pre = SimpleNamespace(
-        sbp=object() if sbp else None,
-        origin=None,
-        fields=FieldCoefficients(phi_mu_weight=-df, phi_diag=1.0),
-    )
-    carry = ((df, df, None), None) if sbp else None
-    ops.pre = pre
+    sbp = strategy is RKStrategy.VOLUME
+    carry = ((df, df, None, None), None) if sbp else None
+    ops.pre = _coefficients(1.0, sbp=object() if sbp else None)
     result = run_stages(df, {}, GKParams(), ops, dt, carry, ops.execution)
     k1 = df
     k2 = df + 0.5 * dt * k1
@@ -117,12 +123,12 @@ def test_running_sum_and_buffers(strategy):
 
 def test_explicit_barriers_only_on_intermediate_stages():
     ops = _ScalarOps(RKStrategy.EXPLICIT)
-    ops.pre = SimpleNamespace(sbp=None)
+    ops.pre = _coefficients(1.0)
 
     def advance(df, dt):
         return run_stages(df, {}, GKParams(), ops, dt, None, ops.execution).df
 
-    graph = jax.make_jaxpr(advance)(1.0, 0.25)
+    graph = jax.make_jaxpr(advance)(jnp.ones((1,) * 6), 0.25)
     assert sum(eq.primitive.name == "optimization_barrier" for eq in graph.jaxpr.eqns) == 3
 
 
@@ -175,10 +181,10 @@ class _ModeOps(_ScalarOps):
     def __init__(self, rate):
         super().__init__(RKStrategy.EXPLICIT)
         self.rate = rate
-        self.pre = SimpleNamespace(
-            sbp=None,
+        self.pre = _coefficients(
+            0.0,
             grid=SimpleNamespace(ky_b=0.0),
-            species=SimpleNamespace(bessel=0.0, drive_per_ky=0.0, dmaxwel_fm_ek=None),
+            species=SimpleNamespace(bessel=0.0, drive_per_ky=0.0),
         )
 
     def linear_stage(self, dg, geometry, params, *, solved, plan):
@@ -188,7 +194,7 @@ class _ModeOps(_ScalarOps):
 def _measure(rate, df, dt):
     ops = _ModeOps(rate)
     params = GKParams(mixed_precision=False)
-    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5), jnp.ones(1))
+    metric = Metric(jnp.ones((1,) * 6), jnp.zeros((1,) * 6), jnp.ones((1,) * 6), jnp.ones(1))
     result = run_stages(df, {}, params, ops, dt, None, ops.execution, metric)
     return result, step_work(result.sums, result.fields, params)
 
@@ -197,7 +203,7 @@ def _measure(rate, df, dt):
 def test_measured_mode_reaches_the_rk4_boundary(angle):
     """At the step predicted by the measurement the actual amplification is one."""
     lam = 3.7 * np.exp(1j * np.radians(angle))
-    df = jnp.full((1, 1, 1, 1, 1), 0.3 - 0.2j)
+    df = jnp.full((1,) * 6, 0.3 - 0.2j)
     for dt in (0.02, 0.4, 0.8):
         result, work = _measure(lambda y: lam * y, df, dt)
         np.testing.assert_allclose(abs(result.df / df).item(), work.gain, rtol=1e-9)
@@ -216,9 +222,9 @@ def test_real_mode_at_the_roundoff_boundary():
 
 
 def test_growth_and_rounding_do_not_limit_the_step():
-    df = jnp.ones((1, 3, 1, 1, 1), complex)
+    df = jnp.ones((1, 1, 3, 1, 1, 1), complex)
     # a growing block, a stationary block and a block at the rounding level
-    rate = jnp.array([0.3, 0.0, 1e-9j]).reshape(1, 3, 1, 1, 1)
+    rate = jnp.array([0.3, 0.0, 1e-9j]).reshape(1, 1, 3, 1, 1, 1)
     load = _measure(lambda y: rate * y, df, 1.0)[1].load
     assert 0 < load < 0.15
 
@@ -226,9 +232,8 @@ def test_growth_and_rounding_do_not_limit_the_step():
 def test_integrator_work_of_a_nonlinear_step():
     """The stage sums reproduce the energy change that the slopes do not explain."""
     key = jax.random.split(jax.random.PRNGKey(4), 2)
-    df = jax.random.normal(key[0], (2, 3, 2, 4, 3)) + 1j * jax.random.normal(
-        key[1], (2, 3, 2, 4, 3)
-    )
+    shape = (1, 2, 3, 2, 4, 3)
+    df = jax.random.normal(key[0], shape) + 1j * jax.random.normal(key[1], shape)
 
     def rate(y):
         return (1j * jnp.roll(y, 1, -1) - 0.2 * y) * (1 + abs(y) ** 2)
@@ -246,7 +251,7 @@ def test_integrator_work_of_a_nonlinear_step():
         for b, y, k in zip((1 / 6, 1 / 3, 1 / 3, 1 / 6), stages, (k1, k2, k3, k4), strict=True)
     )
     change = (np.vdot(out, out) - np.vdot(df, df)).real / 2
-    metric = Metric(jnp.ones((1,) * 5), jnp.zeros((1,) * 5), jnp.ones((1,) * 5), jnp.ones(1))
+    metric = Metric(jnp.ones((1,) * 6), jnp.zeros((1,) * 6), jnp.ones((1,) * 6), jnp.ones(1))
     fields = result.fields[-1]
     pre = SimpleNamespace(species=SimpleNamespace(bessel=0.0))
     damping = step_damping(work, stages[-1], out, fields, fields, dt, pre, metric)
@@ -331,7 +336,7 @@ def test_overflow_of_the_last_stage_fails_the_step(monkeypatch, bad):
 
 def test_overflowed_sums_reject_the_step():
     """Infinite forms must not count as a rate below the rounding floor."""
-    result, _ = _measure(lambda y: 1j * y, jnp.full((1,) * 5, 1.0 + 0j), 1.0)
+    result, _ = _measure(lambda y: 1j * y, jnp.full((1,) * 6, 1.0 + 0j), 1.0)
     forms = jax.tree.map(lambda x: jnp.full_like(x, jnp.inf), result.sums[:2])
     sums = result.sums._replace(blocks=forms[0], total=forms[1])
     assert not step_work(sums, result.fields, GKParams(mixed_precision=False)).gain <= MAX_GAIN

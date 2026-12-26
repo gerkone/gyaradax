@@ -5,7 +5,6 @@ from typing import Dict, Optional
 import jax.numpy as jnp
 from jax.scipy.special import i0e, i1e
 
-from gyaradax.core.config import SBP
 from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.operators.bessel import j1_hat
@@ -138,17 +137,12 @@ def apar_response(geometry, params, bessel, fmax):
     v_weight, gyro_weight, diag, kperp_sq = precompute_apar(
         geometry, params, bessel=bessel[None] if adiabatic else bessel
     )
-    current = (
-        {"apar_v_weight": v_weight, "apar_gyro_weight": gyro_weight}
-        if isinstance(params.numerics.parallel, SBP)
-        else {"apar_weight": v_weight * gyro_weight}
-    )
     return {
-        **current,
+        "apar_v_weight": v_weight,
+        "apar_gyro_weight": gyro_weight,
         "apar_diag": diag,
         "kperp_sq": kperp_sq,
         "g2f_factor": g2f,
-        "g2f_vfac": gfac,
         "apar_chi_vfac": vfac,
     }
 

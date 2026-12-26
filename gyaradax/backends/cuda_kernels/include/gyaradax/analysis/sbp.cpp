@@ -82,14 +82,16 @@ const char* variant_name(SolveVariant variant) {
 
 int main() try {
     int ns, nk, na, nv, nm, rank, ke, ko, poles, sm;
-    bool upwind, collisions, apar, conserve, paired, face_paired;
+    bool upwind, collisions, apar, conserve, paired, face_paired, native, projected;
     int nf, face_rank;
     SharedMemory shared;
     require(bool(std::cin >> ns >> nk >> na >> nv >> nm >> rank >> upwind
                  >> collisions >> apar >> conserve >> paired >> ke >> ko >> poles >> sm
                  >> shared.per_sm >> shared.per_block >> shared.reserved
-                 >> nf >> face_rank >> face_paired), "Invalid SBP parameters");
-    require(ns >= sbp::min_cells && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
+                 >> nf >> face_rank >> face_paired >> native >> projected), "Invalid SBP parameters");
+    require(!native || !(upwind || nf || face_rank), "The native closure has no open faces or poles");
+    require(native || !projected, "Only the native closure projects its damping");
+    require(ns >= (native ? VolumeTile<VolumeTerms{0, false, true, false, false, false, true}>::min_extent : sbp::min_cells) && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
             int64_t(na) * nm <= SmResources::max_grid_yz &&
             int64_t(ns) * nk <= INT_MAX / (na * nm) &&
             int64_t(ns) * nv <= INT_MAX / (upwind ? 20 : 16) / (na * nm),
@@ -139,6 +141,7 @@ int main() try {
         }
     }
     int64_t linked = 2 * nk - open;
+    const int peers = native ? 0 : closure_rows;
     cout << R"({"topology":{"complete_windows":)" << complete
          << R"(,"incident_cells":)" << incident
          << R"(,"active_dmma_blocks":)" << (upwind &&
@@ -156,7 +159,7 @@ int main() try {
                 bool right = row >= Tile::halo_rows;
                 int depth = row % Tile::halo_rows;
                 int s = right ? strip.stop + depth : strip.start - 1 - depth;
-                int width = s >= 0 && s < ns ? Tile::Stream::upper : Tile::halo_rows;
+                int width = s >= 0 && s < ns ? int(Tile::Stream::upper) : int(Tile::halo_rows);
                 int correction = right ? Tile::Correction::upper : -Tile::Correction::lower;
                 if (depth < width) sweep.halo(s, k, upwind && depth < correction);
             }
@@ -166,7 +169,7 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        dispatch_volume({rank, apar, rk, coll, conserve}, visit);
+        dispatch_volume({rank, apar, rk, coll, conserve, false, native, projected}, visit);
     };
     with_terms(collisions, true, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;
@@ -177,9 +180,9 @@ int main() try {
         }, Family::Plans::select(ns, shared));
     });
     cout << R"(,"correction_samples":)" << correction_samples << R"(,"active_samples":)" << active_samples
-         << R"(,"closure_samples":)" << int64_t(2) * nk * closure_rows
-         << R"(,"peer_samples":)" << linked * closure_rows
-         << R"(,"peer_taps":)" << linked * closure_rows * closure_rows
+         << R"(,"closure_samples":)" << int64_t(2) * nk * peers
+         << R"(,"peer_samples":)" << linked * peers
+         << R"(,"peer_taps":)" << linked * peers * closure_rows
          << R"(,"synthesis_samples":)" << synthesis * closure_rows << '}';
     cout << R"(,"volume_choices":[)";
     bool comma = false;
@@ -210,9 +213,11 @@ int main() try {
         }
     }
     cout << ']';
-    cout << R"(,"fields":{)";
-    launch(PointBlock::count(ns * nk), PointBlock::threads, 0);
-    cout << '}';
+    if (!native) {
+        cout << R"(,"fields":{)";
+        launch(PointBlock::count(ns * nk), PointBlock::threads, 0);
+        cout << '}';
+    }
     if (face_rank) {
         require(nf > 0 && nf <= 2 * nk && face_rank > 0 && face_rank <= nm &&
                 face_rank <= SmResources::max_grid_yz / 2 &&

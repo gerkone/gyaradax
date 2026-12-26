@@ -10,6 +10,7 @@ import pytest
 from gyaradax import gk_init, gksolve, load_config, sharding
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.geometry import compute_geometry_from_config
+from gyaradax.operators.fields import stage_moments
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from tests.support.backends import LINEAR_SOLVERS
 from tests.support.cases import config_path, noisy_case, rel_l2
@@ -201,14 +202,20 @@ def test_fused_linear_sharded_matches_single_device(arith, axis):
 
     def stage(ops, d, p):
         plan = ops.plan(d, p)
-        assert plan.rk is RKStrategy.NATIVE
-        assert plan.linear is (LinearStrategy.DS if arith == "ds" else LinearStrategy.ES)
-        assert plan.collisions is CollisionStrategy.FUSED
+        ds = arith == "ds"
+        assert plan.rk is (RKStrategy.DS if ds else RKStrategy.VOLUME)
+        assert plan.linear is (LinearStrategy.DS if ds else LinearStrategy.VOLUME)
+        split = p.n_gpus_vp * p.n_gpus_mu > 1
+        separate = split and not ds
+        assert plan.collisions is (CollisionStrategy.CUDA if separate else CollisionStrategy.FUSED)
         fields = (phi, None, None)
-        return ops.rk_stage(d, fields, p, 0.5 * d, d, 0.1, 0.05, None, plan=plan)[:2]
+        moments = stage_moments(d, ops.pre)
+        return ops.rk_stage(d, fields, p, 0.5 * d, d, 0.1, 0.05, moments, plan=plan)[:2]
 
     ref = jax.jit(lambda d: stage(single, d, params))(df)
     out = jax.jit(lambda d: stage(distributed, d, sharded))(sharding.shard_df(df, mesh, grid))
     for a, b in zip(out, ref):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+        a, b = np.asarray(a), np.asarray(b)
+        # split velocity blocks collide in a separate pass, which rounds differently
+        assert np.linalg.norm(a - b) <= (0 if arith == "ds" else 1e-14) * np.linalg.norm(b)
     _assert_sharded_matches_single(df, geometry, params, state, sharded)

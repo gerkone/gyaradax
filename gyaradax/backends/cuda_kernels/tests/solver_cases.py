@@ -8,7 +8,11 @@ def benchmark_case(case: str, *, shape=None, collisions=False):
     enable_x64()
 
     options: dict[str, object] = dict(
-        non_linear=False, adaptive_dt=False, fused_linear=True, disp_par_conserve=0
+        parallel_closure="native",
+        non_linear=False,
+        adaptive_dt=False,
+        fused_linear=True,
+        disp_par_conserve=0,
     )
     sbp = case in ("curvature", "upwind")
     nvpar, nmu, ns, nkx, nky = shape or ((16, 8, 18, 43, 16) if sbp else (32, 8, 16, 85, 32))

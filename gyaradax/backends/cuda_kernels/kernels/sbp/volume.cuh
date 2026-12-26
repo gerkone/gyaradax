@@ -78,7 +78,10 @@ __device__ inline void sweep(const Volume<N> &p) {
             if (halo_k >= 0) halo = halo_s * p.nk + halo_k;
         }
     }
-    const int face_slot = live && dist < halo_rows && link < 0 ? p.slots.read({side * p.nk + k}) : -1;
+    int face_slot = -1;
+    if constexpr (N.sbp()) {
+        if (live && dist < halo_rows && link < 0) face_slot = p.slots.read({side * p.nk + k});
+    }
     int next_j = 0, next_h = 0;
     const bool lifted = edge && depth < (right ? Correct4::upper : -Correct4::lower);
     if constexpr (N.upwind()) {
@@ -93,7 +96,7 @@ __device__ inline void sweep(const Volume<N> &p) {
     const Z *halo_source = p.g + i + (ptrdiff_t(halo) - j);
     int halo_step = int(p.plane);
     bool halo_live = halo >= 0;
-    if (edge) {
+    if (N.sbp() && edge) {
         double weight = 0;
         int l = start + target;
         int open = k < p.nk && halo < 0 && depth < p.face_rank && (l < 0 || l >= p.ns)
@@ -106,7 +109,7 @@ __device__ inline void sweep(const Volume<N> &p) {
         }
         own_halo.basis[lane] = weight;
     }
-    if (lane == 0) {
+    if (N.sbp() && lane == 0) {
         own.fold = p.correction_row.read({min(s, p.ns - 1)}) - start;
         own.trace = dist < closure_rows && s < stop ? p.trace.read({dist}) : 0;
     }
@@ -123,7 +126,7 @@ __device__ inline void sweep(const Volume<N> &p) {
     for (int h = 0; h < turns; ++h) {
         constexpr int taps = volume_taps / 2, coeffs = taps + volume_coeffs / 2;
         constexpr int linked = coeffs + Record::width / 2, peers = linked + Record::width / 2;
-        constexpr int neighbours = peers + closure_rows / 2, conserved = neighbours + N.neighbour_width() / 2;
+        constexpr int neighbours = peers + (N.sbp() ? closure_rows / 2 : 0), conserved = neighbours + N.neighbour_width() / 2;
         constexpr int weights = parts - sizeof(MeasureRecord) / sizeof(Z);
         int m = lane + h * modes, width = Record::width;
         const double *table = nullptr;
@@ -140,7 +143,7 @@ __device__ inline void sweep(const Volume<N> &p) {
         } else if (m < peers) {
             table = &p.stream[stream_row_index{p.count + c}] + 2 * (m - linked);
         } else if (m < neighbours) {
-            table = &p.peer[{c}] + 2 * (m - peers);
+            if constexpr (N.sbp()) table = &p.peer[{c}] + 2 * (m - peers);
             width = closure_rows;
         } else if (N.measured && m >= weights) {
             if constexpr (N.measured) table = &p.measure.value.weights[{c}];
@@ -166,7 +169,19 @@ __device__ inline void sweep(const Volume<N> &p) {
             part[h] += part_step[h];
         }
     };
-    auto stage_sample = [&](Z &x, int v, size_t at) { async_copy::issue(x, p.g + at, v < p.nv); };
+    // planes past a block of a split velocity grid follow those below it
+    auto stage_outside = [&](Z &x, int plane) {
+        const Z *source = nullptr;
+        if constexpr (N.native) {
+            if (p.halo.value && plane < 4)
+                source = p.halo.value + ((size_t(a) * 4 + plane) * p.nm + mu) * p.ns * p.nk + j;
+        }
+        async_copy::issue(x, source, source);
+    };
+    auto stage_sample = [&](Z &x, int v, size_t at) {
+        if (!N.native || v < p.nv) async_copy::issue(x, p.g + at, v < p.nv);
+        else stage_outside(x, v - p.nv + 2);
+    };
     // the magnetic moments below and above, absent at the ends of the grid
     const bool present[2] = {mu > 0, mu + 1 < p.nm};
     auto across = [&](int h) { return ptrdiff_t(h ? 1 : -1) * p.ns * p.nk; };
@@ -197,8 +212,12 @@ __device__ inline void sweep(const Volume<N> &p) {
     bind(0, &p.envelope[{av}]);
     if constexpr (rk) {
         bind(1, p.weight.value.data);
-        if constexpr (!N.upwind()) bind(2, p.cur.value.speed.data);
+        if constexpr (N.curvature()) bind(2, p.speed.value.speed.data);
         if constexpr (N.has_apar) bind(3, &p.ampere_v.value[{av}]);
+    }
+    if constexpr (N.projected) {
+        bind(2, p.speed.value.speed.data);
+        bind(StepRecord::damp_slot, &p.projection.value.damp[{av}]);
     }
     if constexpr (N.has_apar) {
 #pragma unroll
@@ -207,27 +226,40 @@ __device__ inline void sweep(const Volume<N> &p) {
     auto stage_step = [&](int v) {
         if (threadIdx.x >= StepRecord::size) return;
         auto slots = reinterpret_cast<double *>(&block.step[v & 1]);
-        int ahead = max(int(threadIdx.x) - StepRecord::skin_slot, 0);
-        async_copy::issue(slots[threadIdx.x], factor + v, factor && v + ahead < p.nv);
+        const int slot = threadIdx.x;
+        int ahead = slot == StepRecord::damp_slot ? 0 : max(slot - StepRecord::skin_slot, 0);
+        async_copy::issue(slots[slot], factor + v, factor && v + ahead < p.nv);
     };
 
     if (threadIdx.x < modes) {
         if (k < p.nk) {
-            block.mode[lane] = {p.kx.read({k}), p.ky.read({k}), p.hyper.read({k}), double(p.active.read({k}))};
+            double active = 1;
+            if constexpr (N.sbp()) active = p.active.read({k});
+            block.mode[lane] = {p.kx.read({k}), p.ky.read({k}), p.hyper.read({k}), active};
         }
         if (lane < 3) block.scalars[lane] = p.scalars.read({lane});
     }
     bool inward = p.envelope.read({av}) < 0;
+    // fields that change only with the velocity sign
+    auto stage_streams = [&](bool negative) {
+        const size_t at = size_t(u) + negative * p.reduced;
+        async_copy::issue(own.cell[Row::held + Fields::stream][lane], p.field.data + at, true);
+        if constexpr (N.projected) {
+            async_copy::issue(own.cell[Row::held + Fields::damped][lane], p.projection.value.even.data + at, true);
+            async_copy::issue(own.cell[Row::held + Fields::damped + 1][lane], p.projection.value.odd.data + at, true);
+        }
+    };
     if (live) {
-        async_copy::issue(own.cell[Row::held + Fields::stream][lane], p.field.data + size_t(u) + inward * p.reduced, true);
+        stage_streams(inward);
         async_copy::issue(own.cell[Row::held + Fields::psi][lane], p.psi.data + u, true);
-        async_copy::issue(own.cell[Row::held + Fields::adjoint][lane], p.adjoint.data + u, true);
-        if constexpr (!N.upwind())
-            async_copy::issue(own.cell[Row::held + Fields::projected][lane], p.cur.value.projected.data + u, true);
+        if constexpr (N.sbp())
+            async_copy::issue(own.cell[Row::held + Fields::adjoint][lane], p.adjoint.data + u, true);
+        if constexpr (N.curvature())
+            async_copy::issue(own.cell[Row::held + Fields::projected][lane], p.projected.value.data + u, true);
         if constexpr (N.measured)
             async_copy::issue(own.cell[Row::held + Fields::slope][lane], p.measure.value.psi.data + u, true);
-        own.cell[3][lane] = {};
-        own.cell[4][lane] = {};
+        stage_outside(own.cell[3][lane], 0);
+        stage_outside(own.cell[4][lane], 1);
 #pragma unroll
         for (int v = 0; v <= Velocity5::upper; ++v) stage_sample(own.cell[v][lane], v, i + v * p.plane);
         if constexpr (N.has_apar) {
@@ -413,26 +445,40 @@ __device__ inline void sweep(const Volume<N> &p) {
                 auto flux = make_window<Correct4>([&](int d) { return corr(cbuf, row + d); });
                 orbit = upwind_stream(orbit, {sp[8], sp[9]}, block.scalars[volume_damping.offset] * cf[1], field, flux);
             }
-            if (int fold = own.fold; fold != row) [[unlikely]] {
-                auto base = reinterpret_cast<const char *>(&rows[fold].cell[Row::ring][lane]);
-                orbit = axpy(orbit, correction_weight, diff(*reinterpret_cast<const Z *>(base + ring[2]), f));
+            if constexpr (N.sbp()) {
+                if (int fold = own.fold; fold != row) [[unlikely]] {
+                    auto base = reinterpret_cast<const char *>(&rows[fold].cell[Row::ring][lane]);
+                    orbit = axpy(orbit, correction_weight, diff(*reinterpret_cast<const Z *>(base + ring[2]), f));
+                }
             }
-            // the streaming field changes only with the velocity sign
             if ((step.envelope < 0) != inward) [[unlikely]] {
                 inward = !inward;
-                own.cell[Row::held + Fields::stream][lane] = p.field.read({size_t(u) + inward * p.reduced});
+                const size_t at = size_t(u) + inward * p.reduced;
+                own.cell[Row::held + Fields::stream][lane] = p.field.read({at});
+                if constexpr (N.projected) {
+                    own.cell[Row::held + Fields::damped][lane] = p.projection.value.even.read({at});
+                    own.cell[Row::held + Fields::damped + 1][lane] = p.projection.value.odd.read({at});
+                }
             }
             orbit = axpy(orbit, step.envelope, own.cell[Row::held + Fields::stream][lane]);
-            FaceCell face{link, face_slot, dist, side, amu, av, nrows};
-            orbit = face_lift<N>(p, orbit, face, record.peer, own.trace * cf[1],
-                                 [&](int r) { return halo_row(r).plane[v & 1][lane]; },
-                                 [&](int r) { return halo_row(r).basis[lane]; });
+            if constexpr (N.projected) {
+                orbit = axpy(orbit, step.damp, own.cell[Row::held + Fields::damped][lane]);
+                orbit = axpy(orbit, step.damp * step.speed, own.cell[Row::held + Fields::damped + 1][lane]);
+            }
+            if constexpr (N.sbp()) {
+                FaceCell face{link, face_slot, dist, side, amu, av, nrows};
+                orbit = face_lift<N>(p, orbit, face, record.face.peer, own.trace * cf[1],
+                                     [&](int r) { return halo_row(r).plane[v & 1][lane]; },
+                                     [&](int r) { return halo_row(r).basis[lane]; });
+            }
 
             VolumeCell point{{{av}, {c}, {u}, {j}}, {k}, {i}};
             LaneInputs<N> inputs{cf, block.scalars, block.mode[lane], step, own.cell + Row::held, lane};
             RkInputs previous{};
             if constexpr (rk) previous = RkInputs::read(p, i);
-            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, sp[6], inputs);
+            double psi_weight = 0;
+            if constexpr (N.sbp()) psi_weight = sp[6];
+            Z y = volume_rhs<N>(p, point, Physical{f}, orbit, psi_weight, inputs);
             if constexpr (!rk) {
                 p.out[i] = y;
             } else {
@@ -452,8 +498,9 @@ __device__ inline void sweep(const Volume<N> &p) {
                         slot(measured_pairs + 1) = axpy(slot(measured_pairs + 1), w.mass * cf[0] * step.skin, change);
                 }
                 moment(0) = axpy(moment(0), step.weight, next);
-                moment(1) = axpy(moment(1), sp[7], next);
-                if constexpr (!N.upwind()) moment(2) = axpy(moment(2), step.weight * step.speed, next);
+                if constexpr (N.sbp()) moment(1) = axpy(moment(1), sp[7], next);
+                if constexpr (N.speed())
+                    moment(p.speed_slot) = axpy(moment(p.speed_slot), step.weight * step.speed, next);
                 if constexpr (N.has_apar)
                     moment(p.current_slot) = axpy(moment(p.current_slot), step.current, next);
                 if constexpr (N.conserve) {
@@ -478,9 +525,9 @@ __device__ inline void sweep(const Volume<N> &p) {
     if constexpr (rk) {
         if (live) {
             p.q.value[u] = moment(0);
-            p.t.value[u] = moment(1);
-            if constexpr (!N.upwind()) {
-                if (p.cur.value.speed_q) p.cur.value.speed_q[u] = moment(2);
+            if constexpr (N.sbp()) p.t.value[u] = moment(1);
+            if constexpr (N.speed()) {
+                if (p.speed.value.charge) p.speed.value.charge[u] = moment(p.speed_slot);
             }
             if constexpr (N.has_apar) {
                 double scale = p.ampere_gyro.value.read({u});
@@ -529,11 +576,13 @@ void sbp_volume_measured(Volume<N> p) {
     sweep<N, Schedule>(p);
 }
 
-template <int Rank, bool Apar, bool RK, bool Collisions, bool Conserve, bool Wide, bool Measured>
+template <int Rank, bool Apar, bool RK, bool Collisions, bool Conserve, bool Wide, bool Measured,
+          bool Native, bool Projected>
 struct VolumeSweep {
     static constexpr auto name = "sbp::VolumeSweep";
     static_assert(Rank >= 0 && Rank <= 2);
-    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve, Measured};
+    static constexpr VolumeTerms terms{Rank, Apar, RK, Collisions, Conserve, Measured, Native, Projected};
+    static_assert(Native ? Rank == 0 : !Projected);
     static_assert((RK && Wide) || !Measured);
     using Family = VolumeFamily<terms>;
     using Schedule = std::conditional_t<Wide, typename Family::Wide, typename Family::Compact>;

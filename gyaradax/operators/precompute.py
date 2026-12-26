@@ -20,6 +20,7 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GridCoefficients, SpectralCoefficients, NativeCoefficients
 from gyaradax.operators.collisions import precompute_collisions
+from gyaradax.operators.fields import stage_moments
 from gyaradax.operators.prepare.fields import field_coefficients
 from gyaradax.operators.prepare.parallel import native_tables
 from gyaradax.operators.prepare.species import SpeciesLayout, species_coefficients
@@ -206,6 +207,10 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
         geom_tensors=tensors,
         collisions=precompute_collisions(geometry, params),
     )
+    if native is not None and params.physics.nlapar:
+        # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A
+        skin = stage_moments(fields.g2f_factor, pre)
+        pre = replace(pre, native=replace(native, skin=skin))
     if execution.linear_arith == LinearArithmetic.DS:
         from gyaradax.backends._ds import ds_tables
 

@@ -10,7 +10,7 @@ from tests.support.matrix import MANDATORY, PlanCase, feasible_cases, pairwise_c
 def test_feasible_pair_coverage():
     domain = set(feasible_cases())
     selected = pairwise_cases()
-    assert len(domain) == 348
+    assert len(domain) == 372
     assert set(selected) <= domain
     assert len(selected) < len(domain)
     missing = {}

@@ -10,12 +10,4 @@ struct CollisionTile : LaunchBounds<128, 2> {
     static constexpr int samples = chunk + CollisionVelocity::size - 1;
 };
 
-struct MomentTile : PointBlock {
-    static constexpr int partial_blocks = 2048;
-    static constexpr int chunks(int rows, int spatial) {
-        int n = partial_blocks / count(spatial);
-        return n < 1 ? 1 : n < rows ? n : rows;
-    }
-};
-
 } // namespace stencil

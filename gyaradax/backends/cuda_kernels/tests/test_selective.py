@@ -12,14 +12,13 @@ from compare_codegen import loop_accesses
 
 def main(bundle, family, sm):
     variants = {
-        "native": ("native::Parallel", "1,1,1,0,0,1,1,1", "1,0,1,0,0,1,0,0", "linear_rhs_fused_kernel"),
-        "es": (
-            "electrostatic::Electrostatic",
-            "0,1,1,0,0,16,0",
-            "0,1,0,0,0,16,0",
-            "linear_rhs_es_kernel",
+        "ds": ("electrostatic::Electrostatic", "1,1,0,16,0", "1,0,0,16,0", "linear_rhs_ds_kernel"),
+        "sbp": (
+            "sbp::VolumeSweep",
+            "2,1,1,1,1,1,1,0,0",
+            "0,1,1,0,0,0,0,1,1",
+            "sbp_volume_measured",
         ),
-        "sbp": ("sbp::VolumeSweep", "2,1,1,1,1,1,1", "2,1,1,0,0,0,0", "sbp_volume_measured"),
     }
     name, options, alternative, symbol = variants[family]
     with tempfile.TemporaryDirectory() as cache:
@@ -45,8 +44,7 @@ def main(bundle, family, sm):
         assert generate() == a
         sass = subprocess.check_output(["cuobjdump", "-sass", a], text=True)
         assert sass.count("Function : ") == 1 and symbol in sass
-        if family != "native":
-            assert not any(op.startswith("STL") for _, op in loop_accesses(sass))
+        assert not any(op.startswith("STL") for _, op in loop_accesses(sass))
 
 
 if __name__ == "__main__":

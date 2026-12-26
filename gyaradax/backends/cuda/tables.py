@@ -119,7 +119,8 @@ def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> E
     fmaxwl = table(pre.species.fmaxwl, v_mu_s, (nsp, nv, nmu, ns))
     signz0 = layout.per_species(pre.species.signz0)[:, None, None, None]
     tmp0 = layout.per_species(pre.species.tmp0)[:, None, None, None]
-    dmaxwel = table(pre.species.dmaxwel_fm_ek, (nsp, nv, nmu, ns, 1, nky), (nsp, nv, nmu, ns, nky))
+    ky = jnp.asarray(pre.grid.ky_b).reshape(-1)[:nky]
+    drive_a = table(pre.species.drive_per_ky, v_mu_s, (nsp, nv, nmu, ns, 1)) * ky
 
     s_upar = layout.expand(pre.native.streaming.s_upar_tab)
     n_class = s_upar.shape[-2]
@@ -132,10 +133,10 @@ def electrostatic_tables(pre, shape, disp_vp, drive_scale, with_collisions) -> E
         wvp=wvp,
         drift_x=table(pre.species.drift_x, v_mu_s, (nsp, nv, nmu, ns)),
         drift_y=table(pre.species.drift_y, v_mu_s, (nsp, nv, nmu, ns)),
-        drive_a=drive_scale * dmaxwel,
+        drive_a=drive_scale * drive_a,
         drive_b=drive_scale * signz0 * fmaxwl * (1.0 / jnp.maximum(tmp0, 1e-15)),
         hyper=jnp.broadcast_to(pre.grid.hyper, (1, 1, 1, nkx, nky)).reshape(nkx, nky),
         kx_vals=jnp.asarray(pre.grid.kx_b).reshape(-1)[:nkx],
-        ky_vals=jnp.asarray(pre.grid.ky_b).reshape(-1)[:nky],
+        ky_vals=ky,
         coll_stencil=collision_table(pre.collisions.stencil, shape) if with_collisions else None,
     )

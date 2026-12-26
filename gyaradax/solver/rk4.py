@@ -23,10 +23,7 @@ from gyaradax.backends.planning import ExecutionPlan
 from gyaradax.core.params import GKParams
 from gyaradax.core.state import GKPre, GKState
 from gyaradax.diagnostics.fluxes import state_integrals
-from gyaradax.operators.fields import (
-    sbp_projected_carry,
-    sbp_stage_fields,
-)
+from gyaradax.operators.fields import projected_carry, stage_carry, stage_fields
 from gyaradax.operators.poisson import calculate_phi
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.operators.prepare.species import species_geometry
@@ -46,7 +43,7 @@ from gyaradax.solver.stability import (
     step_damping,
     step_work,
 )
-from gyaradax.solver.stages import StageFields, first_stages, last_stage, stage_carry
+from gyaradax.solver.stages import StageFields, first_stages, last_stage
 
 
 def default_state(nky: int = 1) -> GKState:
@@ -253,7 +250,7 @@ def _finish_step(start, geometry, params, state, ops, dt, plan):
     if not params.physics.adiabatic_electrons and pre.origin is not None:
         next_df_raw = project_origin(next_df_raw, params, pre.origin)
         if final_carry is not None:
-            final_carry = sbp_projected_carry(next_df_raw, params, pre, final_carry)
+            final_carry = projected_carry(next_df_raw, params, pre, final_carry)
 
     new_step = state.step + jnp.array(1, dtype=jnp.int32)
     is_window_end = jnp.equal(jnp.mod(new_step, params.integration.naverage), 0)
@@ -261,11 +258,7 @@ def _finish_step(start, geometry, params, state, ops, dt, plan):
     def final_fields(x, sums=None):
         if sums is None:
             sums = stage_carry(x, params, pre)
-        if sums is None:
-            fields = ops.compute_fields(x, geometry, params, strategy=plan.fields)
-        else:
-            fields = sbp_stage_fields(x, params, pre, sums)[1]
-        return StageFields(*fields), sums
+        return StageFields(*stage_fields(x, params, pre, sums)[1]), sums
 
     def unscaled(x):
         fields, sums = final_fields(x, final_carry)
@@ -498,10 +491,7 @@ def _gksolve(
         def _scan_body(carry, report):
             return _adaptive_rk_step(carry, geometry, params, ops, plan, metric, ceiling, report)
 
-        if initial_carry is None:
-            fields = ops.compute_fields(df, geometry, params, strategy=plan.fields)
-        else:
-            fields = sbp_stage_fields(df, params, pre, initial_carry)[1]
+        fields = stage_fields(df, params, pre, initial_carry)[1]
         bracket = advection_bound(*fields, pre)
         proposed = jnp.where(state.next_dt > 0, state.next_dt, initial_timestep(bracket, pre))
         init = (df, state, jnp.minimum(ceiling, proposed), initial_carry, bracket)
