@@ -2,7 +2,6 @@
 
 import argparse
 import json
-from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -13,12 +12,14 @@ from scipy.sparse.linalg import expm_multiply
 from scipy.special import i0e
 
 from gyaradax.backends import create_ops
+from gyaradax.core.config import ParallelClosure, SBPDamping
 from gyaradax.core.jax_config import enable_x64
+from gyaradax.core.params import NATIVE_DISP, SBP_DISP
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import stage_coefficients
 from verification import orbit_run, orbit_theory, wave_run, wave_theory
 from verification.checkerboard_theory import Chain, Polarizations
-from verification.sbp_slab import evolve
+from verification.sbp_slab import evolve, relink
 
 
 def _fit(time, signal):
@@ -26,23 +27,23 @@ def _fit(time, signal):
     window = time >= 2
     t, y = time[window], signal[window]
     if not np.isfinite(y).all() or np.any(y == 0):
-        raise ValueError("Unresolved complex amplitude in K7 fit")
+        raise FloatingPointError("Unresolved complex amplitude in K7 fit")
     phase = np.unwrap(np.angle(y))
     slope, offset = np.polyfit(t, np.log(abs(y)) + 1j * phase, 1)
     error = np.linalg.norm(np.exp(offset + slope * t) - y) / np.linalg.norm(y)
     return {"gamma": slope.real, "omega": -slope.imag, "residual": error}
 
 
-def driven(ns, method, strength, *, step_factor=1):
+def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1):
     """CB1. Evolve separate physical and spurious launches to resolve transfer."""
-    chain = Chain(ns)
+    chain = Chain(ns, closure=closure)
     if chain.spurious.shape[1] != 1:
         raise ValueError("CB1 requires exactly one nonconstant null mode")
     profiles = np.stack((np.ones(ns), chain.spurious[:, 0]))
     point = wave_theory.model("K7")
     w = wave_theory.frequency(point)
     grid = {"ns": ns, "nvpar": 32, "nmu": 32, "vpmax": 4.0}
-    geom, p, pre = wave_run.setup(point, grid, method, strength, 1)
+    geom, p, pre = wave_run.setup(point, grid, method, strength, 1, closure)
     vp = np.asarray(geom["vpgr"])[:, None]
     y = 2 * np.asarray(geom["mugr"])[None, :]
     fm = np.exp(-(vp**2) - y) / np.pi**1.5
@@ -65,7 +66,7 @@ def driven(ns, method, strength, *, step_factor=1):
 
     final, phi = map(np.asarray, jax.vmap(trace)(initial))
     if not np.isfinite(final).all() or not np.isfinite(phi).all():
-        raise ValueError("Nonfinite K7 evolution")
+        raise FloatingPointError("Nonfinite K7 evolution")
     time = np.linspace(0, 8, 257)
     amp = phi @ (profiles * chain.norm).T
     smooth, gridscale = amp[0, :, 0], amp[1, :, 1]
@@ -104,20 +105,32 @@ def driven(ns, method, strength, *, step_factor=1):
 
 
 def _probe(chain, waves, method, strength):
-    """Probe all input cells and characteristics, including the field solve."""
+    """Probe all input cells and characteristics, including the field solve.
+
+    Returns:
+        Central and damped generators in characteristic coordinates, and the
+        largest errors of the field solve, velocity span and Fourier support.
+    """
     ns = chain.ns
     if chain.blocks != 2 and not (chain.closed and chain.blocks == 1):
         raise ValueError("Expected a periodic block or a linked P4 pair")
-    m = orbit_run.configuration("P4", ns=ns, damping=method, strength=strength)
-    geom, p, ix = orbit_run.setup(m)
+
+    def configure(d):
+        return orbit_run.setup(
+            orbit_run.configuration("P4", ns=ns, closure=chain.closure, damping=method, strength=d)
+        )
+
+    geom, p, ix = configure(strength)
+    undamped = configure(0.0)[1]
     ix = ix[: chain.blocks]
     if chain.closed:
         targets = [2, 0] if chain.blocks == 2 else [0, 2]
-        for key in ("ixplus", "ixminus"):
-            geom[key] = geom[key].at[0, 1].set(targets[0]).at[2, 1].set(targets[1])
+        links = np.array([geom["ixplus"], geom["ixminus"]])
+        links[:, [0, 2], 1] = targets
+        relink(geom, *links)
     pre = stage_coefficients(geom, p)
-    np.testing.assert_allclose(pre.sbp.norm.ravel(), chain.norm[:ns], rtol=1e-13)
     ops = create_ops(pre, p)
+    free = create_ops(stage_coefficients(geom, undamped), undamped)
     basis = jnp.asarray(waves.g.reshape(2, 2, 4, 4))
 
     def probe(index):
@@ -130,33 +143,32 @@ def _probe(chain, waves, method, strength):
         def unfold(a):
             return a[..., 1][..., ix].swapaxes(-2, -1).reshape(-1, chain.size)
 
-        def rhs(d):
-            return unfold(ops.linear_rhs(f, phi, replace(p, sbp_disp=d), apar=apar))
+        def outside(a):
+            return jnp.max(abs(a.at[..., jnp.asarray(ix), 1].set(0)))
 
-        return jnp.vstack((unfold(phi), unfold(apar), rhs(0.0), rhs(strength)))
+        central = free.linear_rhs(f, phi, undamped, apar=apar)
+        out = phi, apar, central, ops.linear_rhs(f, phi, p, apar=apar)
+        return jnp.vstack([unfold(a) for a in out]), jnp.stack([outside(a) for a in out])
 
     batch = jax.jit(jax.vmap(probe))
-    data = np.concatenate(
-        [
-            np.asarray(batch(group))
-            for group in np.arange(4 * chain.size).reshape(-1, 4 * np.gcd(ns, 16))
-        ]
-    )
-    np.testing.assert_allclose(data.imag, 0, atol=1e-12)
+    groups = np.arange(4 * chain.size).reshape(-1, 4 * np.gcd(ns, 16))
+    data, leakage = (np.concatenate(x) for x in zip(*(jax.device_get(batch(g)) for g in groups)))
+    if not np.isfinite(data).all() or not np.isfinite(leakage).all():
+        raise FloatingPointError("Nonfinite slab response")
     fields, central, total = np.split(data.real, [2, 18], axis=1)
-    np.testing.assert_allclose(
-        fields.reshape(4, chain.size, 2, -1),
-        waves.fields.T[:, None, :, None] * np.eye(chain.size)[None, :, None, :],
-        atol=2e-12,
-        rtol=2e-12,
-    )
-
-    def project(rate):
-        coeff = waves.project @ rate
-        np.testing.assert_allclose(waves.g @ coeff, rate, atol=2e-12 * ns, rtol=2e-12)
-        return coeff.reshape(len(rate), -1).T
-
-    return project(central), project(total)
+    fields = fields.reshape(4, chain.size, 2, -1)
+    expected = waves.fields.T[:, None, :, None] * np.eye(chain.size)[None, :, None, :]
+    coeffs = [waves.project @ rate for rate in (central, total)]
+    errors = {
+        "imaginary": np.max(abs(data.imag)),
+        "field": np.max(abs(fields - expected) / (1 + abs(expected))),
+        "span": max(
+            np.max(abs(waves.g @ coeff - rate) / (ns + abs(rate)))
+            for coeff, rate in zip(coeffs, (central, total))
+        ),
+        "leakage": np.max(leakage),
+    }
+    return *(coeff.reshape(4 * chain.size, -1).T for coeff in coeffs), errors
 
 
 def _path(generator, mode, seed, duration, count):
@@ -183,8 +195,6 @@ def _spectrum(chain, waves, central, total, method, strength):
         rate = np.sum(modes.conj() * response * chain.norm, axis=1)
         interior = modes @ central[sl, sl][n // 2] / modes[:, n // 2]
         fd4 = 4 / 3 * np.sin(theta) - np.sin(2 * theta) / 6
-        np.testing.assert_allclose(interior / (-1j * c * chain.ns), fd4, rtol=0, atol=1e-11)
-        np.testing.assert_allclose(-rate.real, expected, rtol=1e-10, atol=1e-11 * abs(c) * chain.ns)
         remainder = np.sqrt(abs(response - rate[:, None] * modes) ** 2 @ chain.norm)
         rows.append(
             {
@@ -192,6 +202,11 @@ def _spectrum(chain, waves, central, total, method, strength):
                 "omega": -rate.imag,
                 "decay": -rate.real,
                 "expected": expected,
+                "symbol_error": np.max(abs(interior / (-1j * c * chain.ns) - fd4)),
+                # one is the allowed relative error plus the roundoff of the central part
+                "decay_error": np.max(
+                    abs(-rate.real - expected) / (1e-10 * expected + 1e-14 * abs(c) * chain.ns)
+                ),
                 "leakage": remainder,
             }
         )
@@ -268,7 +283,7 @@ def _packets(chain, waves, generator, volume, faces):
         for seeded in (False, True):
             seed = packet * (-1.0) ** np.arange(chain.size) if seeded else packet
             duration = chain.blocks / c
-            count = 8 * chain.size
+            count = 16 * chain.size
             path = _path(generator, i, seed, duration, count)
             power = np.sum(abs(path) ** 2 @ chain.norm, axis=1)
             flat = path.reshape(count + 1, -1)
@@ -276,6 +291,9 @@ def _packets(chain, waves, generator, volume, faces):
             loss = _work(2 * volume, flat, duration / count) / power[0]
             boundary = _work(faces, flat, duration / count) / power[0]
             remaining = power[-1] / power[0]
+            exact = orbit_theory.packet_energy(
+                chain.blocks, np.linspace(0, chain.blocks, count + 1)
+            )
             rows.append(
                 {
                     "case": "CB5",
@@ -285,6 +303,7 @@ def _packets(chain, waves, generator, volume, faces):
                     "faces": boundary,
                     "remaining": remaining,
                     "defect": 1 - loss - boundary - remaining,
+                    "energy_error": np.max(abs(power / power[0] - exact)),
                     "initial": chain.diagnostics(seed),
                     "midpoint": chain.diagnostics(path[count // 2]),
                 }
@@ -292,23 +311,35 @@ def _packets(chain, waves, generator, volume, faces):
     return rows
 
 
-def slab_cases(chain, method, strength):
+def slab_cases(chain, method, strength, waves=None):
     """Compare the full reduced operator with theory before measuring trajectories."""
-    waves = Polarizations()
-    central, total = _probe(chain, waves, method, strength)
-    ref, volume, faces = waves.matrices(chain, method)
+    waves = Polarizations() if waves is None else waves
+    central, total, probe = _probe(chain, waves, method, strength)
+    form = "native" if chain.closure == "native" else method
+    ref, volume, faces = waves.matrices(chain, form)
     weight = np.tile(chain.norm, 4)[:, None]
     stage = weight * total
     errors = {
         "central": np.max(abs(weight * central - ref)),
         "damping": np.max(abs(weight * (central - total) - strength * volume)),
-        "balance": np.max(abs(stage + stage.T + faces + 2 * strength * volume)),
+        "balance": np.max(abs(stage + stage.T + faces + strength * (volume + volume.T))),
     }
-    rows = [dict(case="operator", blocks=chain.blocks, closed=chain.closed, **errors)]
+    mixing = strength * waves.dissipation(form)[1]
+    decoupled = not np.any(mixing - np.diag(np.diag(mixing)))
+    rows = [
+        dict(
+            case="operator",
+            blocks=chain.blocks,
+            closed=chain.closed,
+            decoupled=decoupled,
+            **probe,
+            **errors,
+        )
+    ]
     generator = csr_matrix(total)
     if chain.closed:
         if chain.blocks == 1:
-            rows.append(_spectrum(chain, waves, central, total, method, strength))
+            rows.append(_spectrum(chain, waves, central, total, form, strength))
         rows.extend(_periodic(chain, waves, generator))
     else:
         rows.extend(
@@ -317,39 +348,68 @@ def slab_cases(chain, method, strength):
     return rows
 
 
-def suite(ns, method, strength):
-    """Run one resolution with separate mathematical and suppression checks."""
+def suite(ns, method, strength, waves=None, *, closure="sbp_4_2_linked"):
+    """Run one resolution with separate mathematical and suppression checks.
+
+    The native closure has no damping variants and no reference for open ends.
+    """
+    if closure == "native" and method != "curvature":
+        raise ValueError("The native closure has no damping variants. Leave the default")
     if not jax.config.x64_enabled:
         raise ValueError("Checkerboard verification requires FP64")
     if ns < 10 or strength < 0 or not np.isfinite(strength):
         raise ValueError("Expected ns >= 10 and a finite nonnegative strength")
     rows = []
+
+    def attempt(source, run, *args):
+        try:
+            rows.extend(run(*args))
+        except FloatingPointError as error:
+            rows.append({"case": "unresolved", "source": source, "reason": str(error)})
+
     if ns % 2 == 0:
-        rows.append(driven(ns, method, strength))
-    for chain in (Chain(ns), Chain(ns, 2), Chain(ns, 2, False)):
-        rows.extend(slab_cases(chain, method, strength))
+        attempt("driven", lambda: [driven(ns, method, strength, closure=closure)])
+    shapes = [(1, True), (2, True)] + [(2, False)] * (closure != "native")
+    for chain in (Chain(ns, *shape, closure) for shape in shapes):
+        attempt(_label(chain.blocks, chain.closed), slab_cases, chain, method, strength, waves)
     return {
         "ns": ns,
-        "sbp_damping": method,
-        "sbp_disp": strength,
+        "parallel_closure": closure,
+        "damping": None if closure == "native" else method,
+        "strength": strength,
         "precision": "fp64",
-        "parallel_closure": "sbp_4_2_linked",
         "sbp_origin": "frozen",
         "backend": "jax",
         "device": jax.devices()[0].device_kind,
-        "checks": assess(rows, method, strength),
+        "checks": assess(rows, strength),
         "rows": rows,
     }
 
 
-def assess(rows, method, strength):
+def _label(blocks, closed):
+    return f"{blocks} blocks " + ("closed" if closed else "open")
+
+
+def assess(rows, strength):
     """Separate the driven suppression criterion from the discrete identities."""
     checks = {}
+    volume = {(r["c"], r["seeded"]): r["volume"] for r in rows if r["case"] == "CB5"}
     for row in rows:
         case = row["case"]
         if case == "operator":
-            label = f"{row['blocks']} blocks " + ("closed" if row["closed"] else "open")
+            decoupled = row["decoupled"]
+            label = _label(row["blocks"], row["closed"])
             checks[label] = max(row["central"], row["damping"]) < 1e-10 and row["balance"] < 1e-11
+            checks["probe " + label] = (
+                row["imaginary"] < 1e-12 and max(row["field"], row["span"]) < 2e-12
+            )
+            checks["support " + label] = row["leakage"] < 1e-12
+        if case == "unresolved":
+            checks["resolved " + row["source"]] = False
+        if case == "CB3":
+            for branch in row["branches"]:
+                checks[f"symbol {branch['c']}"] = branch["symbol_error"] < 1e-11
+                checks[f"projected damping {branch['c']}"] = branch["decay_error"] < 1
         if case == "CB1":
             for key in ("gamma", "omega"):
                 checks[key] = abs(row["physical"][key] / row[key + "_ref"] - 1) < 0.01
@@ -364,68 +424,72 @@ def assess(rows, method, strength):
             checks[f"energy {row['c']}"] = (
                 row["energy"] < 1 if strength else abs(row["energy"] - 1) < 1e-11
             )
-            if method == "upwind" or strength == 0:
+            if decoupled:
                 checks[f"polarization {row['c']}"] = row["other_peak"] < 1e-20
         if case == "CB5":
             checks[f"budget {row['c']} seeded={row['seeded']}"] = abs(row["defect"]) < 1e-6
+            if row["seeded"] and strength > 0:
+                checks[f"selective damping {row['c']}"] = (
+                    row["volume"] > volume[row["c"], False] > 0
+                )
     return checks
 
 
 def refinement(coarse, fine):
-    """Compare like parities at fixed physical and highest available wavenumbers."""
+    """Compare smooth transits and packets on two grids of like parity."""
     a, b = coarse["ns"], fine["ns"]
-    settings = ("sbp_damping", "sbp_disp")
+    settings = ("parallel_closure", "damping", "strength", "variant", "poles")
     if (
         a >= b
         or a % 2 != b % 2
         or any(not np.array_equal(coarse.get(k), fine.get(k)) for k in settings)
     ):
         raise ValueError("Expected increasing grids of like parity with the same damping")
+    if [r["case"] for r in coarse["rows"]] != [r["case"] for r in fine["rows"]]:
+        return {"comparable cases": False}
+    # decoupled branches give both fields the profile of g
+    decoupled = any(r["case"] == "operator" and r["decoupled"] for r in coarse["rows"])
     checks = {}
     for first, last in zip(coarse["rows"], fine["rows"], strict=True):
-        if first["case"] != last["case"]:
-            raise ValueError("Inconsistent case lists")
         if first["case"] == "CB4":
             label = f"{first['blocks']} blocks c={first['c']}"
             checks["transit " + label] = last["transit_error"] < first["transit_error"]
-            for field in ("g", "phi", "apar"):
-                checks[field + " high " + label] = last[field]["high"] < first[field]["high"]
-        if first["case"] == "CB3" and coarse["sbp_disp"] > 0:
-            order = 2 if coarse["sbp_damping"] == "curvature" else 3
-            for u, v in zip(first["branches"], last["branches"], strict=True):
-                for name, k in (("smooth", 1), ("cutoff", -1)):
-                    ratio = (
-                        b
-                        / a
-                        * (np.sin(last["theta"][k] / 2) / np.sin(first["theta"][k] / 2))
-                        ** (2 * order)
-                    )
-                    checks[f"{name} c={u['c']}"] = np.isclose(
-                        v["decay"][k],
-                        ratio * u["decay"][k],
-                        rtol=1e-6,
-                        atol=1e-13 * b * abs(u["c"]),
-                    )
+            for field in ("g",) if decoupled else ("g", "phi", "apar"):
+                # a translation-invariant operator leaves only roundoff in the upper band
+                checks[field + " high " + label] = last[field]["high"] < max(
+                    first[field]["high"], 1e-24
+                )
+        if first["case"] == "CB5" and not first["seeded"]:
+            checks[f"packet c={first['c']}"] = last["energy_error"] < first["energy_error"]
     return checks
 
 
 def main():
+    """Report every grid and return one if any check fails."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ns", type=int, nargs="+", default=[16, 17, 32, 33])
-    parser.add_argument("--damping", choices=("curvature", "upwind"), default="upwind")
-    parser.add_argument("--strength", type=float, default=0.1)
+    parser.add_argument(
+        "--closure", choices=[*ParallelClosure], default=ParallelClosure.SBP_4_2_LINKED
+    )
+    parser.add_argument("--damping", choices=[*SBPDamping], default=SBPDamping.CURVATURE)
+    parser.add_argument("--strength", type=float, help="Production default of the closure if unset")
     args = parser.parse_args()
+    if args.strength is None:
+        args.strength = NATIVE_DISP if args.closure == "native" else SBP_DISP
     enable_x64()
-    previous = {}
+    previous, passed = {}, True
     for ns in args.ns:
-        result = suite(ns, args.damping, args.strength)
+        result = suite(ns, args.damping, args.strength, closure=args.closure)
         if ns % 2 in previous:
             coarse = previous[ns % 2]
             result["refinement"] = {"from_ns": coarse["ns"], "checks": refinement(coarse, result)}
+            passed &= all(result["refinement"]["checks"].values())
+        passed &= all(result["checks"].values())
         previous[ns % 2] = result
         print(json.dumps(result, default=lambda x: x.tolist(), allow_nan=False), flush=True)
         jax.clear_caches()
+    return int(not passed)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,4 +1,4 @@
-"""Finite-grid references for constant-coefficient linked and open SBP chains."""
+"""Finite-grid references for parallel operators on constant-coefficient chains."""
 
 from dataclasses import dataclass
 from functools import cached_property
@@ -29,19 +29,27 @@ def _join():
 
 @dataclass
 class Chain:
-    """Cells ordered along the field, with unit length per block."""
+    """Norm and derivative of one closure on cells ordered along the field, unit length per block."""
 
     ns: int
     blocks: int = 1
     closed: bool = True
+    closure: str = "sbp_4_2_linked"
 
     def __post_init__(self):
         if self.ns < 8 or self.blocks < 1:
             raise ValueError("Expected at least one block with at least eight cells")
+        if self.closure not in ("sbp_4_2_linked", "native"):
+            raise ValueError(f"No reference for the closure {self.closure}")
+        if self.closure == "native" and not self.closed:
+            raise ValueError("The native open ends have no discrete energy balance")
         self.size = self.ns * self.blocks
+        self.trace = np.zeros((2, self.size))
+        if self.closure == "native":
+            self.norm = np.full(self.size, 1 / self.ns)
+            return
         edge = np.array([433, 285, 451, 367]) / 384
         self.norm = np.tile(np.r_[edge, np.ones(self.ns - 8), edge[::-1]], self.blocks) / self.ns
-        self.trace = np.zeros((2, self.size))
         if not self.closed:
             self.trace[0, :3] = np.array([15, -10, 3]) / 8
             self.trace[1] = self.trace[0, ::-1]
@@ -57,6 +65,8 @@ class Chain:
             upper[i, j] = np.array([985, -316, 51, 705, -200, 597]) / 768
             upper[-1 - j, -1 - i] = upper[i, j]
         q = upper - upper.T + self.trace.T @ np.diag([-0.5, 0.5]) @ self.trace
+        if self.closure == "native":
+            return q
         correction = _join()
         for start in range(0 if self.closed else self.ns, self.size, self.ns):
             idx = (start + np.arange(-4, 4)) % self.size
@@ -137,6 +147,7 @@ class Polarizations:
         odd = (h.reshape(2, 2, 4, 4) - h.reshape(2, 2, 4, 4)[:, ::-1]) / 2
         even = (g.reshape(2, 2, 4, 4) + g.reshape(2, 2, 4, 4)[:, ::-1]) / 2
         self.f = root * (even + odd).reshape(g.shape) / scale
+        self.physical = self.f / root
 
     def dissipation(self, method):
         """Return difference order and the power form for unit strength."""
@@ -144,6 +155,9 @@ class Polarizations:
             return 3, np.diag(abs(self.c)) / 64
         if method == "curvature":
             return 2, self.f.T @ (self.speed * self.f) / 12
+        if method == "native":
+            # acts on f in the equation for g, so the form need not be symmetric
+            return 2, self.project @ (self.speed * self.physical) / 12
         raise ValueError(method)
 
     def matrices(self, chain, method):

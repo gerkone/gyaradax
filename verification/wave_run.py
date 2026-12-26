@@ -13,7 +13,7 @@ from verification.sbp_slab import evolve, periodic_geometry
 from verification.wave_theory import COLLISION_MODES
 
 
-def setup(point, grid, damping, strength, substeps):
+def setup(point, grid, damping, strength, substeps, closure="sbp_4_2_linked"):
     nonlinear = point.case == "N1"
     nx, ny = (5, 3) if nonlinear else (1, 1)
     g = periodic_geometry(
@@ -38,10 +38,10 @@ def setup(point, grid, damping, strength, substeps):
     m, z, t, n, rn, rt = species[0] if point.adiabatic else species.T
     p = GKParams(
         backend="jax",
-        parallel_closure="sbp_4_2_linked",
+        parallel_closure=closure,
         sbp_origin="frozen",
         sbp_damping=damping,
-        sbp_disp=strength,
+        **{"disp_par" if closure == "native" else "sbp_disp": strength},
         disp_vp=0.0,
         disp_x=0.0,
         disp_y=0.0,

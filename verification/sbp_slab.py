@@ -16,6 +16,7 @@ from gyaradax.backends import create_ops
 from gyaradax.core.jax_config import enable_x64
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry
+from gyaradax.geometry.topology import _build_parallel_shift_maps, _build_pos_par_grid_classes
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import stage_coefficients
 from verification.orbit_theory import characteristics
@@ -35,6 +36,19 @@ def evolve(u, g, p, pre, dt, steps):
     return jax.lax.fori_loop(0, steps, step, u)
 
 
+def relink(geom, plus, minus):
+    """Set the parallel links and every stencil map derived from them."""
+    plus, minus = np.asarray(plus), np.asarray(minus)
+    ns = len(geom["sgrid"])
+    maps = _build_parallel_shift_maps(plus, minus, -1, ns)
+    geom.update(
+        ixplus=jnp.asarray(plus),
+        ixminus=jnp.asarray(minus),
+        pos_par_grid_class=jnp.asarray(_build_pos_par_grid_classes(plus, minus, ns)),
+        **{k: jnp.asarray(v) for k, v in zip(("s_shift", "kx_shift", "valid_shift"), maps)},
+    )
+
+
 def periodic_geometry(ns, nx, ny, kxmax, kymax, nvpar, nmu, vpmax, ffun):
     """Constant unit metric and reciprocal self-links for every Fourier mode."""
     geom = compute_geometry(
@@ -51,9 +65,8 @@ def periodic_geometry(ns, nx, ny, kxmax, kymax, nvpar, nmu, vpmax, ffun):
         vpar_max=vpmax,
     )
     links = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
+    relink(geom, links, links)
     geom.update(
-        ixplus=links,
-        ixminus=links,
         efun=-jnp.ones(ns),
         bn=jnp.ones(ns),
         ffun=jnp.full(ns, ffun),

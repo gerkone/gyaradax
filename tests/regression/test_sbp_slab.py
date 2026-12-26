@@ -1,13 +1,22 @@
 """Analytic discrete-velocity checks, independent of archived simulations."""
 
+import json
+
 import numpy as np
 import pytest
 
+from gyaradax.core.params import SBP_DISP
 from verification import checkerboard as cb
-from verification.checkerboard_theory import Chain
+from verification.checkerboard_theory import Chain, Polarizations
 from verification.sbp_slab import check, recurrence
 
 pytestmark = pytest.mark.verification
+
+OPERATORS = [
+    ("sbp_4_2_linked", "curvature"),
+    ("sbp_4_2_linked", "upwind"),
+    ("native", "curvature"),
+]
 
 
 def test_electromagnetic_characteristics():
@@ -33,9 +42,10 @@ def test_nonlinear_recurrence():
     np.testing.assert_allclose(upwind["loss"], upwind["leading_loss"], rtol=0.05)
 
 
+@pytest.mark.parametrize("closure", ["sbp_4_2_linked", "native"])
 @pytest.mark.parametrize("ns", [16, 17, 32, 33])
-def test_checkerboard_diagnostics(ns):
-    chain = Chain(ns)
+def test_checkerboard_diagnostics(ns, closure):
+    chain = Chain(ns, closure=closure)
     j = np.arange(ns)
     np.testing.assert_allclose(chain.q + chain.q.T, 0, atol=1e-14)
     np.testing.assert_allclose(chain.q @ np.ones(ns), 0, atol=1e-14)
@@ -67,37 +77,47 @@ def test_checkerboard_signed_fit():
 
 
 @pytest.mark.slow
-def test_driven_checkerboard():
-    control = cb.driven(16, "curvature", 0.0)
+@pytest.mark.parametrize(
+    "closure,method,strength", [(*x, 0.2) for x in OPERATORS if x[1] != "upwind"]
+)
+def test_driven_checkerboard(closure, method, strength):
+    control = cb.driven(16, method, 0.0, closure=closure)
     assert control["trace_error"] < 1e-10
     assert control["net_gamma"] > 0
     assert control["g"]["null"] == pytest.approx(1)
-    damped = cb.driven(16, "curvature", 0.2)
+    damped = cb.driven(16, method, strength, closure=closure)
     assert damped["net_gamma"] < 0 and damped["energy_gain"] < 1
-    assert all(cb.assess([damped], "curvature", 0.2).values())
-    growing = {**damped, "energy_gain": 1.1}
-    assert not cb.assess([growing], "curvature", 0.2)["absolute suppression"]
+    assert all(cb.assess([damped], strength).values())
+    # half the strength slows the growth on 16 cells but does not stop it
+    weak = cb.driven(16, method, strength / 2, closure=closure)
+    assert damped["net_gamma"] < weak["net_gamma"] < control["net_gamma"]
+    checks = cb.assess([weak], strength / 2)
+    assert not checks.pop("absolute suppression")
+    assert all(checks.values())
     for key in ("gamma", "omega"):
         assert control["physical"][key] == pytest.approx(control[key + "_ref"], rel=0.01)
         assert damped["physical"][key] == pytest.approx(control["physical"][key], rel=1e-10)
 
 
 @pytest.mark.slow
-def test_checkerboard_slab_refinement():
-    results = [cb.suite(n, "upwind", 0.1) for n in (17, 33)]
+@pytest.mark.parametrize(
+    "closure,method,packets", [("sbp_4_2_linked", "upwind", 4), ("native", "curvature", 0)]
+)
+def test_checkerboard_slab_refinement(closure, method, packets):
+    results = [cb.suite(n, method, 0.1, closure=closure) for n in (17, 33)]
     for report in results:
         assert all(report["checks"].values()), report["checks"]
         rows = report["rows"]
         assert sum(r["case"] == "CB2" for r in rows) == 4
         assert sum(r["case"] == "CB4" for r in rows) == 8
-        assert sum(r["case"] == "CB5" for r in rows) == 4
+        assert sum(r["case"] == "CB5" for r in rows) == packets
     assert all(cb.refinement(*results).values())
 
 
-@pytest.mark.parametrize("method", ["curvature", "upwind"])
-def test_checkerboard_even_slab(method):
-    rows = cb.slab_cases(Chain(16), method, 0.1)
-    assert all(cb.assess(rows, method, 0.1).values())
+@pytest.mark.parametrize("closure,method", OPERATORS)
+def test_checkerboard_even_slab(closure, method):
+    rows = cb.slab_cases(Chain(16, closure=closure), method, 0.1)
+    assert all(cb.assess(rows, 0.1).values())
     assert rows[0]["balance"] < 1e-11
     for row in rows:
         if row["case"] == "CB2":
@@ -107,3 +127,37 @@ def test_checkerboard_even_slab(method):
                 assert row["other_peak"] < 1e-20
             else:
                 assert row["other_peak"] > 1e-10
+
+
+def test_checkerboard_detects_damping_error():
+    chain, waves = Chain(32), Polarizations()
+    central, total, _ = cb._probe(chain, waves, "upwind", SBP_DISP)
+    for scale, passes in ((1.0, True), (1 + 1e-6, False)):
+        rate = central + scale * (total - central)
+        row = cb._spectrum(chain, waves, central, rate, "upwind", SBP_DISP)
+        checks = cb.assess([row], SBP_DISP)
+        assert all(checks[f"projected damping {c}"] == passes for c in waves.c)
+
+
+@pytest.mark.parametrize(
+    "closure,method,closed",
+    [(*x, closed) for x in OPERATORS for closed in (True, False) if closed or x[0] != "native"],
+)
+def test_checkerboard_linked_pair(closure, method, closed):
+    rows = cb.slab_cases(Chain(16, 2, closed, closure), method, 0.1)
+    checks = cb.assess(rows, 0.1)
+    assert all(checks.values()), checks
+    assert sum(r["case"] == ("CB4" if closed else "CB5") for r in rows) == 4
+
+
+def test_checkerboard_reports_failures(monkeypatch, capsys):
+    def unresolved(*args, **kwargs):
+        raise FloatingPointError("nonfinite")
+
+    monkeypatch.setattr(cb, "driven", unresolved)
+    monkeypatch.setattr(cb, "slab_cases", lambda *args: [])
+    monkeypatch.setattr("sys.argv", ["checkerboard", "--ns", "16", "32"])
+    assert cb.main() == 1
+    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["ns"] for r in reports] == [16, 32]
+    assert not any(r["checks"]["resolved driven"] for r in reports)
