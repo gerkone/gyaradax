@@ -178,9 +178,9 @@ def response(model, w, order=48, *, kpar=None):
     return matrix, np.array(moments)
 
 
-def root(model, guess, order=48, *, kpar=None):
+def root(model, guess, order=48):
     def residual(pair):
-        matrix, _ = response(model, complex(*pair), order, kpar=kpar)
+        matrix, _ = response(model, complex(*pair), order)
         det = np.linalg.det(matrix) / (model.k**2 if model.beta else 1)
         return det.real, det.imag
 

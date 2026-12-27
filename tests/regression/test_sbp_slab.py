@@ -509,7 +509,7 @@ def test_parallel_wrapped_zonal_transfer():
 
     result = triads(8, zonal=True, em=True)
     assert all(result["checks"].values())
-    assert len(result["rows"]) == 4 * 8**2
+    assert len(result["rows"]) == 4 * 9**2
     for row in result["rows"]:
         if row["parents"] == [4, 4] and row["parities"] == [1, 1]:
             assert row["wrapped"]
@@ -529,6 +529,19 @@ def test_parallel_transit_refinement():
     assert all(all(row["checks"].values()) for row in points)
     for key in ("error", "upper_error"):
         assert points[1][key] < points[0][key] / 5
+
+
+def test_parallel_transit_rejects_wrong_speed(monkeypatch, tmp_path):
+    from verification.parallel import __main__ as driver
+
+    def wrong_speed(*args, **kwargs):
+        return {"error": 1.0, "upper_error": 0.0, "checks": {"work": True, "field": True}}
+
+    monkeypatch.setattr(driver.geometry, "transit", wrong_speed)
+    monkeypatch.setattr("sys.argv", ["parallel", "--out", str(tmp_path), "passive"])
+    assert driver.main() == 1
+    report = json.loads((tmp_path / "passive-12.json").read_text())
+    assert not report["checks"]["transit rate"]
 
 
 def test_parallel_unresolved_exit(monkeypatch, tmp_path):
@@ -560,6 +573,16 @@ def test_mirror_band_power():
     y[1] += (-1.0) ** np.arange(16) * np.linalg.norm(ref[0]) / np.sqrt(ref[0].size)
     rows = {k: v for k, _, v in orbit_theory.mirror_results({"meta": meta, "t": t, "y": y}, ref)}
     assert rows["upper_band_error_power"] == pytest.approx(1.0)
+    # identical initial maxima must not mask a later loss of physical band power
+    initial = (-1.0) ** np.arange(16) * np.ones_like(ref)
+    target = initial.copy()
+    target[1] *= 0.5
+    initial[1] = 0
+    data = {"meta": meta, "t": t, "y": initial}
+    key, expected, actual = next(orbit_theory.mirror_results(data, target))
+    assert key == "upper_band_power"
+    assert expected == pytest.approx(0.25)
+    assert actual == 0
 
 
 def test_cb7_growing_edge_and_staggered_residual():
@@ -618,3 +641,99 @@ def test_staggered_refinement_exit_status(monkeypatch, tmp_path):
     report = json.loads((tmp_path / "slab-32.json").read_text())
     assert report["status"] == "fail"
     assert report["refinement"] == {"from_ns": 16, "checks": {"packet c=1": False}}
+
+
+def test_parallel_resolves_electron_scale_and_small_channels():
+    from verification.parallel import dispersion, response
+
+    slab = response.model("K6")
+    box = dispersion.Window.for_slab(slab)
+    count, root = dispersion.continuum(slab, 1, box)
+    assert count == 1 and root.real < -6 and root.imag > 1
+    assert dispersion.coverage(np.array([root]), 1, box)[0] == 1
+    narrow = dispersion.Window()
+    count, excluded = dispersion.coverage(np.array([root]), 1, narrow)
+    assert count == 0
+    np.testing.assert_array_equal(excluded, [root])
+    field = np.array([[0.1, 8.0], [1.0e-3, 1.0]])
+    changed = field.copy()
+    changed[1, 0] *= 1.25
+    assert dispersion.channel_error(changed, field, 1.0) == pytest.approx(0.25)
+    assert dispersion.channel_error(np.array([0.0036]), np.array([0.003]), 1.0) == pytest.approx(
+        0.2
+    )
+    assert dispersion.channel_error(np.array([1.0e-15]), np.zeros(1), 1.0) < 1.0e-6
+
+
+def test_parallel_driven_survey():
+    from verification.parallel import dispersion, harmonics, response
+
+    slab = response.model("K4", drive=2.4)
+    result = harmonics.survey(
+        slab,
+        {"ns": 8, "nvpar": 12, "nmu": 4, "vpmax": 4.0},
+        0.0,
+        dispersion.Window.for_slab(slab),
+        [1 + 0.5j],
+        0.01,
+        1.0e-6,
+    )
+    rows = result["rows"]
+    assert [r["continuum_count"] for r in rows] == [0, 1, 1, 0, 0]
+    assert all(r["checks"]["undamped count"] for r in rows)
+    first = rows[1]
+    assert first["undamped_root_error"].real > 0
+    assert not first["checks"]["undamped frequency"]
+    assert "undamped polarization" not in first["checks"]
+    onset = first["undamped_boundary"]["onset_ratio"]
+    assert onset > 1.01
+    for row in rows[1:]:
+        assert row["undamped_boundary"]["onset_ratio"] == pytest.approx(onset)
+        assert not row["checks"]["undamped onset"]
+        assert row["drive_ratio"] == pytest.approx(2.4 / row["harmonic"])
+
+
+def test_parallel_driven_polarization():
+    from verification.parallel import dispersion, harmonics, probe, response
+
+    slab = response.model("AB-ITG")
+    ref = response.Discrete(slab, 10, 3, 4.0)
+    op = probe.operator(slab, {"ns": 8, "nvpar": 10, "nmu": 3, "vpmax": 4.0}, 0.1)
+    block = next(b for j, b in probe.blocks(op, ref) if j == 1)
+    row = harmonics.compare(
+        ref,
+        block,
+        1,
+        8,
+        0.1,
+        harmonics.acoustic(ref),
+        dispersion.Window.for_slab(slab),
+        [1 + 0.5j],
+        0.01,
+    )
+    assert row["checks"]["undamped count"]
+    assert row["continuum_count"] == 1
+    assert row["undamped_polarization_error"] > 0.01
+    assert not row["checks"]["undamped polarization"]
+
+
+def test_parallel_refinement_rejects_plateau():
+    from verification.parallel.__main__ import refinement
+
+    previous = {"ns": 8, "error": 0.5}
+    fine = {"ns": 16, "error": 0.49, "checks": {}}
+    refinement(previous, fine, ["error"])
+    assert not fine["checks"]["refine error"]
+    assert fine["observed_order"]["error"] < 1
+
+
+def test_parallel_resolved_kinetic_screening():
+    from verification.parallel import dispersion, probe, response
+
+    slab = response.model("K1")
+    ref = response.Discrete(slab, 24, 16, 4.0)
+    op = probe.operator(slab, {"ns": 8, "nvpar": 24, "nmu": 16, "vpmax": 4.0}, 0.0)
+    block = next(b for j, b in probe.blocks(op, ref) if j == 1)
+    result = dispersion.frequency_response(ref, block, 1, 1 + 0.5j)
+    for k in ("velocity_error", "total_error", "charge_velocity_error", "charge_total_error"):
+        assert result[k] < 0.01

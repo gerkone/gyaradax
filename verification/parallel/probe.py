@@ -28,6 +28,8 @@ class Block:
 
 def operator(slab, grid, strength, *, warp=0.0):
     """Use the wave driver convention of unit parallel frequency at the fundamental."""
+    if slab.point.adiabatic and (len(slab.point.species) != 1 or slab.point.beta):
+        raise ValueError("The adiabatic solver layout requires one kinetic ion and only phi")
     g, p, _ = wave_run.setup(slab.point, grid, "curvature", 0.0, 1)
     if warp:
         if not abs(warp) < 1:

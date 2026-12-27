@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.core.jax_config import enable_x64
+from gyaradax.diagnostics.telemetry import _git_revision
 from verification import cases, orbit_run, sbp_slab, wave_run
 from verification import checkerboard as cb
 from verification import kinetic_checkerboard as kc
@@ -164,6 +165,11 @@ def main():
         if config == "s24-upwind0":
             key = "wave-" + label
             registered[key] = waves.point(key, options, 2 * count)
+    probes = {"identities", "recurrence", "slab", "CB1", "CB6", "CB7", "CB8", "CB9"}
+    unknown = set(args.names) - probes - registered.keys()
+    if unknown:
+        parser.error(f"Unknown experiments {sorted(unknown)}")
+    revision = _git_revision()
     failed = False
     previous = {}
     jobs = [(name, n) for name in args.names for n in ([None] if name in registered else grids)]
@@ -181,10 +187,8 @@ def main():
                 result = identities(n, args.mass, args.shear, args.collisions, args.vcor)
             elif name == "recurrence":
                 result = recurrence(n)
-            elif name in ("slab", "CB1", "CB6", "CB7", "CB8", "CB9"):
-                result = checker(n, args.mass, k, [name], args.steps)
             else:
-                parser.error(f"Unknown experiment {name}")
+                result = checker(n, args.mass, k, [name], args.steps)
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False)
         except (FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
             result = {"status": "unresolved", "reason": str(exc), "checks": {"resolved": False}}
@@ -207,7 +211,15 @@ def main():
         if "status" not in result:
             result["status"] = "pass" if all(result["checks"].values()) else "fail"
         failed |= result["status"] not in ("pass", "diagnostic")
-        result.update(device=device, jax=jax.__version__, operator="staggered")
+        result.update(
+            device=device,
+            jax=jax.__version__,
+            operator="staggered",
+            revision=revision,
+            precision="fp64",
+            steps=args.steps,
+            refine=args.refine,
+        )
         (args.out / (label + ".json")).write_text(
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False, indent=2)
         )

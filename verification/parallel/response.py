@@ -1,6 +1,6 @@
 """Independent uniform-slab dispersion in kinetic mass coordinates."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import comb
 
 import numpy as np
@@ -65,8 +65,13 @@ def model(name, *, drive=None, me=0.04, beta=0.01, k=None, te=None):
         point = wt.model(name, drive=drive, k=k, te=te, me=me if name in ("K5", "K6") else None)
     elif name in ("K1", "K2", "K3"):
         point = wt.model(name, k=k, te=te, me=None if name == "K1" else me)
-    elif name in ("A", "B", "AB"):
+    elif name in ("A", "B", "AB", "AB-ITG"):
         point = wt.model("E3", k=0.5 if k is None else k, te=te, me=me, beta=beta)
+        if name == "AB-ITG":
+            factor = 2.4 if drive is None else drive
+            _, critical = wt.marginal(point.k, point.species[1][2])
+            ion, electron = point.species
+            point = replace(point, species=((*ion[:-1], factor * critical / point.k), electron))
         fields = ("phi",) + tuple(f for tag, f in zip("AB", FIELDS[1:]) if tag in name)
         return Slab(point, fields)
     else:

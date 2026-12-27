@@ -9,6 +9,7 @@ import jax
 import numpy as np
 
 from gyaradax.core.jax_config import enable_x64
+from gyaradax.diagnostics.telemetry import _git_revision
 
 from . import dispersion, geometry, harmonics, response, triads
 
@@ -21,33 +22,44 @@ def encode(value):
     raise TypeError(type(value).__name__)
 
 
-def compare(previous, current, keys):
-    """Only compare errors with the same physical target at both resolutions."""
-    return {f"refine {k}": current[k] < max(previous[k], 1e-12) for k in keys}
+def refinement(previous, current, keys):
+    """Require at least third order for smooth data until the roundoff floor."""
+    ratio = current["ns"] / previous["ns"]
+    current["from_ns"] = previous["ns"]
+    if "reason" in previous:
+        current["checks"]["refinement resolved"] = False
+        return
+    orders = {}
+    for k in keys:
+        a, b = previous[k], current[k]
+        orders[k] = (np.log(a) - np.log(b)) / np.log(ratio) if min(a, b) > 0 else None
+        current["checks"]["refine " + k] = b <= max(1.0e-12, a / ratio**3)
+    current["observed_order"] = orders
 
 
 def run(args, n, name):
     grid = {"ns": n, "nvpar": args.nvpar, "nmu": args.nmu, "vpmax": args.vpmax}
     if name in ("passive", "coupled"):
-        return geometry.transit(grid, args.warp, coupled=name == "coupled"), [
-            "error",
-            "upper_error",
-        ]
+        result = geometry.transit(grid, args.warp, coupled=name == "coupled")
+        result["checks"]["transit rate"] = result["error"] < args.tolerance
+        return result, ["error", "upper_error"]
     if name.startswith("triad"):
         return triads.triads(n, zonal="zonal" in name, em=name.endswith("AB")), ["smooth_error"]
     slab = response.model(
         name, drive=args.drive, me=args.mass, beta=args.beta, k=args.k, te=args.te
     )
+    box = dispersion.Window(*args.window) if args.window else dispersion.Window.for_slab(slab)
     result = harmonics.survey(
         slab,
         grid,
         args.strength,
-        dispersion.Window(*args.window),
+        box,
         args.frequency,
         args.tolerance,
         args.margin,
     )
     result["slab"] = asdict(slab)
+    result["window"] = asdict(box)
     return result, []
 
 
@@ -67,6 +79,7 @@ def main():
             "A",
             "B",
             "AB",
+            "AB-ITG",
             "passive",
             "coupled",
             "triad-zonal-ES",
@@ -84,7 +97,9 @@ def main():
     parser.add_argument("--te", type=float, help="electron to ion temperature ratio")
     parser.add_argument("--mass", type=float, default=0.04)
     parser.add_argument("--beta", type=float, default=0.01)
-    parser.add_argument("--drive", type=float, help="K4 to K7 drive in registered wave units")
+    parser.add_argument(
+        "--drive", type=float, help="K4 to K7 drive in wave units, AB-ITG in K4 units"
+    )
     parser.add_argument("--strength", type=float, default=0.1, help="staggered spatial loss")
     parser.add_argument("--warp", type=float, default=0.4)
     parser.add_argument(
@@ -93,11 +108,12 @@ def main():
         action="append",
         help="complex external frequency in transit units",
     )
+    parser.add_argument("--window", nargs=3, type=float, metavar=("WIDTH", "FLOOR", "TOP"))
     parser.add_argument(
-        "--window", nargs=3, type=float, default=[6.0, 0.04, 4.0], metavar=("WIDTH", "FLOOR", "TOP")
-    )
-    parser.add_argument(
-        "--tolerance", type=float, default=0.01, help="relative root and onset error limit"
+        "--tolerance",
+        type=float,
+        default=0.01,
+        help="error limit for transit rates, response, roots and onset",
     )
     parser.add_argument(
         "--margin", type=float, default=1.0e-6, help="K4 significant growth per harmonic"
@@ -120,7 +136,8 @@ def main():
             "Expected positive finite scales, Im(frequency)>0, |warp|<1, strength>=0, ns>=8 and nvpar>=2"
         )
     try:
-        dispersion.Window(*args.window)
+        if args.window:
+            dispersion.Window(*args.window)
     except ValueError as exc:
         parser.error(str(exc))
     for parity in (0, 1):
@@ -132,19 +149,16 @@ def main():
     settings = {k: v for k, v in vars(args).items() if k not in ("names", "ns", "out")}
     failed = False
     previous = {}
+    revision = _git_revision()
     for name in args.names:
         for n in args.ns:
             key = name, n % 2
             try:
                 result, keys = run(args, n, name)
-                if keys and key in previous:
-                    prior = previous[key]
-                    result["from_ns"] = prior["ns"]
-                    result["checks"].update(
-                        compare(prior, result, keys)
-                        if "reason" not in prior
-                        else {"refinement resolved": False}
-                    )
+                result["ns"] = n
+                result["refinement_checked"] = bool(keys and key in previous)
+                if result["refinement_checked"]:
+                    refinement(previous[key], result, keys)
                 json.dumps(result, default=encode, allow_nan=False)
             except (FloatingPointError, np.linalg.LinAlgError, ValueError) as exc:
                 result = {"reason": str(exc), "checks": {"resolved": False}}
@@ -152,6 +166,7 @@ def main():
             result.update(
                 ns=n,
                 case=name,
+                revision=revision,
                 operator="staggered",
                 settings=settings,
                 device=jax.devices()[0].device_kind,
@@ -164,7 +179,9 @@ def main():
             if name.startswith("triad"):
                 result["settings"] = {"nvpar": 6, "nmu": 3, "vpmax": 5.0, "strength": 0.0}
             elif name in ("passive", "coupled"):
-                result["settings"] = {k: settings[k] for k in ("nvpar", "nmu", "vpmax", "warp")}
+                result["settings"] = {
+                    k: settings[k] for k in ("nvpar", "nmu", "vpmax", "warp", "tolerance")
+                }
             path = args.out / f"{name}-{n}.json"
             path.write_text(json.dumps(result, default=encode, allow_nan=False) + "\n")
             print(

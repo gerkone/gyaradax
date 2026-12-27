@@ -125,7 +125,9 @@ def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
     }
     spectra = {"discrete": predicted, "undamped": free, "damped": total}
     for key, w in spectra.items():
-        row[key + "_count"] = int(box.contains(w / max(1, j)).sum())
+        row[key + "_count"], outside = dispersion.coverage(w, j, box)
+        row[key + "_excluded"] = outside
+        checks[key + " coverage"] = len(outside) == 0
     try:
         count, root = dispersion.continuum(ref.slab, j, box)
     except ValueError as exc:
@@ -133,6 +135,9 @@ def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
         row["unresolved"] = str(exc)
         return row
     row["continuum_count"] = count
+    if count > 1:
+        checks["individual roots resolved"] = False
+        row["unresolved"] = "Multiple growing roots require separate frequency windows"
     for key in spectra:
         checks[key + " count"] = row[key + "_count"] == count
     if root is not None:
@@ -144,6 +149,8 @@ def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
             row[name + "_root_error"] = diff
             checks[name + " growth"] = abs(diff.imag) < tolerance * root.imag
             checks[name + " frequency"] = abs(diff.real) < tolerance * abs(root)
+            if len(ref.slab.fields) == 1:
+                continue
             a = fields[:, inside][:, 0]
             vector = np.linalg.svd(ref.slab.dielectric(j, root))[2][-1].conj()
             row[name + "_polarization_error"] = np.linalg.norm(

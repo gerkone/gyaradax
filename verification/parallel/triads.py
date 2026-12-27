@@ -83,7 +83,7 @@ def triads(n, *, zonal, em):
             scale += jnp.sum(abs(full) ** 2)
         return jnp.sqrt(errors / jnp.where(scale > 0, scale, 1)), jnp.sqrt(scale)
 
-    modes = range(-((n - 1) // 2), n // 2 + 1)
+    modes = range(-(n // 2), n // 2 + 1)
     # electrostatic odd-odd parents have no potential
     cases = np.array(
         [v for v in product(range(2), range(2), modes, modes) if em or sum(v[:2]) != 2]

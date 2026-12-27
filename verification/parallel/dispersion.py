@@ -1,7 +1,6 @@
 """Upper half-plane counts, complex field response and the slab ITG boundary."""
 
 from dataclasses import dataclass
-from itertools import pairwise
 
 import numpy as np
 from scipy.optimize import brentq
@@ -28,15 +27,32 @@ class Window:
     def contains(self, w):
         return (abs(w.real) < self.width) & (w.imag > self.floor) & (w.imag < self.top)
 
+    @classmethod
+    def for_slab(cls, slab):
+        """Include the fastest species transit scale without moving the growth floor."""
+        speed = max(np.sqrt(t / m) for m, _, t, *_ in slab.point.species)
+        return cls(width=6 * speed, top=4 * speed)
+
     def contour(self, steps):
-        a, b = self.width, 1j * self.floor
-        c = 1j * self.top
+        # cluster near the origin to retain ion-scale resolution in electron-scale windows
+        x = np.sinh(np.linspace(-np.arcsinh(self.width), np.arcsinh(self.width), steps + 1))
+        y = np.sinh(np.linspace(np.arcsinh(self.floor), np.arcsinh(self.top), steps + 1))
         return np.concatenate(
             [
-                np.linspace(x, y, steps, endpoint=False)
-                for x, y in pairwise((b - a, b + a, c + a, c - a, b - a))
+                x[:-1] + 1j * self.floor,
+                self.width + 1j * y[:-1],
+                x[:0:-1] + 1j * self.top,
+                -self.width + 1j * y[:0:-1],
             ]
         )
+
+
+def coverage(w, j, box):
+    """Count in the window and retain significant growing branches beyond its edges."""
+    z = w / max(1, j)
+    inside = box.contains(z)
+    outside = w[(z.imag >= box.floor) & ~inside]
+    return int(inside.sum()), outside
 
 
 def continuum(slab, j, box):
@@ -46,8 +62,7 @@ def continuum(slab, j, box):
     def determinant(w, order):
         return np.linalg.det(slab.dielectric(j, scale * w, order))
 
-    counts = []
-    for order, steps in ((24, 256), (48, 256), (48, 512)):
+    def integrate(order, steps):
         contour = box.contour(steps)
         if slab.point.drift:
             values = np.concatenate(
@@ -55,8 +70,18 @@ def continuum(slab, j, box):
             )
         else:
             values = np.array([determinant(w, order) for w in contour])
-        count, moment = common.winding(values, contour)
-        counts.append(count)
+        return common.winding(values, contour)
+
+    for coarse in (256, 512, 1024, 2048):
+        try:
+            low, _ = integrate(24, coarse)
+            mid, _ = integrate(48, coarse)
+            count, moment = integrate(48, 2 * coarse)
+            break
+        except ValueError:
+            if coarse == 2048:
+                raise
+    counts = [low, mid, count]
     if len(set(counts)) != 1:
         raise ValueError(f"Inconsistent Maxwellian root counts {counts}")
     if count != 1:
@@ -70,6 +95,12 @@ def continuum(slab, j, box):
     if not box.contains(root) or abs(determinant(root, 96)) > 1.0e-8:
         raise ValueError("Unresolved isolated continuum root")
     return count, root * scale
+
+
+def channel_error(actual, reference, scale):
+    """Worst relative entry error with a roundoff floor in energy-scaled coordinates."""
+    denominator = np.maximum(abs(reference), np.sqrt(np.finfo(float).eps) * scale)
+    return np.max(abs(actual - reference) / denominator)
 
 
 def frequency_response(ref, measured, j, omega):
@@ -103,6 +134,10 @@ def frequency_response(ref, measured, j, omega):
         )
     maxwell = np.linalg.solve(target, rows[:, None] * vacuum)
     continuum_charge = ref.slab.charges(j, omega) @ maxwell
+    energy = np.abs(np.diag(vacuum))
+    field_scale = np.sqrt(energy[None, :] / energy[:, None])
+    susceptibility = np.array([n * z * z / t for _, z, t, n, *_ in ref.slab.point.species])
+    charge_scale = np.sqrt(susceptibility[:, None] * energy[None, :])
     return {
         "omega": omega,
         "species_charge": {
@@ -112,13 +147,11 @@ def frequency_response(ref, measured, j, omega):
             "damped": damped_charge,
         },
         "charge_identity": np.linalg.norm(free_charge - charge) / (1 + np.linalg.norm(charge)),
-        "charge_velocity_error": np.linalg.norm(charge - continuum_charge)
-        / (1 + np.linalg.norm(continuum_charge)),
-        "charge_total_error": np.linalg.norm(damped_charge - continuum_charge)
-        / (1 + np.linalg.norm(continuum_charge)),
+        "charge_velocity_error": channel_error(charge, continuum_charge, charge_scale),
+        "charge_total_error": channel_error(damped_charge, continuum_charge, charge_scale),
         "identity": np.linalg.norm(actual - discrete) / np.linalg.norm(discrete),
-        "velocity_error": np.linalg.norm(discrete - maxwell) / np.linalg.norm(maxwell),
-        "total_error": np.linalg.norm(total - maxwell) / np.linalg.norm(maxwell),
+        "velocity_error": channel_error(discrete, maxwell, field_scale),
+        "total_error": channel_error(total, maxwell, field_scale),
         "continuum": maxwell,
         "discrete": discrete,
         "measured": actual,

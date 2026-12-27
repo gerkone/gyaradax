@@ -425,7 +425,9 @@ def mirror_results(d, ref):
         coeff = np.fft.fft(signal, axis=-1, norm="ortho")[..., high]
         return np.sum(abs(coeff) ** 2, axis=(1, 2)) / np.sum(abs(ref[0]) ** 2)
 
-    yield "upper_band_power", np.max(power(ref)), np.max(power(y))
+    expected, measured = power(ref), power(y)
+    worst = np.argmax(abs(measured-expected))
+    yield "upper_band_power", expected[worst], measured[worst]
     yield "upper_band_error_power", 0.0, np.max(power(y - ref))
     if m["case"] in ("M2", "M4"):
         z = v[:, None] + 1j * OMEGA * s
