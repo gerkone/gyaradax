@@ -160,8 +160,8 @@ def main():
                 if result["refinement_checked"]:
                     refinement(previous[key], result, keys)
                 json.dumps(result, default=encode, allow_nan=False)
-            except (FloatingPointError, np.linalg.LinAlgError, ValueError) as exc:
-                result = {"reason": str(exc), "checks": {"resolved": False}}
+            except (AssertionError, FloatingPointError, np.linalg.LinAlgError, ValueError) as exc:
+                result = {"reason": str(exc) or type(exc).__name__, "checks": {"resolved": False}}
             passed = all(result["checks"].values())
             result.update(
                 ns=n,

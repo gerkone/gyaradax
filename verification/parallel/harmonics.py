@@ -153,10 +153,9 @@ def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
                 continue
             a = fields[:, inside][:, 0]
             vector = np.linalg.svd(ref.slab.dielectric(j, root))[2][-1].conj()
-            row[name + "_polarization_error"] = np.linalg.norm(
-                a - vector * np.vdot(vector, a)
-            ) / np.linalg.norm(a)
-            checks[name + " polarization"] = row[name + "_polarization_error"] < tolerance
+            errors_by_field = dispersion.polarization_errors(ref, a, vector)
+            row[name + "_polarization_errors"] = errors_by_field
+            checks[name + " polarization"] = all(e < tolerance for e in errors_by_field.values())
     return row
 
 

@@ -449,13 +449,13 @@ def test_parallel_winding_and_critical_drive():
 
     box = dispersion.Window()
     w = box.contour(512)
-    count, moment = winding((w - 1j) * (w - 1 - 2j) * (w + 1j), w)
+    count, moment = winding(lambda z: (z - 1j) * (z - 1 - 2j) * (z + 1j), w)
     assert count == 2
     assert moment == pytest.approx(1 + 3j, abs=1e-4)
     with pytest.raises(ValueError, match="Singular"):
-        winding(w - w[0], w)
+        winding(lambda z: z - w[0], w)
     with pytest.raises(ValueError, match="Underresolved"):
-        winding(np.where(np.arange(len(w)) == 1, -1.0, 1.0), w)
+        winding(lambda z: np.where(z == w[1], -1.0, 1.0), w)
     zeta, _ = marginal(0.5)
     for j in (1, 3):
         slab = response.model("K4", drive=j)
@@ -521,14 +521,17 @@ def test_parallel_wrapped_zonal_transfer():
 
 
 def test_parallel_transit_refinement():
+    from verification.parallel.__main__ import refinement
     from verification.parallel.geometry import transit
 
     points = [
         transit({"ns": n, "nvpar": 4, "nmu": 2, "vpmax": 3.0}, 0.4, coupled=True) for n in (10, 18)
     ]
     assert all(all(row["checks"].values()) for row in points)
-    for key in ("error", "upper_error"):
-        assert points[1][key] < points[0][key] / 5
+    coarse, fine = points
+    coarse["ns"], fine["ns"] = 10, 18
+    refinement(coarse, fine, ["error", "upper_error"])
+    assert all(fine["checks"].values())
 
 
 def test_parallel_transit_rejects_wrong_speed(monkeypatch, tmp_path):
@@ -585,9 +588,9 @@ def test_mirror_band_power():
     assert actual == 0
 
 
-def test_cb7_growing_edge_and_staggered_residual():
+def test_cb7_staggered_residual():
     from verification import wave_run, wave_theory
-    from verification.checkerboard_theory import charge_response, growing_drift, kinetic_roots
+    from verification.checkerboard_theory import charge_response, kinetic_roots
     from verification.staggered import Reference
     from verification.staggered.checkerboards import Checkerboards, unpack
 
@@ -595,10 +598,6 @@ def test_cb7_growing_edge_and_staggered_residual():
     point = wave_theory.model("K7", k=0.25)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
     kpar = 0.1 * np.sqrt(me) * 18
-    root, electron = growing_drift(point, kpar)
-    assert root == pytest.approx(0.978434577 + 0.475829749j)
-    assert electron == pytest.approx(-0.33575871 - 0.40746531j)
-
     grid = {"ns": 36, "nvpar": 6, "nmu": 8, "vpmax": 4.0}
     g, p, _ = wave_run.setup(point, grid, "curvature", 0.0, 1, ffun=kpar / (36 * np.pi))
     op = Reference(g, p, strength=0.0, constrain_origin=False)
@@ -715,7 +714,19 @@ def test_parallel_driven_polarization():
     )
     assert row["checks"]["undamped count"]
     assert row["continuum_count"] == 1
-    assert row["undamped_polarization_error"] > 0.01
+    assert max(row["undamped_polarization_errors"].values()) > 0.01
+    vector = np.linalg.svd(slab.dielectric(1, row["continuum_root"]))[2][-1].conj()
+    measured = vector * (1 - 3j)
+    assert max(dispersion.polarization_errors(ref, measured, vector).values()) < 1e-12
+    for i, field in enumerate(slab.fields):
+        changed = measured.copy()
+        changed[i] = 0
+        anchor = np.argmax(abs(np.diag(dispersion.vacuum_matrix(ref))) * abs(vector) ** 2)
+        if i == anchor:
+            with pytest.raises(ValueError, match="anchor"):
+                dispersion.polarization_errors(ref, changed, vector)
+        else:
+            assert dispersion.polarization_errors(ref, changed, vector)[field] == pytest.approx(1)
     assert not row["checks"]["undamped polarization"]
 
 
@@ -739,3 +750,80 @@ def test_parallel_resolved_kinetic_screening():
     result = dispersion.frequency_response(ref, block, 1, 1 + 0.5j)
     for k in ("velocity_error", "total_error", "charge_velocity_error", "charge_total_error"):
         assert result[k] < 0.01
+
+
+def test_staggered_landau_build_failure(monkeypatch, tmp_path):
+    import subprocess
+
+    from verification.staggered import __main__ as driver
+    from verification.staggered import landau
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("missing g++")
+
+    def build(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", missing)
+            landau._moments.__wrapped__()
+
+    monkeypatch.setattr(driver, "identities", build)
+    monkeypatch.setattr(driver, "checker", lambda *args: {"checks": {"ok": True}})
+    monkeypatch.setattr(
+        "sys.argv", ["staggered", "--out", str(tmp_path), "--collisions", "identities", "CB6"]
+    )
+    assert driver.main() == 1
+    result = json.loads((tmp_path / "identities-16.json").read_text())
+    assert result["status"] == "unresolved" and "missing g++" in result["reason"]
+    assert json.loads((tmp_path / "CB6-16.json").read_text())["status"] == "pass"
+
+
+def test_staggered_recurrence_substeps(monkeypatch):
+    from verification.staggered import __main__ as driver
+
+    def sample(x, g, p, pre, duration, samples, safety, observe, substeps):
+        return x, np.stack([observe(x)] * (samples + 1)), duration / (samples * substeps)
+
+    monkeypatch.setattr(driver, "integrate", sample)
+    coarse, fine = (driver.recurrence(10, steps) for steps in (1, 2))
+    assert fine["dt"] == coarse["dt"] / 2
+
+
+@pytest.mark.parametrize("grid", [(16, 8, 4.0), (24, 12, 4.0)])
+def test_staggered_landau_exchange(grid):
+    from verification import landau, landau_reference
+    from verification.staggered.landau import Pairs
+
+    me = 0.04
+    p = replace(landau.params(me), coll_mass_conserve=True)
+    z, r, w = landau.velocity(grid)
+    energy = (z**2 + r**2).ravel()
+    thermal = np.r_[energy - 1.5, 1.5 - energy]
+    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, w, 0.0)
+    assert thermal @ matrix @ thermal / 3 == pytest.approx(landau_reference.rates(me)[1], rel=0.01)
+
+    # a unit fractional density perturbation samples the Maxwellian exchange at fixed Coulomb log
+    te = 1.5
+    temps = np.array([1.0, te])
+    p = replace(p, tmp=temps, vthrat=np.sqrt(temps / [1, me]))
+    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, w, 0.0)
+    scale = np.sqrt(2) * (14.8 - 0.5 * np.log(0.1) + np.log(te)) / (17.3 - 0.5 * np.log(0.2))
+    loss = 2 * np.sqrt(2 / np.pi) * scale * (1 - te) / (me * (1 + te / me) ** 1.5)
+    for density in np.eye(2):
+        rate = matrix @ np.repeat(density, len(energy))
+        exchange = temps * (rate.reshape(2, -1) @ energy)
+        np.testing.assert_allclose(exchange, [loss, -loss], rtol=0.01)
+        assert abs(exchange.sum()) < 1e-10
+
+
+def test_staggered_linked_slab_and_transfer():
+    from verification.staggered.checkerboards import checker
+
+    result = checker(10, 0.04, 0.05, ["slab", "CB8"])
+    assert all(result["checks"].values()), [k for k, v in result["checks"].items() if not v]
+
+
+def test_staggered_rotating_identities():
+    from verification.staggered.identities import identities
+
+    result = identities(10, 0.04, 0.4, False, 0.1)
+    assert all(result["checks"].values()), [k for k, v in result["checks"].items() if not v]

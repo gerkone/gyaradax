@@ -122,7 +122,8 @@ def decompose(pair, c, r, ampere):
         return e, Response(current, eig[..., :0])
     x = odd.fold(r[..., count:])
     d = np.asarray(ampere)[..., None]
-    np.testing.assert_allclose((adj(x) @ current)[..., 0], d - 1.0, rtol=3.0e-12, atol=3.0e-12)
+    if not np.allclose((adj(x) @ current)[..., 0], d - 1.0, rtol=3.0e-12, atol=3.0e-12):
+        raise ValueError("Inconsistent Ampère skin response")
     return e, Response(current / np.linalg.norm(current, axis=-2, keepdims=True), d)
 
 

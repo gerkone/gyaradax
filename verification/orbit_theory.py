@@ -426,7 +426,7 @@ def mirror_results(d, ref):
         return np.sum(abs(coeff) ** 2, axis=(1, 2)) / np.sum(abs(ref[0]) ** 2)
 
     expected, measured = power(ref), power(y)
-    worst = np.argmax(abs(measured-expected))
+    worst = np.argmax(abs(measured - expected))
     yield "upper_band_power", expected[worst], measured[worst]
     yield "upper_band_error_power", 0.0, np.max(power(y - ref))
     if m["case"] in ("M2", "M4"):

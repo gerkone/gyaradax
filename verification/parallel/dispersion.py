@@ -68,20 +68,7 @@ def continuum(slab, j, box):
         return np.array([determinant(z, order) for z in w])
 
     def integrate(order, steps):
-        contour = box.contour(steps)
-        values = sample(contour, order)
-        # resolve rapid phase changes from weakly damped zeros close to an edge
-        for _ in range(12):
-            if not np.isfinite(values).all() or np.any(values == 0):
-                raise ValueError("Singular dispersion contour")
-            jump = np.abs(np.log(np.roll(values, -1) / values))
-            edges = np.flatnonzero(jump >= np.pi / 4)
-            if not len(edges):
-                break
-            mid = (contour[edges] + contour[(edges + 1) % len(contour)]) / 2
-            contour = np.insert(contour, edges + 1, mid)
-            values = np.insert(values, edges + 1, sample(mid, order))
-        return common.winding(values, contour)
+        return common.winding(lambda w: sample(w, order), box.contour(steps))
 
     low, _ = integrate(24, 256)
     mid, _ = integrate(48, 256)
@@ -108,6 +95,34 @@ def channel_error(actual, reference, scale):
     return np.max(abs(actual - reference) / denominator)
 
 
+def vacuum_matrix(ref):
+    """Field matrix with the continuum skin susceptibility."""
+    vacuum = ref.diagonal.copy()
+    if "apar" in ref.slab.fields:
+        from scipy.special import i0e
+
+        p = ref.slab.point
+        vacuum[1, 1] = -2 * p.k**2 / p.beta - 2 * sum(
+            n * z * z / m * i0e(0.5 * m * t * (p.k / z) ** 2) for m, z, t, n, *_ in p.species
+        )
+    return vacuum
+
+
+def polarization_errors(ref, actual, vector):
+    """Compare complex ratios relative to the strongest energy-scaled reference field."""
+    energy = abs(np.diag(vacuum_matrix(ref)))
+    pivot = np.argmax(energy * abs(vector) ** 2)
+    if actual[pivot] == 0:
+        raise ValueError(f"Missing polarization anchor {ref.slab.fields[pivot]}")
+    measured = actual / actual[pivot]
+    target = vector / vector[pivot]
+    scale = np.sqrt(energy[pivot] / energy)
+    return {
+        name: channel_error(x, y, unit)
+        for name, x, y, unit in zip(ref.slab.fields, measured, target, scale, strict=True)
+    }
+
+
 def frequency_response(ref, measured, j, omega):
     """Inject an external gyrokinetic potential into each field channel at fixed frequency."""
     a = ref.resonance(j) - ref.drive
@@ -128,15 +143,7 @@ def frequency_response(ref, measured, j, omega):
     actual, free_charge = solve(measured.conservative)
     total, damped_charge = solve(measured.total)
     target = ref.slab.dielectric(j, omega)
-    # the Maxwellian drive uses the continuum skin susceptibility
-    vacuum = ref.diagonal.copy()
-    if "apar" in ref.slab.fields:
-        from scipy.special import i0e
-
-        p = ref.slab.point
-        vacuum[1, 1] = -2 * p.k**2 / p.beta - 2 * sum(
-            n * z * z / m * i0e(0.5 * m * t * (p.k / z) ** 2) for m, z, t, n, *_ in p.species
-        )
+    vacuum = vacuum_matrix(ref)
     maxwell = np.linalg.solve(target, rows[:, None] * vacuum)
     continuum_charge = ref.slab.charges(j, omega) @ maxwell
     energy = np.abs(np.diag(vacuum))

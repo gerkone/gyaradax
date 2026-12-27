@@ -63,7 +63,7 @@ def regression(c, refine, steps):
     return result
 
 
-def recurrence(n):
+def recurrence(n, steps):
     from gyaradax.operators.precompute import stage_coefficients
 
     g, p = sbp_slab.slab(n, kx=1.0, mass_ratio=1.0, sidebands=10)
@@ -74,7 +74,7 @@ def recurrence(n):
     def observe(u):
         return u[:, 0, 0, :, :, 1]
 
-    _, trace, dt = integrate(jnp.asarray(x), g, p, pre, period, 2, 1.0, observe, 128)
+    _, trace, dt = integrate(jnp.asarray(x), g, p, pre, period, 2, 1.0, observe, 128 * steps)
     half, end = trace[1:, 0]
 
     def power(y):
@@ -186,12 +186,16 @@ def main():
             elif name == "identities":
                 result = identities(n, args.mass, args.shear, args.collisions, args.vcor)
             elif name == "recurrence":
-                result = recurrence(n)
+                result = recurrence(n, args.steps)
             else:
                 result = checker(n, args.mass, k, [name], args.steps)
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False)
-        except (FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
-            result = {"status": "unresolved", "reason": str(exc), "checks": {"resolved": False}}
+        except (AssertionError, FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
+            result = {
+                "status": "unresolved",
+                "reason": str(exc) or type(exc).__name__,
+                "checks": {"resolved": False},
+            }
             if name in ("slab", "CB1", "CB6", "CB7", "CB8", "CB9"):
                 result.update(ns=n, kinetic={"me": args.mass, "k": k}, rows=[])
         if name in ("slab", "CB7"):

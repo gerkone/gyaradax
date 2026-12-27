@@ -83,21 +83,24 @@ def _moments():
     """Load the ring integrals from a private temporary CPU build."""
     with TemporaryDirectory() as tmp:
         library = Path(tmp) / "rings.so"
-        subprocess.run(
-            [
-                "g++",
-                "-O3",
-                "-std=c++17",
-                "-fPIC",
-                "-shared",
-                str(Path(__file__).with_name("rings.cpp")),
-                "-o",
-                str(library),
-            ],
-            check=True,
-            timeout=60,
-        )
-        kernel = ct.CDLL(str(library)).moments
+        try:
+            subprocess.run(
+                [
+                    "g++",
+                    "-O3",
+                    "-std=c++17",
+                    "-fPIC",
+                    "-shared",
+                    str(Path(__file__).with_name("rings.cpp")),
+                    "-o",
+                    str(library),
+                ],
+                check=True,
+                timeout=60,
+            )
+            kernel = ct.CDLL(str(library)).moments
+        except (OSError, subprocess.SubprocessError, AttributeError) as exc:
+            raise ValueError(f"Cannot build or load the Landau ring integral: {exc}") from exc
     ptr = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
     kernel.argtypes = [ct.c_int] * 3 + [ct.c_double] * 3 + [ptr] * 6
     kernel.restype = None
