@@ -51,13 +51,14 @@ _GRID_KEYS = ("nvpar", "nmu", "ns", "nkx", "nky", "ikxspace", "krhomax")
 _GRID_PRESETS = {
     "adiabatic": dict(nvpar=32, nmu=8, ns=16, nkx=85, nky=32, ikxspace=5, krhomax=1.4),
     "kinetic": dict(nvpar=32, nmu=12, ns=18, nkx=191, nky=32, ikxspace=16, krhomax=1.5),
+    "kinetic_linear": dict(nvpar=32, nmu=12, ns=18, nkx=31, nky=32, ikxspace=1, krhomax=1.5),
 }
 # ikxspace = floor(slope |shat|) per radius
 _IKXSPACE_PER_SHAT = 6.53
 # (sqrt 2)^3 from gyaradax's v_th = sqrt(2T/m) against sqrt(T/m)
 _VTH_SQRT2_FLUX_FACTOR = 2.0 * math.sqrt(2.0)
 # ikxspace values the shat rule snaps to
-_IKXSPACE_CHOICES = {"adiabatic": (), "kinetic": (1, 2, 3, 4, 6, 8, 12, 16)}
+_IKXSPACE_CHOICES = {"adiabatic": (), "kinetic": (1, 2, 3, 4, 6, 8, 12, 16), "kinetic_linear": ()}
 
 
 def ikxspace_for_shat(shat: float, choices: Tuple[int, ...], slope: float = _IKXSPACE_PER_SHAT) -> int:
@@ -110,8 +111,8 @@ def gkw_to_qualikiz_flux(geo: torax.Geometry) -> jax.Array:
 
 
 def resolve_grid(cfg: "GyaradaxConfig") -> Dict[str, Any]:
-    """Grid from the explicit config, then `grid_preset` (default: kinetic or adiabatic)."""
-    preset = cfg.grid_preset or ("kinetic" if cfg.kinetic else "adiabatic")
+    """Grid from the explicit config, then from its preset."""
+    preset = cfg.preset()
     grid = {
         key: getattr(cfg, key) if getattr(cfg, key) is not None else _GRID_PRESETS[preset][key]
         for key in _GRID_KEYS
@@ -215,8 +216,7 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
         if float(cfg.fast_ion_stabilization.get_value(0.0)) != 0.0:
             raise NotImplementedError(f"{cls.__name__} does not implement fast_ion_stabilization.")
         grid = resolve_grid(cfg)
-        preset = cfg.grid_preset or ("kinetic" if cfg.kinetic else "adiabatic")
-        choices = cfg.ikxspace_choices if cfg.ikxspace_choices is not None else _IKXSPACE_CHOICES[preset]
+        choices = cfg.ikxspace_choices if cfg.ikxspace_choices is not None else _IKXSPACE_CHOICES[cfg.preset()]
         choices = tuple(sorted(int(k) for k in choices))
         fields = {f.name: getattr(cfg, f.name) for f in dataclasses.fields(cls) if hasattr(cfg, f.name)}
         fields.update(grid, ikxspace_choices=choices, diagnostics_path=cfg.diagnostics_path or "")
@@ -409,6 +409,9 @@ class GyaradaxConfig(transport.ComponentTransportConfigBase):
     vpar_max: Annotated[float, STATIC] = 3.0
     gkparams_dt: Annotated[Optional[float], STATIC] = None
     kinetic: Annotated[bool, STATIC] = False
+
+    def preset(self) -> str:
+        return self.grid_preset or ("kinetic" if self.kinetic else "adiabatic")
 
     def build_runtime_params(self, t: chex.Numeric) -> RuntimeParams:
         return RuntimeParams(

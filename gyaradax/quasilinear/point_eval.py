@@ -181,7 +181,7 @@ def ql_at_point(
              if rule in RULES_WITH_DLNPDR else {})
     if rule in RULES_WITH_KTHNORM:
         extra["kthnorm"] = jnp.asarray(geom.get("kthnorm", 1.0), dtype=jnp.float64)
-        extra["grad_r0"], extra["gq"] = geom_sat2_factors(geom)
+        extra.update(geom_sat2_factors(geom))
     chain = kx_chain0(jnp.asarray(geom["mode_label"]), spec["kxrh"])
     if rule in RULES_WITH_KX_CHAIN:
         extra["kx_chain"] = chain

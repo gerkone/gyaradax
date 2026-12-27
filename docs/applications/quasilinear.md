@@ -17,7 +17,7 @@ Linear theory gives the weight but not the amplitude, since a linear mode grows 
 4. **Wavenumber.** The mode average $\langle k_\perp^2 \rangle(k_y) = \int \sum_{k_x} k_\perp^2 |\phi|^2\,ds \,/ \int \sum_{k_x} |\phi|^2\,ds$, with $k_\perp^2$ from the metric. It measures how extended the mode is along the field line and radially.
 5. **Saturation rule.** The rule turns $\gamma$ and $\langle k_\perp^2\rangle$ into a saturated intensity per $k_y$, multiplies it by $W$ and sums over $k_y$.
 
-All rules gate the growth rate with $\hat\gamma = \sigma(20\gamma)\max(\gamma, 0)$. Stable modes contribute nothing, and the flux goes smoothly to zero at marginal stability, which keeps its gradient finite. The $k_y = 0$ column is left out.
+`canonical` and `sat0` gate the growth rate with $\hat\gamma = \sigma(20\gamma)\max(\gamma, 0)$, `sat2` with $\hat\gamma = \max(\gamma, 0)$ as in TGLF. Stable modes contribute nothing, and the flux goes smoothly to zero at marginal stability, which keeps its gradient finite. The $k_y = 0$ column is left out.
 
 ```python
 from gyaradax.quasilinear import calibration, ql_at_point
@@ -42,34 +42,47 @@ The heat fluxes are clipped to [0, 1000], the particle flux to [-1000, 1000], an
 |---|---|---|
 | `canonical` | $C \sum_{k_y} W\, \hat\gamma / \langle k_\perp^2\rangle$ | mixing length: a mode saturates when its eddies turn over at its growth rate |
 | `sat0` | $C \sum_{k_y} W\, k_y (\hat\gamma / \langle k_\perp^2\rangle)^2$ | Waltz mixing rule: the potential saturates at $\phi \sim \hat\gamma/\langle k_\perp^2\rangle$, the intensity is its square, and $k_y$ comes from the $E\times B$ velocity |
-| `sat2` | $C \sum_{k_y} W\, I(k_y)^p$ | SAT2 ({doc}`Staebler et al. 2021 <../references>`): zonal-flow mixing couples the modes |
+| `sat2` | $C \sum_{k_y} W\, I(k_y)^p\, \Delta k_y$ | TGLF's SAT2 ({doc}`Staebler et al. 2021 <../references>`): zonal-flow mixing couples the modes |
 
-`sat2` first finds $k_{y,\max}$, the peak of $\hat\gamma/k_y$ at ion scales. Above it the growth rate is limited by the zonal-flow mixing rate. The intensity is
+`sat2` first finds $k_{y,\max}$, the peak of $\hat\gamma/k_y$ at ion scales, with $k_y$ in $1/\rho_\mathrm{ref}$. The search window is TGLF's, $0.173\sqrt2\,|\nabla r|_0/\rho_i$ to $0.8\,|\nabla r|_0/\rho_i$. With $\rho_\mathrm{ref} = \sqrt2\rho_i$ this is $0.346$ to $1.131$ times $|\nabla r|_0$, the gradient of the minor radius at the outboard midplane. Above the peak the growth rate is limited by the zonal-flow mixing rate. The intensity is
 
 $$
-I(k_y) = \frac{1}{k_{y,\max}} \frac{12}{R/L_p}
+I(k_y) = \frac{G(k_y)}{k_{y,\max}} \frac{12}{R/L_p}
 \left(\frac{\gamma_\mathrm{eff}}{k_{x,\mathrm{width}}\, k_y}\right)^2 ,
 $$
 
-with $\gamma_\mathrm{eff}$ the mixing-limited growth rate, $R/L_p$ the pressure gradient and $k_{x,\mathrm{width}}$ the radial width of the spectrum. The width comes from SAT2's model (`kx_width_model="tglf"`) or is measured from $|\phi|^2$. The fitted exponent $p$ (`flux_exponent`) is 1 in the original SAT2. The rules are plain `jax.numpy` in {mod}`gyaradax.quasilinear.rules`, whose docstrings list every option.
+with $\gamma_\mathrm{eff}$ the mixing-limited growth rate (zero for stable modes), $R/L_p$ the pressure gradient, $k_{x,\mathrm{width}}$ the radial width of the spectrum and $G$ the geometry factor. The last two change at $k_c = b_0 k_{y,\max}$:
+
+$$
+k_{x,\mathrm{width}} = \frac{k_c}{|\nabla r|_0} + b_1 G_q \max(k_y - k_c, 0), \qquad
+G = \frac{G_1 \min(k_y, k_c) + G_2 \max(k_y - k_c, 0)}{k_y} ,
+$$
+
+$$
+G_1 = \frac{1}{|\nabla r|_0} \left(\frac{F}{R_0 B_0}\right)^4 \left\langle \left(\frac{B_0}{B}\right)^4 \right\rangle , \qquad
+G_2 = \frac{b_3}{G_q^2} \left\langle \left(\frac{B_0\,|\nabla r|}{B\,|\nabla r|_0}\right)^4 \right\rangle .
+$$
+
+$B_0$ is the field at the outboard midplane in units of $B_\mathrm{ref}$, $G_q = B_0/|\nabla r|_0$, $F = R B_t$, $R_0$ the major radius of the flux surface and $\langle\cdot\rangle$ the flux-surface average ({func}`~gyaradax.quasilinear.rules.geom_sat2_factors`). The sum over $k_y$ is an integral, so the constants do not depend on the $k_y$ spacing. $C$ takes the place of SAT2's $b_2$. The constants $b_0$, $b_1$ and $b_3$ default to TGLF's 0.76, 1.22 and 1, and the exponent $p$ (`flux_exponent`) is 1 in SAT2. The rules are plain `jax.numpy` in {mod}`gyaradax.quasilinear.rules`, whose docstrings list every option.
 
 ## Calibrations
 
-The amplitude $C$, and for `sat2` the exponent $p$, set the saturated intensity. They are fitted to nonlinear runs, separately for each electron model, and are the same for every flux channel ($Q_i$, $Q_e$, $\Gamma_e$): the saturated potential does not depend on what it transports. The fitted values ship with the package:
+The amplitude $C$ and the constants of `sat2` set the saturated intensity. They are fitted to nonlinear runs, separately for each electron model, and are the same for every flux channel ($Q_i$, $Q_e$, $\Gamma_e$): the saturated potential does not depend on what it transports. With kinetic electrons `sat2` is SAT2 with its own constants fitted ($C$, $b_0$, $b_1$, $b_3$) and $p = 1$. With adiabatic electrons it keeps TGLF's $b_0$, $b_1$, $b_3$ and fits $C$ and $p$. The fitted values ship with the package:
 
 ```python
 calibration.names()                                # bundled calibrations
-cal = calibration.load("sat2_v4")                  # or "auto" with rule=..., or a JSON path
-calibration.parameters(cal, "kinetic")             # {"cn": ..., "flux_exponent": ...}
+cal = calibration.load("sat2_v5")                  # or "auto" with rule=..., or a JSON path
+calibration.parameters(cal, "kinetic")             # {"cn": ..., "b0": ..., "b1": ..., "b3": ...}
+calibration.parameters(cal, "adiabatic")           # {"cn": ..., "flux_exponent": ...}
 ```
 
-A record holds the rule, its `options` and the fitted `parameters` per electron model. A record with parameters per flux channel is rejected. It belongs to the rule, the weights it was fitted with (the $\theta_0 = 0$ chain) and the resolution of the linear runs; refit for another one. A fit must call the rule itself: a separate implementation, such as a numpy copy with a hard gate, gives a different $C$.
+A record holds the rule, its `options` and the fitted `parameters` per electron model. A record with parameters per flux channel is rejected. It belongs to the rule, the weights it was fitted with (the $\theta_0 = 0$ chain) and the resolution of the linear runs; refit for another one. With kinetic electrons `sat2_v5` is fitted on 31 kx with `ikxspace` 1, the `kinetic_linear` grid of {doc}`torax`, which has a sixth of the points of the nonlinear grid `kinetic`. Its constants carry over to `kinetic`. `canonical_v4` is fitted on `kinetic` and needs that grid. A fit must call the rule itself: a separate implementation, such as a numpy copy with another gate, gives different constants.
 
 ## In TORAX
 
-`ql-gyx` ({doc}`torax`) runs this model at a few radii of a TORAX simulation. The figure is [the iterhybrid example](torax.md#evolved-profiles): `sat2` with `sat2_v3` (the earlier per-channel calibration), kinetic electrons, 8 radii, restarted from the QLKNN solution at t = 3.03 s and evolved to t = 5 s, against QLKNN.
+`ql-gyx` ({doc}`torax`) runs this model at a few radii of a TORAX simulation. The figure is [the iterhybrid example](torax.md#evolved-profiles): `sat2` with kinetic electrons at 8 radii on the `kinetic` grid, against QLKNN and TGLF, each restarted from the QLKNN solution at t = 20 s.
 
-![iterhybrid at t = 5 s, ql-gyx against QLKNN](figures/torax_iterhybrid_t5.png)
+![iterhybrid with ql-gyx, QLKNN and TGLF](figures/torax_iterhybrid_sat2.png)
 
 ## Gradients
 
@@ -97,3 +110,4 @@ See {doc}`differentiable` for what can be differentiated and what it costs.
 - Near marginal stability the growth rates converge slowly, and the run may stop at `n_steps_linear` before they settle.
 - Damped $k_y$ have no converged growth rate. Their rate keeps changing, so the early stop, which waits for every $k_y$, does not fire, and the rate at the end of the run enters the rule. In the example above the run goes to the full 2000 steps, and `return_diagnostics=True` reports `gamma_max` = 0.57. That rate belongs to the highest $k_y$, which {doc}`eigenmodes` finds damped.
 - Nonlinear effects without a linear signature, such as the Dimits shift (linearly unstable cases with almost no flux), are outside the model.
+- The bundled calibrations are fitted in circular geometry. The rules run on shaped surfaces too, but have not been tested against nonlinear runs there.

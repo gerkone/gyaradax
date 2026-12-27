@@ -15,10 +15,12 @@ import pytest
 
 from conftest import reference_dir, reference_dumps  # type: ignore[import-not-found]
 from gyaradax.quasilinear import calibration, point_eval
+from gyaradax.geometry import compute_continuous_geometry
 from gyaradax.geometry.grids import _build_mode_label
 from gyaradax.quasilinear.rules import (
     RULES,
     dlnpdr_tglf,
+    geom_sat2_factors,
     kx_chain0,
     ql_flux,
     ql_flux_per_species,
@@ -231,15 +233,10 @@ class TestRuleSpecifics:
         spec = synthetic_spectrum()
         doubled = dict(spec)
         doubled["growth_rate"] = spec["growth_rate"] * 2.0
-        # at the CALIBRATED exponent sat2 is gamma^(2p); the quadratic form
-        # is what flux_exponent=1 selects, so test that explicitly
-        r_sat2 = float(call_rule(RULES["sat2"], doubled, flux_exponent=1.0)) / float(
-            call_rule(RULES["sat2"], spec, flux_exponent=1.0))
+        r_sat2 = float(call_rule(RULES["sat2"], doubled)) / float(call_rule(RULES["sat2"], spec))
         r_can = float(call_rule(ql_flux, doubled)) / float(call_rule(ql_flux, spec))
-        # the stability gate is not fully saturated at the smallest gamma, so
-        # both ratios sit above their 4 and 2 asymptotes; how far depends on
-        # kx_width_model, which shifts which modes clear the gate
-        assert 3.9 < r_sat2 < 4.5
+        assert r_sat2 == pytest.approx(4.0, rel=1e-12)
+        # canonical's smooth gate is not fully open at the smallest gamma
         assert 1.9 < r_can < 2.2
 
     def test_rules_trace_under_vmap_with_rule_options(self):
@@ -473,6 +470,7 @@ def test_channels_share_one_intensity(monkeypatch, rule):
     geom = {
         "mode_label": _build_mode_label(NKX, NKY, 1), "kthnorm": 1.0,
         "little_g": np.asarray(spec["little_g"]).T, "bn": np.ones(NS),
+        "ints": np.full(NS, 1.0 / NS), "bt_frac": np.ones(NS), "eps": 0.15,
     }
     params = types.SimpleNamespace(adiabatic_electrons=False, tmp=[1.0, 1.0], rlt=[6.0, 6.0], rln=[2.0, 2.0])
     cal = calibration.load("auto", rule)
@@ -502,4 +500,79 @@ def test_auto_resolves_the_rule_default():
         assert calibration.load("auto", rule) == calibration.load(name)
     assert calibration.load("auto", "sat0") is None
     with pytest.raises(ValueError, match="is for rule"):
-        calibration.load("sat2_v4", "canonical")
+        calibration.load("sat2_v5", "canonical")
+
+
+def sat2_per_ky(growth_rate, ky, **kw):
+    """sat2's flux of each ky alone, at unit weight."""
+    weights = jnp.eye(ky.shape[0])
+    rule = RULES["sat2"]
+    one = jnp.ones((1, ky.shape[0]))
+    return np.asarray(jax.vmap(lambda w: rule(growth_rate, None, one, w[None], ky, None, None, None, **kw))(weights))
+
+
+SAT2_GEO = dict(grad_r0=1.2, gq=0.8, sat_geo1=0.6, sat_geo2=0.5, bt0_bgeo0=1.15)
+
+
+def test_sat2_intensity_below_the_peak():
+    """Below kymax the mixing leaves gamma unchanged, so the flux per ky follows the SAT2 formula."""
+    ky = jnp.linspace(0.0, 2.0, 81)
+    peak = 0.9
+    gamma = 0.3 * ky * jnp.exp(-(((ky - peak) / 0.4) ** 2))
+    b0, b1, b3, cn, dlnpdr = 0.3, 4.0, 15.0, 3.0, 6.0
+    got = sat2_per_ky(gamma, ky, cn=cn, b0=b0, b1=b1, b3=b3, dlnpdr=dlnpdr, **SAT2_GEO)
+    k, g = np.asarray(ky)[1:30], np.asarray(gamma)[1:30]
+    geo = SAT2_GEO
+    kc = b0 * peak
+    width = np.where(k < kc, kc / geo["grad_r0"], kc / geo["grad_r0"] + b1 * geo["gq"] * (k - kc))
+    low, high = geo["bt0_bgeo0"] ** 4 * geo["sat_geo1"] / geo["grad_r0"], b3 * geo["sat_geo2"] / geo["gq"] ** 2
+    factor = np.where(k < kc, low, (low * kc + high * (k - kc)) / k)
+    want = cn * 0.025 * factor / peak * 12.0 / dlnpdr * (g / (width * k)) ** 2
+    assert (k < kc).any() and (k > kc).any()
+    np.testing.assert_allclose(got[1:30], want, rtol=1e-3)
+
+
+@pytest.mark.parametrize("grad_r0", [1.0, 1.3])
+@pytest.mark.parametrize("peak, kymax", [(0.05, 0.173 * 2.0), (1.0, 1.0), (3.0, 0.8 * 2.0**0.5)])
+def test_sat2_peak_search_window(grad_r0, peak, kymax):
+    """kymax follows the peak of gamma/ky between TGLF's 0.173 sqrt(2) / rho_i and 0.8 / rho_i, in 1/rho_ref = 1/(sqrt(2) rho_i)."""
+    ky = jnp.linspace(0.0, 4.0, 401)
+    gamma = 0.3 * ky * jnp.exp(-((ky - peak * grad_r0) ** 2))
+    q1 = sat2_per_ky(gamma, ky, grad_r0=grad_r0, bt0_bgeo0=grad_r0**0.25)[1]
+    # the lowest ky has I = (gamma grad_r0 / (b0 kymax ky))^2 / kymax
+    got = (float(ky[1]) * (float(gamma[1]) * grad_r0 / (0.76 * float(ky[1]))) ** 2 / q1) ** (1 / 3)
+    assert got == pytest.approx(kymax * grad_r0, rel=2e-2)
+
+
+def test_sat2_stable_modes_carry_no_flux():
+    """The high-ky average of gamma does not reach modes whose own growth rate is not positive."""
+    ky = jnp.linspace(0.0, 1.5, 32)
+    gamma = jnp.where((ky > 0.9) & (ky < 1.1), -0.05, 0.3 * jnp.sin(jnp.pi * ky / 1.6))
+    per_ky = sat2_per_ky(gamma, ky)
+    stable = np.asarray(gamma) <= 0
+    assert stable[1:].any() and np.all(per_ky[stable] == 0.0) and np.all(per_ky[~stable] > 0.0)
+
+
+def test_sat2_flux_is_an_integral_over_ky():
+    """Halving the ky spacing changes the flux by the error of the ky sum only."""
+
+    def flux(nky):
+        ky = jnp.linspace(0.0, 1.5, nky)
+        return float(np.sum(sat2_per_ky(0.3 * jnp.sin(jnp.pi * ky / 1.5), ky, dlnpdr=6.0, **SAT2_GEO)))
+
+    assert flux(63) == pytest.approx(flux(32), rel=0.05)
+
+
+@pytest.mark.parametrize("q, eps", [(1.4, 0.1), (2.0, 0.19)])
+def test_sat2_geometry_factors(q, eps):
+    grid = dict(ns=32, nkx=5, nky=4, nvpar=8, nmu=4, ikxspace=1)
+    circ = compute_continuous_geometry(q=q, shat=0.8, eps=eps, **grid)
+    got = {k: float(v) for k, v in geom_sat2_factors(circ).items()}
+    # concentric circles: |grad r| = 1, B = B_t(0) / (1 + eps cos), surface averages weighted by R
+    b_bt = np.sqrt(1 + eps**2 / (q**2 * (1 - eps**2)))
+    average = (1 + 5 * eps**2 + 15 / 8 * eps**4) / (1 + eps) ** 4
+    want = dict(grad_r0=1.0, gq=b_bt / (1 + eps), sat_geo1=average, sat_geo2=average, bt0_bgeo0=(1 + eps) / b_bt)
+    assert got == pytest.approx(want, rel=1e-6)
+    # a miller surface without shaping is the same surface
+    miller = compute_continuous_geometry(q=q, shat=0.8, eps=eps, geom_type="miller", kappa=1.0, delta=0.0, **grid)
+    assert {k: float(v) for k, v in geom_sat2_factors(miller).items()} == pytest.approx(want, rel=1e-6)

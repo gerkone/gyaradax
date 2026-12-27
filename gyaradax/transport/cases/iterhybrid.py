@@ -22,12 +22,12 @@ QL = {
     # cold first call: t = 300 at the smallest linear CFL step of the initial profiles (7.4e-4 at rho 0.3)
     "n_steps_linear": 404250,
     "warm_start": True,
-    "warm_start_steps": 10000,
+    "warm_start_steps": 50000,
     "early_stop_block": 250,
-    "early_stop_atol": 1e-5,
-    "early_stop_rtol": 1e-5,
+    "early_stop_atol": 1e-4,
+    "early_stop_rtol": 1e-4,
     "early_stop_min_steps": 2000,
-    "early_stop_patience": 24,
+    "early_stop_patience": 4,
     "DV_effective": True,
     "An_min": 0.05,
 }

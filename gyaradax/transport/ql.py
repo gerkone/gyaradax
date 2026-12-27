@@ -103,5 +103,8 @@ class GyaradaxQLConfig(base.GyaradaxConfig):
     warm_start: Annotated[bool, STATIC] = True
     warm_start_steps: Annotated[int, STATIC] = 1000
 
+    def preset(self) -> str:
+        return self.grid_preset or ("kinetic_linear" if self.kinetic else "adiabatic")
+
     def build_transport_model(self) -> GyaradaxQLTransportModel:
         return GyaradaxQLTransportModel.from_config(self)

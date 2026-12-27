@@ -1,0 +1,21 @@
+{
+ "rule": "sat2",
+ "weights": "kx_chain0",
+ "options": {},
+ "parameters": {
+  "adiabatic": {
+   "cn": 24.21292083404612,
+   "flux_exponent": 0.5250598144058964
+  },
+  "kinetic": {
+   "cn": 3.2302871518563667,
+   "b0": 0.2693925007009575,
+   "b1": 4.245968426595564,
+   "b3": 15.90265859558473
+  }
+ },
+ "fit": {
+  "form": "one saturated intensity per electron model, shared by Qi, Qe and Gamma: kinetic cn, b0, b1 and b3, adiabatic amplitude cn and intensity exponent flux_exponent",
+  "date": "2026-12-27"
+ }
+}

@@ -4,9 +4,9 @@ The variants use more of the linear eigenmode than the canonical γ/⟨k⊥²⟩
 default). All rules share the ql_flux call signature, are pure jax.numpy (differentiable,
 jit-able), have one fitted amplitude `cn`, and are registered in RULES at the bottom.
 
-ĝ = sigmoid(20γ)·relu(γ) is the smooth stability-gated growth rate and
-``W(ky) = Σ_kx Γ / Σ_kx |φ|²`` the normalization-invariant QL weight, both
-identical to ql_flux.
+ĝ = sigmoid(20γ)·relu(γ) is the smooth stability-gated growth rate (sat2 takes relu(γ),
+as TGLF does) and ``W(ky) = Σ_kx Γ / Σ_kx |φ|²`` the normalization-invariant QL weight,
+both identical to ql_flux.
 
   canonical      Q = C·Σ W·ĝ/⟨k⊥²⟩.  Plain mixing length, the reference.
 
@@ -17,11 +17,10 @@ identical to ql_flux.
                  and the flux carries the explicit ky factor of the ExB
                  drift v_E = i·ky·φ.
 
-  sat2           SAT2 on the full eigenmode; see ql_flux_sat2.
+  sat2           TGLF's SAT2 on the linear spectrum of gyaradax; see ql_flux_sat2.
 
-Structural constants (SAT2's ay) are fixed by construction
-and documented at their definition: they are NOT calibrated; each rule
-exposes only cn.
+canonical and sat0 are calibrated through cn alone, sat2 through cn and its constants b0, b1, b3.
+The other structural constants of SAT2 keep TGLF's values and are documented at their definition.
 """
 
 from functools import partial
@@ -143,14 +142,10 @@ _SAT2_AY = 1.0
 # zonal-mixing cz2 = 1.05 |alpha_zf| with alpha_zf = -1
 _SAT2_CZ2 = 1.05
 
-# floor of the gamma/ky peak search, so the lowest ky is not taken as the peak
-_SAT2_KYMIN = 0.173 * 2.0**0.5
+# window of the gamma/ky peak search over grad_r0, TGLF's 0.173 sqrt(2) / rho_i and 0.8 / rho_i with rho_ref = sqrt(2) rho_i
+_SAT2_KYMIN, _SAT2_KYCUT = 0.173 * 2.0, 0.8 * 2.0**0.5
 
-# cap of the gamma/ky peak search, 0.8 grad_r0 / rho_ion with rho_ion = 1
-_SAT2_KYCUT = 0.8
-
-# kx width model: b0 sets kycut, b1 the slope above it (grad_r0, gq from the geometry)
-_SAT2_B0, _SAT2_B1 = 0.76, 1.22
+# width of the ky mixing
 _CKY = 3.0
 _SQCKY = _CKY**0.5
 
@@ -263,28 +258,36 @@ def ql_flux_sat0(
 
 
 def geom_sat2_factors(geom):
-    """SAT2's ``grad_r0`` and ``Gq`` from a gyaradax geometry.
+    """SAT2's geometry factors from a gyaradax geometry, as defined in TGLF's tglf_geometry.f90.
 
-    ``grad_r0 = |grad r|`` at the outboard midplane, ``sqrt(g_eps_eps)``, which is 1
-    for circular geometry, as in TGLF. ``Gq = B_geo0 / grad_r0`` with ``B_geo0`` the
-    midplane field. gyaradax normalises B differently from TGLF, but ``Gq`` only
-    enters the kx width above ``kycut``, where the intensity is small. Both are
-    taken at s = 0 by trigonometric interpolation of the periodic s samples, as
-    in the fitted rows of the summary tables.
+    ``grad_r0 = |grad r|`` and ``gq = B_geo0 / grad_r0`` are values at the outboard midplane, with ``B_geo0`` the field
+    there. ``sat_geo1 = <(B_geo0 / B)^4>`` and ``sat_geo2 = <(qrat0 / qrat)^4>``, with ``qrat = B / |grad r|``, are
+    flux-surface averages, and ``bt0_bgeo0 = (F / R_maj) / B_geo0``. Midplane values are taken at s = 0 by trigonometric
+    interpolation of the periodic s samples. ``gq`` is in units of gyaradax's B_ref, TGLF's is in units of B_unit.
 
     Args:
         geom: Geometry dict.
 
     Returns:
-        ``(grad_r0, gq)``.
+        Dict with ``grad_r0``, ``gq``, ``sat_geo1``, ``sat_geo2`` and ``bt0_bgeo0``.
     """
     lg = jnp.asarray(geom["little_g"])
     lg = lg if lg.shape[-1] == 3 else lg.T
     n = lg.shape[0]
     s = jnp.asarray(geom["sgrid"], dtype=jnp.float64) if "sgrid" in geom else -0.5 + (jnp.arange(n) + 0.5) / n
-    grad_r0 = jnp.sqrt(jnp.abs(_midplane(lg[:, 2], s)))
-    b_geo0 = _midplane(jnp.asarray(geom["bn"], dtype=jnp.float64), s)
-    return grad_r0, b_geo0 / grad_r0
+    bn = jnp.asarray(geom["bn"], dtype=jnp.float64)
+    grad_r = jnp.sqrt(jnp.abs(lg[:, 2]))
+    b_geo0, grad_r0, qrat0 = _midplane(bn, s), _midplane(grad_r, s), _midplane(bn / grad_r, s)
+    w = jnp.asarray(geom["ints"], dtype=jnp.float64)
+    w = w / jnp.sum(w)
+    return {
+        "grad_r0": grad_r0,
+        "gq": b_geo0 / grad_r0,
+        "sat_geo1": jnp.sum(w * (b_geo0 / bn) ** 4),
+        "sat_geo2": jnp.sum(w * (qrat0 * grad_r / bn) ** 4),
+        # F = B_t R, with R = R_maj (1 + eps) at the outboard midplane
+        "bt0_bgeo0": _midplane(jnp.asarray(geom["bt_frac"], dtype=jnp.float64), s) * (1.0 + jnp.asarray(geom["eps"])),
+    }
 
 
 def _midplane(f, s):
@@ -313,9 +316,11 @@ def _zonal_mixing(ky, gamma, eps, kycut=_SAT2_KYCUT, kymin=0.0):
     n = ky.shape[0]
     ratio = jnp.where(ky > eps, gamma / jnp.maximum(ky, eps), 0.0)
     nxt = jnp.concatenate([ky[1:], ky[-1:]])
-    inwin = (nxt >= kymin) & (ky <= kycut)
-    jmax = jnp.argmax(jnp.where(inwin, ratio, -jnp.inf))
+    # tglf leaves out the last ky, and takes the last point of the window when no gamma/ky in it is positive
+    inwin = (nxt >= kymin) & (ky <= kycut) & (jnp.arange(n) < n - 1)
     j1 = jnp.max(jnp.where(inwin, jnp.arange(n), 0))
+    unstable = inwin & (ratio > 0.0)
+    jmax = jnp.where(jnp.any(unstable), jnp.argmax(jnp.where(unstable, ratio, -jnp.inf)), j1)
     jm = jnp.clip(jmax, 1, n - 2)
 
     f0, f1, f2 = ratio[jm - 1], ratio[jm], ratio[jm + 1]
@@ -398,7 +403,7 @@ def _gamma_kymix(ky, gamma, kymax, vzf, jmax, etg_stiff, eps):
     return jnp.where(idx >= jmax + 2, mixed, g)
 
 
-@partial(jax.jit, static_argnames=("mask_zonal", "kx_width_model"))
+@partial(jax.jit, static_argnames=("mask_zonal",))
 def ql_flux_sat2(
     growth_rate,
     phi2,
@@ -409,6 +414,10 @@ def ql_flux_sat2(
     little_g,
     ds,
     cn=1.0,
+    b0=0.76,
+    b1=1.22,
+    b3=1.0,
+    flux_exponent=1.0,
     dlnpdr=None,
     kx0_e=0.0,
     etg_stiff=1.0,
@@ -416,88 +425,81 @@ def ql_flux_sat2(
     kthnorm=1.0,
     grad_r0=1.0,
     gq=1.0,
-    kx_width_model="tglf",
-    flux_exponent=1.0,
-    gate_threshold=0.0,
-    gate_sharpness=20.0,
+    sat_geo1=1.0,
+    sat_geo2=1.0,
+    bt0_bgeo0=1.0,
     eps=1e-30,
     mask_zonal=True,
 ):
-    """SAT2 flux ``Q = cn sum_ky W(ky) I(ky)^p`` on the full linear eigenmode.
+    """SAT2 flux ``Q = cn sum_ky W(ky) I(ky)^p dky`` on the linear spectrum.
 
-    ``I(ky) = (1 / kymax) (12 / dlnpdr) (gamma_eff / (kx_width ky) / (1 + ay kx_hat^2))^2``.
-    ``kymax`` is the quadratically refined peak of ``gamma / ky``, ``gamma_eff`` the
-    growth rate clamped above ``kymax`` and Lorentzian-averaged over high ky, and
-    ``kx_width`` comes from SAT2's model or from ``|phi|^2``. ``b2`` folds into
-    ``cn``, and SAT2's ``sat_geo`` factor is left out.
+    ``I(ky) = (G / kymax) (12 / dlnpdr) (gamma_eff / (kx_width ky) / (1 + ay kx_hat^2))^2``, zero where the growth
+    rate is not positive. ``kymax`` is the quadratically refined peak of ``gamma / ky`` at ion scales and ``gamma_eff``
+    the growth rate clamped above ``kymax`` and Lorentzian-averaged over high ky. Up to ``kc = b0 kymax`` the kx width
+    is ``kc / grad_r0`` and the geometry factor ``G`` is ``G1 = bt0_bgeo0^4 sat_geo1 / grad_r0``. Above it the width
+    grows by ``b1 gq (ky - kc)`` and ``G = (G1 kc + G2 (ky - kc)) / ky`` with ``G2 = b3 sat_geo2 / gq^2``. The defaults
+    of ``b0``, ``b1`` and ``b3`` are TGLF's, and ``cn`` takes the place of its ``b2``.
 
     Args:
         growth_rate: Converged growth rate per ky, (nky,).
         phi2: ``|phi|^2`` of the eigenmode, (ns, nkx, nky).
         phi2_kxy: ``|phi|^2`` integrated over s with the ``ints`` weights, (nkx, nky).
         flux_kxy: Per-mode linear flux, (nkx, nky), from ``calculate_fluxes(..., reduce=False)``.
-        krho: Binormal wavenumbers, (nky,).
+        krho: Binormal wavenumbers, uniformly spaced, (nky,).
         kxrh: Radial wavenumbers, (nkx,).
         little_g: Metric ``[g_zz, g_ez, g_ee]``, (3, ns).
         ds: Parallel grid spacing.
         cn: Amplitude calibration.
+        b0: ``kc / kymax``.
+        b1: Slope of the kx width above ``kc``.
+        b3: Weight of the geometry factor above ``kc``.
+        flux_exponent: Exponent ``p`` on each mode's intensity; 1 is SAT2's own form.
         dlnpdr: Pressure-gradient length (:func:`dlnpdr_tglf`); None drops ``12 / dlnpdr``.
         kx0_e: ExB spectral shift, 0 without rotation.
         etg_stiff: Weight of the growth above the zonal-mixing clamp.
-        kymin: Floor of ``kymax``; ``0.173 sqrt(2) grad_r0`` when None.
+        kymin: Floor of ``kymax``; TGLF's, ``0.346 grad_r0``, when None.
         kthnorm: Converts ``krho`` to ``k_theta rho``.
-        grad_r0: SAT2's ``grad_r0`` (:func:`geom_sat2_factors`).
-        gq: SAT2's ``Gq`` (:func:`geom_sat2_factors`).
-        kx_width_model: ``"tglf"`` for SAT2's model, otherwise measured from ``|phi|^2``.
-        flux_exponent: Exponent ``p`` on each mode's intensity; 1 is SAT2's own form.
-        gate_threshold: Growth rate where the smooth stability gate switches on.
-        gate_sharpness: Sharpness of the gate's sigmoid.
+        grad_r0: ``|grad r|`` at the outboard midplane; this and the next four come from :func:`geom_sat2_factors`.
+        gq: ``B_geo0 / grad_r0``.
+        sat_geo1: ``<(B_geo0 / B)^4>``.
+        sat_geo2: ``<(qrat0 / qrat)^4>``.
+        bt0_bgeo0: ``(F / R_maj) / B_geo0``.
         eps: Floor of the denominators.
         mask_zonal: Drop the ky = 0 contribution.
 
     Returns:
         The flux.
     """
-    ghat = _gated_gamma(growth_rate, gate_threshold, gate_sharpness)
+    ghat = jax.nn.relu(growth_rate)
     w = _w_ky(flux_kxy, phi2_kxy, eps)
     mask = _ky_mask(krho, mask_zonal, eps)
     # the thresholds are in k_theta rho; gyaradax's krho is k_theta rho / kthnorm
     ky = jnp.abs(krho) * kthnorm
 
     ky_floor = _SAT2_KYMIN * grad_r0 if kymin is None else kymin
-    kymax, vzf, jmax = _zonal_mixing(ky, ghat, eps, kymin=ky_floor)
+    kymax, vzf, jmax = _zonal_mixing(ky, ghat, eps, kycut=_SAT2_KYCUT * grad_r0, kymin=ky_floor)
     gamma_eff = _gamma_kymix(ky, ghat, kymax, vzf, jmax, etg_stiff, eps)
-    measure = 1.0 / kymax
 
-    if kx_width_model == "tglf":
-        kycut = _SAT2_B0 * kymax
-        kx_width = jnp.where(
-            ky < kycut,
-            kycut / grad_r0,
-            kycut / grad_r0 + _SAT2_B1 * (ky - kycut) * gq,
-        )
-    else:
-        # measured width of |phi|^2 over all kx: follows the chain spacing, not the mode
-        p_kx = phi2_kxy / jnp.maximum(jnp.sum(phi2_kxy, axis=0, keepdims=True), eps)
-        kx_bar = jnp.sum(kxrh[:, None] * p_kx, axis=0)
-        sig2_kx = jnp.sum((kxrh[:, None] - kx_bar[None, :]) ** 2 * p_kx, axis=0)
-        kx_width = jnp.sqrt(jnp.maximum(sig2_kx, eps))
+    kc = b0 * kymax
+    above = jnp.maximum(ky - kc, 0.0)
+    kx_width = kc / grad_r0 + b1 * gq * above
+    geo_low, geo_high = bt0_bgeo0**4 * sat_geo1 / grad_r0, b3 * sat_geo2 / gq**2
+    sat_geo = (geo_low * jnp.minimum(ky, kc) + geo_high * above) / jnp.maximum(ky, eps)
 
     # ExB spectral shift; kx0_e = 0 without rotation
     kx_hat = kx0_e * ky / kx_width
 
-    denom = jnp.maximum(kx_width * ky, eps)
-
-    cnorm = 1.0 if dlnpdr is None else 12.0 / jnp.maximum(dlnpdr, 4.0)
+    cnorm = 1.0 if dlnpdr is None else 12.0 / jnp.maximum(dlnpdr, _DLNPDR_FLOOR)
     intensity = (
-        measure
+        sat_geo
+        / kymax
         * cnorm
-        * ((gamma_eff / denom) / (1.0 + _SAT2_AY * kx_hat**2)) ** 2
+        * ((gamma_eff / jnp.maximum(kx_width * ky, eps)) / (1.0 + _SAT2_AY * kx_hat**2)) ** 2
     )
     # exponent per mode keeps the rule linear in the flux; the where keeps stable modes at zero
-    shaped = jnp.where(intensity > 0.0,
+    shaped = jnp.where((growth_rate > 0.0) & (intensity > 0.0),
                        jnp.power(jnp.maximum(intensity, eps), flux_exponent), 0.0)
-    return cn * jnp.sum(w * shaped * mask)
+    return cn * (ky[1] - ky[0]) * jnp.sum(w * shaped * mask)
 
 
 RULES = {

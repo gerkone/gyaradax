@@ -1,7 +1,7 @@
 """Saturation-rule calibrations: the bundled JSON records in `weights/`.
 
 A record names its `rule`, the rule `options`, and the fitted `parameters` per electron model (`adiabatic`,
-`kinetic`): always `cn`, plus e.g. sat2's `flux_exponent`. They set one saturated intensity shared by every flux channel
+`kinetic`): always `cn`, plus sat2's `b0`, `b1`, `b3` or `flux_exponent`. They set one saturated intensity shared by every flux channel
 (`Qi`, `Qe`, `Gamma`), which differ only in their QL weights. The QL weights are taken on the kx = 0 chain
 (`weights: kx_chain0`), as `point_eval.ql_at_point` evaluates them.
 """
@@ -13,7 +13,7 @@ import pathlib
 _DIR = pathlib.Path(__file__).parent / "weights"
 
 # the calibration `auto` resolves to, per rule
-DEFAULTS = {"canonical": "canonical_v4", "sat2": "sat2_v4"}
+DEFAULTS = {"canonical": "canonical_v4", "sat2": "sat2_v5"}
 
 
 def names():

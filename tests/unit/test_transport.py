@@ -103,25 +103,26 @@ def test_config_and_grid():
         model = build(rule=rule, kinetic=True)
         want = calibration.parameters(cal, "kinetic")
         assert model.cn == want.pop("cn") and dict(model.rule_options) == {**cal["options"], **want}
-        assert model.nkx == 191
+        assert (model.nkx, model.ikxspace, model.ikxspace_choices) == (31, 1, ())
     with pytest.raises(ValueError, match="no calibration"):
         build(rule="sat0")
     with pytest.raises(ValueError, match="must be odd"):
         build(nkx=192)
-    assert GyaradaxNLConfig.from_dict({"model_name": "nl-gyx", "kinetic": True}).build_transport_model().kinetic
+    nonlinear = GyaradaxNLConfig.from_dict({"model_name": "nl-gyx", "kinetic": True}).build_transport_model()
+    assert nonlinear.kinetic and nonlinear.nkx == 191 and nonlinear.ikxspace_choices
 
 
 def test_calibration_from_a_json_file(tmp_path):
     path = tmp_path / "mine.json"
     cal = {
         "rule": "sat2",
-        "options": {"kx_width_model": "tglf"},
+        "options": {"etg_stiff": 1.0},
         "parameters": {"adiabatic": {"cn": 2.0, "flux_exponent": 0.7}},
     }
     calibration.save(cal, path)
-    model = build(rule="sat2", calibration=str(path), rule_options={"gate_sharpness": 50.0})
+    model = build(rule="sat2", calibration=str(path), rule_options={"kymin": 0.3})
     assert model.cn == 2.0
-    assert dict(model.rule_options) == {"kx_width_model": "tglf", "flux_exponent": 0.7, "gate_sharpness": 50.0}
+    assert dict(model.rule_options) == {"etg_stiff": 1.0, "flux_exponent": 0.7, "kymin": 0.3}
     with pytest.raises(ValueError, match="no kinetic fit"):
         build(rule="sat2", calibration=str(path), kinetic=True)
     old = tmp_path / "per_channel.json"
@@ -255,3 +256,11 @@ def test_diverged_solve_hands_torax_nan(monkeypatch):
     _, coeffs, _, _ = transport_call({"model_name": "ql-gyx", "rho_match": (0.5,), **GRID})
     base._WARM.clear()
     assert np.isnan(np.asarray(coeffs.chi_face_ion)).any()
+
+
+def test_iterhybrid_case_builds_its_model():
+    from gyaradax.transport.cases import iterhybrid
+
+    config = torax.ToraxConfig.from_dict(iterhybrid.CONFIG)
+    model = config.transport.core_transport_models["turbulent"].build_transport_model()
+    assert (model.rule, model.kinetic, model.nkx, model.warm_start_steps) == ("sat2", True, 31, 50000)
