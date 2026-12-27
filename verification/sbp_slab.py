@@ -66,6 +66,9 @@ def periodic_geometry(ns, nx, ny, kxmax, kymax, nvpar, nmu, vpmax, ffun):
     )
     links = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
     relink(geom, links, links)
+    # the analytic slab replaces the circular equilibrium, including its endpoint samples
+    for name in ("face_bn", "face_ffun", "face_little_g"):
+        geom.pop(name)
     geom.update(
         efun=-jnp.ones(ns),
         bn=jnp.ones(ns),

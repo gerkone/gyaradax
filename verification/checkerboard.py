@@ -35,12 +35,17 @@ def _fit(time, signal):
     return {"gamma": slope.real, "omega": -slope.imag, "residual": error}
 
 
-def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1):
+def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1, experiment=None):
     """CB1. Evolve separate physical and spurious launches to resolve transfer."""
     chain = Chain(ns, closure=closure)
-    if chain.spurious.shape[1] != 1:
-        raise ValueError("CB1 requires exactly one nonconstant null mode")
-    profiles = np.stack((np.ones(ns), chain.spurious[:, 0]))
+    if experiment is None:
+        if chain.spurious.shape[1] != 1:
+            raise ValueError("CB1 requires exactly one nonconstant null mode")
+        seed = chain.spurious[:, 0]
+    else:
+        chain = experiment.chain
+        seed = carrier(chain)
+    profiles = np.stack((np.ones(ns), seed))
     point = wave_theory.model("K7")
     w = wave_theory.frequency(point)
     grid = {"ns": ns, "nvpar": 32, "nmu": 32, "vpmax": 4.0}
@@ -56,13 +61,21 @@ def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1):
     substeps = step_factor * ((ns + 31) // 32)
     dt = 1 / (32 * substeps)
 
+    def potential(u):
+        return ops.compute_fields(u, geom, p)[0][:, 0, 0]
+
+    def step(u):
+        return evolve(u, geom, p, pre, dt, substeps)
+
+    if experiment is not None:
+        potential, step = experiment.driven(geom, p, dt, substeps)
+
     def advance(u, _):
-        phi = ops.compute_fields(u, geom, p)[0][:, 0, 0]
-        return evolve(u, geom, p, pre, dt, substeps), phi
+        return step(u), potential(u)
 
     def trace(u):
         final, values = jax.lax.scan(advance, u, None, length=256)
-        last = ops.compute_fields(final, geom, p)[0][:, 0, 0]
+        last = potential(final)
         return final[..., 0, 0], jnp.vstack((values, last))
 
     final, phi = map(np.asarray, jax.vmap(trace)(initial))

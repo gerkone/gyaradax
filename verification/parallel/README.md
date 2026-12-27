@@ -1,0 +1,55 @@
+# Parallel dynamics with independent predictions
+
+These experiments isolate spatial dispersion, instability, velocity quadrature, dissipation, variable streaming speed and nonlinear transfer. They use the [staggered reference](../staggered/README.md) in FP64. No archived states, production closure selection, GPUs or time fitting enter the harmonic tests. The underlying [wave](../../docs/validation/waves.md), [orbit](../../docs/validation/orbits.md) and [checkerboard](../README.md#checkerboards-cb1-to-cb9) cases remain available.
+
+## Running and reading the checks
+
+```sh
+export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
+out=$(mktemp -d)
+python -m verification.parallel --out "$out" --ns 10 --ns 18 passive coupled
+python -m verification.parallel --out "$out" --ns 10 --ns 18 triad-zonal-ES triad-zonal-AB triad-sideband-ES triad-sideband-AB
+python -m verification.parallel --out "$out" --ns 12 --nvpar 12 --nmu 4 K1 K2 K3 K4 K5 K6 K7 A B AB
+python -m verification.parallel --out "$out/fine" --ns 8 --ns 12 --nvpar 24 --nmu 10 --strength 0 K1
+python -m verification.staggered --out "$out" M2 M3a M3d
+```
+
+Each parallel experiment writes one JSON report per grid, including failures. Complex numbers are real and imaginary pairs. The command exits one on any failed check. Unresolved evaluations retain the reason. A single grid tests identities. Use at least two resolutions per accuracy claim, changing one parameter at a time. Repeat `--ns` in increasing order for each parity. For velocity and strength scans use separate output directories and change only `--nvpar`, `--nmu`, `--vpmax` or `--strength`. The small defaults exercise the probes and can fail the continuum accuracy tests. A passing operator identity alongside a failed velocity accuracy check isolates an error in the finite approximation.
+
+## Uniform harmonic blocks
+
+The slab has unit length and $F=1/(2\pi)$, giving unit fundamental transit frequency at reference thermal speed. For each harmonic $0\le j\le\lfloor n_s/2\rfloor$ inject every velocity basis vector. Place its even part at centres with phase $e^{i\theta l}$ and its odd part on faces with phase $e^{i\theta(l-1/2)}$, $\theta=2\pi j/n_s$. Remove the appropriate phase from each output, including $A_\parallel$. Test the remainder over the whole turn before taking the mean. Velocity reversal relates negative and positive harmonics in this nonrotating slab. At even Nyquist the chosen face phase fixes the representative.
+
+[Discrete](response.py) independently builds the midpoint velocity grid, gyroaverages, polarization and Ampère skin term. Let $x=\sqrt{nT w/F_M}\,g$, $V=v_R v_\parallel$, $U$ be the mass-scaled field lift, $D$ the symmetric field diagonal including pressure coupling, $P=D^{-1}U^T$ and $H=I+UP$. Each row of $U$ contains $\sqrt{nT w F_M}\,(Z/T)$ times the active gyroaveraged potentials. The exact-wavenumber finite velocity generator is
+
+$$
+L_j=-i\left[jVH-\omega_*^T UP\right].
+$$
+
+[Probe](probe.py) reconstructs the measured field matrix, conservative generator, spatial loss and velocity loss separately. The independent targets never use the measured parallel derivative or field coefficients. Check normalized matrix and leakage errors, eigenpair residuals, spectral assignment error, forced response identities, work signs and undriven skewness to $10^{-10}$. The finite matrix spectra include all velocity modes. Use $\omega=i\lambda$ for growth $\Im\omega$ and signed frequency $\Re\omega$. Record field vectors for unit Euclidean mass-coordinate eigenvectors. Absolute phase and individual eigenvectors in degenerate subspaces are arbitrary. Minimum total complex frequency distance pairs the spectra for reporting shifts. This assignment cannot establish branch identity near crossings.
+
+The velocity dimension is $d=n_{species} n_v n_\mu$. The dense eigensolves cost $O(d^3)$ per harmonic. The batched probe uses $O(n_s d^2)$ memory. Start with small grids. K1 and K4 use adiabatic electrons, K2 has kinetic electrons and K3 has three kinetic species. K5 drives density gradients, K6 drives the electron temperature gradient and K7 adds constant magnetic drift. The latter replaces $jV$ in the generator and forcing by $jV+\omega_d$, where $\omega_d=k_\perp (T/Z)(v_\parallel^2+v_\perp^2/2)$ in species thermal units. It shares the two-pole upper half-plane integral with CB7. Use `--k`, `--te`, `--mass`, `--beta` and `--drive` for the applicable wave parameters. Each report records the actual species and gradients. A, B and AB select the vector potential, compression or both at finite beta. Use a [Slab](response.py) with a wave model and the desired active fields for other kinetic species mixtures.
+
+### Stability and screening
+
+[Dispersion](dispersion.py) evaluates the Maxwellian field determinant using the wave integrals with the physical parallel wavenumber. In $z=\omega/\max(1,j)$ the default window is $|\Re z|<6$, $0.04<\Im z<4$. Use `--window WIDTH FLOOR TOP` to change it. The upper half-plane contains no velocity poles. Count zeros by winding using perpendicular orders 24 and 48 and 256 then 512 samples per edge. Reject singular contours, phase increments reaching $\pi/2$ and inconsistent counts. When the count is one, refine the first moment by a complex root solve and check the residual again at order 96. Compare counts against the independent discrete matrix and both measured matrices. For an isolated root check growth, frequency and field direction. The default `--tolerance` is 0.01. Frequency error uses the complex frequency magnitude and polarization error uses the component orthogonal to the predicted field direction. Finite contour sampling cannot certify completeness. The count excludes weak growth below the floor and modes outside the box. Damped Landau poles are not eigenvalues of a conservative finite velocity grid.
+
+At each `--frequency` in the same normalized units apply a harmonic external field independently to every active channel. The default values are $0.5+0.5i$, $1+0.5i$ and $2+0.5i$. Solve $(-i\omega I-L_j)x=-i(jV-\omega_*^T)U$ and compare $I+Px$ with the independent dielectric solve. The continuum uses the Maxwellian skin integral. The finite reference uses its cell sum. The external source remains fixed when losses are added. Report the full complex response matrices and relative Frobenius errors against the continuum, including off-diagonal coupling. Also record the gyroaveraged charge of each species for every input channel. Compare the deposited response with the independent moment integral, scaling the error by one plus the Frobenius norm of the reference to handle vanishing charge. Both the velocity and total errors must meet the tolerance for fields and charge.
+
+For K4, `--drive` is the fixed gradient in units of the fundamental critical drive. For $j>0$ the analytic threshold is $j a_c$ with marginal frequency $j\zeta_c$ from [K4 marginality](../../docs/validation/waves.md). Form the affine drive dependence from the measured zero-gradient and driven matrices. Sample the leading growth divided by $j$ at drive ratios 0, 0.5, 0.9, 0.97, 1, 1.03, 1.1, 1.5 and 2 relative to that harmonic's threshold. A neutral finite spectrum has no negative growth to bracket. Use an explicit positive growth margin (`--margin`, default $10^{-6}$), require one upward crossing on the sampled scan and refine it by bisection and interpolation. Compare the significant-growth onset with the analytic threshold. The difference includes the margin, velocity discretization and any damping bias. A missing or ambiguous bracket fails. Compare margin and velocity refinements before interpreting that shift.
+
+### Dissipation
+
+Check the spatial matrix against $-d_s c n_s\sin^8(\theta/2)I$ with acoustic speed from the independent constrained moment quotient. Check the velocity matrix against the weighted eighth-difference form from the [staggered derivation](../staggered/README.md#dissipation-in-velocity), including its vanishing for $n_v\le8$. For each form report the extreme instantaneous rates of amplitude in the energy norm and the operator norms for generating charge and mixed current from a state with both moments initially zero. The undamped block excludes both losses. Setting `--strength 0` removes only the spatial term in the total block. Vary strength at fixed grid and compare frequency shifts, onset, shielding and work. These experiments do not choose a damping coefficient.
+
+## Variable transit metric and magnetic wells
+
+Use $\xi(s)=2\pi s+\epsilon\sin(2\pi s)$, $F=(d\xi/ds)^{-1}$ and $|\epsilon|<1$ (`--warp`). The magnetic field is constant. A fundamental in $\xi$ has exact speed independent of the warp. The passive pair cancels in the field solve and follows $e^{i(\xi-Vt)}$. The coupled kinetic wave uses the independent finite-velocity exponential $e^{L_1 t}$ and both electrostatic and magnetic fields. At times 0, 0.5 and 1 compare the actual lossless RHS with the exact derivative on both grids, check the field solve and real energy work, and measure upper-quarter Fourier error. These are instantaneous consistency checks without time integration error. Require decreasing full and upper-band errors on like-parity refinement, allowing roundoff below $10^{-12}$.
+
+The M and T orbit scorers compare upper-quarter power with the characteristic solution sampled on the same grid. They also report the upper-band power of the distribution error normalized to initial power. This distinguishes physical short scales from contamination during trapping, passage and bounce motion. Existing orbit error limits remain in force.
+
+## Parallel products in perpendicular triads
+
+[Triads](triads.py) exercises the actual self-consistent bracket on two kinetic species. Zonal daughters use $(1,1)+(1,-1)$ and sidebands use $(1,1)+(-1,1)$ in perpendicular index units. The perpendicular box excludes the other daughter. Scan every signed pair of parallel harmonics with even and odd velocity parents. Electrostatic odd-odd parents have no potential. Magnetic tests include the odd-odd return. The velocity grid is fixed at six parallel velocities and three magnetic moments with cutoff five.
+
+Check the full rate including conjugates and leakage against the independent convolution. For even-even the gain is one. A mixed product multiplies the even leg by $C(\theta)=[9\cos(\theta/2)-\cos(3\theta/2)]/8$. The odd-odd return multiplies by $C(\theta_p+\theta_q)$ using the unwrapped sum. The reported errors use the norm of the exact sampled rate as denominator. Require stencil agreement and pointwise even-even transfer to $10^{-10}$. On refinement require decreasing sampled error for fixed smooth parents. Separately report deviation from pointwise sampling and from the Galerkin product with sums beyond Nyquist discarded. The two Nyquist signs coincide on centres and differ on faces. The report retains the signed parent convention at the cutoff. Agreement with the cubic rule does not establish exact mixed transfer or removal of aliases.

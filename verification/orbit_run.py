@@ -231,14 +231,16 @@ def sample_count(m, samples_per_block=None):
     return 40 if case in ("M3", "T1") else 16
 
 
-def run(case, *, substeps=None, samples_per_block=None, **options):
+def run(case, *, substeps=None, samples_per_block=None, integrator=integrate, **options):
     m = configuration(case, **options)
     samples = sample_count(m, samples_per_block)
     g, p, ix = setup(m)
     pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
     duration = ot.duration(m)
     ref = ot.exact(m, np.array([0.0]))[0]
-    initial = np.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex)
+    initial = np.zeros(
+        np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex
+    )
     direction = m.get("direction", 1)
     if "blocks" in m:
         xy = ref.reshape(len(ix), -1)[:, ::direction].T
@@ -272,7 +274,7 @@ def run(case, *, substeps=None, samples_per_block=None, **options):
 
     initial = jnp.asarray(initial)
     initial_device = initial.device.device_kind
-    _, trace, dt = integrate(initial, g, p, pre, duration, samples, 0.65, observe, substeps)
+    _, trace, dt = integrator(initial, g, p, pre, duration, samples, 0.65, observe, substeps)
     m.update(
         device=initial_device,
         dt=float(dt),

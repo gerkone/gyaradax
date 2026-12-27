@@ -1,0 +1,190 @@
+# Staggered SBP for closed and linked gyrokinetic field lines
+
+[Reference](operator.py) owns the field response, streaming, losses, collisions, nonlinear bracket, constrained origin and RK4 advance for every topology. The reference is for small FP64 verification problems. It uses dense matrices and full signed velocity arrays. Production configurations, CUDA, sharding, adaptive stepping and checkpoints are outside its scope.
+
+## Run from the checkout
+
+```sh
+export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
+out=$(mktemp -d)
+python -m verification.staggered --out "$out" --ns 12 identities
+python -m verification.staggered --out "$out" --ns 17 --mass 0.04 --collisions identities
+python -m verification.staggered --out "$out" --ns 16 --ns 32 slab CB7
+python -m verification.staggered --out "$out" --ns 16 CB1 CB6 CB8 CB9
+python -m verification.staggered --out "$out" P1 P2 P3 P4 P4-slow
+```
+
+[The driver](__main__.py) writes one JSON file per case and exits nonzero after recording any failed checks. Repeat `--ns` in increasing order within each parity. The finer result includes `refinement.checks` for CB4 transit and spectral leakage, CB5 smooth packet error and CB7 fundamental wavenumber when those cases are requested. Failed comparisons also set the exit status. Registered orbit and wave cases run once with their own grid settings. The P3 interior flux and P4 opposite-wave checks have outstanding failures. Keep them visible when reporting verification results.
+
+* `identities` checks the projected state and rate, work, reciprocity, topology and the moments of the bracket interpolation and its adjoint for circular and Miller geometry with five field choices. The defaults use 3 by 3 perpendicular indices, 10 by 3 velocity nodes, shear 0.4, beta 0.01, mass ratio 0.0002724486, reference strength 0.1 and zero gradients. Use `--shear 0` for closed paths only. The optional `--vcor` sets rotation. The `--collisions` check uses the full pair operator at frequency 0.03. Write different settings to separate output directories.
+* `slab` covers CB2 to CB5. CB1 requires an even grid. CB6, CB7 and CB9 support `--mass`. CB6 and CB9 also use `--k`. CB7 measures the conservative and total rates separately. CB8 compares the coupled nonlinear transfer against the pointwise product. It also checks constant parallel profiles against the local slab bracket with periodic zonals and open nonzonal modes, in electrostatics and with both magnetic fields. The nonlinear slab recurrence is available as `--ns 36 recurrence`.
+* The [registered cases](../cases.py) supply their own grids. Use `--refine 2` to double spatial resolution and substeps or `--steps 2` for timestep refinement only. Names prefixed with `wave-` use the [wave plan](../../workflows/waves.py) and report diagnostics.
+
+For a geometry `g`, parameters `p` and initial centre and face arrays, use the public interface below. Set the production dissipation coefficients to zero. The explicit arguments select the reference spatial strength and zero-mode constraint.
+
+```python
+from verification.staggered import Reference
+
+op = Reference(g, p, strength=0.1, constrain_origin=True)
+state = op.project((even, odd))
+rate = op.rhs(state)
+state, _ = op.advance(state, dt, count)
+```
+
+`op.shapes` gives the pair of array shapes. The last three axes are the parallel coordinate, radial index and binormal index. A turn stores $n_s$ centres and $n_s+1$ faces. `op.parts` returns the individual rates and work terms before the final constraint projection. For a linear calculation, `value, residuals = op.mode_estimate(state, iy)` fits a nonzonal mode at binormal index `iy` in native time units. The complex rate is $\langle x,Lx\rangle_W/\langle x,x\rangle_W$. The relative residuals use the norm of the corresponding time derivative as denominator. The energy and physical distribution norms include both grids with their own mass and quadrature, including half weights for duplicate linked faces. The stored distribution and individual field residuals use Euclidean norms. A small residual identifies an approximate eigenpair and does not establish that it is the fastest growing mode.
+
+The rate depends only on the present state. The optional measurement function in `advance` records observations before each step.
+
+## Variables and norm
+
+Let $a$ index species with positive density $n_a$, temperature $T_a$, signed charge $Z_a$, speed ratio $v_{Ra}$ and $u_a=Z_a/T_a$. Write $v$ for parallel velocity in species thermal units, $\mu$ for magnetic moment, $F$ for the signed field-line coefficient, and $M=\pi^{-3/2}\exp(-v^2-2\mu B)$ for the unit-density Maxwellian. At each $k_x,k_y$ split the evolved variable into its even and odd parts under $v\mapsto-v$. A valid split requires reflected nodes and weights, with vanishing odd component at zero. Store $e$ at $s_i$ and $o$ at $s_i+h/2$. Only the periodic checkerboard interface packs the pair as $x(v,i)=e(v,i)+o(v,i+1/2)$. It expands this array before evaluating the operator. The two projections are $(I\pm R)/2$. Keeping both signs in sums includes the factor of two for a nonzero pair automatically.
+
+For each parity grid $r=C,F$ use diagonal kinetic mass $L_r=n_a T_a w_v w_\mu/(|F_r|M_r)$ and normalized mass $m_r=L_r M_r^2$. The full weight also includes spatial norm $N_r$ and the real-spectrum Parseval multiplicity $p_y$. On uniform periodic grids $N_r=h I$. Below, sums include species and velocity weights as indicated. Write $h_e=e+uM_C\chi_e$, $h_o=o+uM_F\chi_o$ for the energy variables. In particular $h_o$ is the physical odd distribution.
+
+$$
+W=\frac12\operatorname{Re}\sum_{k_x,k_y} p_y\left[e^\dagger N_C L_C h_e+o^\dagger N_F L_F h_o\right].
+$$
+
+For a fixed field response $H:x\mapsto(h_e,h_o)$, differentiating this form requires $(NL)H=H^\dagger(NL)$. Positive definiteness on the active subspace is an additional condition. Skewness alone would only preserve an indefinite form.
+
+## Field response
+
+At a centre set $J=J_0(k_\perp\rho)$, $b_\mu=2\mu\widehat J_1$, $\widehat J_1=2J_1(z)/z$, and $\chi_e=J\phi+b_\mu B_\parallel/u$. Form the deposited charge $q=\sum n_a Z_a B w_v w_\mu J e$ and pressure $p=\sum n_a T_a B w_v w_\mu b_\mu e$. Here $B$ without subscript is the equilibrium field. For kinetic species write $b_a=(k_\perp m_a v_{Ra}/Z_aB)^2/2$, $\Gamma_j=I_j(b_a)\exp(-b_a)$ and
+
+$$
+P=\sum_a n_a Z_a^2(1-\Gamma_0)/T_a,\qquad
+C=\sum_a n_a Z_a(\Gamma_0-\Gamma_1)/B,\qquad
+D=\beta\sum_a n_a T_a(\Gamma_0-\Gamma_1)/B^2.
+$$
+
+For compression the stage uses
+
+$$
+\begin{pmatrix}P&-C\\-C&-2(1+D)/\beta\end{pmatrix}
+\binom{\phi}{B_\parallel}=\binom{q}{p}.
+$$
+
+With compression disabled use only $P\phi=q$. Multiplication by $L_C$ converts the two lifts into the transpose of the deposited rows times $1/(B|F|)$. The symmetric inverse therefore gives reciprocity. The negative pressure term requires a separate positivity check. Equivalently, test the small response on the span of the mass-whitened charge and pressure vectors. The orthogonal complement is the identity. For adiabatic electrons the Boltzmann term adds $(n_e/T_e)(\phi-\mathbf1_{k_y=0}\langle\phi\rangle)$ to the scalar left side. The surface average is the orthogonal constant projection in $N_C/(B|F|)$. The reference rebuilds those average weights for the periodic norm.
+
+On faces take $d=v_R v J$, $\chi_o=-2d A_\parallel$. The mixed variable gives the solve
+
+$$
+\left(k_\perp^2+2\beta\sum n_a Z_a^2 B w_vw_\mu d^2 M_F/T_a\right)A_\parallel
+=\beta\sum n_a Z_a B w_vw_\mu d\,o.
+$$
+
+The rank-one subtraction in $h_o$ has a whitened nontrivial eigenvalue equal to $k_\perp^2$ divided by this diagonal. This uses exactly the deposited quadrature for the skin term. The singular Fourier origin is handled separately. Field reciprocity assumes positive resolved quadrature weights, identical masks for deposition and response, and the same equilibrium samples within each sector.
+
+## Gradient, divergence and dispersion
+
+On a uniform periodic chain use signed DFT frequencies $-\pi\le\theta<\pi$ and let $h$ denote the cell length. The centre to right-face gradient and face to centre divergence have symbols
+
+$$
+hG=i\theta e^{i\theta/2},\qquad hD=i\theta e^{-i\theta/2},\qquad D=-G^\dagger .
+$$
+
+At the even-grid Nyquist index $hG=-\pi$ and $hD=+\pi$. Both are real. Constants are the only kernel on both odd and even chains. The exact product $DG=-\theta^2/h^2$ follows on every Fourier mode. For a uniform linear problem the phase change $o\mapsto e^{-i\theta/2}o$ reduces streaming to the signed velocity equations with physical $k_\parallel=F\theta/h$. A pair of characteristics of speeds $\pm c$ therefore has frequencies $\pm c\theta/h$. The real half-step used for observing periodic samples has unit symbol at Nyquist. At Nyquist sampled data alone cannot distinguish the two signs of propagation.
+
+The open fourth-order staggered interior has $hG=i\kappa e^{i\theta/2}$ with $\kappa=2\sin(\theta/2)(1+\sin^2(\theta/2)/6)$. Its Nyquist ratio is $7/(3\pi)$ and its group velocity vanishes there. Every finite reflection-antisymmetric staggered stencil has $\kappa=2\sum_\ell d_\ell\sin((\ell+1/2)\theta)$, so $\kappa'(\pi)=0$. The spectral pair removes this source of phase error for the resolved harmonics. Variable coefficients, velocity quadrature, the velocity closure and time stepping still change the physical dispersion.
+
+## Staggered transport on reciprocal chains
+
+[Chain](chain.py) follows both directions of the supplied twist-and-shift links and rejects nonreciprocal maps. It assembles one chain of $N$ centres per path. Closed paths have $N$ faces, including the wrap, and use the exact staggered Fourier derivative above. Open paths have $N+1$ faces. A join has one odd state. Array copies on either side carry half its weight and the adjoint return averages their contributions. The transport operator gathers the unique faces and scatters the result to both copies. Internal joins have no absorbing term. Physical endpoints each carry a separate odd state.
+
+Sample the face geometry with local cubic interpolation within a turn. Interpolate the logarithm of the positive diagonal and Schur complement of the perpendicular metric. At the two supplied equilibrium endpoints average the field and the streaming factor. For the metric use $S(k_y,k_x)=(k_y,k_x+\Delta k_x)$ with the shear jump taken from the links. Set $M_R=(M_R^{raw}+S^T M_L^{raw} S)/2$ and $M_L=S^{-T}M_R S^{-1}$. This reconciles small quadrature differences at a shared magnetic surface. The construction assumes a common linear shear jump across turns and equivalent equilibrium traces. The kinetic mass and streaming current must agree at identified faces. Face gyroaverages must also agree when the vector potential, collisions or spatial loss use them.
+
+### Open SBP pair
+
+In cell units let $H_C,H_F$ denote the two diagonal spatial norms. Use the staggered interior gradient with taps $(1,-27,27,-1)/24$ from left to right. At the outer ends take the quadratic centre trace $(15,-10,3)/8$ and its reflection, and use the actual odd endpoints. Write these traces as $T_C,T_F$, and $B=\mathrm{diag}(-1,1)$. The closure rows in [Chain](chain.py) differentiate through degree two in both directions. The identity
+
+$$
+Q=H_F G,\qquad H_C D=T_C^T B T_F-Q^T
+$$
+
+holds over the complete unfolded chain. The open symbol at Nyquist has magnitude $7/3$ in cell units. The periodic exact-wavenumber result does not extend to this interior stencil.
+
+Write $z=h/M$, $a_F=-m_F\,\mathtt{upar}_F$ and $\Delta s$ for the physical cell length. Before boundary terms the weak rates $R_i=\Delta s H_i L_i M_i\dot x_i$ are
+
+$$
+R_F=-a_F Q z_C+L_{FC}z_C,\qquad R_C=Q^T a_F z_F-L_{FC}^T z_F.
+$$
+
+For the mirror map use the reflected velocity derivative plus the velocity diagonal, projected on the right to annihilate $\exp(-v^2/2)$. Apply it to $\sqrt{m_C}z_C$, multiply by the mirror coefficient, interpolate to faces and multiply by $\Delta s H_F\sqrt{m_F}$. The return uses the full transpose, including interpolation. These terms have zero real combined work. The projected derivative assumes an increasing uniform velocity grid with reflection-paired nodes and weights.
+
+For each physical end take $E=T_C z_C$, $O=T_F z_F$ at that end and $\sigma$ equal to minus the outward sign. The [energy factors](energy.py) use the local parity restrictions of the actual field response. In folded velocity coordinates $B_e B_o^T=a_F$ by singular decomposition of the energy-scaled streaming speed. Add
+
+$$
+\tfrac12 T_C^T(\sigma a_F O-B_e B_e^T E),\qquad
+\tfrac12 T_F^T(-\sigma a_F^T E-B_o B_o^T O).
+$$
+
+The work is $-(\|B_e^T E\|^2+\|B_o^T O\|^2)/2$. The sign assumes a positive active field metric and homogeneous incoming characteristics. It gives no guarantee of exact absorption or of zero reflection.
+
+## Dissipation in velocity
+
+A second issue appears after correcting the parallel phase. Free streaming produces progressively shorter scales in velocity. For uniform $F$ a harmonic gives the phase $-k_s v_R F v t$. The phase difference between neighbouring velocity cells changes at rate $|k_s|\,|v_R F|\Delta v$. On a finite grid this leads to recurrence. Mirror acceleration additionally transports structure between velocity cells at rate $|b|/\Delta v$.
+
+The reference uses the following explicit model for removal of unresolved velocity oscillations. This is a numerical closure and is independent of the physical collision operator. Let $p=8$, $R_p$ the unscaled forward difference on every complete $p+1$ point velocity window, $C_p=\binom{2p}{p}$, and define the row scaling and two rates on each parity grid by
+
+$$
+A_i=\frac{(m_i m_{i+p})^{1/4}}{\sqrt{C_p}},\qquad
+S=|v_R F|\Delta v,\qquad
+K=\frac{|b|}{p\Delta v}+\frac12\sqrt S\,|\partial_s|\,\sqrt S .
+$$
+
+On closed paths $|\partial_s|$ has multiplier $|\theta|/h$. On open paths it is formed from the singular values of the weighted first difference. Add the following term at each stage using the energy variable on that grid.
+
+$$
+L M\,\dot x_{\rm loss}=-R_p^\top A K A R_p z,\qquad
+\dot W_{\rm loss}=-\sum_r\| K_r^{1/2} A_r R_p z_r\|^2_{N_r}\le0 .
+$$
+
+The row scaling uses the geometric mean of the endpoint masses in the quadratic form. The binomial coefficient normalizes the mean squared symbol of $R_p$ to unity. The mirror coefficient is the magnitude of the symmetric part of the one-point biased derivative through $2p$ consecutive samples. The mixing coefficient sets the mean energy decay rate equal to the phase winding rate on a uniform grid with constant weights. This modelling choice and the order are experimental. A lower order also removed appreciable trapped and passing power in the pilot. The weights and coefficients are the same functions on every grid. No case label or reference result enters the operator.
+
+The form annihilates polynomials in $z$ below degree eight and its corresponding velocity moments vanish by transposition. It contributes no particle source and leaves a Maxwellian invariant. In a straight uniform slab the mixing part also vanishes on a parallel constant. When there are at most eight velocity nodes there is no complete difference window, so the form is identically zero. This matters when interpreting the two-velocity slab tests. Small undamped eigenpair residuals alone cannot certify the dispersion of the full operator. A separate check should include the loss in the velocity resolvent.
+
+## Singular origin
+
+For the origin derivation let $x=f/M$ in both sectors. Define the charge and face-current rows $Q=m_C u$ and $J=a_F u$ with species and velocity sums implied. The response to pressure is $H_e=I-\zeta\lambda(1+\lambda\zeta^\top m_C\zeta)^{-1}\zeta^\top m_C$, $\zeta=2\mu$, $\lambda=\beta B|F|/2$. With compression off use $H_e=I$. For kinetic electrons project out charge along $H_e^{-1}u$ divided by $QH_e^{-1}u$. Set $b=m_F^{-1}J^\top$ and $\sigma=Jb$. For current $r=Jx_o$ subtract $b(r-c)/\sigma$, where $c=\sum(r/\sigma)/\sum(1/\sigma)$ in electrostatics and $c=0$ in electromagnetics. Apply the same current correction to the unconstrained rate.
+
+In electrostatics $D Jx_o=0$ requires constant current. The multiplier $(r-c)/\sigma$ has zero mean, hence lies in the range of $G$ at every periodic resolution. Its power against constant current vanishes. Recover $\phi$ by dividing each nonconstant Fourier coefficient by the symbol of $G$ and fixing the surface mean. The reference projects the state and rate without reporting this potential. In electromagnetics the inductive multiplier has no mean constraint and acts against zero current. Adiabatic electrons instead require only total neutrality and the Boltzmann surface subtraction.
+
+## Coupled terms and limits
+
+The spatial volume loss maps each velocity parity to a common energy metric before taking fourth differences across the full path, with a positive harmonic mean on each row and an adjoint return. Uniform active harmonics have decay rate $\epsilon c\sin^8(\theta/2)/\Delta s$ with the mixture acoustic speed $c$.
+
+Even magnetic drifts act on their own grid. The odd Coriolis coupling uses cubic interpolation and the mass adjoint. Gradients and flow shear provide physical work. A pitch-only collision model uses the existing scattering operator. Full collisions use [the Landau pair form](landau.py) on each grid separately. This form requires a closed set of evolved species and full diffusion and drag. It compiles [the angular integral](rings.cpp) with g++ in a temporary directory on first use. Equal-temperature stationary states admit a work-sign test. Unequal-temperature exchange needs a separate analysis.
+
+## Nonlinear transfer
+
+Use the [perpendicular bracket](../../gyaradax/backends/jax/spectral.py) with the production Fourier padding. For $r=C,F$ let $w_r=N_r/h$ include half weights for the two copies of a linked face. Write $d_r$ for the local bracket coefficient and $s_r=\sqrt[3]{L_r d_r/(u_a M_r)}$ for its signed mass scaling. Multiply each argument by $s_r$ and multiply the weak output by $s_r/(L_r w_r)$. At a point with common weight the three factors cancel to $d_r/(u_a M_r)$. The second argument is the field lift $h_r-x_r=u_a M_r\chi_r$.
+
+Write $B_r(X,Y)$ for the weak perpendicular product on grid $r$ with unit coefficient. Let $(E,O)$ be the scaled state, $(U,V)$ the scaled field lift, and $P$ the centre-to-face map. Before the output scaling the two rates are
+
+$$
+R_C=B_C(E,U)+P^\top B_F(O,V),\qquad R_F=B_F(O,PU)+B_F(PE,V).
+$$
+
+The even-even term is pointwise in the interior. Only the even leg of a mixed interaction crosses grids. The transpose sums contributions from both copies of a shared face. In electrostatics $V=0$. On a closed line $P$ uses the symmetric cubic half-step with periodic indices. On an open chain start with cubic interpolation $J$ across all linked turns. Correct its first and last four rows so $P$ and $w_C^{-1}P^\top w_F$ both reproduce constants and linear functions. In cell units let $X,Y$ contain those two polynomials on centres and faces. At each end the defect $D=w_C X-J^\top w_F Y$ has support on five centres and satisfies $X^\top D=0$ there. With $U_e$ the first four rows of $Y$ in local coordinates and $W_e$ their face weights, the correction is $U_e(U_e^\top W_e U_e)^{-1}D^\top$. Use the reflected correction on the right.
+
+At either end each Fourier mode is open or linked. When all three modes of a triad have the same weight, multiply the pointwise product by that weight. Otherwise label the two legs of the same type $X,Y$ and the remaining leg $Z$. On the four affected planes use the symmetric weak form
+
+$$
+G(X,Y,Z)=\sum_i w_{Z,i}X_iY_iZ_i+\left(\frac14\sum_i Z_i\right)\sum_j(w_{X,j}-w_{Z,j})X_jY_j .
+$$
+
+The grouping is independent of which leg is the output. For $Z=1$ the form reduces to the $w_X$ inner product. The two sets of four endpoint weights have equal sums on each grid, so any two constant inputs return the correct weak weight on the third leg. Applying this same form in all permutations preserves the cancellation of nonlinear work against the energy variables. Cross-group corrections can still change smooth profiles near physical ends. The pointwise product uses the sampled parallel grid, so frequencies beyond its cutoff can alias. On an even periodic grid the symmetric half-step annihilates the alternating centre profile at faces. CB8 tests the sampled even-even product and constant slab rates on both grids.
+
+## Sampling and diagnostics
+
+[The sampling adapter](evolution.py) converts centre-sampled input to the two parity grids. On a closed path it shifts the odd part by a real orthogonal spectral half-step. On an open path it uses the minimum-second-difference right inverse of cubic face-to-centre sampling. The adapter reverses the observation map for scoring. The registered packet scorer retains its collocated flux diagnostics and thresholds. The separate `staggered_budget` uses both parity norms, characteristic end loss and the entries of $Q$ across the interior cuts. CB5 seeds the staggered arrays directly and advances the same electromagnetic system as P4.
+
+## Fully discrete energy
+
+In any fixed closed linear lossless sector let $K$ denote the positive free-energy matrix and $A$ the generator. Form $B=K^{1/2}AK^{-1/2}$. If $B^*=-B$, $B$ has an orthogonal modal basis. For one imaginary eigenvalue $i\omega$, the RK4 factor satisfies
+
+$$
+|R(i y)|^2=1-y^6(8-y^2)/576,\quad y=\omega\Delta t.
+$$
+
+For an isolated undamped characteristic this gives $\Delta t\,\pi|c|/h\le 2\sqrt2$ on even grids. Under the closed-sector RK bound the energy of every state is nonincreasing. This bound applies to the closed lossless sector. A nonpositive work rate alone gives no such RK guarantee for a nonnormal operator.

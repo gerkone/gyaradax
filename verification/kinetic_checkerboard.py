@@ -21,6 +21,8 @@ from verification.checkerboard_theory import (
     kinetic_roots,
 )
 
+CB7_K = 0.25
+
 
 def _error(actual, expected):
     return np.max(abs(actual - expected)) / max(1.0, np.max(abs(expected)))
@@ -59,7 +61,7 @@ def _probe(chain, method, strength, point, grid, scale, states, shear=0.0):
     return values
 
 
-def _matrices(chain, method, strength, k, me, q, shear):
+def _matrices(chain, method, strength, k, me, q, shear, experiment):
     """Probe every column of the periodic two-velocity slab, including local FLR variation."""
     n = chain.size
     point = wave_theory.model("K2", k=k, me=me)
@@ -68,11 +70,13 @@ def _matrices(chain, method, strength, k, me, q, shear):
     theta = 2 * np.pi * ((np.arange(n) + 0.5) / n - 0.5)
     radius = k * np.sqrt(1 + (shear * theta) ** 2)
     form = chain.form(method)
-    b, polar, field, central, loss = electrostatic_stage(chain, form, radius, me, scale, strength)
+    reference = electrostatic_stage if experiment is None else experiment.electrostatic
+    probe = _probe if experiment is None else experiment.probe
+    b, polar, field, central, loss = reference(chain, form, radius, me, scale, strength)
     # all four velocity nodes have the same kinetic mass
     lift = charge_response(k, me, 2, 1, 2.0)[2].item(0)
     states = lift * np.eye(4 * n).reshape(4 * n, n, 2, 2, 1).transpose(0, 2, 3, 4, 1)
-    phi, free, damped = _probe(chain, method, strength, point, grid, scale, states, shear)
+    phi, free, damped = probe(chain, method, strength, point, grid, scale, states, shear)
 
     def matrix(a):
         return np.moveaxis(a, -1, 1).reshape(4 * n, 4 * n).T / lift
@@ -95,10 +99,12 @@ def _trace(generator, initial, times):
     return np.stack(path)
 
 
-def separation(chain, method, strength, k, me):
+def separation(chain, method, strength, k, me, *, experiment=None):
     """CB6. Differential damping of cancelling gyroaveraged ion and electron charges."""
     n = chain.size
-    errors, b, polar, field, total, reference = _matrices(chain, method, strength, k, me, 1, 0)
+    errors, b, polar, field, total, reference = _matrices(
+        chain, method, strength, k, me, 1, 0, experiment
+    )
     seed = carrier(chain)
     initial = (seed[:, None] * np.array([1, 1, -1, -1]) / (2 * b)).ravel()
     speed_ratio = 1 / np.sqrt(me)
@@ -159,7 +165,7 @@ def _gaussian(point, kpar):
     gyro = np.array([s[1] * wave_theory.gyro(point.k, s, y)[0] for s in point.species])
     b = gyro[:, None, :] * np.sqrt(np.tile(wx, 2)[:, None] * wy / 2)
     roots, _ = kinetic_roots(point, kpar, v, np.sqrt(y), b, 2 - np.sum(b**2))
-    matrix, moments = wave_theory.response(point, roots[0], drift_kpar=kpar)
+    matrix, moments = wave_theory.response(point, roots[0], kpar=abs(kpar))
     if not abs(matrix[0, 0]) < 1e-10:
         raise ValueError("Gaussian dispersion root failed the wave response check")
     return _branch(roots, -moments[len(wave_theory.MOMENTS), 0])
@@ -187,9 +193,9 @@ def velocity_options(parser):
     parser.add_argument("--nmu", type=int, default=64, help="CB7 perpendicular velocity cells")
 
 
-def dispersion(chain, method, strength, me, nvpar, nmu):
+def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None):
     """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
-    point = wave_theory.model("K7", k=0.25)
+    point = wave_theory.model("K7", k=CB7_K)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
     if nvpar < 2 or nmu < 1:
         raise ValueError("CB7 requires nvpar >= 2 and nmu >= 1")
@@ -210,7 +216,8 @@ def dispersion(chain, method, strength, me, nvpar, nmu):
             gaussian = {"unresolved": str(exc)}
         return branch, gaussian, lift * velocity
 
-    modes = list(kinetic_modes(chain))
+    probe = _probe if experiment is None else experiment.probe
+    modes = list(kinetic_modes(chain) if experiment is None else experiment.modes())
     states, rows = [], []
     for label, harmonic, k, profile in modes:
         effective = scale * k
@@ -220,6 +227,8 @@ def dispersion(chain, method, strength, me, nvpar, nmu):
             target, gaussian_physical, _ = references(physical)
         except ValueError as exc:
             raise FloatingPointError(f"Unresolved {label} dispersion root: {exc}") from exc
+        if experiment is not None:
+            velocity = experiment.lift(velocity, profile)
         states.append(velocity[..., None] * profile)
         rows.append(
             {
@@ -240,7 +249,7 @@ def dispersion(chain, method, strength, me, nvpar, nmu):
                 "k": point.k,
             }
         )
-    phi, free, total = _probe(chain, method, strength, point, grid, scale, states)
+    phi, free, total = probe(chain, method, strength, point, grid, scale, states)
     for i, (_, _, _, profile) in enumerate(modes):
         row = rows[i]
         lam = row["discrete"]["gamma"] - 1j * row["discrete"]["omega"]
@@ -270,7 +279,7 @@ def dispersion(chain, method, strength, me, nvpar, nmu):
     return rows
 
 
-def transfer(chain, method, strength):
+def transfer(chain, method, strength, *, experiment=None):
     """CB8. Multiply the two N3 parent profiles and check the full bracket and zonal field.
 
     Both are local along the line. The closure enters only through the carrier.
@@ -286,6 +295,13 @@ def transfer(chain, method, strength):
         disp_par=strength if native else None,
     )
     ops = create_ops(stage_coefficients(g, p), p)
+
+    def evaluate(u):
+        rate = ops.nonlinear_term_iii(u, ops.compute_fields(u, g, p)[0])
+        return rate, ops.compute_fields(rate, g, p)[0]
+
+    if experiment is not None:
+        evaluate = experiment.transfer(g, p)
     initial, potential, rhs = coupling.zonal_triad(g)
     target = rhs(0, initial.ravel()).reshape(initial.shape)
     coefficient = potential(target)[2]
@@ -298,8 +314,8 @@ def transfer(chain, method, strength):
         state[..., 3, 1] *= a
         state[..., 1, 1] *= np.conj(b)
         u = jnp.asarray(state)
-        rate = ops.nonlinear_term_iii(u, ops.compute_fields(u, g, p)[0])
-        zonal = np.asarray(ops.compute_fields(rate, g, p)[0][:, 4, 0])
+        rate, field = evaluate(u)
+        zonal = np.asarray(field[:, 4, 0])
         if not np.isfinite(rate).all() or not np.isfinite(zonal).all():
             raise FloatingPointError("Nonfinite zonal transfer")
         expected = result.copy()
@@ -315,11 +331,13 @@ def transfer(chain, method, strength):
     return rows
 
 
-def connection(chain, method, strength, k, me, shear):
+def connection(chain, method, strength, k, me, shear, *, experiment=None):
     """CB9. Check local shear response and inverse connection-length scaling at fixed metric."""
     rows = []
     for q in (1, 4):
-        errors, b, polar, phi, stage, _ = _matrices(chain, method, strength, k, me, q, shear)
+        errors, b, polar, phi, stage, _ = _matrices(
+            chain, method, strength, k, me, q, shear, experiment
+        )
         if q == 1:
             baseline = stage
         seed = carrier(chain)

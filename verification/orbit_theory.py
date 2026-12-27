@@ -154,7 +154,7 @@ def shell_parameters(meta):
 def midplane_intervals(meta):
     """Check the M3 launch and count velocity intervals across its positive support."""
     centre, width = shell_parameters(meta)
-    if centre + width > meta["vpmax"]**2:
+    if centre + width > meta["vpmax"] ** 2:
         raise ValueError("Shell exceeds the velocity box")
     span = np.sqrt(centre + width) - np.sqrt(max(0, centre - width))
     intervals = span * meta["nvpar"] / (2 * meta["vpmax"])
@@ -375,7 +375,7 @@ def packet_results(d, ref):
         energy = abs(y) ** 2
         h, mv = y[:, None, :], np.array([abs(c)])
     weights = np.ones(ns)
-    if m["parallel_closure"] == "sbp_4_2_linked":
+    if m.get("scoring_norm", m["parallel_closure"]) == "sbp_4_2_linked":
         weights[:4] = np.array([433, 285, 451, 367]) / 384
         weights[-4:] = weights[:4][::-1]
     weighted = energy * np.tile(weights, length) / ns
@@ -419,6 +419,14 @@ def packet_results(d, ref):
 def mirror_results(d, ref):
     m, t, y = d["meta"], d["t"], d["y"]
     s, v, _ = grid(m)
+    high = abs(np.fft.fftfreq(len(s))) >= 3 / 8
+
+    def power(signal):
+        coeff = np.fft.fft(signal, axis=-1, norm="ortho")[..., high]
+        return np.sum(abs(coeff) ** 2, axis=(1, 2)) / np.sum(abs(ref[0]) ** 2)
+
+    yield "upper_band_power", np.max(power(ref)), np.max(power(y))
+    yield "upper_band_error_power", 0.0, np.max(power(y - ref))
     if m["case"] in ("M2", "M4"):
         z = v[:, None] + 1j * OMEGA * s
         centroid = np.sum(abs(y) ** 2 * z, axis=(1, 2)) / np.sum(abs(y) ** 2, axis=(1, 2))

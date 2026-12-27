@@ -147,7 +147,9 @@ def sample_count(point, end):
     return samples
 
 
-def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=None):
+def run(
+    point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=None, integrator=integrate
+):
     start, end, rec = window(point, grid)
     g, p, pre = setup(point, grid, damping, strength, substeps)
     vp = g["vpgr"][:, None]
@@ -184,7 +186,7 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
         return jnp.concatenate((amps, moments.ravel()))
 
     samples = sample_count(point, end)
-    final, trace, dt = integrate(initial, g, p, pre, end, samples, safety, observe, substeps)
+    final, trace, dt = integrator(initial, g, p, pre, end, samples, safety, observe, substeps)
     meta = dict(
         code="gyaradax",
         model=asdict(point),
@@ -210,7 +212,9 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
     )
 
 
-def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None):
+def collide(
+    point, grid, damping, strength, safety, amplitude, *, substeps=None, integrator=integrate
+):
     """Two perpendicular counterpropagating shear waves, at two drive amplitudes."""
     if not np.isfinite(amplitude) or amplitude <= 0:
         raise ValueError("N1 requires positive finite amplitude")
@@ -246,7 +250,7 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
 
     traces = []
     for scale in (amplitude, amplitude / 2):
-        _, signal, dt = integrate(scale * u, g, p, pre, period, 32, safety, observe, substeps)
+        _, signal, dt = integrator(scale * u, g, p, pre, period, 32, safety, observe, substeps)
         traces.append(signal)
     meta = dict(
         code="gyaradax",
@@ -264,7 +268,7 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
 
 
-def run_wave(args, *, substeps=None):
+def run_wave(args, *, substeps=None, integrator=integrate):
     from verification import wave_theory as wt
 
     nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
@@ -290,7 +294,12 @@ def run_wave(args, *, substeps=None):
         if args.case != "K4" or args.drive is not None:
             raise ValueError("--threshold selects the K4 drives automatically")
         traces = [
-            run(wt.model("K4", drive=f, **config), *options, substeps=substeps)
+            run(
+                wt.model("K4", drive=f, **config),
+                *options,
+                substeps=substeps,
+                integrator=integrator,
+            )
             for f in (0.9, 0.97, 1.0, 1.03, 1.1)
         ]
         data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
@@ -300,6 +309,10 @@ def run_wave(args, *, substeps=None):
     point = wt.model(args.case, drive=args.drive, **config)
     if args.case == "N1":
         return collide(
-            point, *options, 8.0 if args.amplitude is None else args.amplitude, substeps=substeps
+            point,
+            *options,
+            8.0 if args.amplitude is None else args.amplitude,
+            substeps=substeps,
+            integrator=integrator,
         )
-    return run(point, *options, substeps=substeps)
+    return run(point, *options, substeps=substeps, integrator=integrator)

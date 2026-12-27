@@ -12,6 +12,10 @@ A case specifies initial conditions, an observable and a prediction derived from
 | [C4 and C5](../docs/validation/relaxation.md) | Initial flow and temperature exchange rates |
 | [Coupling](../docs/validation/coupling.md) | Signed fluxes, rotation and closed triad dynamics |
 
+## Parallel dynamics
+
+Use the [parallel verification guide](parallel/README.md) for all-harmonic kinetic and electromagnetic dispersion, driven ITG thresholds, screening, dissipation, nonuniform transit coordinates and parallel triads. The [staggered reference](staggered/README.md) also runs the shared orbit, wave and checkerboard cases. Both are verification tools with no production closure registration.
+
 ## Run a case
 
 From the checkout root, use the same Python environment as the solver.

@@ -440,3 +440,181 @@ def test_checkerboard_rejects_mismatched_volume(monkeypatch):
     checks = cb.suite(12, "curvature", 0.1, cases=("CB6",))["checks"]
     assert checks["CB6 central"] and checks["CB6 field"]
     assert not checks["CB6 damping"]
+
+
+def test_parallel_winding_and_critical_drive():
+    from verification.common import winding
+    from verification.parallel import dispersion, response
+    from verification.wave_theory import marginal
+
+    box = dispersion.Window()
+    w = box.contour(512)
+    count, moment = winding((w - 1j) * (w - 1 - 2j) * (w + 1j), w)
+    assert count == 2
+    assert moment == pytest.approx(1 + 3j, abs=1e-4)
+    with pytest.raises(ValueError, match="Singular"):
+        winding(w - w[0], w)
+    with pytest.raises(ValueError, match="Underresolved"):
+        winding(np.where(np.arange(len(w)) == 1, -1.0, 1.0), w)
+    zeta, _ = marginal(0.5)
+    for j in (1, 3):
+        slab = response.model("K4", drive=j)
+        assert abs(slab.dielectric(j, j * zeta)[0, 0]) < 1e-12
+    slab = response.model("K4", drive=1.2)
+    count, root = dispersion.continuum(slab, 1, box)
+    assert count == 1 and box.contains(root)
+    assert dispersion.continuum(slab, 2, box) == (0, None)
+    # a real growth threshold with an independently known displacement
+    onset = dispersion.boundary(slab, 3, np.array([[-3.0]]), np.eye(1), -0.15, 1.0e-6)
+    assert onset["relative_shift"] == pytest.approx(0.050001)
+    assert "unresolved" in dispersion.boundary(slab, 3, np.zeros((1, 1)), np.eye(1), -9.0, 1e-6)
+
+
+@pytest.mark.parametrize("name,n", [("AB", 8), ("K7", 9)])
+def test_parallel_blocks(monkeypatch, name, n):
+    from verification.parallel import dispersion, harmonics, probe, response
+
+    slab = response.model(name)
+    ref = response.Discrete(slab, 10, 2, 4.0)
+    op = probe.operator(slab, {"ns": n, "nvpar": 10, "nmu": 2, "vpmax": 4.0}, 0.1)
+    speed = harmonics.acoustic(ref)
+    monkeypatch.setattr(dispersion, "continuum", lambda *_: (0, None))
+
+    def measure(block, j):
+        return harmonics.compare(
+            ref, block, j, n, 0.1, speed, dispersion.Window(), [1 + 0.5j], 0.01
+        )
+
+    blocks = dict(probe.blocks(op, ref))
+    assert list(blocks) == list(range(n // 2 + 1))
+    for j, block in blocks.items():
+        row = measure(block, j)
+        assert max(row["errors"].values()) < 1e-10
+        assert row["checks"]["velocity nonpositive"] and row["checks"]["spatial nonpositive"]
+        assert row["spatial"]["charge_source"] < 1.0e-10
+        if name == "AB":
+            assert row["checks"]["conservative work"]
+    assert row["velocity"]["min_rate"] < 0
+    assert not row["checks"]["screening velocity"]
+    altered = replace(block, conservative=block.conservative + np.eye(len(ref.mass)), leakage=1.0)
+    bad = measure(altered, j)
+    assert not bad["checks"]["generator"]
+    assert not bad["checks"]["leakage"]
+    assert not bad["checks"]["forced"]
+    assert not bad["checks"]["undamped count"]
+
+
+def test_parallel_wrapped_zonal_transfer():
+    from verification.parallel.triads import triads
+
+    result = triads(8, zonal=True, em=True)
+    assert all(result["checks"].values())
+    assert len(result["rows"]) == 4 * 8**2
+    for row in result["rows"]:
+        if row["parents"] == [4, 4] and row["parities"] == [1, 1]:
+            assert row["wrapped"]
+            assert row["sampled_error"] == pytest.approx(2)
+            assert row["galerkin_error"] == pytest.approx(1)
+            break
+    else:
+        pytest.fail("Missing odd-odd Nyquist product")
+
+
+def test_parallel_transit_refinement():
+    from verification.parallel.geometry import transit
+
+    points = [
+        transit({"ns": n, "nvpar": 4, "nmu": 2, "vpmax": 3.0}, 0.4, coupled=True) for n in (10, 18)
+    ]
+    assert all(all(row["checks"].values()) for row in points)
+    for key in ("error", "upper_error"):
+        assert points[1][key] < points[0][key] / 5
+
+
+def test_parallel_unresolved_exit(monkeypatch, tmp_path):
+    from verification.parallel import __main__ as driver
+
+    def result(args, n, name):
+        return {"error": np.nan if n == 8 else 1 / n, "checks": {"field": True}}, ["error"]
+
+    monkeypatch.setattr(driver, "run", result)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["parallel", "--out", str(tmp_path), "--ns", "8", "--ns", "9", "--ns", "10", "passive"],
+    )
+    assert driver.main() == 1
+    reports = [json.loads((tmp_path / f"passive-{n}.json").read_text()) for n in (8, 9, 10)]
+    assert [r["status"] for r in reports] == ["fail", "pass", "fail"]
+    assert "reason" in reports[0]
+    assert reports[2]["from_ns"] == 8
+    assert not reports[2]["checks"]["refinement resolved"]
+
+
+def test_mirror_band_power():
+    from verification import orbit_run, orbit_theory
+
+    meta = orbit_run.configuration("M1", ns=16, nvpar=8)
+    t = np.array([0.0, 1.0])
+    ref = orbit_theory.exact(meta, t)
+    y = ref.copy()
+    y[1] += (-1.0) ** np.arange(16) * np.linalg.norm(ref[0]) / np.sqrt(ref[0].size)
+    rows = {k: v for k, _, v in orbit_theory.mirror_results({"meta": meta, "t": t, "y": y}, ref)}
+    assert rows["upper_band_error_power"] == pytest.approx(1.0)
+
+
+def test_cb7_growing_edge_and_staggered_residual():
+    from verification import wave_run, wave_theory
+    from verification.checkerboard_theory import charge_response, growing_drift, kinetic_roots
+    from verification.staggered import Reference
+    from verification.staggered.checkerboards import Checkerboards, unpack
+
+    me = 0.000272
+    point = wave_theory.model("K7", k=0.25)
+    point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
+    kpar = 0.1 * np.sqrt(me) * 18
+    root, electron = growing_drift(point, kpar)
+    assert root == pytest.approx(0.978434577 + 0.475829749j)
+    assert electron == pytest.approx(-0.33575871 - 0.40746531j)
+
+    grid = {"ns": 36, "nvpar": 6, "nmu": 8, "vpmax": 4.0}
+    g, p, _ = wave_run.setup(point, grid, "curvature", 0.0, 1, ffun=kpar / (36 * np.pi))
+    op = Reference(g, p, strength=0.0, constrain_origin=False)
+    v, u, lift, b, polar = charge_response(point.k, me, 6, 8, 4.0)
+    roots, velocity = kinetic_roots(point, kpar, v, u, b, polar)
+    omega = roots[0]
+    velocity *= lift
+    profile = (-1.0 + 0j) ** np.arange(36)
+    x = Checkerboards.lift(velocity, profile)[..., None] * profile
+    value, residuals = op.mode_estimate(unpack(x[..., None, None]), 0)
+    assert complex(value) == pytest.approx(-1j * omega)
+    assert max(map(float, residuals.values())) < 1e-10
+
+
+def test_staggered_refinement_exit_status(monkeypatch, tmp_path):
+    from verification.staggered import __main__ as driver
+
+    def check(n, *args):
+        row = {"case": "CB5", "c": 1, "seeded": False, "energy_error": n / 100}
+        return {"ns": n, "checks": {"budget": True}, "rows": [row]}
+
+    monkeypatch.setattr(driver, "checker", check)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "staggered",
+            "--out",
+            str(tmp_path),
+            "--ns",
+            "16",
+            "--ns",
+            "17",
+            "--ns",
+            "32",
+            "slab",
+        ],
+    )
+    assert driver.main() == 1
+    assert "refinement" not in json.loads((tmp_path / "slab-17.json").read_text())
+    report = json.loads((tmp_path / "slab-32.json").read_text())
+    assert report["status"] == "fail"
+    assert report["refinement"] == {"from_ns": 16, "checks": {"packet c=1": False}}
