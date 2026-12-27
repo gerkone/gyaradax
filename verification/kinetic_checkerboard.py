@@ -36,29 +36,69 @@ def _energy_growth(chain, b, polar, total):
     return eigvalsh(power + power.conj().T, weight)[-1] / np.linalg.norm(total, 2)
 
 
-def _probe(chain, method, strength, point, grid, scale, states, shear=0.0):
-    """Measure fields and both RHS operators on a batch of physical distributions."""
+class Production:
+    """Supply collocated launches, reference matrices and measurements to CB1 and CB6 to CB9."""
 
-    def setup(d):
-        g, p, pre = wave_run.setup(
-            point, grid, method, d, 1, chain.closure, ffun=scale, shear=shear
-        )
-        return g, p, create_ops(pre, p)
+    def __init__(self, chain):
+        self.chain = chain
 
-    g, p, ops = setup(strength)
-    _, undamped, free = setup(0.0) if strength else (g, p, ops)
+    electrostatic = staticmethod(electrostatic_stage)
 
-    def stage(state):
-        f = state[..., None, None]
-        phi = ops.compute_fields(f, g, p)[0]
-        central = free.linear_rhs(f, phi, undamped)
-        total = ops.linear_rhs(f, phi, p)
-        return phi[:, 0, 0], central[..., 0, 0], total[..., 0, 0]
+    def modes(self):
+        return kinetic_modes(self.chain)
 
-    values = jax.device_get(jax.jit(jax.vmap(stage))(jnp.asarray(states, dtype=jnp.complex128)))
-    if not all(np.isfinite(v).all() for v in values):
-        raise FloatingPointError("Nonfinite kinetic probe")
-    return values
+    @staticmethod
+    def lift(velocity, profile):
+        return velocity
+
+    @staticmethod
+    def transfer(g, p):
+        ops = create_ops(stage_coefficients(g, p), p)
+
+        def evaluate(u):
+            rate = ops.nonlinear_term_iii(u, ops.compute_fields(u, g, p)[0])
+            return rate, ops.compute_fields(rate, g, p)[0]
+
+        return evaluate
+
+    @staticmethod
+    def driven(g, p, pre, dt, substeps):
+        from verification.sbp_slab import evolve
+
+        ops = create_ops(pre, p)
+
+        def potential(u):
+            return ops.compute_fields(u, g, p)[0][:, 0, 0]
+
+        def step(u):
+            return evolve(u, g, p, pre, dt, substeps)
+
+        return potential, step
+
+    @staticmethod
+    def probe(chain, method, strength, point, grid, scale, states, shear=0.0):
+        """Measure fields and both RHS operators on a batch of physical distributions."""
+
+        def setup(d):
+            g, p, pre = wave_run.setup(
+                point, grid, method, d, 1, chain.closure, ffun=scale, shear=shear
+            )
+            return g, p, create_ops(pre, p)
+
+        g, p, ops = setup(strength)
+        _, undamped, free = setup(0.0) if strength else (g, p, ops)
+
+        def stage(state):
+            f = state[..., None, None]
+            phi = ops.compute_fields(f, g, p)[0]
+            central = free.linear_rhs(f, phi, undamped)
+            total = ops.linear_rhs(f, phi, p)
+            return phi[:, 0, 0], central[..., 0, 0], total[..., 0, 0]
+
+        values = jax.device_get(jax.jit(jax.vmap(stage))(jnp.asarray(states, dtype=jnp.complex128)))
+        if not all(np.isfinite(v).all() for v in values):
+            raise FloatingPointError("Nonfinite kinetic probe")
+        return values
 
 
 def _matrices(chain, method, strength, k, me, q, shear, experiment):
@@ -70,13 +110,13 @@ def _matrices(chain, method, strength, k, me, q, shear, experiment):
     theta = 2 * np.pi * ((np.arange(n) + 0.5) / n - 0.5)
     radius = k * np.sqrt(1 + (shear * theta) ** 2)
     form = chain.form(method)
-    reference = electrostatic_stage if experiment is None else experiment.electrostatic
-    probe = _probe if experiment is None else experiment.probe
-    b, polar, field, central, loss = reference(chain, form, radius, me, scale, strength)
+    b, polar, field, central, loss = experiment.electrostatic(
+        chain, form, radius, me, scale, strength
+    )
     # all four velocity nodes have the same kinetic mass
     lift = charge_response(k, me, 2, 1, 2.0)[2].item(0)
     states = lift * np.eye(4 * n).reshape(4 * n, n, 2, 2, 1).transpose(0, 2, 3, 4, 1)
-    phi, free, damped = probe(chain, method, strength, point, grid, scale, states, shear)
+    phi, free, damped = experiment.probe(chain, method, strength, point, grid, scale, states, shear)
 
     def matrix(a):
         return np.moveaxis(a, -1, 1).reshape(4 * n, 4 * n).T / lift
@@ -99,8 +139,9 @@ def _trace(generator, initial, times):
     return np.stack(path)
 
 
-def separation(chain, method, strength, k, me, *, experiment=None):
+def separation(experiment, method, strength, k, me):
     """CB6. Differential damping of cancelling gyroaveraged ion and electron charges."""
+    chain = experiment.chain
     n = chain.size
     errors, b, polar, field, total, reference = _matrices(
         chain, method, strength, k, me, 1, 0, experiment
@@ -193,8 +234,9 @@ def velocity_options(parser):
     parser.add_argument("--nmu", type=int, default=64, help="CB7 perpendicular velocity cells")
 
 
-def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None):
+def dispersion(experiment, method, strength, me, nvpar=32, nmu=64):
     """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
+    chain = experiment.chain
     point = wave_theory.model("K7", k=CB7_K)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
     if nvpar < 2 or nmu < 1:
@@ -216,8 +258,7 @@ def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None
             gaussian = {"unresolved": str(exc)}
         return branch, gaussian, lift * velocity
 
-    probe = _probe if experiment is None else experiment.probe
-    modes = list(kinetic_modes(chain) if experiment is None else experiment.modes())
+    modes = list(experiment.modes())
     states, rows = [], []
     for label, harmonic, k, profile in modes:
         effective = scale * k
@@ -227,8 +268,7 @@ def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None
             target, gaussian_physical, _ = references(physical)
         except ValueError as exc:
             raise FloatingPointError(f"Unresolved {label} dispersion root: {exc}") from exc
-        if experiment is not None:
-            velocity = experiment.lift(velocity, profile)
+        velocity = experiment.lift(velocity, profile)
         states.append(velocity[..., None] * profile)
         rows.append(
             {
@@ -249,7 +289,7 @@ def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None
                 "k": point.k,
             }
         )
-    phi, free, total = probe(chain, method, strength, point, grid, scale, states)
+    phi, free, total = experiment.probe(chain, method, strength, point, grid, scale, states)
     for i, (_, _, _, profile) in enumerate(modes):
         row = rows[i]
         lam = row["discrete"]["gamma"] - 1j * row["discrete"]["omega"]
@@ -279,11 +319,12 @@ def dispersion(chain, method, strength, me, nvpar=32, nmu=64, *, experiment=None
     return rows
 
 
-def transfer(chain, method, strength, *, experiment=None):
+def transfer(experiment, method, strength):
     """CB8. Multiply the two N3 parent profiles and check the full bracket and zonal field.
 
     Both are local along the line. The closure enters only through the carrier.
     """
+    chain = experiment.chain
     n = chain.size
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=2, ny=2, electromagnetic=False)
     native = chain.closure == "native"
@@ -294,14 +335,7 @@ def transfer(chain, method, strength, *, experiment=None):
         sbp_disp=None if native else strength,
         disp_par=strength if native else None,
     )
-    ops = create_ops(stage_coefficients(g, p), p)
-
-    def evaluate(u):
-        rate = ops.nonlinear_term_iii(u, ops.compute_fields(u, g, p)[0])
-        return rate, ops.compute_fields(rate, g, p)[0]
-
-    if experiment is not None:
-        evaluate = experiment.transfer(g, p)
+    evaluate = experiment.transfer(g, p)
     initial, potential, rhs = coupling.zonal_triad(g)
     target = rhs(0, initial.ravel()).reshape(initial.shape)
     coefficient = potential(target)[2]
@@ -331,8 +365,9 @@ def transfer(chain, method, strength, *, experiment=None):
     return rows
 
 
-def connection(chain, method, strength, k, me, shear, *, experiment=None):
+def connection(experiment, method, strength, k, me, shear):
     """CB9. Check local shear response and inverse connection-length scaling at fixed metric."""
+    chain = experiment.chain
     rows = []
     for q in (1, 4):
         errors, b, polar, phi, stage, _ = _matrices(

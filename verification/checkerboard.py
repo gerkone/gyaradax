@@ -20,7 +20,7 @@ from gyaradax.operators.precompute import stage_coefficients
 from verification import kinetic_checkerboard as kinetic
 from verification import orbit_run, orbit_theory, wave_run, wave_theory
 from verification.checkerboard_theory import Chain, Polarizations, carrier
-from verification.sbp_slab import evolve, relink
+from verification.sbp_slab import relink
 
 
 def _fit(time, signal):
@@ -37,14 +37,12 @@ def _fit(time, signal):
 
 def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1, experiment=None):
     """CB1. Evolve separate physical and spurious launches to resolve transfer."""
-    chain = Chain(ns, closure=closure)
     if experiment is None:
-        if chain.spurious.shape[1] != 1:
+        experiment = kinetic.Production(Chain(ns, closure=closure))
+        if experiment.chain.spurious.shape[1] != 1:
             raise ValueError("CB1 requires exactly one nonconstant null mode")
-        seed = chain.spurious[:, 0]
-    else:
-        chain = experiment.chain
-        seed = carrier(chain)
+    chain = experiment.chain
+    seed = carrier(chain)
     profiles = np.stack((np.ones(ns), seed))
     point = wave_theory.model("K7")
     w = wave_theory.frequency(point)
@@ -55,20 +53,12 @@ def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1, exp
     fm = np.exp(-(vp**2) - y) / np.pi**1.5
     velocity = fm * wave_theory.distribution(point, w, vp, y)[0]
     initial = jnp.asarray((velocity[..., None] * profiles[:, None, None, :])[..., None, None])
-    ops = create_ops(pre, p)
     if not isinstance(step_factor, int) or step_factor < 1:
         raise ValueError("Expected a positive timestep subdivision factor")
     substeps = step_factor * ((ns + 31) // 32)
     dt = 1 / (32 * substeps)
 
-    def potential(u):
-        return ops.compute_fields(u, geom, p)[0][:, 0, 0]
-
-    def step(u):
-        return evolve(u, geom, p, pre, dt, substeps)
-
-    if experiment is not None:
-        potential, step = experiment.driven(geom, p, dt, substeps)
+    potential, step = experiment.driven(geom, p, pre, dt, substeps)
 
     def advance(u, _):
         return step(u), potential(u)
@@ -428,7 +418,7 @@ def suite(
     for chain in (Chain(ns, *shape, closure) for shape in shapes):
         attempt(_label(chain.blocks, chain.closed), slab_cases, chain, method, strength, waves)
     rows = [r for r in rows if r["case"] in (*cases, "operator", "unresolved")]
-    slab = Chain(ns, closure=closure)
+    slab = kinetic.Production(Chain(ns, closure=closure))
     if "CB6" in cases:
         attempt("CB6", lambda: [kinetic.separation(slab, method, strength, kperp, me)])
     if "CB7" in cases:

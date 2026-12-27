@@ -655,6 +655,8 @@ def test_parallel_resolves_electron_scale_and_small_channels():
     count, excluded = dispersion.coverage(np.array([root]), 1, narrow)
     assert count == 0
     np.testing.assert_array_equal(excluded, [root])
+    mixture = response.model("K3")
+    assert dispersion.continuum(mixture, 1, dispersion.Window.for_slab(mixture)) == (0, None)
     field = np.array([[0.1, 8.0], [1.0e-3, 1.0]])
     changed = field.copy()
     changed[1, 0] *= 1.25

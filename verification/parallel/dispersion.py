@@ -62,25 +62,30 @@ def continuum(slab, j, box):
     def determinant(w, order):
         return np.linalg.det(slab.dielectric(j, scale * w, order))
 
+    def sample(w, order):
+        if slab.point.drift:
+            return np.concatenate([determinant(w[i : i + 64], order) for i in range(0, len(w), 64)])
+        return np.array([determinant(z, order) for z in w])
+
     def integrate(order, steps):
         contour = box.contour(steps)
-        if slab.point.drift:
-            values = np.concatenate(
-                [determinant(contour[i : i + 64], order) for i in range(0, len(contour), 64)]
-            )
-        else:
-            values = np.array([determinant(w, order) for w in contour])
+        values = sample(contour, order)
+        # resolve rapid phase changes from weakly damped zeros close to an edge
+        for _ in range(12):
+            if not np.isfinite(values).all() or np.any(values == 0):
+                raise ValueError("Singular dispersion contour")
+            jump = np.abs(np.log(np.roll(values, -1) / values))
+            edges = np.flatnonzero(jump >= np.pi / 4)
+            if not len(edges):
+                break
+            mid = (contour[edges] + contour[(edges + 1) % len(contour)]) / 2
+            contour = np.insert(contour, edges + 1, mid)
+            values = np.insert(values, edges + 1, sample(mid, order))
         return common.winding(values, contour)
 
-    for coarse in (256, 512, 1024, 2048):
-        try:
-            low, _ = integrate(24, coarse)
-            mid, _ = integrate(48, coarse)
-            count, moment = integrate(48, 2 * coarse)
-            break
-        except ValueError:
-            if coarse == 2048:
-                raise
+    low, _ = integrate(24, 256)
+    mid, _ = integrate(48, 256)
+    count, moment = integrate(48, 512)
     counts = [low, mid, count]
     if len(set(counts)) != 1:
         raise ValueError(f"Inconsistent Maxwellian root counts {counts}")

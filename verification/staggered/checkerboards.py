@@ -50,7 +50,7 @@ class Checkerboards:
         self.chain = PeriodicDiagnostics(n)
 
     @staticmethod
-    def driven(g, p, dt, substeps):
+    def driven(g, p, pre, dt, substeps):
         op = Reference(g, p, strength=0.0, constrain_origin=False)
 
         def potential(u):
@@ -298,7 +298,7 @@ def constant_transfer(n, electromagnetic):
 
 def checker(n, me, k, parts, steps=1):
     exp = Checkerboards(n)
-    args = (exp.chain, "curvature", 0.0)
+    args = (exp, "curvature", 0.0)
     rows = []
     checks = {"gradient rank": exp.chain.spurious.shape[1] == 0}
     if "CB1" in parts and n % 2 == 0:
@@ -315,13 +315,13 @@ def checker(n, me, k, parts, steps=1):
             and res["divergence_rank"] == 2 * n
         )
     if "CB6" in parts:
-        rows.append(kc.separation(*args, k, me, experiment=exp))
+        rows.append(kc.separation(*args, k, me))
     if "CB7" in parts:
-        rows.extend(kc.dispersion(*args, me, experiment=exp))
+        rows.extend(kc.dispersion(*args, me))
     if "CB8" in parts:
-        rows.extend(kc.transfer(*args, experiment=exp))
+        rows.extend(kc.transfer(*args))
     if "CB9" in parts:
-        rows.extend(kc.connection(*args, k, me, 1.0, experiment=exp))
+        rows.extend(kc.connection(*args, k, me, 1.0))
     # the driven launch has unit velocity loss, the two-velocity slab has no loss windows
     checks.update(cb.assess([r for r in rows if r["case"] == "CB1"], 1.0))
     checks.update(cb.assess([r for r in rows if r["case"] != "CB1"], 0.0))
