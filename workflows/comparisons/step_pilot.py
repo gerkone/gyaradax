@@ -179,7 +179,7 @@ def mode_estimator(solver, rate_unit):
     return estimate
 
 
-def check_extended_mode(cfg, df, turns, units, path):
+def check_extended_mode(cfg, df, turns, units, path, tolerance):
     """Test a short-chain eigenvector against the entire longer-chain RHS, including its tails."""
     extra = turns - cfg.grid.nkx
     if extra <= 0 or extra % 2:
@@ -198,7 +198,10 @@ def check_extended_mode(cfg, df, turns, units, path):
         "phase_rate": float(value.imag),
         "residuals": {k: float(v) for k, v in residuals.items()},
     }
+    passed = None if tolerance is None else max(result["residuals"].values()) < tolerance
+    result["passed"] = passed
     (path / "extended-mode.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    return passed
 
 
 def mode_window(branch, even, observed, fitted, errors, tolerance, streak):
@@ -345,11 +348,15 @@ def run(args):
             if converged:
                 break
             previous, previous_time = phi, time
-    if args.check_turns:
-        check_extended_mode(cfg, state.df, args.check_turns, units, path)
+    extended = None
+    if args.check_turns is not None:
+        extended = check_extended_mode(
+            cfg, state.df, args.check_turns, units, path, args.mode_tolerance
+        )
+    return converged, extended
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("branch", choices=("hybrid", "mtm"))
     parser.add_argument("output", type=Path)
@@ -361,7 +368,9 @@ if __name__ == "__main__":
         help="Set the electron temperature gradient to zero and keep total kinetic pressure gradient fixed",
     )
     parser.add_argument("--backend", choices=("jax", "cuda"), default="jax")
-    parser.add_argument("--parallel-closure", default="native", choices=list(ParallelClosure))
+    parser.add_argument(
+        "--parallel-closure", default=ParallelClosure.SBP_4_2_LINKED, choices=list(ParallelClosure)
+    )
     parser.add_argument("--sbp-damping", choices=list(SBPDamping), default="curvature")
     parser.add_argument("--grid", nargs=4, type=int, metavar=("NS", "NKX", "NVPAR", "NMU"))
     parser.add_argument("--dt-factor", type=float, default=1.0)
@@ -381,7 +390,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--check-turns", type=int, help="test the final mode on this wider chain")
     parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not (math.isfinite(args.ky_rhos) and args.ky_rhos > 0):
         parser.error("ky-rhos must be finite and positive")
     if min(args.windows, args.steps, args.mode_windows) < 1 or not 0 < args.dt_factor <= 1:
@@ -390,4 +399,11 @@ if __name__ == "__main__":
         math.isfinite(args.mode_tolerance) and args.mode_tolerance > 0
     ):
         parser.error("mode-tolerance must be finite and positive")
-    run(args)
+    converged, extended = run(args)
+    if args.mode_tolerance is None:
+        return 0
+    return int(not converged or (args.check_turns is not None and not extended))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

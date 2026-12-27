@@ -12,6 +12,7 @@ from gyaradax.backends import create_ops
 from gyaradax.operators.precompute import stage_coefficients
 from verification import coupling, wave_run, wave_theory
 from verification.checkerboard_theory import (
+    CB7_FLOOR,
     carrier,
     charge_response,
     electrostatic_stage,
@@ -167,10 +168,13 @@ def _gaussian(point, kpar):
 def _continuum(point, kpar):
     """Keep the finite-grid comparisons available when the contour is unresolved."""
     try:
-        root, electron = growing_drift(point, abs(kpar))
+        count, root, electron = growing_drift(point, abs(kpar))
     except ValueError as exc:
         return {"unresolved": str(exc)}
+    if count != 1:
+        return {"count": count, "floor": CB7_FLOOR}
     return {
+        "count": count,
         "omega": root.real,
         "gamma": root.imag,
         "electron_charge": [electron.real, electron.imag],

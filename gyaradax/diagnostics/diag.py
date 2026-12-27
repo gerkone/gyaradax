@@ -46,8 +46,18 @@ def mode_residuals(state: ModeData, rate: ModeData, weights: tuple):
     mixed = difference(state.mixed, rate.mixed)
     physical = difference(state.physical, rate.physical)
     lifted = difference(state.lifted, rate.lifted)
+    error = inner(mixed, lifted).real
+    # bound cancellation in both the inner product and its two subtractions
+    eps = jnp.finfo(error.dtype).eps
+    scale = sum(
+        jnp.sum(abs(w) * (abs(x * y) + abs(dx * y) + abs(x * dy) + eps * abs(dx * dy)))
+        for x, y, dx, dy, w in zip(mixed, lifted, rate.mixed, rate.lifted, weights, strict=True)
+    )
+    roundoff = 8 * eps * scale
+    valid = jnp.isfinite(error) & jnp.isfinite(roundoff) & (error >= -roundoff)
+    error = jnp.where(valid, jnp.maximum(error, 0), jnp.inf)
     residuals = {
-        "energy": relative(inner(mixed, lifted).real, inner(rate.mixed, rate.lifted).real),
+        "energy": relative(error, inner(rate.mixed, rate.lifted).real),
         "physical": relative(
             inner(physical, physical).real, inner(rate.physical, rate.physical).real
         ),

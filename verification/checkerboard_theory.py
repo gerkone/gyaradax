@@ -268,7 +268,8 @@ VOLUME_FORMS = {
 }
 
 
-def _drift_response(point, kpar, order):
+@lru_cache(maxsize=32)
+def drift_response(point, kpar, order):
     """Integrate the CB7 Maxwellian analytically in v_parallel above the real axis."""
     nodes, weights = np.polynomial.legendre.leggauss(order)
     y = (np.arange(48)[:, None] + (nodes + 1) / 2).ravel()
@@ -297,47 +298,57 @@ def _drift_response(point, kpar, order):
     return response
 
 
+CB7_FLOOR = 0.04
+
+
 @lru_cache(maxsize=128)
 def growing_drift(point, kpar):
     """Count and locate the isolated growing CB7 branch by the argument principle."""
-    from verification.common import dispersion_zero
+    from verification.common import dispersion_zero, winding
 
-    corners = (-12 + 0.04j, 12 + 0.04j, 12 + 6j, -12 + 6j, -12 + 0.04j)
-    roots = []
-    for order, spacing in ((12, 0.04), (24, 0.02)):
-        response = _drift_response(point, kpar, order)
+    low = 1j * CB7_FLOOR
+    corners = (-12 + low, 12 + low, 12 + 6j, -12 + 6j, -12 + low)
+
+    def integrate(order, spacing):
+        response = drift_response(point, kpar, order)
         contour = np.concatenate(
             [
                 np.linspace(a, b, int(np.ceil(abs(b - a) / spacing)), endpoint=False)
                 for a, b in pairwise(corners)
             ]
         )
-        values = np.concatenate(
-            [response(contour[i : i + 64]).sum(axis=0) for i in range(0, len(contour), 64)]
-        )
-        ratio = np.roll(values, -1) / values
-        angles = np.angle(ratio)
-        if not np.isfinite(ratio).all() or np.max(abs(angles)) >= np.pi / 2:
-            raise ValueError("Underresolved CB7 dispersion contour")
-        count = round(angles.sum() / (2 * np.pi))
-        if count != 1:
-            raise ValueError(f"Expected one isolated growing CB7 root, counted {count}")
-        mid = (contour + np.roll(contour, -1)) / 2
-        guess = mid @ np.log(ratio) / (2j * np.pi)
+
+        def sample(w):
+            return np.concatenate(
+                [response(w[i : i + 64]).sum(axis=0) for i in range(0, len(w), 64)]
+            )
+
+        return winding(sample, contour)
+
+    coarse, guess = integrate(12, 0.04)
+    refined, _ = integrate(24, 0.04)
+    count, fine_guess = integrate(24, 0.02)
+    if not coarse == refined == count:
+        raise ValueError(f"Inconsistent CB7 counts {coarse}, {refined}, {count}")
+    if count != 1:
+        return count, None, None
+    roots = []
+    for order, initial in ((12, guess), (24, fine_guess)):
+        response = drift_response(point, kpar, order)
 
         def residual(pair, response=response):
             value = response(complex(*pair)).sum()
             return value.real, value.imag
 
-        root = complex(*dispersion_zero(residual, [guess.real, guess.imag]))
-        if not (-12 < root.real < 12 and 0.04 < root.imag < 6):
+        root = complex(*dispersion_zero(residual, [initial.real, initial.imag]))
+        if not (-12 < root.real < 12 and CB7_FLOOR < root.imag < 6):
             raise ValueError("CB7 root outside the counted region")
         roots.append(root)
     if abs(roots[1] - roots[0]) > 1e-8:
         raise ValueError("Unresolved CB7 Maxwellian quadrature")
     # convert the electron field residual to the gyroaveraged physical charge
     electron = response(root)[1] + 1 - i0e(point.species[1][0] * point.k**2 / 2)
-    return root, electron
+    return count, root, electron
 
 
 def growing_roots(poles, residues):

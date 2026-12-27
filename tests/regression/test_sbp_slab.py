@@ -21,7 +21,7 @@ OPERATORS = [
 ]
 
 
-def _dispersion_failures(*modes, unresolved=False):
+def _dispersion_failures(*modes):
     failures = {
         f"CB7 {comparison} {observable} {mode}"
         for mode in modes
@@ -29,13 +29,9 @@ def _dispersion_failures(*modes, unresolved=False):
         for observable in ("omega", "gamma", "electron_charge")
     }
     for mode in modes:
-        if unresolved:
-            failures.add(f"CB7 continuum_combined resolved {mode}")
-        else:
-            failures.update(
-                f"CB7 continuum_combined {key} {mode}"
-                for key in ("omega", "gamma", "electron_charge")
-            )
+        failures.update(
+            f"CB7 continuum_combined {key} {mode}" for key in ("omega", "gamma", "electron_charge")
+        )
     return failures
 
 
@@ -127,7 +123,7 @@ def test_checkerboard_slab_refinement(closure, method, packets):
     results = [cb.suite(n, method, 0.1, closure=closure) for n in (17, 33)]
     for report in results:
         failed = {k for k, passed in report["checks"].items() if not passed}
-        assert failed == _dispersion_failures("edge", unresolved=report["ns"] == 33)
+        assert failed == _dispersion_failures("edge")
         rows = report["rows"]
         assert sum(r["case"] == "CB2" for r in rows) == 4
         assert sum(r["case"] == "CB4" for r in rows) == 8
@@ -247,9 +243,90 @@ def test_checkerboard_growing_edge():
     point = wave_theory.model("K7", k=0.25)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
     kpar = 0.1 * np.sqrt(me) * 18
-    root, electron = growing_drift(point, kpar)
+    count, root, electron = growing_drift(point, kpar)
+    assert count == 1
     assert root == pytest.approx(0.978434577 + 0.475829749j)
     assert electron == pytest.approx(-0.33575871 - 0.40746531j)
+
+
+def test_checkerboard_contour_near_floor():
+    from verification import kinetic_checkerboard as kc
+    from verification import wave_theory
+
+    p = wave_theory.model("K7", k=0.25)
+    p = replace(p, adiabatic=0.0, species=(*p.species, (0.04, -1, 1, 1, 0, 0)))
+    edge = kc._continuum(p, 0.32)
+    assert edge["count"] == 1
+    assert edge["gamma"] == pytest.approx(0.04134376094)
+    stable = kc._continuum(p, 0.4)
+    assert stable == {"count": 0, "floor": 0.04}
+    row = {"case": "CB7", "mode": "edge", "high": 1, "errors": {}, "continuum_physical": stable}
+    for gamma in (0.03, 0.04, 0.05):
+        branch = {"gamma": gamma, "omega": 1.0, "electron_charge": [1.0, 0.0]}
+        row.update(
+            branch,
+            gaussian_effective=branch,
+            physical=branch,
+            gaussian_physical=branch,
+            continuum_effective=branch,
+        )
+        assert all(cb.assess([row], 0).values()) == (gamma < 0.04)
+
+
+def test_energy_residual_roundoff():
+    from gyaradax.diagnostics.diag import ModeData, mode_residuals
+
+    def observe(x, y):
+        return ModeData((x,), (x,), (y,), {})
+
+    x = np.ones(2)
+    state = observe(x, x)
+    for delta in (np.finfo(float).eps, 1e-4):
+        offset = delta * np.array([1.0, -1.0])
+        rate = observe(x + offset, x - offset)
+        _, errors = mode_residuals(state, rate, (1.0,))
+        assert float(errors["energy"]) == (0 if delta < 1e-10 else np.inf)
+
+
+@pytest.mark.parametrize("tolerance,passed", [(None, None), (0.01, False), (0.1, True)])
+def test_step_extended_mode(monkeypatch, tmp_path, tolerance, passed):
+    from workflows.comparisons import step_pilot as step
+
+    cfg = step.OmegaConf.create({"grid": {"nkx": 3}, "geometry": {}})
+    monkeypatch.setattr(step, "compute_geometry_from_config", lambda c: {"kxmax": 1})
+    monkeypatch.setattr(step, "gkparams_from_config", lambda c: None)
+    monkeypatch.setattr(step, "prepare_solver", lambda g, p: None)
+
+    def estimate(df):
+        assert df.shape == (5, 2)
+        return 1j, {"energy": 0.02, "phi": 0.0}
+
+    monkeypatch.setattr(step, "mode_estimator", lambda solver, rate: estimate)
+    units = SimpleNamespace(rate=1)
+    assert step.check_extended_mode(cfg, np.ones((3, 2)), 5, units, tmp_path, tolerance) is passed
+    assert json.loads((tmp_path / "extended-mode.json").read_text())["passed"] is passed
+
+
+def test_step_exit_status(monkeypatch, tmp_path):
+    from workflows.comparisons import step_pilot as step
+
+    args = ["hybrid", str(tmp_path), "--windows", "5"]
+    required = [*args, "--mode-tolerance", "0.01"]
+    wide = [*required, "--check-turns", "5"]
+
+    def incomplete(args):
+        assert args.parallel_closure == "sbp_4_2_linked"
+        return False, None
+
+    monkeypatch.setattr(step, "run", incomplete)
+    assert step.main(args) == 0
+    assert step.main(required) == 1
+    monkeypatch.setattr(step, "run", lambda args: (True, None))
+    assert step.main(required) == 0
+    monkeypatch.setattr(step, "run", lambda args: (True, False))
+    assert step.main(wide) == 1
+    monkeypatch.setattr(step, "run", lambda args: (True, True))
+    assert step.main(wide) == 0
 
 
 def test_mode_residual_detects_magnetic_cancellation():

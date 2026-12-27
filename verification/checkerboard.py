@@ -480,6 +480,14 @@ def assess(rows, strength):
                 if "unresolved" in reference:
                     checks[f"CB7 {comparison} resolved {label}"] = False
                     continue
+                if reference.get("count") == 0:
+                    checks[f"CB7 {comparison} below floor {label}"] = (
+                        row["gamma"] < reference["floor"]
+                    )
+                    continue
+                if reference.get("count", 1) > 1:
+                    checks[f"CB7 {comparison} isolated {label}"] = False
+                    continue
                 for key in ("gamma", "omega", "electron_charge"):
                     actual, target = row[key], reference[key]
                     if key == "electron_charge":
