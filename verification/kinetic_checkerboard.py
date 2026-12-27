@@ -15,6 +15,7 @@ from verification.checkerboard_theory import (
     carrier,
     charge_response,
     electrostatic_stage,
+    growing_drift,
     kinetic_modes,
     kinetic_roots,
 )
@@ -163,6 +164,19 @@ def _gaussian(point, kpar):
     return _branch(roots, -moments[len(wave_theory.MOMENTS), 0])
 
 
+def _continuum(point, kpar):
+    """Keep the finite-grid comparisons available when the contour is unresolved."""
+    try:
+        root, electron = growing_drift(point, abs(kpar))
+    except ValueError as exc:
+        return {"unresolved": str(exc)}
+    return {
+        "omega": root.real,
+        "gamma": root.imag,
+        "electron_charge": [electron.real, electron.imag],
+    }
+
+
 def dispersion(chain, method, strength, me):
     """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
     point = wave_theory.model("K7", k=0.25)
@@ -201,6 +215,8 @@ def dispersion(chain, method, strength, me):
                 "physical": target,
                 "gaussian_effective": gaussian_effective,
                 "gaussian_physical": gaussian_physical,
+                "continuum_effective": _continuum(point, effective),
+                "continuum_physical": _continuum(point, physical),
                 "grid": grid,
                 "me": me,
                 "k": point.k,

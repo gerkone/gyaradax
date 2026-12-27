@@ -21,13 +21,22 @@ OPERATORS = [
 ]
 
 
-def _dispersion_failures(*modes):
-    return {
+def _dispersion_failures(*modes, unresolved=False):
+    failures = {
         f"CB7 {comparison} {observable} {mode}"
         for mode in modes
         for comparison in ("spatial", "combined")
         for observable in ("omega", "gamma", "electron_charge")
     }
+    for mode in modes:
+        if unresolved:
+            failures.add(f"CB7 continuum_combined resolved {mode}")
+        else:
+            failures.update(
+                f"CB7 continuum_combined {key} {mode}"
+                for key in ("omega", "gamma", "electron_charge")
+            )
+    return failures
 
 
 def test_electromagnetic_characteristics():
@@ -118,7 +127,7 @@ def test_checkerboard_slab_refinement(closure, method, packets):
     results = [cb.suite(n, method, 0.1, closure=closure) for n in (17, 33)]
     for report in results:
         failed = {k for k, passed in report["checks"].items() if not passed}
-        assert failed == _dispersion_failures("edge")
+        assert failed == _dispersion_failures("edge", unresolved=report["ns"] == 33)
         rows = report["rows"]
         assert sum(r["case"] == "CB2" for r in rows) == 4
         assert sum(r["case"] == "CB4" for r in rows) == 8
@@ -219,6 +228,54 @@ def test_checkerboard_kinetic_odd_and_equal_masses():
     assert pair["zonal"]["chi6"] == pytest.approx(np.sin(np.pi / 17) ** 6)
 
 
+def test_checkerboard_transit_roundoff():
+    def report(ns, error):
+        row = {"case": "CB4", "blocks": 1, "c": 1, "transit_error": error}
+        row.update({name: {"high": 0.0} for name in ("g", "phi", "apar")})
+        return {"ns": ns, "rows": [row]}
+
+    coarse = report(16, 1e-14)
+    assert all(cb.refinement(coarse, report(32, 1e-13)).values())
+    assert not all(cb.refinement(coarse, report(32, 1e-11)).values())
+
+
+def test_checkerboard_growing_edge():
+    from verification import wave_theory
+    from verification.checkerboard_theory import growing_drift
+
+    me = 0.000272
+    point = wave_theory.model("K7", k=0.25)
+    point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
+    kpar = 0.1 * np.sqrt(me) * 18
+    root, electron = growing_drift(point, kpar)
+    assert root == pytest.approx(0.978434577 + 0.475829749j)
+    assert electron == pytest.approx(-0.33575871 - 0.40746531j)
+
+
+def test_mode_residual_detects_magnetic_cancellation():
+    from gyaradax.diagnostics.diag import ModeData, mode_residuals
+    from workflows.comparisons.step_pilot import mode_window
+
+    def observe(x):
+        f = x * np.array([1e-10, 1.0])
+        return ModeData((x,), (f,), (f,), {"apar": x[:1], "phi": x[1:]})
+
+    state = observe(np.array([1.0, 0.0]))
+    rate = observe(np.array([1j, 1e-5]))
+    value, residuals = mode_residuals(state, rate, (1.0,))
+    assert complex(value) == pytest.approx(1j)
+    assert float(residuals["mixed"]) < 5e-4
+    assert float(residuals["energy"]) == pytest.approx(1 / np.sqrt(2))
+    assert float(residuals["physical"]) > 0.99
+    assert float(residuals["phi"]) == 1
+    assert float(residuals["apar"]) == 0
+    errors = list(map(float, residuals.values()))
+    assert mode_window("mtm", (0, 1), 1j, 1j, errors, 5e-4, 4) == (True, 0)
+    assert mode_window("mtm", (0, 1), 1j, 1j, [0], 5e-4, 4) == (True, 5)
+    assert mode_window("hybrid", (0, 1), 1j, 1j, [0], 5e-4, 4) == (False, 0)
+    assert mode_window("hybrid", (1, 0), 1j, 1.01j, [0], 5e-4, 4) == (True, 0)
+
+
 def test_checkerboard_competing_roots():
     # prescribe two unstable conjugate pairs through partial fractions
     poles = np.array([-3.0, -1.0, 1.0, 3.0])
@@ -245,6 +302,7 @@ def test_checkerboard_physical_dispersion(monkeypatch, capsys):
     assert null["physical"]["gamma"] == pytest.approx(0.42367, abs=1e-5)
     assert null["physical"]["omega"] == pytest.approx(1.07330, abs=1e-5)
     assert abs(complex(*null["physical"]["electron_charge"])) == pytest.approx(0.4714, abs=1e-4)
+    assert null["continuum_physical"]["gamma"] == pytest.approx(0.424390573)
     assert null["gaussian_physical"]["gamma"] == pytest.approx(0.42438, abs=1e-5)
 
 
