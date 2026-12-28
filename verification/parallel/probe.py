@@ -53,7 +53,7 @@ def blocks(op, reference):
     size = len(reference.mass)
     scale = jnp.asarray(reference.mass)
     eye = jnp.eye(size)
-    shape = (-1, op.nv, op.shapes[0][-4], 1, 1, 1)
+    shape = (*op.shapes[0][:-5], op.nv, op.shapes[0][-4], 1, 1, 1)
 
     def column(unit, theta):
         x = (unit / scale).reshape(shape)
