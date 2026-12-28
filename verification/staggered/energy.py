@@ -10,6 +10,8 @@ from scipy import linalg as la
 from gyaradax.operators.poisson import ADIABATIC_SURFACE_FLOOR
 from gyaradax.operators.sbp_parallel import _field_diagonal, _mode_response, _zolotarev_inv_sqrt
 
+BATCH_VALUES = 2**20
+
 
 def adj(a):
     return a.conj().swapaxes(-1, -2)
@@ -46,8 +48,10 @@ def samples(grid, p):
 
 
 def generalized(b, m):
-    values = la.eigvalsh((b + b.T) / 2, (m + m.T) / 2)
-    return max(abs(values[0]), abs(values[-1]))
+    """Return the largest absolute eigenvalue of each symmetric pencil."""
+    root = np.linalg.cholesky(sym(m))
+    half = np.linalg.solve(root, sym(b))
+    return abs(np.linalg.eigvalsh(sym(np.linalg.solve(root, adj(half))))).max(axis=-1)
 
 
 def check_rotation(g, p):
@@ -123,25 +127,34 @@ def decompose(pair, c, r, ampere):
     return e, Response(current / np.linalg.norm(current, axis=-2, keepdims=True), d)
 
 
-def metric(grid, p, ix, iy, pair):
-    """Construct the two folded inverse weights and a shared local acoustic speed."""
-    mass = np.asarray(grid.mass)
-    c, r = _mode_response(grid.pre, p, mass, np.asarray(grid.fz))(ix, iy)[-2:]
-    ampere = None
-    if p.nlapar:
-        fields = grid.pre.fields
-        k2 = np.asarray(fields.kperp_sq).reshape(np.shape(fields.apar_diag))
-        ampere = (k2[..., ix, iy] / np.asarray(fields.apar_diag)[..., ix, iy]).reshape(-1)
-    response = decompose(pair, c, r, ampere)
-    n = len(c)
-    v = np.broadcast_to(-np.asarray(grid.pre.species.upar), mass.shape).reshape(-1, n).T
-    h = samples(grid, p)
-    norm = sum(
-        adj(x) @ x for x in [a.apply(f.fold(h), -0.5) for f, a in zip(pair, response, strict=True)]
-    )
-    b = adj(h) @ (v[..., None] * h)
-    rates = np.array([generalized(bi, mi) for bi, mi in zip(b, norm, strict=True)])
-    return response, rates
+class Local:
+    """Moment samples and field maps of one grid, shared by all perpendicular modes."""
+
+    def __init__(self, grid, p):
+        mass = np.asarray(grid.mass)
+        self.samples = samples(grid, p)
+        n, self.nodes = self.samples.shape[:2]
+        v = np.broadcast_to(-np.asarray(grid.pre.species.upar), mass.shape).reshape(-1, n).T
+        self.flow = adj(self.samples) @ (v[..., None] * self.samples)
+        self.mode = _mode_response(grid.pre, p, mass, np.asarray(grid.fz))
+        self.ampere = None
+        if p.nlapar:
+            fields = grid.pre.fields
+            diag = np.asarray(fields.apar_diag)
+            ratio = np.asarray(fields.kperp_sq).reshape(diag.shape) / diag
+            self.ampere = ratio.reshape(n, *diag.shape[-2:])
+
+    def response(self, ix, iy):
+        """Return the local field columns and rows with the mode first."""
+        pairs = [self.mode(*k)[-2:] for k in zip(ix, iy, strict=True)]
+        return tuple(np.stack(x) for x in zip(*pairs, strict=True))
+
+    def metric(self, c, r, ix, iy, pair):
+        """Return the two folded inverse weights and a shared local acoustic speed."""
+        ampere = None if self.ampere is None else self.ampere[:, ix, iy].T
+        response = decompose(pair, c, r, ampere)
+        states = [a.apply(f.fold(self.samples), -0.5) for f, a in zip(pair, response, strict=True)]
+        return response, generalized(self.flow, sum(adj(x) @ x for x in states))
 
 
 def pole_core(columns, values, inverse):
@@ -279,6 +292,7 @@ class Turn:
     """Share the mass, velocity envelope and equilibrium factors across modes."""
 
     def __init__(self, g, grid, p, fold, which):
+        self.local = Local(grid, p)
         local, j, _, velocity = equilibrium(g, grid, p)
         self.mass = j[:, fold.left]
         self.anchor = Response(fold.fold(local.columns), local.values)
@@ -358,28 +372,26 @@ class Factors(NamedTuple):
         return jax.linear_transpose(self.root, z)(y)[0], jnp.vdot(y, y).real
 
 
-def mean_factors(grid, p, fold, ix, iy, j, active, anchor):
+def mean_factors(grid, p, fold, ix, iy, c, r, active, turn):
     """Factor the zonal density response in the local energy representation."""
     f = grid.pre.fields
-    diag = np.asarray(_field_diagonal(grid.pre, p))[..., ix, iy].reshape(-1, 1)
-    corr = np.asarray(f.phi_corr_weight)[..., ix, iy].reshape(-1, 1)
-    delta = float(
-        np.asarray(
-            f.phi_tmp_e / f.phi_de_e
-            + jnp.sum(-f.phi_corr_weight, axis=2, keepdims=True)[..., ix, iy]
-        ).ravel()[0]
-    )
-    if not np.isfinite(delta) or delta < ADIABATIC_SURFACE_FLOOR:
+
+    def local(x):
+        x = np.asarray(x)[..., ix, iy]
+        return x.reshape(-1, len(ix)).T[..., None]
+
+    diag, corr = local(_field_diagonal(grid.pre, p)), local(f.phi_corr_weight)
+    total = f.phi_tmp_e / f.phi_de_e - jnp.sum(f.phi_corr_weight, axis=2, keepdims=True)
+    delta = local(total)[:, :1]
+    if not np.all(np.isfinite(delta)) or np.any(delta < ADIABATIC_SURFACE_FLOOR):
         raise ValueError("the zonal surface solve is unresolved")
-    mode = _mode_response(grid.pre, p, np.asarray(grid.mass), np.asarray(grid.fz))
-    c, r = mode(ix, iy)[-2:]
     col = fold.fold(c)[..., 0] / diag
     row = fold.fold(r)[..., 0] * diag * corr / delta
     b = active.apply(col[..., None], -0.5)
     d = active.apply(row[..., None], -0.5)
-    norm = np.sqrt(1 + np.vdot(b, d).real)
-    left = -anchor.apply(b, 0.5)[..., 0] / (j * norm)
-    right = j * active.apply(d, -0.5)[..., 0] / (1 + norm)
+    norm = np.sqrt(1 + np.sum(b * d, axis=(1, 2, 3)))[:, None, None]
+    left = -turn.anchor.apply(b, 0.5)[..., 0] / (turn.mass * norm)
+    right = turn.mass * active.apply(d, -0.5)[..., 0] / (1 + norm)
     return left, right
 
 
@@ -391,30 +403,36 @@ def coefficients(g, grid, p, chain, which, turn):
     cells = chain.index[which][0]
     rows = np.array([turn.index[tuple(row)] for row in windows(cells, periodic)])
     centre = select[(np.arange(len(rows)) + 2) % len(cells)]
+    lines, blocks = chain.paths.shape
+    ix, iy = chain.paths.ravel(), np.repeat(chain.iys, blocks)
+    # a group shares its binormal multiplicity and never mixes in the constrained plane
+    zonal = g["krho"][iy[0]] == 0
+    if zonal and g["kxrh"][ix[0]] == 0:
+        if len(ix) != 1 or not periodic:
+            raise ValueError("the constrained plane is a closed singleton")
+        speed = np.sqrt(reference(g, grid, p)[centre, None])
+        return Factors(turn, cells, rows, periodic, Modes(speed[None], None, None, None))
+    zonal = zonal and not which and p.adiabatic_electrons
+    if zonal and (blocks != 1 or not periodic):
+        raise ValueError("a zonal surface needs a closed turn")
 
-    def line(path, iy):
-        if g["krho"][iy] == 0 and g["kxrh"][path[0]] == 0:
-            if len(path) != 1 or not periodic:
-                raise ValueError("the constrained plane is a closed singleton")
-            return Modes(np.sqrt(reference(g, grid, p)[centre, None]), None, None, None)
-        profiles, scale, speed, mean = [], [], [], None
-        for ix in path:
-            pair, rates = metric(grid, p, ix, iy, chain.pair)
-            active = pair[which]
-            columns = active.columns.reshape(*turn.envelope.shape, active.columns.shape[-1])
-            profiles.append(np.einsum("nsvm,nsvmr->nsmr", turn.envelope, columns))
-            scale.append(1 / np.sqrt(active.values) - 1)
-            speed.append(rates)
-        if not which and p.adiabatic_electrons and g["krho"][iy] == 0.0:
-            if len(path) != 1 or not periodic:
-                raise ValueError("a zonal surface needs a closed turn")
-            mean = mean_factors(grid, p, fold, path[0], iy, turn.mass, active, turn.anchor)
-        return Modes(
-            np.sqrt(np.concatenate(speed)[centre, None]),
-            np.concatenate(profiles)[select],
-            np.concatenate(scale)[select],
-            mean,
-        )
+    def batch(ix, iy):
+        c, r = turn.local.response(ix, iy)
+        pair, speed = turn.local.metric(c, r, ix, iy, chain.pair)
+        active = pair[which]
+        columns = active.columns.reshape(len(ix), *turn.envelope.shape, -1)
+        profiles = np.einsum("nsvm,knsvmr->knsmr", turn.envelope, columns)
+        mean = mean_factors(grid, p, fold, ix, iy, c, r, active, turn) if zonal else None
+        return Modes(np.sqrt(speed), profiles, 1 / np.sqrt(active.values) - 1, mean)
 
-    lines = [line(path, iy) for path, iy in zip(chain.paths, chain.iys, strict=True)]
-    return Factors(turn, cells, rows, periodic, jax.tree.map(lambda *x: np.stack(x), *lines))
+    # bound the working memory of the full velocity columns
+    step = max(1, BATCH_VALUES // (turn.local.nodes * len(turn.mass)))
+    parts = [batch(ix[i : i + step], iy[i : i + step]) for i in range(0, len(ix), step)]
+    modes = jax.tree.map(lambda *x: np.concatenate(x), *parts)
+
+    def join(x, nodes):
+        return x.reshape(lines, blocks * x.shape[1], *x.shape[2:])[:, nodes]
+
+    speed = join(modes.speed, centre)[..., None]
+    profiles, scale = (join(x, select) for x in (modes.profiles, modes.scale))
+    return Factors(turn, cells, rows, periodic, Modes(speed, profiles, scale, modes.mean))
