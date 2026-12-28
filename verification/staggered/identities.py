@@ -5,6 +5,7 @@ import numpy as np
 
 from verification import orbit_theory as ot
 
+from .chain import dense
 from .grid import quadrature
 from .operator import Reference
 
@@ -127,12 +128,13 @@ def identities(n, me, shear, collisions, rotation):
                 abs(inner(dual, rate).real + sum(powers.values())) / sum(map(abs, powers.values())),
             )
             record(label + "project", difference(rate, op.project(rate)))
-            for chain, shift in op.bracket.maps:
+            for chain, apply in op.bracket.maps:
                 a = chain.grid
+                shift = dense(apply, a.n)
                 adjoint = (shift.T * a.wf) / a.wc[:, None]
                 for degree in range(1 if a.closed else 2):
                     u, v = (a.x / a.n) ** degree, (a.y / a.n) ** degree
-                    name = f"{label}bracket moment {degree} {chain.path} {chain.iy}"
+                    name = f"{label}bracket moment {degree} blocks {a.blocks} closed {a.closed}"
                     record(name, max(np.max(abs(shift @ u - v)), np.max(abs(adjoint @ v - u))))
             for name, (e, o) in (("state ", x), ("rate ", rate)):
                 key = label + name
@@ -156,7 +158,7 @@ def identities(n, me, shear, collisions, rotation):
             for chain in op.chains:
                 a = chain.grid
                 result = a.check()
-                tag = f"{label}{chain.path} ky-index {chain.iy}"
+                tag = f"{label}blocks {a.blocks} closed {a.closed}"
                 checks[tag] = bool(
                     result["rank"] == a.n - 1
                     and result["divergence_rank"] == a.n - int(a.closed)
@@ -168,15 +170,16 @@ def identities(n, me, shear, collisions, rotation):
                 e = chain.gather(np.asarray(x[0] / op.c.fm), 0)
                 o = chain.gather(np.asarray(h[1] / op.f.fm), 1)
                 (even, odd), _ = chain.stream(np.ones_like(e), o)
-                record(
-                    label + f"equilibrium {chain.path} {chain.iy}",
-                    np.max(abs(odd)) / np.max(abs(chain.current)),
-                )
-                expected = a.q.T @ (chain.current * o).sum(axis=1)
-                record(
-                    label + f"continuity {chain.path} {chain.iy}",
-                    np.max(abs(even.sum(axis=1) - expected)) / np.sum(abs(even)),
-                )
+                for path, iy, u, v, w in zip(chain.paths, chain.iys, o, even, odd, strict=True):
+                    record(
+                        label + f"equilibrium {path} {iy}",
+                        np.max(abs(w)) / np.max(abs(chain.current)),
+                    )
+                    expected = a.qt((chain.current * u).sum(axis=1, keepdims=True))[:, 0]
+                    record(
+                        label + f"continuity {path} {iy}",
+                        np.max(abs(v.sum(axis=1) - expected)) / np.sum(abs(v)),
+                    )
     return {
         "ns": n,
         "me": me,

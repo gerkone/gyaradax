@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -50,6 +51,24 @@ def interpolate(nodes, targets):
     return matrix
 
 
+def dense(apply, n):
+    return np.asarray(apply(jnp.eye(n)))
+
+
+def _spectral(symbol, x):
+    result = jnp.fft.ifft(symbol[:, None] * jnp.fft.fft(x, axis=0), axis=0)
+    return result if jnp.iscomplexobj(x) else result.real
+
+
+def _transpose(apply, n, x):
+    centres = jax.ShapeDtypeStruct((n, x.shape[1]), x.dtype)
+    return jax.linear_transpose(apply, centres)(x)[0]
+
+
+def _cubic(x):
+    return (9 * (x[1:-2] + x[2:-1]) - (x[:-3] + x[3:])) / 16
+
+
 @dataclass
 class Chain:
     """One staggered SBP pair with one odd degree of freedom per distinct face."""
@@ -67,26 +86,20 @@ class Chain:
         if self.closed:
             self.wc = np.ones(n)
             self.wf = np.ones(n)
-            self.trace = np.zeros((0, n))
-            self.ends = np.zeros((0, n))
             theta = 2 * np.pi * np.fft.fftfreq(n)
-            phase = np.exp(0.5j * theta)
-            fft = np.fft.fft(np.eye(n), axis=0)
-            self.q = np.fft.ifft((1j * theta * phase)[:, None] * fft, axis=0).real
+            self.phase = np.exp(0.5j * theta)
+            self.symbol = 1j * theta * self.phase
             if n % 2 == 0:
-                phase[n // 2] = 1
-            self.shift = np.fft.ifft(phase[:, None] * fft, axis=0).real
+                self.symbol[n // 2] = -np.pi
+                self.phase[n // 2] = 1
         else:
             edge = np.array([433, 285, 451, 367]) / 384
             dual = np.array([397, 1449, 999, 1187]) / 1152
             self.wc = np.r_[edge, np.ones(n - 8), edge[::-1]]
             self.wf = np.r_[dual, np.ones(n - 7), dual[::-1]]
-            tr = np.r_[np.array([15, -10, 3]) / 8, np.zeros(n - 3)]
-            self.trace = np.stack((tr, tr[::-1]))
-            self.ends = np.eye(n + 1)[[0, -1]]
-            self.shift = interpolate(self.x, self.y)
-            q = sum(a * np.eye(n + 1, n, k) for k, a in enumerate([1, -27, 27, -1], -2)) / 24
-            q[:4, :4] = (
+            self.trace = np.array([15, -10, 3]) / 8
+            self.one_sided = interpolate(self.x[:4], self.y[:2])
+            self.closure = (
                 np.array(
                     [
                         [-101591, 161853, -66573, 6311],
@@ -97,27 +110,68 @@ class Chain:
                 )
                 / 138240
             )
-            q[-4:, -4:] = -q[:4, :4][::-1, ::-1]
-            self.q = q
-        self.sign = np.diag([] if self.closed else [-1, 1])
-        self.gradient = self.q / self.wf[:, None]
-        self.divergence = (self.trace.T @ self.sign @ self.ends - self.q.T) / self.wc[:, None]
+
+    def q(self, x):
+        """Apply the weak centre derivative at distinct faces."""
+        if self.closed:
+            return _spectral(self.symbol, x)
+
+        def edge(v):
+            # the fourth row retains the outermost interior tap
+            return (self.closure @ v[:4]).at[3].add(-v[4] / 24)
+
+        x = jnp.asarray(x)
+        v = x[2:-2]
+        interior = (v[:-3] - v[3:] + 27 * (v[2:-1] - v[1:-2])) / 24
+        return jnp.concatenate((edge(x), interior, -edge(x[::-1])[::-1]))
+
+    def qt(self, x):
+        if self.closed:
+            return _spectral(self.symbol.conj(), x)
+        return _transpose(self.q, self.n, x)
+
+    def cubic(self, x):
+        """Interpolate to right faces on cycles and both endpoints on open paths."""
+        if self.closed:
+            return _cubic(jnp.concatenate((x[-1:], x, x[:2])))
+        left = self.one_sided @ x[:4]
+        right = self.one_sided @ x[:-5:-1]
+        return jnp.concatenate((left, _cubic(x), right[::-1]))
+
+    def shift(self, x):
+        return _spectral(self.phase, x) if self.closed else self.cubic(x)
+
+    def shift_t(self, x):
+        if self.closed:
+            return _spectral(self.phase.conj(), x)
+        return _transpose(self.cubic, self.n, x)
+
+    def traces(self, e, o):
+        """Pair the extrapolated centre values with the physical end faces."""
+        if self.closed:
+            return ()
+        return ((self.trace @ e[:3], o[0]), (self.trace @ e[:-4:-1], o[-1]))
 
     def check(self):
         """Check both maps, including dimensions, constant kernels and boundary flux."""
+        flux = np.zeros((self.n, len(self.y)))
+        if not self.closed:
+            flux[:3, 0] = -self.trace
+            flux[-3:, -1] = self.trace[::-1]
+        gradient = dense(self.q, self.n) / self.wf[:, None]
+        divergence = (flux - dense(self.qt, len(self.y))) / self.wc[:, None]
         err = []
         for i in range(1 if self.closed else 3):
-            for x, y, d in ((self.x, self.y, self.gradient), (self.y, self.x, self.divergence)):
+            for x, y, d in ((self.x, self.y, gradient), (self.y, self.x, divergence)):
                 err.append(
                     np.max(abs(d @ (x / self.n) ** i - i / self.n * (y / self.n) ** max(0, i - 1)))
                 )
-        flux = self.trace.T @ self.sign @ self.ends
-        defect = self.wc[:, None] * self.divergence + (self.wf[:, None] * self.gradient).T - flux
+        defect = self.wc[:, None] * divergence + (self.wf[:, None] * gradient).T - flux
         return {
             "balance": np.max(abs(defect)),
             "moments": max(err),
-            "rank": int(np.linalg.matrix_rank(self.gradient)),
-            "divergence_rank": int(np.linalg.matrix_rank(self.divergence)),
+            "rank": int(np.linalg.matrix_rank(gradient)),
+            "divergence_rank": int(np.linalg.matrix_rank(divergence)),
         }
 
 
@@ -167,26 +221,31 @@ def face_geometry(g):
 
 
 class Transport:
-    """Streaming and mirror terms for a whole chain in the two parity spaces."""
+    """Streaming and mirror terms for chains of equal length in the two parity spaces.
 
-    def __init__(self, path, iy, closed, c, f, p, g):
-        self.path, self.iy = path, iy
+    States have shape (line, node, velocity). Only the ends and mode indices differ by line.
+    """
+
+    def __init__(self, lines, closed, c, f, p, g):
+        self.paths = np.array([path for path, _ in lines])
+        self.iys = np.array([iy for _, iy in lines])
+        blocks = self.paths.shape[1]
         self.shape = c.mass.shape[:-3]
         self.pair = energy.parities(self.shape)
         n = len(g["bn"])
-        self.grid = a = Chain(n, len(path), closed)
+        self.grid = a = Chain(n, blocks, closed)
         self.ds = float(c.pre.grid.sgr_dist)
         self.norm = [self.ds * w[:, None] for w in (a.wc, a.wf)]
         self.index = []
         self.rows = []
         for face, pos in enumerate((a.x, a.y)):
             k = np.arange(len(pos))
-            block = np.minimum(k // n, len(path) - 1)
+            block = np.minimum(k // n, blocks - 1)
             if face and closed:
                 block = k // n
                 k = k + 1
-            self.index.append((k - block * n, np.asarray(path)[block], iy))
-            self.rows.append(np.ravel_multi_index((block, k - block * n), (len(path), n + face)))
+            self.index.append((k - block * n, self.paths[:, block], self.iys[:, None]))
+            self.rows.append(np.ravel_multi_index((block, k - block * n), (blocks, n + face)))
         self.scale = [self.local(t.mass * t.fm, i) for i, t in enumerate((c, f))]
         self.current = self.local(f.current, 1)
         self.ends = []
@@ -194,17 +253,20 @@ class Transport:
             v = self.local(-f.pre.species.upar, 1)
             j = self.local(np.sqrt(f.weight), 1)
             maps = _mode_response(f.pre, p, np.asarray(f.mass), np.asarray(f.fz))
+            ratio = None
+            if p.nlapar:
+                fields = f.pre.fields
+                diag = np.asarray(fields.apar_diag)
+                ratio = np.asarray(fields.kperp_sq).reshape(diag.shape) / diag
+                ratio = ratio.reshape(-1, *diag.shape[-3:])[0]
             for k, sign in ((0, 1), (-1, -1)):
-                ix = path[k]
-                left, right = maps(ix, iy)[-2:]
-                ratio = None
-                if p.nlapar:
-                    fields = f.pre.fields
-                    k2 = np.asarray(fields.kperp_sq).reshape(np.shape(fields.apar_diag))
-                    ratio = (k2 / np.asarray(fields.apar_diag))[..., ix, iy].reshape(-1)[k]
-                self.ends.append(
-                    energy.Boundary(self.pair, left[k], right[k], ratio, v[k], j[k], sign)
+                modes = list(zip(self.paths[:, k], self.iys, strict=True))
+                columns, rows = (
+                    np.stack(x)
+                    for x in zip(*((m[k] for m in maps(*mode)[-2:]) for mode in modes), strict=True)
                 )
+                skin = None if ratio is None else ratio[k][self.paths[:, k], self.iys]
+                self.ends.append(energy.Boundary(self.pair, columns, rows, skin, v[k], j[k], sign))
         self.mirror = np.any(np.asarray(c.pre.species.utrap))
         if self.mirror:
             self.jc = self.local(np.sqrt(c.weight), 0)
@@ -230,25 +292,31 @@ class Transport:
 
     def gather(self, x, face):
         s, k, y = self.index[face]
-        return x[..., s, k, y].reshape(-1, len(s)).T
+        return jnp.moveaxis(x[..., s, k, y].reshape(-1, *k.shape), 0, -1)
 
     def velocity_map(self, d, x):
         return (d @ x.reshape(len(x), -1, d.shape[1], self.shape[-1])).reshape(len(x), -1)
 
     def stream(self, e, o):
-        """Return weak rates on centres and faces, and the outward energy flux."""
+        """Return weak rates on centres and faces, and the outward energy flux of each line."""
+        return jax.vmap(self._stream)(e, o, [end.modes for end in self.ends])
+
+    def _stream(self, e, o, modes):
         a = self.grid
-        even = a.q.T @ (self.current * o)
-        odd = -self.current * (a.q @ e)
+        even = a.qt(self.current * o)
+        odd = -self.current * a.q(e)
         if self.mirror:
             m = self.norm[1] * self.jf
-            odd += m * (a.shift @ (self.turn * self.velocity_map(self.dv, self.jc * e)))
-            even -= self.jc * self.velocity_map(self.dv.T, self.turn * (a.shift.T @ (m * o)))
+            odd += m * a.shift(self.turn * self.velocity_map(self.dv, self.jc * e))
+            even -= self.jc * self.velocity_map(self.dv.T, self.turn * a.shift_t(m * o))
         loss = 0.0
-        for t, r, end in zip(a.trace, a.ends, self.ends, strict=True):
-            de, do, power = end.penalty(t @ e, r @ o)
-            even += t[:, None] * de
-            odd += r[:, None] * do
+        ends = zip(self.ends, modes, a.traces(e, o), strict=True)
+        for i, (end, mode, (ec, of)) in enumerate(ends):
+            de, do, power = end.penalty(mode, ec, of)
+            side = slice(-3, None) if i else slice(3)
+            trace = a.trace[::-1] if i else a.trace
+            even = even.at[side].add(trace[:, None] * de)
+            odd = odd.at[-1 if i else 0].add(do)
             loss += power
         return (even, odd), loss
 

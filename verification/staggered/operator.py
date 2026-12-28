@@ -15,6 +15,7 @@ from gyaradax.operators.sbp_parallel import _paired_velocity
 from . import energy
 from .chain import Transport, chains, face_geometry, interpolate
 from .grid import Grid, corrected_weights, split
+from .loss import Loss
 
 
 def _apply(matrix, x):
@@ -22,19 +23,18 @@ def _apply(matrix, x):
 
 
 def _scatter(values, shape, slots):
-    flat = jnp.concatenate(values).T.reshape((*shape, -1))
+    flat = jnp.concatenate([v.reshape(-1, v.shape[-1]) for v in values]).T.reshape((*shape, -1))
     return flat[..., slots]
 
 
 def _centre_to_face(a):
     """Match the constant and linear moments of the interpolation and its SBP adjoint."""
     if a.closed:
-        indices = np.arange(-1, a.n + 2)
-        return interpolate(indices + 0.5, a.y) @ np.eye(a.n)[indices % a.n]
+        return a.cubic
 
     # the first four face weights affect five columns, including the regular stencil tail
     x, y = a.x[:5], a.y[:7]
-    cubic = interpolate(a.x, y)[:, :5]
+    cubic = interpolate(a.x[:8], y)[:, :5]
     wc, wf = a.wc[:5].copy(), a.wf[:7].copy()
     wc[4:] = wf[4:] = 1
     centres = np.column_stack((np.ones_like(x), x))
@@ -42,10 +42,13 @@ def _centre_to_face(a):
     defect = wc[:, None] * centres - cubic.T @ (wf[:, None] * faces)
     u = faces[:4]
     correction = u @ np.linalg.solve(u.T @ (wf[:4, None] * u), defect.T)
-    shift = a.shift.copy()
-    shift[:4, :5] += correction
-    shift[-4:, -5:] += correction[::-1, ::-1]
-    return shift
+
+    def apply(v):
+        values = a.cubic(v)
+        values = values.at[:4].add(correction @ v[:5])
+        return values.at[-4:].add(correction[::-1, ::-1] @ v[-5:])
+
+    return apply
 
 
 class Bracket:
@@ -72,7 +75,7 @@ class Bracket:
 
     def faces(self, x):
         """Interpolate along each connected chain and duplicate shared faces."""
-        values = [matrix @ chain.gather(x, 0) for chain, matrix in self.maps]
+        values = [jax.vmap(apply)(chain.gather(x, 0)) for chain, apply in self.maps]
         return _scatter(values, x.shape[:-3], self.slots)
 
     def _local(self, x, y):
@@ -114,98 +117,6 @@ class Bracket:
         return self.back[0] * even, self.back[1] * odd
 
 
-class Loss:
-    """Positive spatial and velocity forms on distinct nodes of one parity."""
-
-    def __init__(self, chain, which, geom, grid, p, strength):
-        self.chain, self.which, self.strength = chain, which, strength
-        self.fold = chain.pair[which]
-        a = chain.grid
-        w = (a.wc, a.wf)[which]
-        if strength:
-            rows = np.eye(len(w))
-            if a.closed:
-                rows = rows[np.arange(len(w) + 4) % len(w)]
-            self.rows = np.diff(rows, n=4, axis=0) / 16
-            self.factor = energy.coefficients(
-                geom,
-                grid,
-                p,
-                chain.pair,
-                which,
-                chain.path,
-                chain.iy,
-                a.closed,
-                self.rows,
-                chain.rows[which],
-            )
-        self.flux = grid.flux
-        if self.flux is not None:
-            nm = chain.shape[-1]
-            k = chain.index[which][0]
-
-            def sample(x):
-                return np.asarray(x).reshape(-1, x.shape[-3]).T[k]
-
-            self.scale = sample(self.flux.scale)
-            self.step = sample(self.flux.step).reshape(len(w), -1, 1, 1)
-            self.force = sample(self.flux.force).reshape(len(w), -1, 1, nm)
-            length = len(w) if a.closed else 2 * (len(w) - which)
-            theta = 2 * np.pi * np.fft.rfftfreq(length)
-            self.freq = theta if a.closed else 2 * np.sin(theta / 2)
-            self.multiplicity = np.full_like(theta, 2)
-            self.multiplicity[0] = 1
-            if length % 2 == 0:
-                self.multiplicity[-1] = 1
-
-    def _mix(self, x):
-        """Apply the absolute line derivative and evaluate its quadratic form."""
-        lines = x.reshape(len(x), -1).T
-        if jnp.iscomplexobj(x):
-            lines = jnp.stack((lines.real, lines.imag))
-
-        def extend(y):
-            # reflect about the boundary faces, counting each endpoint once
-            tail = y[..., 1:-1] if self.which else y
-            return jnp.concatenate((y, tail[..., ::-1]), axis=-1)
-
-        values = lines if self.chain.grid.closed else extend(lines)
-        modes = jnp.fft.rfft(values, norm="ortho")
-        weighted = self.freq * modes
-        work = jnp.vdot(modes, self.multiplicity * weighted).real
-        result = jnp.fft.irfft(weighted, n=values.shape[-1], norm="ortho")
-        if not self.chain.grid.closed:
-            result = jax.linear_transpose(extend, lines)(result)[0] / 2
-            work /= 2
-        if jnp.iscomplexobj(x):
-            result = jax.lax.complex(result[0], result[1])
-        return result.T.reshape(x.shape), work
-
-    def spatial(self, z):
-        if not self.strength:
-            return jnp.zeros_like(z), 0.0
-        v, work = self.factor.form(self.fold.fold(z.T).T, self.rows)
-        return -self.strength * self.fold.unfold(v.T).T, self.strength * work
-
-    def velocity(self, z):
-        if self.flux is None:
-            return jnp.zeros_like(z), 0.0
-        c = self.chain
-        n = len(z)
-
-        def difference(x):
-            values = x.reshape(n, -1, *c.shape[-2:])
-            return jnp.diff(values, n=self.flux.order, axis=2).reshape(n, -1)
-
-        t = self.scale * difference(z)
-        u = t.reshape(n, -1, c.shape[-2] - self.flux.order, c.shape[-1])
-        v, work = self._mix(self.step * u)
-        mirror = c.norm[self.which] * (self.force * u / self.flux.order).reshape(t.shape)
-        r = (self.step * v / 2).reshape(t.shape) + mirror
-        result = -jax.linear_transpose(difference, z)(self.scale * r)[0]
-        return result, work / 2 + jnp.vdot(t, mirror).real
-
-
 class Reference:
     """Full signed arrays store even centres and odd faces with shared end traces."""
 
@@ -235,9 +146,21 @@ class Reference:
         if not self.active.all() and constrain_origin:
             ((ix, iy),) = np.argwhere(~self.active)
             self.ix = (..., slice(ix, ix + 1), slice(iy, iy + 1))
+        groups = {}
+        for path, iy, closed in chains(g):
+            key = len(path), closed, self.mult[iy], self.active[path[0], iy]
+            groups.setdefault(key, []).append((path, iy))
         self.chains = [
-            Transport(path, iy, closed, self.c, self.f, p, g) for path, iy, closed in chains(g)
+            Transport(lines, closed, self.c, self.f, p, g)
+            for (_, closed, *_), lines in groups.items()
         ]
+        geometries = tuple(zip((g, fg), self.grids, strict=True))
+        turns = (None, None)
+        if strength:
+            pair = energy.parities(self.c.mass.shape[:-3])
+            turns = [
+                energy.Turn(geom, grid, p, pair[i], i) for i, (geom, grid) in enumerate(geometries)
+            ]
         n = len(g["bn"])
         self.weights = tuple(np.empty((n + i, *self.active.shape)) for i in (0, 1))
         self.slots = tuple(np.empty_like(w, dtype=int) for w in self.weights)
@@ -246,25 +169,25 @@ class Reference:
         self.losses = []
         for chain in self.chains:
             a = chain.grid
-            for b, k in enumerate(chain.path):
-                y = chain.iy
-                s = b * n
-                for i, w in enumerate((a.wc, a.wf)):
-                    local = (s + np.arange(n + i) - i * int(a.closed)) % len(w)
-                    self.slots[i][:, k, y] = offset[i] + local
-                    self.weights[i][:, k, y] = w[local]
-                f = self.weights[1][:, k, y]
-                if b or a.closed:
-                    f[0] *= 0.5
-                if b + 1 < len(chain.path) or a.closed:
-                    f[-1] *= 0.5
-                    self.links.append((k, chain.path[(b + 1) % len(chain.path)], y))
-            offset[0] += len(a.wc)
-            offset[1] += len(a.wf)
+            for path, y in zip(chain.paths, chain.iys, strict=True):
+                for b, k in enumerate(path):
+                    s = b * n
+                    for i, w in enumerate((a.wc, a.wf)):
+                        local = (s + np.arange(n + i) - i * int(a.closed)) % len(w)
+                        self.slots[i][:, k, y] = offset[i] + local
+                        self.weights[i][:, k, y] = w[local]
+                    f = self.weights[1][:, k, y]
+                    if b or a.closed:
+                        f[0] *= 0.5
+                    if b + 1 < len(path) or a.closed:
+                        f[-1] *= 0.5
+                        self.links.append((k, path[(b + 1) % len(path)], y))
+                offset[0] += len(a.wc)
+                offset[1] += len(a.wf)
             self.losses.append(
                 tuple(
-                    Loss(chain, i, geom, grid, p, strength)
-                    for i, (geom, grid) in enumerate(zip((g, fg), self.grids, strict=True))
+                    Loss(chain, i, geom, grid, p, strength, turns[i])
+                    for i, (geom, grid) in enumerate(geometries)
                 )
             )
         self._check_links(strength)
@@ -276,9 +199,7 @@ class Reference:
             from .landau import Landau
 
             collision_form = Landau(p)
-            self.tables = [
-                collision_form.table(geom, t) for geom, t in zip((g, fg), self.grids, strict=True)
-            ]
+            self.tables = [collision_form.table(geom, grid) for geom, grid in geometries]
 
     def _check_links(self, strength):
         fields = [self.f.mass, self.f.current]
@@ -429,14 +350,15 @@ class Reference:
         powers = dict.fromkeys(groups, 0.0)
         for c, loss in zip(self.chains, self.losses, strict=True):
             values = [c.gather(x, i) for i, x in enumerate(z)]
+            mult = self.mult[c.iys[0]]
             weak, power = c.stream(*values)
-            powers["stream"] += self.mult[c.iy] * power
+            powers["stream"] += mult * power.sum()
             groups["stream"].append(c.rates(weak))
             for key in ("velocity", "spatial"):
                 pair = []
                 for i, (l, x) in enumerate(zip(loss, values, strict=True)):
                     rate, power = getattr(l, key)(x)
-                    powers[key] += self.mult[c.iy] * power
+                    powers[key] += mult * power
                     pair.append(rate / (c.scale[i] * c.norm[i]))
                 groups[key].append(pair)
         parts = {key: self.assemble(pairs) for key, pairs in groups.items()}

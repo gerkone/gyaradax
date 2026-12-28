@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy import linalg as la
@@ -135,80 +136,70 @@ def metric(grid, p, ix, iy, pair):
     n = len(c)
     v = np.broadcast_to(-np.asarray(grid.pre.species.upar), mass.shape).reshape(-1, n).T
     h = samples(grid, p)
-    j = np.sqrt(np.asarray(grid.weight)).reshape(-1, n).T
     norm = sum(
         adj(x) @ x for x in [a.apply(f.fold(h), -0.5) for f, a in zip(pair, response, strict=True)]
     )
     b = adj(h) @ (v[..., None] * h)
     rates = np.array([generalized(bi, mi) for bi, mi in zip(b, norm, strict=True)])
-    return response, rates, j
+    return response, rates
 
 
-class _PoleForm:
-    """Apply the shifted inverse on the opposite parity through a field-size solve."""
-
-    def __init__(self, columns, values, target, velocity, shifts):
-        self.speed2 = velocity**2
-        self.columns = np.column_stack((columns, target.columns))
-        coeff = np.concatenate(
-            (
-                np.broadcast_to(values - 1, (len(shifts), len(values))),
-                shifts[:, None] * (1 / target.values - 1),
-            ),
-            axis=1,
-        )
-        inverse = 1 / (self.speed2 + shifts[:, None])
-        gram = self.columns.T @ (inverse[..., None] * self.columns)
-        # split signed updates symmetrically without dividing by vanishing coefficients
-        scale = np.sqrt(abs(coeff))
-        signs = np.where(coeff < 0, -1, 1)
-        eye = np.eye(self.columns.shape[1])
-        system = signs[..., None] * eye + scale[..., None] * gram * scale[:, None, :]
-        self.core = sym(scale[..., None] * np.linalg.solve(system, eye * scale[:, None, :]))
-
-    def apply(self, x, shifts, weights):
-        """Sum the symmetric Woodbury inverses with positive pole weights."""
-        inverse = 1 / (self.speed2 + jnp.asarray(shifts)[:, None])
-        z = (inverse * x) @ self.columns
-        y = jnp.einsum("pij,pj->pi", self.core, z)
-        return weights @ (inverse * (x - y @ self.columns.T))
+def pole_core(columns, values, inverse):
+    """Return the symmetric Woodbury core of each shifted inverse, with modes leading."""
+    gram = np.einsum("pm,...mi,...mj->...pij", inverse, columns, columns)
+    # split signed updates symmetrically without dividing by vanishing coefficients
+    scale = np.sqrt(abs(values))
+    signs = np.where(values < 0, -1, 1)
+    eye = np.eye(columns.shape[-1])
+    system = signs[..., None] * eye + scale[..., None] * gram * scale[..., None, :]
+    return sym(scale[..., None] * np.linalg.solve(system, eye * scale[..., None, :]))
 
 
 class Boundary:
-    """Apply characteristic loss with shifted solves on the two parity spaces."""
+    """Apply characteristic loss at one end of many lines with positive rational poles.
+
+    The poles and streaming speeds are common. `modes` holds the field columns and Woodbury
+    cores of each parity with the line first.
+    """
 
     def __init__(self, pair, c, r, ampere, velocity, j, sign):
         even, odd = pair
         self.signed = sign * velocity * j**2
         v = (velocity[odd.left] - velocity[odd.right]) / 2
         active = abs(v[v != 0])
-        self.forms = []
+        self.forms, self.modes = [], []
         if not len(active):
             return
         e, o = decompose(pair, c, r, ampere)
-        # bound the nonzero singular values squared by the two metric extrema
+        # bound the nonzero singular values squared by the metric extrema of all lines
         lo = active.min() ** 2 * e.values.min(initial=1) * o.values.min(initial=1)
         hi = active.max() ** 2 * e.values.max(initial=1) * o.values.max(initial=1)
         sigma, self.weights = _zolotarev_inv_sqrt(lo, hi)
-        self.shifts = sigma**2
+        shifts = sigma[:, None] ** 2
         self.streaming = np.zeros_like(self.signed)
         self.streaming[odd.left] = v * j[odd.left]
         self.streaming[odd.right] = -self.streaming[odd.left]
         for source, target, a, b in ((even, odd, e, o), (odd, even, o, e)):
             speed = (velocity[target.left] - velocity[target.right]) / 2
-            columns = speed[:, None] * a.columns[source.index[target.left]]
-            self.forms.append((target, _PoleForm(columns, a.values, b, speed, self.shifts)))
+            inverse = 1 / (speed**2 + shifts)
+            moved = speed[:, None] * a.columns[..., source.index[target.left], :]
+            columns = np.concatenate((moved, b.columns), axis=-1)
+            direct = np.repeat((a.values - 1)[..., None, :], len(shifts), axis=-2)
+            values = np.concatenate((direct, shifts * (1 / b.values - 1)[..., None, :]), axis=-1)
+            self.forms.append((target, inverse))
+            self.modes.append((columns, pole_core(columns, values, inverse)))
 
-    def penalty(self, e, o):
-        """Return separate weak corrections and the outgoing energy loss."""
+    def penalty(self, modes, e, o):
+        """Return separate weak corrections and the outgoing energy loss of one line."""
         de, do = self.signed * o, -self.signed * e
         if not self.forms:
             return de / 2, do / 2, 0.0
         corrections = []
         work = 0.0
-        for (target, form), x in zip(self.forms, (e, o), strict=True):
+        for (target, inverse), (columns, core), x in zip(self.forms, modes, (e, o), strict=True):
             z = target.fold((self.streaming * x)[:, None])[:, 0]
-            y = form.apply(z, self.shifts, self.weights)
+            moments = jnp.einsum("pij,pj->pi", core, (inverse * z) @ columns)
+            y = self.weights @ (inverse * (z - moments @ columns.T))
             corrections.append(self.streaming * target.unfold(y[:, None])[:, 0])
             work += jnp.vdot(z, y).real
         return (de - corrections[0]) / 2, (do - corrections[1]) / 2, work / 2
@@ -240,9 +231,9 @@ def equilibrium(g, grid, p):
     return response, j, charge, velocity
 
 
-def reference(g, grid, p, fold):
+def reference(g, grid, p):
     """Use the nonconstant velocity tangent and the single even field direction."""
-    response, j, charge, velocity = equilibrium(g, grid, p)
+    response, _, charge, velocity = equilibrium(g, grid, p)
     column, eig = response.columns, response.values[:, 0]
     states = response.apply(samples(grid, p), -0.5)
     normal = response.apply(np.stack([charge, charge * velocity], axis=-1), -0.5)
@@ -259,73 +250,112 @@ def reference(g, grid, p, fold):
         z = Response(u, np.array([d])).apply(basis, 0.5)
         b = z.T @ (v[:, None] * z)
         rates.append(max(abs(la.eigvalsh((b + b.T) / 2))))
-    part = Response(fold.fold(column), eig[:, None])
-    return part, np.asarray(rates), j[:, fold.left]
+    return np.asarray(rates)
 
 
-def apply(a, b, x):
-    return x + jnp.einsum("...ir,...r->...i", a, jnp.einsum("...ir,...i->...r", b, x))
-
-
-def join(items):
-    return Response(
-        np.concatenate([v.columns for v in items]),
-        np.concatenate([v.values for v in items]),
-    )
-
-
-class Factors(NamedTuple):
-    """Pointwise transport and positive row factors on a single velocity parity."""
-
-    mass: np.ndarray
-    left: np.ndarray
-    right: np.ndarray
-    diag: np.ndarray
-    basis: np.ndarray
-    scale: np.ndarray
-    mean_left: np.ndarray
-    mean_right: np.ndarray
-
-    def forward(self, z):
-        local = apply(self.left, self.right, self.mass * z) / self.mass
-        return local + self.mean_left * jnp.sum(self.mean_right * z, axis=(0, -1))[..., None]
-
-    def transpose(self, x):
-        local = self.mass * apply(self.right, self.left, x / self.mass)
-        return local + self.mean_right * jnp.sum(self.mean_left * x, axis=(0, -1))[..., None]
-
-    def root(self, x):
-        return apply(self.basis, self.scale, x)
-
-    def form(self, z, rows):
-        u = self.forward(z)
-        t = self.diag * jnp.einsum("rs,s...->r...", rows, u)
-        y = self.root(t)
-        f = self.diag * self.root(y)
-        rate = self.transpose(jnp.einsum("rs,r...->s...", rows, f))
-        return rate, jnp.sum(jnp.real(jnp.conj(y) * y), axis=(0, -1))
-
-
-def harmonic(anchor, j, rows, speed, periodic):
-    """Factor the harmonic mean using the one-dimensional equilibrium update."""
-    d = 1 / np.sqrt(abs(rows) @ (1 / j**2))
-    loc = (np.arange(len(rows))[:, None] + np.arange(5)) % len(j)
-    w = np.sqrt(np.take_along_axis(abs(rows), loc, axis=1))
+def harmonic(anchor, j, loc):
+    """Factor each distinct five-cell harmonic mean in the equilibrium metric."""
+    w = np.array([1, 4, 6, 4, 1]) / 16
+    d = 1 / np.sqrt(np.einsum("i,rij->rj", w, (1 / j**2)[loc]))
     u = anchor.columns[..., 0]
-    b = d[:, :, None] * (w[:, :, None] * (u / j)[loc]).transpose(0, 2, 1)
+    b = d[:, :, None] * (np.sqrt(w)[None, :, None] * (u / j)[loc]).transpose(0, 2, 1)
     q, r = np.linalg.qr(b, mode="reduced")
     gram = np.eye(r.shape[1]) + (r * (anchor.values[..., 0][loc] - 1)[:, None, :]) @ r.transpose(
         0, 2, 1
     )
     eig, v = np.linalg.eigh((gram + gram.transpose(0, 2, 1)) / 2)
-    if np.min(eig) <= 0 or (not periodic and len(rows) != len(j) - 4):
+    if np.min(eig) <= 0:
         raise ValueError("invalid row weights")
-    basis = q @ v
-    return (
-        d * np.sqrt(speed[loc[:, 2], None]),
-        basis,
-        basis * (1 / np.sqrt(eig) - 1)[:, None, :],
-    )
+    return d, q @ v, 1 / np.sqrt(eig) - 1
+
+
+def windows(cells, periodic):
+    if periodic:
+        cells = np.concatenate((cells, cells[:4]))
+    return np.lib.stride_tricks.sliding_window_view(cells, 5)
+
+
+class Turn:
+    """Share the mass, velocity envelope and equilibrium factors across modes."""
+
+    def __init__(self, g, grid, p, fold, which):
+        local, j, _, velocity = equilibrium(g, grid, p)
+        self.mass = j[:, fold.left]
+        self.anchor = Response(fold.fold(local.columns), local.values)
+        nv, nm = grid.mass.shape[-5:-3]
+        half = (nv + 1 - which) // 2
+        column = fold.fold((j * velocity if which else j)[..., None])
+        envelope = column.reshape(len(j), -1, half, nm)
+        self.envelope = envelope / np.linalg.norm(envelope, axis=2, keepdims=True)
+
+        # open faces keep both endpoints, closed faces omit the first
+        n = len(j) - which
+        opened = windows(np.concatenate((np.arange(n), np.arange(len(j)))), False)
+        closed = windows(np.arange(which, len(j)), True)
+        locations = np.unique(np.vstack((opened, closed)), axis=0)
+        self.index = {tuple(row): i for i, row in enumerate(locations)}
+        self.diag, self.basis, self.scale = harmonic(self.anchor, self.mass, locations)
+
+
+def update(x, basis, scale):
+    moments = jnp.einsum("nir,ni->nr", basis, x)
+    return x + jnp.einsum("nir,nr->ni", basis, scale * moments)
+
+
+class Modes(NamedTuple):
+    """Local speeds and compressed field response, with the line first."""
+
+    speed: np.ndarray
+    profiles: np.ndarray | None
+    scale: np.ndarray | None
+    mean: tuple | None
+
+
+class Factors(NamedTuple):
+    """Transport one line to equilibrium and take weighted fourth differences."""
+
+    turn: Turn
+    cells: np.ndarray
+    rows: np.ndarray
+    periodic: bool
+    mode: Modes
+
+    def forward(self, z):
+        """Apply the active inverse square root followed by the equilibrium square root."""
+        t, k = self.turn, self.cells
+        if self.mode.profiles is None:
+            return z
+        mass = jnp.asarray(t.mass)[k]
+        x = mass * z
+        if self.mode.profiles.shape[-1]:
+            envelope = jnp.asarray(t.envelope)[k]
+            moments = jnp.einsum("nsvm,nsvm->nsm", envelope, x.reshape(envelope.shape))
+            weights = jnp.einsum("nsmr,nsm->nr", self.mode.profiles, moments) * self.mode.scale
+            mu = jnp.einsum("nsmr,nr->nsm", self.mode.profiles, weights)
+            x += (envelope * mu[:, :, None, :]).reshape(x.shape)
+        anchor = t.anchor
+        local = (
+            update(x, jnp.asarray(anchor.columns)[k], jnp.asarray(np.sqrt(anchor.values) - 1)[k])
+            / mass
+        )
+        if self.mode.mean is not None:
+            left, right = self.mode.mean
+            local += left * jnp.sum(right * z)
+        return local
+
+    def root(self, z):
+        """Weight each complete fourth difference by its harmonic square root."""
+        x = self.forward(z)
+        if self.periodic:
+            x = jnp.concatenate((x, x[:4]))
+        diff = jnp.diff(x, n=4, axis=0) / 16
+        t, r = self.turn, self.rows
+        y = self.mode.speed * jnp.asarray(t.diag)[r] * diff
+        return update(y, jnp.asarray(t.basis)[r], jnp.asarray(t.scale)[r])
+
+    def form(self, z):
+        y = self.root(z)
+        return jax.linear_transpose(self.root, z)(y)[0], jnp.vdot(y, y).real
 
 
 def mean_factors(grid, p, fold, ix, iy, j, active, anchor):
@@ -353,45 +383,38 @@ def mean_factors(grid, p, fold, ix, iy, j, active, anchor):
     return left, right
 
 
-def coefficients(g, grid, p, pair, which, path, iy, periodic, rows, select):
-    """Map all active cell energies to their corresponding constrained reference."""
-    fold = pair[which]
-    local = equilibrium(g, grid, p)[0]
-    ref = Response(fold.fold(local.columns), local.values)
-    origin = bool(g["krho"][iy] == 0 and g["kxrh"][path[0]] == 0)
-    if origin:
-        if len(path) != 1 or not periodic:
-            raise ValueError("the constrained plane is a closed singleton")
-        anchor, speed, j = reference(g, grid, p, fold)
-        rank = 1 + (int(p.nlapar) if which else 1 + int(p.nlbpar))
-        left = right = np.zeros((*j.shape, rank))
-        actual = anchor
-    else:
-        results = [metric(grid, p, ix, iy, pair) for ix in path]
-        actual = join([r[0][which] for r in results])
-        speed = np.concatenate([r[1] for r in results])
-        j = np.concatenate([r[2] for r in results])[:, fold.left]
-        anchor = join([ref] * len(path))
-        left = np.concatenate([anchor.columns, anchor.apply(actual.columns, 0.5)], axis=-1)
-        right = np.concatenate(
-            [
-                anchor.columns * (np.sqrt(anchor.values) - 1)[:, None, :],
-                actual.columns * (1 / np.sqrt(actual.values) - 1)[:, None, :],
-            ],
-            axis=-1,
+def coefficients(g, grid, p, chain, which, turn):
+    """Compress the active response of each line onto the shared velocity envelope."""
+    fold = chain.pair[which]
+    periodic = chain.grid.closed
+    select = chain.rows[which]
+    cells = chain.index[which][0]
+    rows = np.array([turn.index[tuple(row)] for row in windows(cells, periodic)])
+    centre = select[(np.arange(len(rows)) + 2) % len(cells)]
+
+    def line(path, iy):
+        if g["krho"][iy] == 0 and g["kxrh"][path[0]] == 0:
+            if len(path) != 1 or not periodic:
+                raise ValueError("the constrained plane is a closed singleton")
+            return Modes(np.sqrt(reference(g, grid, p)[centre, None]), None, None, None)
+        profiles, scale, speed, mean = [], [], [], None
+        for ix in path:
+            pair, rates = metric(grid, p, ix, iy, chain.pair)
+            active = pair[which]
+            columns = active.columns.reshape(*turn.envelope.shape, active.columns.shape[-1])
+            profiles.append(np.einsum("nsvm,nsvmr->nsmr", turn.envelope, columns))
+            scale.append(1 / np.sqrt(active.values) - 1)
+            speed.append(rates)
+        if not which and p.adiabatic_electrons and g["krho"][iy] == 0.0:
+            if len(path) != 1 or not periodic:
+                raise ValueError("a zonal surface needs a closed turn")
+            mean = mean_factors(grid, p, fold, path[0], iy, turn.mass, active, turn.anchor)
+        return Modes(
+            np.sqrt(np.concatenate(speed)[centre, None]),
+            np.concatenate(profiles)[select],
+            np.concatenate(scale)[select],
+            mean,
         )
-    mean = (np.zeros_like(j), np.zeros_like(j))
-    if not which and not origin and p.adiabatic_electrons and g["krho"][iy] == 0.0:
-        if len(path) != 1 or not periodic:
-            raise ValueError("a zonal surface needs a closed turn")
-        mean = mean_factors(grid, p, fold, path[0], iy, j, actual, anchor)
-    anchor = Response(anchor.columns[select], anchor.values[select])
-    j = j[select]
-    factors = Factors(
-        j,
-        left[select],
-        right[select],
-        *harmonic(anchor, j, rows, speed[select], periodic),
-        *(a[select] for a in mean),
-    )
-    return factors
+
+    lines = [line(path, iy) for path, iy in zip(chain.paths, chain.iys, strict=True)]
+    return Factors(turn, cells, rows, periodic, jax.tree.map(lambda *x: np.stack(x), *lines))

@@ -16,7 +16,7 @@ from verification import orbit_theory as ot
 from verification.checkerboard_theory import Chain as DiagnosticChain
 from verification.checkerboard_theory import Polarizations, charge_response
 
-from .chain import Chain
+from .chain import Chain, dense
 from .evolution import budgets, summary
 from .grid import quadrature, split
 from .operator import Reference
@@ -40,7 +40,7 @@ class PeriodicDiagnostics(DiagnosticChain):
         super().__post_init__()
         grid = Chain(self.ns, self.blocks, True)
         self.norm = grid.wc / self.ns
-        self.q = grid.q
+        self.q = dense(grid.q, grid.n)
 
 
 class Checkerboards:
@@ -222,10 +222,10 @@ def open_waves(ns, steps):
     meta = orbit_run.configuration("P4", ns=ns, axis_correction=True)
     g, p, _ = orbit_run.setup(meta)
     op = Reference(g, p, strength=0.0, constrain_origin=False)
-    (chain,) = (c for c in op.chains if len(c.path) == meta["blocks"])
+    (chain,) = (c for c in op.chains if c.grid.blocks == meta["blocks"])
     a = chain.grid
     count = 64 * a.n * steps
-    measure = partial(budgets, op, [chain])
+    measure = partial(budgets, op, [(chain, 0)])
 
     @jax.jit
     def run(state, dt):
@@ -243,11 +243,14 @@ def open_waves(ns, steps):
                 if seeded:
                     profile *= np.exp(1j * np.pi * (nodes - 0.5))
                 v = (polarization + sign * polarization[:, ::-1]) / 2
-                values.append(profile[:, None] * v.ravel())
+                values.append((profile[:, None] * v.ravel())[None])
             pairs = [
                 values
                 if c is chain
-                else [np.zeros((len(w), np.prod(c.shape)), complex) for w in (c.grid.wc, c.grid.wf)]
+                else [
+                    np.zeros((len(c.iys), len(w), np.prod(c.shape)), complex)
+                    for w in (c.grid.wc, c.grid.wf)
+                ]
                 for c in op.chains
             ]
             log = np.asarray(run(op.project(op.assemble(pairs)), dt))
