@@ -119,7 +119,7 @@ class Checkerboards:
 
         def evaluate(u):
             state = unpack(u)
-            rate = op.project(op.bracket.form(state, op.lift(state)[0]))
+            rate = op.project(op.bracket.form(state, op.lift(state)[1]))
             return pack(rate, op.nv), op.fields(*rate)[0][0]
 
         return jax.jit(evaluate)
@@ -283,12 +283,12 @@ def open_waves(ns, steps):
                 if seeded:
                     profile *= np.exp(1j * np.pi * (nodes - 0.5))
                 v = (polarization + sign * polarization[:, ::-1])[:, op.nv // 2 :] / 2
-                values.append((profile[:, None] * v.ravel())[None])
+                values.append((v.ravel()[:, None] * profile)[:, None])
             pairs = [
                 values
                 if c is chain
                 else [
-                    np.zeros((len(c.iys), len(w), np.prod(c.shape)), complex)
+                    np.zeros((np.prod(c.shape), len(c.iys), len(w)), complex)
                     for w in (c.grid.wc, c.grid.wf)
                 ]
                 for c in op.chains
@@ -327,8 +327,9 @@ def constant_transfer(n, electromagnetic):
         x[..., 0] += x[..., ::-1, 0].conj()
         raw.append(x * grid.fm)
     state = op.project(raw)
-    h, (chi, flutter) = op.lift(state)
-    rate = op.project(op.bracket.form(state, h))
+    chi, flutter = field = op.lift(state)[1]
+    rate = op.project(op.bracket.form(state, field))
+    flutter = jnp.broadcast_to(flutter, state[1].shape)
     x = pack(state, op.nv)
     local = bracket(
         x,

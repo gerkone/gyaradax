@@ -64,7 +64,7 @@ def triads(n, *, zonal, em):
             x = x.at[..., px, 1].set(jnp.where(a == parity, u, 0))
             x = x.at[..., qx, 1].set(jnp.where(b == parity, v.conj() if zonal else v, 0))
             state.append(x)
-        rate = op.project(op.bracket.form(state, op.lift(state)[0]))
+        rate = op.project(op.bracket.form(state, op.lift(state)[1]))
         target = determinant * (
             jnp.asarray(chi[0])[a] * jnp.asarray(basis[1])[b]
             - jnp.asarray(chi[1])[b] * jnp.asarray(basis[0])[a]

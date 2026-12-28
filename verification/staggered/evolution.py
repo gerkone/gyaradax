@@ -32,38 +32,42 @@ class Sampling:
 
     def lift(self, x):
         a = self.chain.grid
-        return jax.vmap(a.shift)(x) if a.closed else self.inverse @ x
+        return a.shift(x) if a.closed else x @ self.inverse.T
 
     def observe(self, x):
         a = self.chain.grid
-        return jax.vmap(a.shift_t)(x) if a.closed else self.back @ x
+        return a.shift_t(x) if a.closed else x @ self.back.T
 
 
 def budgets(op, lines, state):
     """Return the packet budget of each requested (chain, line) pair."""
     h, _ = op.lift(state)
     z = tuple(x / t.fm for x, t in zip(h, op.grids, strict=True))
-    return jnp.stack([_budget(c, state, z)[i] for c, i in lines])
+    weak, outward = op.stream(z)
+    rows = []
+    for chain, i in lines:
+        k = op.chains.index(chain)
+        rows.append(_budget(chain, state, z, weak[k], outward[k])[i])
+    return jnp.stack(rows)
 
 
-def _budget(chain, state, lifted):
+def _budget(chain, state, lifted, weak, outward):
     """Measure undriven energy, end loss and flux through interior cuts on every line."""
     x = [chain.gather(v, i) for i, v in enumerate(state)]
     z = [chain.gather(v, i) for i, v in enumerate(lifted)]
-    weak, outward = chain.stream(*z)
     energy = core = work = 0.0
     masks = []
     for v, h, scale, norm, rate in zip(x, z, chain.scale, chain.norm, weak, strict=True):
-        density = (v.conj() * h * scale * norm).real.sum(axis=-1) / 2
-        mask = np.zeros(v.shape[1])
+        density = (v.conj() * h * scale * norm).real.sum(axis=0) / 2
+        mask = np.zeros(v.shape[-1])
         mask[4:-4] = 1.0
         masks.append(mask)
         energy += density.sum(axis=-1)
         core += density @ mask
-        work += (h.conj() * rate).real.sum(axis=(1, 2))
-    q = jax.vmap(chain.grid.q)
-    cut = q(masks[0][:, None] * z[0]) - masks[1][:, None] * q(z[0])
-    inward = ((chain.current * z[1]).conj() * cut).real.sum(axis=(1, 2))
+        work += (h.conj() * rate).real.sum(axis=(0, 2))
+    q = chain.grid.q
+    cut = q(masks[0] * z[0]) - masks[1] * q(z[0])
+    inward = ((chain.current * z[1]).conj() * cut).real.sum(axis=(0, 2))
     return jnp.stack((energy, core, outward, inward, work + outward), axis=-1)
 
 

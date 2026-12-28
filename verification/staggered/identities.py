@@ -156,7 +156,8 @@ def identities(n, me, shear, collisions, rotation):
                         j -= j.mean()
                     record(key + "current", np.max(abs(j)) / abs(current).sum())
                 record(key + "charge", np.max(abs(rho)) / abs(charge).sum())
-            for chain in op.chains:
+            weak, _ = op.stream((jnp.ones_like(x[0]), h[1] / op.f.fm))
+            for chain, (even, odd) in zip(op.chains, weak, strict=True):
                 a = chain.grid
                 result = a.check()
                 tag = f"{label}blocks {a.blocks} closed {a.closed}"
@@ -168,18 +169,17 @@ def identities(n, me, shear, collisions, rotation):
                 )
                 if not a.closed:
                     continue
-                e = chain.gather(np.asarray(x[0] / op.c.fm), 0)
-                o = chain.gather(np.asarray(h[1] / op.f.fm), 1)
-                (even, odd), _ = chain.stream(np.ones_like(e), o)
-                for path, iy, u, v, w in zip(chain.paths, chain.iys, o, even, odd, strict=True):
+                o = chain.gather(h[1] / op.f.fm, 1)
+                lines = (x.swapaxes(0, 1) for x in (o, even, odd))
+                for path, iy, u, v, w in zip(chain.paths, chain.iys, *lines, strict=True):
                     record(
                         label + f"equilibrium {path} {iy}",
                         np.max(abs(w)) / np.max(abs(chain.current)),
                     )
-                    expected = a.qt((chain.current * u).sum(axis=1, keepdims=True))[:, 0]
+                    expected = a.qt((chain.current[:, 0] * u).sum(axis=0))
                     record(
                         label + f"continuity {path} {iy}",
-                        np.max(abs(v.sum(axis=1) - expected)) / np.sum(abs(v)),
+                        np.max(abs(v.sum(axis=0) - expected)) / np.sum(abs(v)),
                     )
     return {
         "ns": n,

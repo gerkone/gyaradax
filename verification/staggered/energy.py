@@ -101,7 +101,7 @@ def pole_core(columns, values, inverse):
 
 
 class Boundary:
-    """Apply characteristic loss at one end of many lines with positive rational poles.
+    """Apply characteristic loss at one end of all open lines with positive rational poles.
 
     The poles and streaming speeds are common. `modes` holds the field columns and Woodbury
     cores of each parity with the line first.
@@ -127,17 +127,63 @@ class Boundary:
             values = np.concatenate((direct, shifts * (1 / b.values - 1)[..., None, :]), axis=-1)
             self.modes.append((columns, pole_core(columns, values, self.inverse)))
 
-    def penalty(self, modes, e, o):
-        """Return separate weak corrections and the outgoing energy loss of one line."""
-        de, do = self.signed * o, -self.signed * e
-        if not modes:
-            return de / 2, do / 2, 0.0
+    def penalty(self, e, o):
+        """Return separate weak corrections and the outgoing energy loss of each line."""
+        signed, streaming = self.signed[:, None], self.streaming[:, None]
+        de, do = signed * o, -signed * e
+        if not self.modes:
+            return de / 2, do / 2, jnp.zeros(e.shape[-1])
         corrections = []
         work = 0.0
-        for (columns, core), x in zip(modes, (e, o), strict=True):
-            z = self.streaming * x
-            moments = jnp.einsum("pij,pj->pi", core, (self.inverse * z) @ columns)
-            y = self.weights @ (self.inverse * (z - moments @ columns.T))
-            corrections.append(self.streaming * y)
-            work += jnp.vdot(z, y).real
+        for (columns, core), x in zip(self.modes, (e, o), strict=True):
+            z = streaming * x
+            moments = jnp.einsum("lpij,pm,ml,lmj->lpi", core, self.inverse, z, columns)
+            y = jnp.einsum("p,pm,ml->ml", self.weights, self.inverse, z)
+            y -= jnp.einsum("p,pm,lpi,lmi->ml", self.weights, self.inverse, moments, columns)
+            corrections.append(streaming * y)
+            work += (z.conj() * y).real.sum(axis=0)
         return (de - corrections[0]) / 2, (do - corrections[1]) / 2, work / 2
+
+
+class Ends:
+    """Characteristic loss at both ends of all open lines, evaluated together."""
+
+    def __init__(self, op):
+        self.lines = [c for c in op.chains if not c.grid.closed]
+        self.sides = []
+        if not self.lines:
+            return
+        maps = FieldMaps(op.f, op.p)
+        iys = np.concatenate([c.iys for c in self.lines])
+        first = self.lines[0]
+        v, j = (
+            first.local(x, 1)[:, 0]
+            for x in (-op.f.pre.species.upar, np.sqrt(np.asarray(op.f.weight)))
+        )
+        for k, sign in ((0, 1), (-1, -1)):
+            turns = np.concatenate([c.paths[:, k] for c in self.lines])
+            columns, rows, ratio = maps(turns, iys)
+            skin = None if ratio is None else ratio[:, k]
+            self.sides.append(Boundary(columns[:, k], rows[:, k], skin, v[:, k], j[:, k], sign))
+
+    def __call__(self, states, rates):
+        """Add the end corrections to the weak rates and return the outward flux of each line."""
+        loss = [jnp.zeros(e.shape[1]) for e, _ in rates]
+        if not self.sides:
+            return rates, loss
+        chosen = [i for i, (e, o) in enumerate(states) if o.shape[-1] > e.shape[-1]]
+        traces = [c.grid.traces(*states[i]) for c, i in zip(self.lines, chosen, strict=True)]
+        cuts = np.cumsum([len(c.iys) for c in self.lines])[:-1]
+        rates = list(rates)
+        for k, (end, pairs) in enumerate(zip(self.sides, zip(*traces, strict=True), strict=True)):
+            even, odd = (jnp.concatenate(x, axis=-1) for x in zip(*pairs, strict=True))
+            de, do, power = end.penalty(even, odd)
+            split = [jnp.split(x, cuts, axis=-1) for x in (de, do, power)]
+            for i, c, a, b, w in zip(chosen, self.lines, *split, strict=True):
+                trace, face = np.zeros(c.grid.n), np.zeros(c.grid.n + 1)
+                trace[:3], face[0] = c.grid.trace, 1
+                if k:
+                    trace, face = trace[::-1], face[::-1]
+                rates[i] = rates[i][0] + a[..., None] * trace, rates[i][1] + b[..., None] * face
+                loss[i] += w
+        return rates, loss

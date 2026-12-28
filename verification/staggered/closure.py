@@ -1,11 +1,11 @@
 """Loss of free energy carried to unresolved velocities and perpendicular wavenumbers."""
 
-from copy import copy
 from math import comb
 
-import jax
 import jax.numpy as jnp
 import numpy as np
+
+from .chain import Band
 
 ORDER = 8
 SHARPNESS = 8
@@ -31,7 +31,7 @@ class Rows:
         taps = np.broadcast_to(
             [(-1) ** k * comb(ORDER, k) for k in range(ORDER + 1)], position.shape
         )
-        self.matrices, self.moments = {}, {}
+        self.bands, self.moments = {}, {}
         for sign in (1, -1):
             matrix = np.zeros((n, n))
             source = np.where(position < 0, self.skip - 1 - position, position)
@@ -44,7 +44,7 @@ class Rows:
                 (np.broadcast_to(centre, source.shape)[inside], source[inside]),
                 value[inside],
             )
-            self.matrices[sign] = matrix
+            self.bands[sign] = Band(matrix, axis), Band(matrix.T, axis)
             self.moments[sign] = []
             for power in powers[sign]:
                 shape = (-1, *(1,) * (-axis - 1))
@@ -56,26 +56,19 @@ class Rows:
                 keep = norm > 1e-12 * self._sum(u * u)
                 self.moments[sign].append(np.where(keep, q / np.sqrt(np.where(keep, norm, 1)), 0))
 
-    def _sum(self, x):
-        return (self.measure * x).sum(axis=self.axis, keepdims=True)
-
-    def at(self, k):
-        """Return the same rows with their tables sampled at the given parallel nodes."""
-        other = copy(self)
-        for name in ("root", "measure", "scale"):
-            setattr(other, name, getattr(self, name)[..., k, :, :])
-        other.moments = {i: [q[..., k, :, :] for q in m] for i, m in self.moments.items()}
-        return other
+    def _sum(self, x, measure=None):
+        weight = self.measure if measure is None else measure
+        return (weight * x).sum(axis=self.axis, keepdims=True)
 
     def difference(self, z, sign):
         y = self.root * z
-        for q in self.moments[sign]:
-            y = y - q * self._sum(q * y)
-        rows = jnp.tensordot(self.matrices[sign], y, axes=(1, y.ndim + self.axis))
-        return self.scale * jnp.moveaxis(rows, 0, self.axis)
+        y = y - sum(q * self._sum(q * y) for q in self.moments[sign])
+        return self.scale * self.bands[sign][0](y)
 
-    def transpose(self, y, sign, z):
-        return jax.linear_transpose(lambda x: self.difference(x, sign), z)(y)[0]
+    def transpose(self, y, sign):
+        x = self.bands[sign][1](self.scale * y)
+        x = x - self.measure * sum(q * self._sum(q * x, 1.0) for q in self.moments[sign])
+        return self.root * x
 
     def spread(self, f, x, sign):
         """Average a bilinear form of the increments on both sides of each node."""
@@ -91,72 +84,13 @@ class Rows:
         return (steps + above) / 2
 
 
-class Mixing:
-    """Loss at the rate of phase mixing by streaming, on lines of equal length.
-
-    States have shape (line, node, velocity). The work sums over lines.
-    """
-
-    def __init__(self, chain, which, grid, strength):
-        self.chain, self.sign, self.strength = chain, 1 - 2 * which, strength
-        a = chain.grid
-        k = chain.index[which][0]
-        self.rows = grid.rows["velocity"].at(k)
-        u = np.asarray(grid.pre.species.upar)[..., :, :, k, :, :]
-        self.step = np.sqrt(abs(u[..., 1:2, :, :, :, :] - u[..., :1, :, :, :, :]))
-        length = len(k) if a.closed else 2 * (len(k) - which)
-        theta = 2 * np.pi * np.fft.rfftfreq(length)
-        self.freq = theta if a.closed else 2 * np.sin(theta / 2)
-        self.multiplicity = np.full_like(theta, 2)
-        self.multiplicity[0] = 1
-        if length % 2 == 0:
-            self.multiplicity[-1] = 1
-
-    def _derivative(self, x):
-        """Apply the absolute line derivative and evaluate its quadratic form."""
-        lines = x.reshape(len(x), -1).T
-        if jnp.iscomplexobj(x):
-            lines = jnp.stack((lines.real, lines.imag))
-
-        def extend(y):
-            # reflect about the boundary faces, counting each endpoint once
-            tail = y if self.sign > 0 else y[..., 1:-1]
-            return jnp.concatenate((y, tail[..., ::-1]), axis=-1)
-
-        values = lines if self.chain.grid.closed else extend(lines)
-        modes = jnp.fft.rfft(values, norm="ortho")
-        weighted = self.freq * modes
-        work = jnp.vdot(modes, self.multiplicity * weighted).real
-        result = jnp.fft.irfft(weighted, n=values.shape[-1], norm="ortho")
-        if not self.chain.grid.closed:
-            result = jax.linear_transpose(extend, lines)(result)[0] / 2
-            work /= 2
-        if jnp.iscomplexobj(x):
-            result = jax.lax.complex(result[0], result[1])
-        return result.T.reshape(x.shape), work
-
-    def __call__(self, z):
-        """Return the weak rate and the loss."""
-        rate, work = jax.vmap(self._line)(z)
-        return self.strength * rate, self.strength * work.sum()
-
-    def _line(self, z):
-        c = self.chain
-
-        def difference(x):
-            values = x.T.reshape(*c.shape, len(x), 1, 1)
-            return (self.step * self.rows.difference(values, self.sign)).reshape(-1, len(x)).T
-
-        v, work = self._derivative(difference(z))
-        return -jax.linear_transpose(difference, z)(v / 2)[0], work / 2
-
-
 class Closure:
-    """Local losses in both speeds and in the perpendicular plane at transport rates.
+    """Losses in both speeds and in the perpendicular plane at the rates of the transport.
 
-    The rates follow from the perpendicular velocity of each phase-space node, which is the drift
-    plus the flow of the gyroaveraged fields. Its increments between nodes refine the velocity
-    structure and its gradients refine the perpendicular structure.
+    Streaming refines the parallel velocity structure at a rate set by the derivative along each
+    line. The other rates follow from the perpendicular velocity of each phase-space node, which
+    is the drift plus the flow of the gyroaveraged fields. Its increments between nodes refine
+    the velocity structure and its gradients refine the perpendicular structure.
     """
 
     def __init__(self, op, strength):
@@ -180,9 +114,19 @@ class Closure:
                         for k, top in ((radial, X), (self.ky, Y))
                     ]
                 )
+        self.steps = []
+        for g in op.grids:
+            u = np.asarray(g.pre.species.upar)
+            self.steps.append(np.sqrt(abs(u[..., 1:2, :, :, :, :] - u[..., :1, :, :, :, :])))
         self.drifts = [
             {name: self._drift(g, rows) for name, rows in g.rows.items()} for g in op.grids
         ]
+
+    def _mixing(self, i, t):
+        """Apply the rate of phase mixing by streaming on complete lines."""
+        x = self.steps[i] * t
+        values = [c.grid.absolute(c.gather(x, i), i) / (2 * c.norm[i]) for c in self.op.chains]
+        return self.steps[i] * self.op.scatter(values, i)
 
     def _drift(self, grid, rows):
         """Return the covariance of drift increments, summing the parts of both parities."""
@@ -225,6 +169,10 @@ class Closure:
             flows = []
             for i, (chi, grid) in enumerate(zip(potentials, self.op.grids, strict=True)):
                 rows = grid.rows[name]
+                if chi.shape[rows.axis] == 1:
+                    # a potential without this axis has no increments
+                    flows.append(jnp.zeros((3, *chi.shape[:-2], 1, 1)))
+                    continue
                 sign = 1 - 2 * i if rows.axis == -5 else 1
                 flows.append(self._flow(i, rows.spread(lambda d: abs(d) ** 2, chi, sign)))
             for total, flow in zip(increments, self._both(flows), strict=True):
@@ -244,19 +192,21 @@ class Closure:
     def __call__(self, z, potentials):
         """Return the normalized rates and the losses of each direction."""
         op = self.op
-        potentials = [jnp.broadcast_to(u, x.shape) for u, x in zip(potentials, z, strict=True)]
         increments, gradients = self.covariances(potentials)
         parts, powers = {}, {}
         for i, (x, grid) in enumerate(zip(z, op.grids, strict=True)):
-            measure = self.strength * op.active * op.weights[i] * op.ds * op.mult
-            norm = self.strength * op.active / (grid.mass * grid.fm)
+            measure = self.strength * op.weights[i] * op.ds * op.mult
+            norm = self.strength / (grid.mass * grid.fm)
             terms = {}
             for name, covariance in increments[i].items():
                 rows = grid.rows[name]
                 sign = 1 - 2 * i if name == "velocity" else 1
                 rate = self._frequency(covariance) / 2
                 t = rows.difference(x, sign)
-                terms[name] = rows.transpose(rate * t, sign, x), rate * abs(t) ** 2
+                loss = rate * t
+                if name == "velocity":
+                    loss += self._mixing(i, t)
+                terms[name] = rows.transpose(loss, sign), (t.conj() * loss).real
             if gradients is not None:
                 pairs = zip(self.bands[i], gradients[i], strict=True)
                 rate = grid.weight * sum(f * self._frequency(g) for f, g in pairs) / 2

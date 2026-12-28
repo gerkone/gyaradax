@@ -8,8 +8,6 @@ import numpy as np
 from scipy.fft import dst, next_fast_len
 from scipy.special import binom
 
-from . import energy
-
 
 def chains(g):
     """Cover open paths and cycles exactly once, validating both directions."""
@@ -52,7 +50,42 @@ def interpolate(nodes, targets):
 
 
 def dense(apply, n):
-    return np.asarray(jax.jit(apply)(jnp.eye(n)))
+    """Return the matrix of a linear map along the last axis."""
+    return np.asarray(jax.jit(apply)(jnp.eye(n))).T
+
+
+class Band:
+    """Apply a banded real matrix along one axis as a sum of shifted copies."""
+
+    def __init__(self, matrix, axis=-1):
+        self.axis = axis
+        self.size, columns = matrix.shape
+        rows, cols = np.nonzero(matrix)
+        self.offsets = np.unique(cols - rows)
+        self.pad = max(0, -self.offsets.min()), max(0, self.offsets.max() + self.size - columns)
+        self.taps = []
+        for d in self.offsets:
+            i = np.arange(self.size)
+            inside = (i + d >= 0) & (i + d < columns)
+            taps = np.where(inside, matrix[i, np.clip(i + d, 0, columns - 1)], 0)
+            self.taps.append(taps.reshape(-1, *(1,) * (-axis - 1)))
+
+    def __call__(self, x):
+        widths = [(0, 0)] * x.ndim
+        widths[self.axis] = self.pad
+        x = jnp.pad(x, widths)
+        starts = self.pad[0] + self.offsets
+        return sum(
+            c * jax.lax.slice_in_dim(x, i, i + self.size, axis=self.axis)
+            for c, i in zip(self.taps, starts, strict=True)
+        )
+
+
+def real_product(matrix, x):
+    """Multiply by a real matrix from the left without complex arithmetic."""
+    if not jnp.iscomplexobj(x):
+        return matrix @ x
+    return jax.lax.complex(matrix @ x.real, matrix @ x.imag)
 
 
 def dispersion_weights(n):
@@ -72,22 +105,16 @@ def dispersion_weights(n):
 
 
 def _spectral(symbol, x):
-    result = jnp.fft.ifft(symbol[:, None] * jnp.fft.fft(x, axis=0), axis=0)
+    result = jnp.fft.ifft(symbol * jnp.fft.fft(x))
     return result if jnp.iscomplexobj(x) else result.real
-
-
-def _transpose(apply, n, x):
-    centres = jax.ShapeDtypeStruct((n, x.shape[1]), x.dtype)
-    return jax.linear_transpose(apply, centres)(x)[0]
-
-
-def _cubic(x):
-    return (9 * (x[1:-2] + x[2:-1]) - (x[:-3] + x[3:])) / 16
 
 
 @dataclass
 class Chain:
-    """One staggered SBP pair with one odd degree of freedom per distinct face."""
+    """One staggered SBP pair with one odd degree of freedom per distinct face.
+
+    All maps act along the last axis.
+    """
 
     ns: int
     blocks: int
@@ -114,8 +141,7 @@ class Chain:
             self.wc = np.r_[edge, np.ones(n - 8), edge[::-1]]
             self.wf = np.r_[dual, np.ones(n - 7), dual[::-1]]
             self.trace = np.array([15, -10, 3]) / 8
-            self.one_sided = interpolate(self.x[:4], self.y[:2])
-            self.closure = (
+            closure = (
                 np.array(
                     [
                         [-101591, 161853, -66573, 6311],
@@ -133,62 +159,72 @@ class Chain:
             kernel[: n - 2] = np.r_[w[0], -w[: n - 3]]
             kernel[-(n - 4) :] = w[n - 4 : 0 : -1]
             self.symbol = np.fft.fft(kernel)
+            gradient = np.zeros((n + 1, n))
+            for offset, tap in zip(range(-2, 2), (1, -27, 27, -1), strict=True):
+                gradient += tap / 24 * np.eye(n + 1, n, offset)
+            # the fourth row retains the outermost interior tap
+            gradient[:4, :4], gradient[:3, 4:] = closure, 0
+            gradient[-4:] = -gradient[3::-1, ::-1]
+            third = np.diff(np.eye(n), n=3, axis=0)
+            back = np.diff(np.eye(n + 1), n=3, axis=0).T
+            # local end terms of the nonlocal part
             j = np.arange(n - 3)
-            self.outlet = (1 / (j + 2) + 1 / (n - j - 2))[:, None] / 128
-            self.corner = 0.037
+            outlet = (1 / (j + 2) + 1 / (n - j - 2)) / 128
+            ends = np.zeros((n - 2, n - 3))
+            ends[j, j] = outlet
+            ends[j + 1, j] = -outlet
+            ends[0, 0] += 0.037
+            ends[-1, -1] -= 0.037
+            gradient += back @ ends @ third
+            cubic = interpolate(self.x, self.y)
+            self.local, self.third, self.back, self.half = (
+                (Band(m), Band(m.T)) for m in (gradient, third, back, cubic)
+            )
 
-    def _extend(self, x):
-        """Apply the nonlocal part of the open derivative, zero on quadratics."""
-        u = jnp.diff(x, n=3, axis=0)
-        rows = self.n - 2
-        pad = jnp.zeros((self.length - len(u), u.shape[1]), u.dtype)
-        y = _spectral(self.symbol, jnp.concatenate((u, pad)))[:rows]
-        v = self.outlet * u
-        y = y.at[:-1].add(v).at[1:].add(-v)
-        y = y.at[0].add(self.corner * u[0]).at[-1].add(-self.corner * u[-1])
-        return -jnp.diff(jnp.pad(y, ((3, 3), (0, 0))), n=3, axis=0)
+    def _nonlocal(self, x, transposed):
+        """Convolve the third differences with zero padding."""
+        first, last = (self.back, self.third) if transposed else (self.third, self.back)
+        symbol = self.symbol.conj() if transposed else self.symbol
+        u = first[transposed](x)
+        u = jnp.pad(u, [(0, 0)] * (u.ndim - 1) + [(0, self.length - u.shape[-1])])
+        return last[transposed](_spectral(symbol, u)[..., : self.n - 2 - transposed])
 
     def q(self, x):
         """Apply the weak centre derivative at distinct faces."""
         if self.closed:
             return _spectral(self.symbol, x)
-
-        def edge(v):
-            # the fourth row retains the outermost interior tap
-            return (self.closure @ v[:4]).at[3].add(-v[4] / 24)
-
-        x = jnp.asarray(x)
-        v = x[2:-2]
-        interior = (v[:-3] - v[3:] + 27 * (v[2:-1] - v[1:-2])) / 24
-        local = jnp.concatenate((edge(x), interior, -edge(x[::-1])[::-1]))
-        return local + self._extend(x)
+        return self.local[0](x) + self._nonlocal(x, False)
 
     def qt(self, x):
         if self.closed:
             return _spectral(self.symbol.conj(), x)
-        return _transpose(self.q, self.n, x)
-
-    def cubic(self, x):
-        """Interpolate to right faces on cycles and both endpoints on open paths."""
-        if self.closed:
-            return _cubic(jnp.concatenate((x[-1:], x, x[:2])))
-        left = self.one_sided @ x[:4]
-        right = self.one_sided @ x[:-5:-1]
-        return jnp.concatenate((left, _cubic(x), right[::-1]))
+        return self.local[1](x) + self._nonlocal(x, True)
 
     def shift(self, x):
-        return _spectral(self.phase, x) if self.closed else self.cubic(x)
+        return _spectral(self.phase, x) if self.closed else self.half[0](x)
 
     def shift_t(self, x):
+        return _spectral(self.phase.conj(), x) if self.closed else self.half[1](x)
+
+    def absolute(self, x, face):
+        """Apply the positive line derivative, from an even extension about the ends if open."""
+        n = self.n
+        theta = 2 * np.pi * np.fft.fftfreq(n if self.closed else 2 * n)
         if self.closed:
-            return _spectral(self.phase.conj(), x)
-        return _transpose(self.cubic, self.n, x)
+            return _spectral(abs(theta), x)
+        tail = x[..., 1:-1] if face else x
+        full = jnp.concatenate((x, tail[..., ::-1]), axis=-1)
+        result = _spectral(2 * abs(np.sin(theta / 2)), full)[..., : n + face]
+        if face:
+            # the extension counts each end face once
+            result *= np.r_[0.5, np.ones(n - 1), 0.5]
+        return result
 
     def traces(self, e, o):
         """Pair the extrapolated centre values with the physical end faces."""
         if self.closed:
             return ()
-        return ((self.trace @ e[:3], o[0]), (self.trace @ e[:-4:-1], o[-1]))
+        return ((e[..., :3] @ self.trace, o[..., 0]), (e[..., :-4:-1] @ self.trace, o[..., -1]))
 
     def check(self):
         """Check both maps, including dimensions, constant kernels and boundary flux."""
@@ -261,10 +297,10 @@ def face_geometry(g):
 class Transport:
     """Streaming and mirror terms for chains of equal length in the two parity spaces.
 
-    States have shape (line, node, velocity). Only the ends and mode indices differ by line.
+    States have shape (velocity, line, node). Only the ends and mode indices differ by line.
     """
 
-    def __init__(self, lines, closed, c, f, p, g):
+    def __init__(self, lines, closed, c, f, g):
         self.paths = np.array([path for path, _ in lines])
         self.iys = np.array([iy for _, iy in lines])
         blocks = self.paths.shape[1]
@@ -272,7 +308,7 @@ class Transport:
         n = len(g["bn"])
         self.grid = a = Chain(n, blocks, closed)
         self.ds = float(c.pre.grid.sgr_dist)
-        self.norm = [self.ds * w[:, None] for w in (a.wc, a.wf)]
+        self.norm = [self.ds * w for w in (a.wc, a.wf)]
         self.index = []
         self.rows = []
         for face, pos in enumerate((a.x, a.y)):
@@ -285,15 +321,6 @@ class Transport:
             self.rows.append(np.ravel_multi_index((block, k - block * n), (blocks, n + face)))
         self.scale = [self.local(t.mass * t.fm, i) for i, t in enumerate((c, f))]
         self.current = self.local(f.current, 1)
-        self.ends = []
-        if not closed:
-            v = self.local(-f.pre.species.upar, 1)
-            j = self.local(np.sqrt(f.weight), 1)
-            maps = energy.FieldMaps(f, p)
-            for k, sign in ((0, 1), (-1, -1)):
-                columns, rows, ratio = maps(self.paths[:, k], self.iys)
-                skin = None if ratio is None else ratio[:, k]
-                self.ends.append(energy.Boundary(columns[:, k], rows[:, k], skin, v[k], j[k], sign))
         self.mirror = np.any(np.asarray(c.pre.species.utrap))
         if self.mirror:
             self.jc = self.local(np.sqrt(c.weight), 0)
@@ -319,20 +346,18 @@ class Transport:
         """Broadcast a velocity tensor to distinct chain nodes."""
         k, _, _ = self.index[face]
         v = np.broadcast_to(np.asarray(x), (*self.shape, x.shape[-3], 1, 1))
-        return v.reshape(-1, x.shape[-3]).T[k]
+        return v.reshape(-1, 1, x.shape[-3])[..., k]
 
     def gather(self, x, face):
         s, k, y = self.index[face]
-        return jnp.moveaxis(x[..., s, k, y].reshape(-1, *k.shape), 0, -1)
+        return x[..., s, k, y].reshape(-1, *k.shape)
 
     def velocity_map(self, d, x):
-        return (d @ x.reshape(len(x), -1, d.shape[1], self.shape[-1])).reshape(len(x), -1)
+        columns = x.reshape(*self.shape[:-2], d.shape[1], -1)
+        return real_product(d, columns).reshape(x.shape)
 
-    def stream(self, e, o):
-        """Return weak rates on centres and faces, and the outward energy flux of each line."""
-        return jax.vmap(self._stream)(e, o, [end.modes for end in self.ends])
-
-    def _stream(self, e, o, modes):
+    def interior(self, e, o):
+        """Return the weak streaming and mirror rates without the loss at open ends."""
         a = self.grid
         even = a.qt(self.current * o)
         odd = -self.current * a.q(e)
@@ -340,16 +365,7 @@ class Transport:
             m = self.norm[1] * self.jf
             odd += m * a.shift(self.turn * self.velocity_map(self.dv, self.jc * e))
             even -= self.jc * self.velocity_map(self.dv.T, self.turn * a.shift_t(m * o))
-        loss = 0.0
-        ends = zip(self.ends, modes, a.traces(e, o), strict=True)
-        for i, (end, mode, (ec, of)) in enumerate(ends):
-            de, do, power = end.penalty(mode, ec, of)
-            side = slice(-3, None) if i else slice(3)
-            trace = a.trace[::-1] if i else a.trace
-            even = even.at[side].add(trace[:, None] * de)
-            odd = odd.at[-1 if i else 0].add(do)
-            loss += power
-        return (even, odd), loss
+        return even, odd
 
     def rates(self, weak):
         return tuple(v / (h * s) for v, h, s in zip(weak, self.norm, self.scale, strict=True))

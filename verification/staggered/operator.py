@@ -6,15 +6,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.backends.jax.spectral import _nl_v_chunks, bracket
+from gyaradax.backends.jax.spectral import _nl_v_chunks, _pack_full_z2z, _z2z_inputs
 from gyaradax.diagnostics.diag import ModeData, mode_residuals
 from gyaradax.operators.collisions import collision_term
 from gyaradax.operators.poisson import parallel_moment, phi_from_moment
 from gyaradax.operators.sbp_parallel import _paired_velocity
 
 from . import energy
-from .chain import Transport, chains, face_geometry, interpolate
-from .closure import Closure, Mixing
+from .chain import Band, Transport, chains, face_geometry, interpolate
+from .closure import Closure
 from .grid import Grid, corrected_weights, unfold
 
 
@@ -23,14 +23,19 @@ def _apply(matrix, x):
 
 
 def _scatter(values, shape, slots):
-    flat = jnp.concatenate([v.reshape(-1, v.shape[-1]) for v in values]).T.reshape((*shape, -1))
+    flat = jnp.concatenate([v.reshape(*shape, -1) for v in values], axis=-1)
     return flat[..., slots]
 
 
 def _centre_to_face(a):
     """Match the constant and linear moments of the interpolation and its SBP adjoint."""
     if a.closed:
-        return a.cubic
+
+        def periodic(x):
+            x = jnp.concatenate((x[..., -1:], x, x[..., :2]), axis=-1)
+            return (9 * (x[..., 1:-2] + x[..., 2:-1]) - (x[..., :-3] + x[..., 3:])) / 16
+
+        return periodic
 
     # the first four face weights affect five columns, including the regular stencil tail
     x, y = a.x[:5], a.y[:7]
@@ -42,107 +47,193 @@ def _centre_to_face(a):
     defect = wc[:, None] * centres - cubic.T @ (wf[:, None] * faces)
     u = faces[:4]
     correction = u @ np.linalg.solve(u.T @ (wf[:4, None] * u), defect.T)
+    matrix = interpolate(a.x, a.y)
+    matrix[:4, :5] += correction
+    matrix[-4:, -5:] += correction[::-1, ::-1]
+    return Band(matrix)
 
-    def apply(v):
-        values = a.cubic(v)
-        values = values.at[:4].add(correction @ v[:5])
-        return values.at[-4:].add(correction[::-1, ::-1] @ v[-5:])
 
-    return apply
+class Products:
+    """Weak perpendicular products on the planes of one grid.
+
+    Modes with different end weights interact through a symmetric form of all three legs. It needs
+    the open and the linked part of each leg separately on the four planes next to a mixed end.
+    """
+
+    def __init__(self, op, which):
+        self.pre = op.c.pre
+        self.inputs = _z2z_inputs(self.pre)
+        w = op.weights[which]
+        planes = np.arange(len(w))
+
+        def common(rows, mask):
+            values = w[rows][:, mask]
+            if not np.allclose(values, values[:, :1], rtol=1e-14, atol=0):
+                raise ValueError("Expected one weight for each kind of line end")
+            return values[:, 0][:, None, None]
+
+        self.sides = []
+        inner = planes
+        for rows, key in ((planes[:4], "ixminus"), (planes[-4:], "ixplus")):
+            mask = np.asarray(op.g[key]) < 0
+            if mask.any() and not mask.all():
+                self.sides.append((rows, mask, common(rows, mask), common(rows, ~mask)))
+                inner = np.setdiff1d(inner, rows)
+        self.inner, self.weight = inner, common(inner, np.ones(w.shape[1:], dtype=bool))
+        # evaluated planes return to their place along the line
+        order = np.concatenate((inner, *(rows for rows, *_ in self.sides)))
+        self.order = np.argsort(order)
+        self.count = len(inner) + 8 * len(self.sides)
+
+    def gradients(self, x):
+        """Return both derivatives as one complex field, with separate parts at mixed ends."""
+        spectral = self.pre.spectral
+        parts = [x[..., self.inner, :, :]]
+        for rows, mask, *_ in self.sides:
+            parts += [x[..., rows, :, :] * mask, x[..., rows, :, :] * ~mask]
+        packed = _pack_full_z2z(
+            jnp.concatenate(parts, axis=-3),
+            *self.inputs,
+            spectral.mrad,
+            spectral.mphi,
+            spectral.mphiw3,
+            x.shape[-1],
+            jnp.complex128,
+        )
+        return jnp.fft.ifft2(packed, norm="forward")
+
+    def __call__(self, *terms):
+        """Sum the products of (state gradients, potential gradients, potential factor)."""
+        spectral = self.pre.spectral
+        size = spectral.mrad, spectral.mphi
+        nky = self.pre.grid.ky_b.size
+        m = len(self.inner)
+
+        def product(a, b):
+            return b.real * a.imag - b.imag * a.real
+
+        def mean(a):
+            return a.mean(axis=-3, keepdims=True)
+
+        results = []
+        if m:
+            real = sum(f * product(a[..., :m, :, :], b[..., :m, :, :]) for a, b, f in terms)
+            half = jnp.fft.rfft2(self.weight * real, norm="forward")
+            results.append(half[..., spectral.jind, :nky])
+        rows = np.asarray(spectral.jind)[:, None]
+        cols = np.arange(nky)
+        for i, (_, mask, opened, linked) in enumerate(self.sides):
+            start = m + 8 * i
+            real = 0.0
+            for a, b, f in terms:
+                ao, al = (a[..., start + j : start + j + 4, :, :] for j in (0, 4))
+                bo, bl = (b[..., start + j : start + j + 4, :, :] for j in (0, 4))
+                total, change = product(ao + al, bo + bl), opened - linked
+                to_open = opened * total - mean(change * product(al, bl))
+                to_open -= change * (product(al - mean(al), bo) + product(ao, bl - mean(bl)))
+                to_linked = linked * total + mean(change * product(ao, bo))
+                to_linked += change * (product(ao - mean(ao), bl) + product(al, bo - mean(bo)))
+                real += f * jax.lax.complex(to_open, to_linked)
+            # one transform returns the two real fields as its Hermitian parts
+            full = jnp.fft.fft2(real, norm="forward")
+            here, there = full[..., rows, cols], full[..., -rows % size[0], -cols % size[1]].conj()
+            results.append(jnp.where(mask, (here + there) / 2, (here - there) / 2j))
+        grid = self.pre.grid
+        result = jnp.concatenate(results, axis=-3)[..., self.order, :, :]
+        return result.at[..., grid.ixzero, grid.iyzero].set(0.0)
 
 
 class Bracket:
-    """Evaluate the perpendicular bracket on centres and couple opposite parities on faces."""
+    """Evaluate the perpendicular bracket on centres and couple opposite parities on faces.
+
+    The potentials depend on parallel velocity only through a factor, so their gradients are
+    computed once for all parallel velocities.
+    """
 
     def __init__(self, op):
-        self.pre = op.c.pre
         self.flutter = op.p.nlapar
         self.weights = op.weights
         self.maps = [(chain, _centre_to_face(chain.grid)) for chain in op.chains]
         self.slots = op.slots[1]
-        self.ends = []
-        for side, key in ((slice(4), "ixminus"), (slice(-4, None), "ixplus")):
-            mask = np.asarray(op.g[key]) < 0
-            if mask.any() and not mask.all():
-                self.ends.append((side, mask))
+        self.products = [Products(op, i) for i in (0, 1)]
+        self.scale, self.back, self.lifts, self.factors = [], [], [], []
+        speed = 1.0
+        if self.flutter:
+            vfac = np.asarray(op.f.pre.fields.apar_chi_vfac)
+            speed = vfac / vfac[..., -1:, :, :, :, :]
+        for grid, shape, vfac in zip(op.grids, op.shapes, (1.0, speed), strict=True):
+            dum = np.asarray(grid.pre.spectral.dum_s)[:, None, None]
+            scale = np.cbrt(np.asarray(grid.mass) * dum / np.asarray(grid.fz))
+            shape = (*shape[:-2], 1, 1)
+            tables = scale, scale / np.asarray(grid.mass), scale * np.asarray(grid.fz) * vfac
+            scale, back, lift = (self.columns(np.broadcast_to(x, shape)) for x in tables)
+            factor = lift[:, :, :1, :1] / lift[-1:, :, :1, :1]
+            if not np.allclose(factor * lift[-1:], lift, rtol=1e-12, atol=0):
+                raise ValueError("Expected potentials with a separate factor in parallel velocity")
+            self.scale.append(scale)
+            self.back.append(back)
+            self.lifts.append(lift[-1])
+            self.factors.append(factor)
 
-        self.scale, self.back = [], []
-        for grid, shape in zip(op.grids, op.shapes, strict=True):
-            dum = grid.pre.spectral.dum_s[:, None, None]
-            scale = jnp.cbrt(grid.mass * dum / grid.fz)
-            for table, x in ((self.scale, scale), (self.back, scale / grid.mass)):
-                x = jnp.broadcast_to(x, (*shape[:-3], *x.shape[-3:]))
-                table.append(x.reshape(-1, 1, *x.shape[-3:]))
-
-        # each product holds four real gradients on its own and its end planes
-        spectral, n = self.pre.spectral, op.shapes[1][-3]
-        planes = 4 * (4 if self.flutter else 2) * (n + 24 * len(self.ends))
+        # each block holds the complex gradients of the states and their products
+        spectral = op.c.pre.spectral
+        columns = int(np.prod(self.scale[0].shape[1:3]))
+        planes = columns * 4 * (2 if self.flutter else 1) * self.products[1].count
         self.blocks = _nl_v_chunks(
             len(self.scale[0]), planes, 8 * int(spectral.mrad) * int(spectral.mphi)
         )
 
+    @staticmethod
+    def columns(x):
+        """Return the array with axes (velocity, species, magnetic moment, node, kx, ky)."""
+        if x.ndim == 5:
+            return x[:, None]
+        return x.swapaxes(0, 1)
+
     def faces(self, x):
         """Interpolate along each connected chain and duplicate shared faces."""
-        values = [jax.vmap(apply)(chain.gather(x, 0)) for chain, apply in self.maps]
+        values = [apply(chain.gather(x, 0)) for chain, apply in self.maps]
         return _scatter(values, x.shape[:-3], self.slots)
 
-    def _local(self, x, y):
-        pre = replace(self.pre, spectral=replace(self.pre.spectral, dum_s=jnp.ones(x.shape[-3])))
-        return bracket(
-            x, jnp.zeros(x.shape[-3:], x.dtype), jnp.ones_like(x), y, pre, mixed_precision=False
-        )
-
-    def _weak(self, x, y, w):
-        """Use a symmetric three-leg weight where open and linked modes interact."""
-        result = w * self._local(x, y)
-        for side, opened in self.ends:
-            a, b = x[..., side, :, :], y[..., side, :, :]
-            change = 0
-            for group in (opened, ~opened):
-                # the weight difference vanishes on outputs in the same group
-                diff = w[side][:, group][:, :1, None] - w[side]
-                u, v = a * group, b * group
-                xs = jnp.stack((u, u - u.mean(-3, keepdims=True), a * ~group))
-                ys = jnp.stack((v, b * ~group, v - v.mean(-3, keepdims=True)))
-                pair, left, right = jax.vmap(self._local)(xs, ys)
-                change += (diff * pair).mean(-3, keepdims=True) + diff * (left + right)
-            result = result.at[..., side, :, :].add(change)
-        return result
-
-    def form(self, state, h):
+    def form(self, state, field):
         """Evaluate independent velocity columns in blocks of bounded working memory."""
+        centre, face = self.products
+        even, odd = (lift * self.columns(u)[-1] for lift, u in zip(self.lifts, field, strict=True))
+        fields = [centre.gradients(even), face.gradients(self.faces(even))]
+        if self.flutter:
+            fields.append(face.gradients(odd))
 
         def block(x):
-            return x.reshape(self.blocks, -1, 1, *x.shape[-3:])
+            return x.reshape(self.blocks, -1, *x.shape[1:])
 
+        columns = [self.columns(x) for x in state]
         rates = jax.lax.map(
-            lambda x: self._form(*x),
-            jax.tree.map(block, (tuple(state), tuple(h), self.scale, self.back)),
+            lambda x: self._form(fields, *x),
+            jax.tree.map(block, (columns, self.scale, self.back, self.factors)),
         )
         return tuple(
-            r.reshape(x.shape) / w for r, x, w in zip(rates, state, self.weights, strict=True)
+            (r.reshape(x.shape) if x.ndim == 5 else r.reshape(-1, *r.shape[2:]).swapaxes(0, 1)) / w
+            for r, x, w in zip(rates, state, self.weights, strict=True)
         )
 
-    def _form(self, state, h, scale, back):
+    def _form(self, fields, state, scale, back, factors):
         """Apply the even-even term locally and use the transpose for the odd-odd return."""
-        c, f = scale
-        wc, wf = self.weights
-        e, o = c * state[0], f * state[1]
-        ce = c * (h[0] - state[0])
-        even = self._weak(e, ce, wc)
-        odd = self._weak(o, self.faces(ce), wf)
+        centre, face = self.products
+        e, o = (s * x for s, x in zip(scale, state, strict=True))
+        even = centre((centre.gradients(e), fields[0], factors[0]))
+        moving = face.gradients(o)
+        terms = [(moving, fields[1], factors[0])]
         if self.flutter:
-            co = f * (h[1] - state[1])
-            odd += self._weak(self.faces(e), co, wf)
+            terms.append((face.gradients(self.faces(e)), fields[2], factors[1]))
             transpose = jax.linear_transpose(self.faces, e)
-            even += transpose(self._weak(o, co, wf))[0]
-        return back[0] * even, back[1] * odd
+            even += transpose(face((moving, fields[2], factors[1])))[0]
+        return back[0] * even, back[1] * face(*terms)
 
 
 class Reference:
     """Evolve the even part on centres and the odd part on faces at nonnegative velocities."""
 
-    losses = "mixing", "velocity", "ring", "strain"
+    losses = "velocity", "ring", "strain"
 
     def __init__(self, g, p, *, closure, constrain_origin):
         if not _paired_velocity(g):
@@ -173,8 +264,7 @@ class Reference:
             key = len(path), closed, self.mult[iy], self.active[path[0], iy]
             groups.setdefault(key, []).append((path, iy))
         self.chains = [
-            Transport(lines, closed, self.c, self.f, p, g)
-            for (_, closed, *_), lines in groups.items()
+            Transport(lines, closed, self.c, self.f, g) for (_, closed, *_), lines in groups.items()
         ]
         n = len(g["bn"])
         self.weights = tuple(np.empty((n + i, *self.active.shape)) for i in (0, 1))
@@ -198,15 +288,16 @@ class Reference:
                         self.links.append((k, path[(b + 1) % len(path)], y))
                 offset[0] += len(a.wc)
                 offset[1] += len(a.wf)
-        self.closure = self.mixing = None
-        if closure:
-            self.closure = Closure(self, closure)
-            self.mixing = [
-                [Mixing(chain, i, grid, closure) for i, grid in enumerate(self.grids)]
-                for chain in self.chains
-            ]
+        self.ends = energy.Ends(self)
+        self.closure = Closure(self, closure) if closure else None
         self._check_links()
-        self.joins = np.asarray(self.links, dtype=int).reshape(-1, 3).T
+        # source turn and mask of the shared face at the start and at the end of each turn
+        self.joins = [
+            [np.zeros(self.active.shape, dtype=kind) for kind in (int, bool)] for _ in range(2)
+        ]
+        for k, r, y in self.links:
+            for (source, mask), here, other in zip(self.joins, (r, k), (k, r), strict=True):
+                source[here, y], mask[here, y] = other, True
         self.rotation = bool(np.any(np.asarray(p.vcor)) or np.any(np.asarray(p.uprim)))
         self.bracket = Bracket(self) if p.non_linear else None
         self.tables = None
@@ -241,9 +332,16 @@ class Reference:
         e, o = (jnp.asarray(x, dtype=jnp.complex128) for x in state)
         o *= (self.f.pairs == 2)[:, None, None, None, None]
         if self.links:
-            k, r, y = self.joins
-            x = (o[..., -1, k, y] + o[..., 0, r, y]) / 2
-            o = o.at[..., -1, k, y].set(x).at[..., 0, r, y].set(x)
+            first, last = o[..., 0, :, :], o[..., -1, :, :]
+            iy = np.arange(self.active.shape[1])
+            (before, joined), (after, left) = self.joins
+            first, last = (
+                jnp.where(joined, (first + last[..., before, iy]) / 2, first),
+                jnp.where(left, (last + first[..., after, iy]) / 2, last),
+            )
+            o = jnp.concatenate(
+                (first[..., None, :, :], o[..., 1:-1, :, :], last[..., None, :, :]), -3
+            )
         if self.ix is None:
             return e * self.active, o * self.active
         return self._origin(e, o, True)
@@ -305,7 +403,7 @@ class Reference:
         return (phi, apar, bpar), chi, flutter
 
     def lift(self, state):
-        """Evaluate even fields at centres and the current response on actual faces."""
+        """Return h and the gyroaveraged potentials, which may have one parallel velocity."""
         e, o = (x * self.active for x in state)
         (_, apar, _), chi, flutter = self.fields(e, o)
         he, ho = e + self.c.fz * chi, o + self.f.fz * flutter
@@ -319,7 +417,7 @@ class Reference:
             ho += self.f.fz * factor * delta
             flutter += factor * delta
         else:
-            flutter = jnp.zeros_like(o)
+            flutter = jnp.zeros_like(o[..., :1, :, :, :, :])
         if self.ix is not None:
             he, ho = self._origin(
                 he.at[self.ix].set(state[0][self.ix]), ho.at[self.ix].set(state[1][self.ix]), False
@@ -360,26 +458,24 @@ class Reference:
     def assemble(self, pairs):
         return tuple(self.scatter(v, i) for i, v in enumerate(zip(*pairs, strict=True)))
 
+    def stream(self, z):
+        """Return the weak streaming rates and the outward energy flux of the lines per group."""
+        states = [[c.gather(x, i) for i, x in enumerate(z)] for c in self.chains]
+        rates = [c.interior(*x) for c, x in zip(self.chains, states, strict=True)]
+        return self.ends(states, rates)
+
     def parts(self, state):
         """Separate the physical and numerical rates and their independent power forms."""
         h, field = self.lift(state)
         z = [v / t.fm for v, t in zip(h, self.grids, strict=True)]
-        groups = {name: [] for name in ("stream", "mixing")[: 1 + bool(self.mixing)]}
-        powers = dict.fromkeys(groups, 0.0)
-        for number, c in enumerate(self.chains):
-            values = [c.gather(x, i) for i, x in enumerate(z)]
-            mult = self.mult[c.iys[0]]
-            weak, power = c.stream(*values)
-            powers["stream"] += mult * power.sum()
-            groups["stream"].append(c.rates(weak))
-            if self.mixing:
-                pair = []
-                for i, (loss, x) in enumerate(zip(self.mixing[number], values, strict=True)):
-                    rate, power = loss(x)
-                    powers["mixing"] += mult * power
-                    pair.append(rate / (c.scale[i] * c.norm[i]))
-                groups["mixing"].append(pair)
-        parts = {key: self.assemble(pairs) for key, pairs in groups.items()}
+        weak, outward = self.stream(z)
+        powers = {
+            "stream": sum(
+                self.mult[c.iys[0]] * x.sum() for c, x in zip(self.chains, outward, strict=True)
+            )
+        }
+        pairs = [c.rates(x) for c, x in zip(self.chains, weak, strict=True)]
+        parts = {"stream": self.assemble(pairs)}
         if self.closure:
             rates, lost = self.closure(z, field)
             parts.update(rates)
@@ -402,7 +498,7 @@ class Reference:
                 drive[0] += 1j * shear * back(rf * self.f.fz * field[1]) / (rc * self.c.fz)
         parts.update(drift=drift, drive=drive)
         if self.bracket is not None:
-            parts["bracket"] = self.bracket.form(state, h)
+            parts["bracket"] = self.bracket.form(state, field)
         if self.pitch_only:
             start = self.nv // 2
             parts["collisions"] = tuple(
@@ -431,15 +527,21 @@ class Reference:
     def advance(self, state, dt, count, *, measure=None):
         """Take fixed RK4 steps and optionally sample the state before each step."""
 
-        def step(u, _):
-            def add(k, t):
-                return tuple(x + t * y for x, y in zip(u, k, strict=True))
+        def add(u, k, t):
+            return tuple(x + t * y for x, y in zip(u, k, strict=True))
 
-            a = self.rhs(u)
-            b = self.rhs(add(a, dt / 2))
-            c = self.rhs(add(b, dt / 2))
-            d = self.rhs(add(c, dt))
-            slope = tuple(i + 2 * j + 2 * k + l for i, j, k, l in zip(a, b, c, d, strict=True))
-            return add(slope, dt / 6), None if measure is None else measure(u)
+        def stage(carry, weights):
+            # the scan compiles the rate once for all four stages
+            start, slope, last = carry
+            ahead, share = weights
+            rate = self.rhs(add(start, last, ahead * dt))
+            return (start, add(slope, rate, share), rate), None
+
+        weights = jnp.array([0.0, 0.5, 0.5, 1.0]), jnp.array([1.0, 2.0, 2.0, 1.0])
+
+        def step(u, _):
+            zero = tuple(map(jnp.zeros_like, u))
+            (_, slope, _), _ = jax.lax.scan(stage, (u, zero, zero), weights)
+            return add(u, slope, dt / 6), None if measure is None else measure(u)
 
         return jax.lax.scan(step, state, None, length=count)
