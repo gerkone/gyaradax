@@ -35,6 +35,10 @@ Turbulence is chaotic: two codes that differ by rounding separate after a few te
 
 The dataset holds references for these statistics as JSON diagnostics: every test case covers its whole GKW run, and `long_horizon/` adds long adiabatic (GKW) and kinetic (`gyaradax`) runs with their configs. Use the [comparison workflows](https://github.com/gerkone/gyaradax/blob/master/workflows/README.md#external-comparisons) to check agreement over the reference averaging window. A rerun should reproduce the averages within their errors.
 
+For timestep or CFL changes, the minimum validation set is the saved nonlinear kinetic Cyclone family. Include the electrostatic run and every saved electromagnetic beta. The current lab archive contains `sbp_landau_20261214/{es,em1,em5}` (β = 0, 0.001, 0.005) and `sbp_linked_em10_20261214/upwind` (β = 0.01).
+
+Restart each case from its own distribution and geometry. Record the checkpoint step, physical time, enabled fields and spatial operator. Compare the current and proposed rules with timestep refinement on the same grid, reporting the chosen step and errors in free energy and species heat flux. For claims about turbulent transport or speed, also compare time-weighted fluxes over a common physical-time window and physical time advanced per GPU-hour.
+
 ## Documentation
 
 The documentation is a Sphinx site in `docs/`, written in Markdown (MyST). Build it with `pip install -e ".[docs]"` and `sphinx-build docs docs/_build`. Each section is a folder with an `index.md` whose `toctree` lists its pages. `docs/api/` is generated from the docstrings (Google style). Figures sit in `docs/_static/figs/<section>/` next to the script that makes them; commit both.
