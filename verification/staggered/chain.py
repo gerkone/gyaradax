@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy.fft import dst, next_fast_len
+from scipy.special import binom
 
 from gyaradax.operators.sbp_parallel import _mode_response
 
@@ -52,7 +54,23 @@ def interpolate(nodes, targets):
 
 
 def dense(apply, n):
-    return np.asarray(apply(jnp.eye(n)))
+    return np.asarray(jax.jit(apply)(jnp.eye(n)))
+
+
+def dispersion_weights(n):
+    """Weights at half-integer offsets that extend the fourth-order symbol to the wavenumber.
+
+    The target wavenumber is theta - 3/20 s^5 (1 - s^2)^9 with s = sin(theta / 2).
+    """
+    m = 16 * max(n, 4096)
+    s = np.sin((np.arange(m) + 0.5) * np.pi / (2 * m))
+    k = np.arange(3, 16)
+    series = 2 * binom(2 * k, k) / (4.0**k * (2 * k + 1))
+    small = np.sum(series * s[:, None] ** (2 * k + 1), axis=1)
+    exact = 2 * (np.arcsin(s) - s - s**3 / 6 - 3 * s**5 / 40)
+    blend = -3 / 20 * s**5 * np.expm1(9 * np.log1p(-(s**2)))
+    excess = np.where(s < 0.3, small, exact) + blend
+    return dst(excess / (2 * s) ** 6, type=4)[:n] / (2 * m)
 
 
 def _spectral(symbol, x):
@@ -110,6 +128,27 @@ class Chain:
                 )
                 / 138240
             )
+            # periodic padding separates the two ends of the convolution
+            self.length = next_fast_len(2 * n)
+            w = dispersion_weights(n)
+            kernel = np.zeros(self.length)
+            kernel[: n - 2] = np.r_[w[0], -w[: n - 3]]
+            kernel[-(n - 4) :] = w[n - 4 : 0 : -1]
+            self.symbol = np.fft.fft(kernel)
+            j = np.arange(n - 3)
+            self.outlet = (1 / (j + 2) + 1 / (n - j - 2))[:, None] / 128
+            self.corner = 0.037
+
+    def _extend(self, x):
+        """Apply the nonlocal part of the open derivative, zero on quadratics."""
+        u = jnp.diff(x, n=3, axis=0)
+        rows = self.n - 2
+        pad = jnp.zeros((self.length - len(u), u.shape[1]), u.dtype)
+        y = _spectral(self.symbol, jnp.concatenate((u, pad)))[:rows]
+        v = self.outlet * u
+        y = y.at[:-1].add(v).at[1:].add(-v)
+        y = y.at[0].add(self.corner * u[0]).at[-1].add(-self.corner * u[-1])
+        return -jnp.diff(jnp.pad(y, ((3, 3), (0, 0))), n=3, axis=0)
 
     def q(self, x):
         """Apply the weak centre derivative at distinct faces."""
@@ -123,7 +162,8 @@ class Chain:
         x = jnp.asarray(x)
         v = x[2:-2]
         interior = (v[:-3] - v[3:] + 27 * (v[2:-1] - v[1:-2])) / 24
-        return jnp.concatenate((edge(x), interior, -edge(x[::-1])[::-1]))
+        local = jnp.concatenate((edge(x), interior, -edge(x[::-1])[::-1]))
+        return local + self._extend(x)
 
     def qt(self, x):
         if self.closed:

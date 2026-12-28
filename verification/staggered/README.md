@@ -16,7 +16,7 @@ python -m verification.staggered --out "$out" --ns 16 CB1 CB6 CB8 CB9
 python -m verification.staggered --out "$out" P1 P2 P3 P4 P4-slow
 ```
 
-[The driver](__main__.py) writes one JSON file per case and exits nonzero after recording any failed checks. Repeat `--ns` in increasing order within each parity. The finer result includes `refinement.checks` for CB4 transit and spectral leakage, CB5 smooth packet error and CB7 fundamental wavenumber when those cases are requested. Failed comparisons also set the exit status. Registered orbit and wave cases run once with their own grid settings. Only their reports include `refine`. Only time integrations report `steps`. The P3 interior flux and P4 opposite-wave checks have outstanding failures. Keep them visible when reporting verification results.
+[The driver](__main__.py) writes one JSON file per case and exits nonzero after recording any failed checks. Repeat `--ns` in increasing order within each parity. The finer result includes `refinement.checks` for CB4 transit and spectral leakage, CB5 smooth packet error and CB7 fundamental wavenumber when those cases are requested. Failed comparisons also set the exit status. Registered orbit and wave cases run once with their own grid settings. Only their reports include `refine`. Only time integrations report `steps`. The P3 outflow and interior flux and the P4 outflow and opposite-wave checks have outstanding failures. Without velocity damping T1 also exceeds its leakage limit on the registered 128 velocity points and passes with 256. Keep them visible when reporting verification results.
 
 * `identities` checks the projected state and rate, work, reciprocity, topology and the moments of the bracket interpolation and its adjoint for circular and Miller geometry with five field choices. The defaults use 3 by 3 perpendicular indices, 10 by 3 velocity nodes, shear 0.4, beta 0.01, mass ratio 0.0002724486, spatial damping 0.1, velocity damping 1 and zero gradients. Use `--shear 0` for closed paths only. The optional `--vcor` sets rotation. The `--collisions` check uses the full pair operator at frequency 0.03. Write different settings to separate output directories.
 * `slab` covers CB2 to CB5. CB1 requires an even grid. The alternating profile has no null mode here, so CB1 compares its potential and energy gains with the exact finite velocity generator at the cutoff, advanced by the same RK4 polynomial, to $10^{-10}$. CB6, CB7 and CB9 support `--mass`. CB6 and CB9 also use `--k`. CB7 measures the conservative and total rates separately. Use `--nvpar` and `--nmu` for its velocity resolution (defaults 32 and 64). The Maxwellian integral determines continuum accuracy. Gaussian roots are diagnostic. CB8 compares the coupled nonlinear transfer against the pointwise product. It also checks constant parallel profiles against the local slab bracket with periodic zonals and open nonzonal modes, in electrostatics and with both magnetic fields. The nonlinear slab recurrence is available as `--ns 36 recurrence`. Each half period uses 128 RK4 steps multiplied by `--steps`.
@@ -97,7 +97,7 @@ $$
 
 At the even-grid Nyquist index $hG=-\pi$ and $hD=+\pi$. Both are real. Constants are the only kernel on both odd and even chains. The exact product $DG=-\theta^2/h^2$ follows on every Fourier mode. For a uniform linear problem the phase change $o\mapsto e^{-i\theta/2}o$ reduces streaming to the signed velocity equations with physical $k_\parallel=F\theta/h$. A pair of characteristics of speeds $\pm c$ therefore has frequencies $\pm c\theta/h$. The real half-step used for observing periodic samples has unit symbol at Nyquist. At Nyquist sampled data alone cannot distinguish the two signs of propagation.
 
-The open fourth-order staggered interior has $hG=i\kappa e^{i\theta/2}$ with $\kappa=2\sin(\theta/2)(1+\sin^2(\theta/2)/6)$. Its Nyquist ratio is $7/(3\pi)$ and its group velocity vanishes there. Every finite reflection-antisymmetric staggered stencil has $\kappa=2\sum_\ell d_\ell\sin((\ell+1/2)\theta)$, so $\kappa'(\pi)=0$. The spectral pair removes this source of phase error for the resolved harmonics. Variable coefficients, velocity quadrature, the velocity closure and time stepping still change the physical dispersion.
+A fourth-order staggered stencil has $hG=i\kappa_0 e^{i\theta/2}$ with $\kappa_0=2\sin(\theta/2)(1+\sin^2(\theta/2)/6)$. Its Nyquist ratio is $7/(3\pi)$ and its group velocity vanishes there. Every finite reflection-antisymmetric staggered stencil has $\kappa=2\sum_\ell d_\ell\sin((\ell+1/2)\theta)$, so $\kappa'(\pi)=0$ and a packet at the cutoff never leaves an open line. The same holds for compact schemes with a nonsingular denominator. The open pair therefore adds a nonlocal part [described below](#open-sbp-pair). Variable coefficients, velocity quadrature, the velocity closure and time stepping still change the physical dispersion.
 
 ## Staggered transport on reciprocal chains
 
@@ -105,19 +105,42 @@ The open fourth-order staggered interior has $hG=i\kappa e^{i\theta/2}$ with $\k
 
 Chains with the same length, topology and binormal multiplicity form one group and are advanced by one vectorized call. The constrained origin is a group of its own. A group shares the masses, currents, mirror coefficients and stencils. Only mode indices, end responses and spatial loss profiles are stored per chain, so the compiled program grows with the number of groups and not with the number of chains.
 
-Streaming and mirror interpolation use local stencils on open chains and Fourier multipliers on closed chains. The nonlinear bracket uses local cubic interpolation, with the SBP endpoint corrections on open chains. The return maps apply the corresponding transposes. For each velocity column the chain maps need $O(N)$ storage, and $O(N)$ work on open paths or $O(N\log N)$ on cycles.
+Mirror interpolation uses local stencils on open chains and Fourier multipliers on closed chains. The gradient uses Fourier transforms on both, as a multiplier on closed chains and as a padded convolution on open chains. The nonlinear bracket uses local cubic interpolation, with the SBP endpoint corrections on open chains. The return maps apply the corresponding transposes. For each velocity column the chain maps need $O(N)$ storage, and $O(N\log N)$ work.
 
 Sample the face geometry with local cubic interpolation within a turn. Interpolate the logarithm of the positive diagonal and Schur complement of the perpendicular metric. At the two supplied equilibrium endpoints average the field and the streaming factor. For the metric use $S(k_y,k_x)=(k_y,k_x+\Delta k_x)$ with the shear jump taken from the links. Set $M_R=(M_R^{raw}+S^T M_L^{raw} S)/2$ and $M_L=S^{-T}M_R S^{-1}$. This reconciles small quadrature differences at a shared magnetic surface. The construction assumes a common linear shear jump across turns and equivalent equilibrium traces. The kinetic mass and streaming current must agree at identified faces. Face gyroaverages must also agree when the vector potential, collisions or spatial loss use them.
 
 ### Open SBP pair
 
-In cell units let $H_C,H_F$ denote the two diagonal spatial norms. Use the staggered interior gradient with taps $(1,-27,27,-1)/24$ from left to right. At the outer ends take the quadratic centre trace $(15,-10,3)/8$ and its reflection, and use the actual odd endpoints. Write these traces as $T_C,T_F$, and $B=\mathrm{diag}(-1,1)$. The closure rows in [Chain](chain.py) differentiate through degree two in both directions. The identity
+In cell units let $H_C,H_F$ denote the two diagonal spatial norms. The local part $Q_0$ uses the staggered interior gradient with taps $(1,-27,27,-1)/24$ from left to right. At the outer ends take the quadratic centre trace $(15,-10,3)/8$ and its reflection, and use the actual odd endpoints. Write these traces as $T_C,T_F$, and $B=\mathrm{diag}(-1,1)$. The closure rows in [Chain](chain.py) differentiate through degree two in both directions. The identity
 
 $$
 Q=H_F G,\qquad H_C D=T_C^T B T_F-Q^T
 $$
 
-holds over the complete unfolded chain. The open symbol at Nyquist has magnitude $7/3$ in cell units. The periodic exact-wavenumber result does not extend to this interior stencil.
+holds over the complete unfolded chain for $Q=Q_0$. Let $R_C,R_F$ be the third differences on complete windows of centres and faces. They annihilate quadratics, so
+
+$$
+Q=Q_0+R_F^TKR_C
+$$
+
+keeps the identity, the traces, the norms and exactness through degree two for every matrix $K$. The characteristic end work is unchanged as well. Choose the interior of $K$ as the Toeplitz matrix $K_{ij}=w(j-i+1/2)$ with odd weights
+
+$$
+w(d)=\frac1\pi\int_0^\pi\frac{\kappa_*-\kappa_0}{(2s)^6}\sin(d\theta)\,d\theta,\qquad
+\kappa_*=\theta-\tfrac{3}{20}s^5(1-s^2)^9,\quad s=\sin(\theta/2).
+$$
+
+The paired differences multiply by $(2s)^6$ up to the common phase, so the interior symbol is $\kappa_*$. The blend cancels the fifth-order mismatch at $\theta=0$, which makes the integrand vanish there and the weights decay. Its exponent is the smallest that keeps the group velocity within $10^{-3}$ of one over the whole band. At Nyquist $\kappa_*=\pi$ with unit group velocity from below.
+
+The truncated Toeplitz matrix alone still reflects short waves at the ends. Add the end terms
+
+$$
+K\leftarrow K-\tfrac1{128}L^T\mathrm{diag}\left(\tfrac1{j+2}+\tfrac1{N-j-2}\right)+0.037\,(e_0e_0^T-e_{-1}e_{-1}^T),
+$$
+
+with the first difference $L$. They raise the local band edge towards both outlets and are part of the conservative operator. The two coefficients are numerical choices without a derivation. The factor 0.037 minimizes the mean energy left after two transits over all states, averaged over chains of 18 to 135 cells. For a scalar wave of unit speed the largest fraction of energy that any state keeps after two transits is below 0.01 for 10 to 144 cells. It rises to 0.24 with half the first factor, 0.12 with half the second and 0.16 with the second at 0.06. Doubling the first factor changes little. There is no proof of this bound for arbitrary length. Smooth reflection is unchanged and still converges with resolution.
+
+The spectral radius is close to $\pi$ in cell units on long chains, as on closed chains, and up to 3.4 on chains of ten cells. The streaming limit of the time step is therefore the one of the closed chains for all but very short lines.
 
 Write $z=h/M$, $a_F=-m_F\,\mathtt{upar}_F$ and $\Delta s$ for the physical cell length. Before boundary terms the weak rates $R_i=\Delta s H_i L_i M_i\dot x_i$ are
 
@@ -201,7 +224,7 @@ The grouping is independent of which leg is the output. For $Z=1$ the form reduc
 
 ## Sampling and diagnostics
 
-[The sampling adapter](evolution.py) converts centre-sampled input to the two parity grids. On a closed path it shifts the odd part by a real orthogonal spectral half-step. On an open path it uses the minimum-second-difference right inverse of cubic face-to-centre sampling. The adapter reverses the observation map for scoring. The registered packet scorer retains its collocated flux diagnostics and thresholds. The separate `staggered_budget` uses both parity norms, characteristic end loss and the entries of $Q$ across the interior cuts. CB5 seeds the staggered arrays directly and advances the same electromagnetic system as P4.
+[The sampling adapter](evolution.py) converts centre-sampled input to the two parity grids. On a closed path it shifts the odd part by a real orthogonal spectral half-step. On an open path it uses the minimum-second-difference right inverse of cubic face-to-centre sampling. The adapter reverses the observation map for scoring. The registered packet scorer retains its collocated flux diagnostics and thresholds. The separate `staggered_budget` uses both parity norms, characteristic end loss and all entries of $Q$ across the interior cuts. CB5 seeds the staggered arrays directly and advances the same electromagnetic system as P4.
 
 ## Fully discrete energy
 
