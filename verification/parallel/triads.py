@@ -41,7 +41,7 @@ def triads(n, *, zonal, em):
     width, ny = (2, 2) if zonal else (1, 3)
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=width, ny=ny, electromagnetic=em)
     g = quadrature(g)
-    op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
+    op = Reference(g, p, closure=0.0, constrain_origin=False)
     basis = parents(g)
     ky = 0.8 / (ny - 1)
     chi = potential(g, np.hypot(0.6, ky), basis, em)

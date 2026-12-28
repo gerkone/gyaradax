@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from math import comb
 
 import numpy as np
+from scipy.linalg import block_diag
 from scipy.special import i0e, i1e
 
 from verification import wave_theory as wt
@@ -127,19 +128,47 @@ class Discrete:
         self.metric = np.eye(len(self.mass)) + self.lift @ self.field
         np.linalg.cholesky(self.metric)
 
-    def velocity_loss(self, j):
-        """Eighth differences of h/F with harmonic phase mixing on a uniform slab."""
+    def loss(self, j):
+        """Differences of sqrt(F) h/F in both speeds at the winding rates of a uniform slab."""
         ns, nv, nm = self.shape
         order = 8
-        if nv <= order:
-            return np.zeros_like(self.metric)
-        density = self.mass.reshape(self.shape) * self.fm
-        shift = np.sqrt(density[:, :-order] * density[:, order:] / comb(2 * order, order))
-        v = self.velocity.reshape(self.shape)
-        weight = shift * np.sqrt(abs(j * np.diff(v, axis=1)[:, :1]) / 2)
-        stencil = np.kron(np.eye(ns), np.kron(np.diff(np.eye(nv), order, axis=0), np.eye(nm)))
-        gradient = weight.reshape(-1, 1) * stencil / density.ravel()
-        return -(gradient.T @ gradient) @ self.metric
+        root = np.sqrt(self.fm).ravel()
+        measure = (self.mass.reshape(self.shape) ** 2 * self.fm).reshape(ns, -1)
+        drift = self.drift.reshape(self.shape)
+        mixing = abs(j * np.diff(self.velocity.reshape(self.shape), axis=1)[:, :1, :1])
+        x = ((2 * np.arange(nv) + 1) / nv - 1) * self.vmax
+        r = (np.arange(nm) + 0.5) * self.vmax / nm
+        taps = np.diff(np.eye(nv + 2 * order), order, axis=0)[order // 2 :][:nv, order : order + nv]
+        rings = np.diff(np.eye(2 * nm + 2 * order), order, axis=0)[order // 2 :]
+        rings = rings[nm : 2 * nm, order : order + 2 * nm]
+        rings = rings[:, nm:] + rings[:, :nm][:, ::-1]
+        # steps next to the first ring mirror the drift, and the outer steps repeat
+        across = np.diff(drift, axis=1) ** 2
+        across = (across[:, [0, *range(nv - 1)]] + across[:, [*range(nv - 1), -1]]) / 2
+        around = np.diff(drift, axis=2) ** 2
+        inner = np.concatenate((np.zeros((ns, nv, 1)), around), axis=2)
+        around = (inner + np.concatenate((inner[:, :, 1:], inner[:, :, -1:]), axis=2)) / 2
+        total = np.zeros_like(self.metric)
+        eyes = np.eye(nv), np.eye(nm)
+        columns = [
+            [np.kron(x**k, e) for k in range(3) for e in eyes[1]],
+            [np.kron(e, r**k) for k in (0, 2) for e in eyes[0]],
+        ]
+        stencils = np.kron(taps, eyes[1]), np.kron(eyes[0], rings)
+        for stencil, moments, rate in (
+            (stencils[0], columns[0], mixing + np.sqrt(across)),
+            (stencils[1], columns[1], np.sqrt(around)),
+        ):
+            blocks = []
+            for m, w in zip(measure, (rate * np.ones(self.shape)).reshape(ns, -1), strict=True):
+                basis = np.linalg.qr((np.sqrt(m) * root * np.array(moments)).T)
+                keep = abs(np.diag(basis.R)) > 1e-10 * np.linalg.norm(basis.R, axis=0)
+                q = basis.Q[:, keep]
+                gradient = stencil / np.sqrt(m) @ (np.eye(nv * nm) - q @ q.T)
+                form = gradient.T @ ((m * w / 2)[:, None] * gradient) / comb(2 * order, order)
+                blocks.append(form)
+            total -= block_diag(*blocks) @ self.metric
+        return total
 
     def resonance(self, j):
         return j * self.velocity + self.drift

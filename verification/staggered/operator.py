@@ -14,8 +14,8 @@ from gyaradax.operators.sbp_parallel import _paired_velocity
 
 from . import energy
 from .chain import Transport, chains, face_geometry, interpolate
+from .closure import Closure, Mixing
 from .grid import Grid, corrected_weights, unfold
-from .loss import Loss
 
 
 def _apply(matrix, x):
@@ -142,26 +142,23 @@ class Bracket:
 class Reference:
     """Evolve the even part on centres and the odd part on faces at nonnegative velocities."""
 
-    def __init__(self, g, p, *, spatial_damping, velocity_damping, constrain_origin):
+    losses = "mixing", "velocity", "ring", "strain"
+
+    def __init__(self, g, p, *, closure, constrain_origin):
         if not _paired_velocity(g):
             raise ValueError("Require reflection-paired nodes and weights")
         if len(g["mugr"]) > 1 and not np.allclose(
             g["intmu"], corrected_weights(g["mugr"]), rtol=1e-12, atol=0
         ):
             raise ValueError("Require the corrected magnetic moment weights from quadrature")
-        strengths = spatial_damping, velocity_damping
-        if (
-            not np.isfinite(strengths).all()
-            or min(strengths) < 0
-            or any((p.sbp_disp, p.disp_vp, p.disp_x, p.disp_y))
-        ):
-            raise ValueError("Specify only the two nonnegative reference damping strengths")
+        if not 0 <= closure < np.inf or any((p.sbp_disp, p.disp_vp, p.disp_x, p.disp_y)):
+            raise ValueError("Specify only the nonnegative closure strength")
         energy.check_rotation(g, p)
         self.p = p
         full = g, face_geometry(g)
         self.pitch_only = p.collisions and not (p.coll_en_scatter or p.coll_friction)
         carrier = replace(p, collisions=self.pitch_only, non_linear=False)
-        self.c, self.f = self.grids = tuple(Grid(x, carrier, velocity_damping) for x in full)
+        self.c, self.f = self.grids = tuple(Grid(x, carrier) for x in full)
         self.g = g = self.c.g
         self.nv = self.c.nv
         self.ds = float(self.c.pre.grid.sgr_dist)
@@ -179,15 +176,11 @@ class Reference:
             Transport(lines, closed, self.c, self.f, p, g)
             for (_, closed, *_), lines in groups.items()
         ]
-        turns = (None, None)
-        if spatial_damping:
-            turns = [energy.Turn(grid.g, grid, p, i) for i, grid in enumerate(self.grids)]
         n = len(g["bn"])
         self.weights = tuple(np.empty((n + i, *self.active.shape)) for i in (0, 1))
         self.slots = tuple(np.empty_like(w, dtype=int) for w in self.weights)
         offset = [0, 0]
         self.links = []
-        self.losses = []
         for chain in self.chains:
             a = chain.grid
             for path, y in zip(chain.paths, chain.iys, strict=True):
@@ -205,13 +198,14 @@ class Reference:
                         self.links.append((k, path[(b + 1) % len(path)], y))
                 offset[0] += len(a.wc)
                 offset[1] += len(a.wf)
-            self.losses.append(
-                tuple(
-                    Loss(chain, i, grid.g, grid, p, *strengths, turns[i])
-                    for i, grid in enumerate(self.grids)
-                )
-            )
-        self._check_links(spatial_damping)
+        self.closure = self.mixing = None
+        if closure:
+            self.closure = Closure(self, closure)
+            self.mixing = [
+                [Mixing(chain, i, grid, closure) for i, grid in enumerate(self.grids)]
+                for chain in self.chains
+            ]
+        self._check_links()
         self.joins = np.asarray(self.links, dtype=int).reshape(-1, 3).T
         self.rotation = bool(np.any(np.asarray(p.vcor)) or np.any(np.asarray(p.uprim)))
         self.bracket = Bracket(self) if p.non_linear else None
@@ -225,10 +219,10 @@ class Reference:
                 for i, (geom, grid) in enumerate(zip(full, self.grids, strict=True))
             ]
 
-    def _check_links(self, spatial_damping):
+    def _check_links(self):
         fields = [self.f.mass, self.f.current]
         # electrostatic charge and pressure use only the centre gyroaverage
-        if self.p.nlapar or self.p.collisions or spatial_damping:
+        if self.p.nlapar or self.p.collisions:
             fields.append(self.f.pre.species.bessel)
         for k, r, y in self.links:
             for field in fields:
@@ -370,22 +364,26 @@ class Reference:
         """Separate the physical and numerical rates and their independent power forms."""
         h, field = self.lift(state)
         z = [v / t.fm for v, t in zip(h, self.grids, strict=True)]
-        groups = {name: [] for name in ("stream", "velocity", "spatial")}
+        groups = {name: [] for name in ("stream", "mixing")[: 1 + bool(self.mixing)]}
         powers = dict.fromkeys(groups, 0.0)
-        for c, loss in zip(self.chains, self.losses, strict=True):
+        for number, c in enumerate(self.chains):
             values = [c.gather(x, i) for i, x in enumerate(z)]
             mult = self.mult[c.iys[0]]
             weak, power = c.stream(*values)
             powers["stream"] += mult * power.sum()
             groups["stream"].append(c.rates(weak))
-            for key in ("velocity", "spatial"):
+            if self.mixing:
                 pair = []
-                for i, (l, x) in enumerate(zip(loss, values, strict=True)):
-                    rate, power = getattr(l, key)(x)
-                    powers[key] += mult * power
+                for i, (loss, x) in enumerate(zip(self.mixing[number], values, strict=True)):
+                    rate, power = loss(x)
+                    powers["mixing"] += mult * power
                     pair.append(rate / (c.scale[i] * c.norm[i]))
-                groups[key].append(pair)
+                groups["mixing"].append(pair)
         parts = {key: self.assemble(pairs) for key, pairs in groups.items()}
+        if self.closure:
+            rates, lost = self.closure(z, field)
+            parts.update(rates)
+            powers.update(lost)
         drift = [-1j * t.drift * x for t, x in zip(self.grids, h, strict=True)]
         drive = [1j * t.drive * x for t, x in zip(self.grids, field, strict=True)]
         if self.rotation:
@@ -427,7 +425,7 @@ class Reference:
         """Apply the coupled rate and enforce all constraints once per stage."""
         parts, _ = self.parts(state)
         if not dissipative:
-            del parts["velocity"], parts["spatial"]
+            parts = {key: rate for key, rate in parts.items() if key not in self.losses}
         return self.project(tuple(sum(x) for x in zip(*parts.values(), strict=True)))
 
     def advance(self, state, dt, count, *, measure=None):

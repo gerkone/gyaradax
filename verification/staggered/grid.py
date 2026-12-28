@@ -1,7 +1,6 @@
 """Velocity parity, field coefficients and quadrature for one spatial grid."""
 
 from dataclasses import replace
-from math import comb
 
 import jax
 import jax.numpy as jnp
@@ -11,6 +10,8 @@ from gyaradax.operators.collisions import precompute_collisions
 from gyaradax.operators.poisson import precompute_phi_adiabatic
 from gyaradax.operators.precompute import _linear_coefficients
 from gyaradax.operators.sbp_parallel import _kinetic_metric
+
+from .closure import Rows
 
 
 def midpoint_weights(mu):
@@ -57,38 +58,6 @@ def nonnegative(g):
     return dict(g, vpgr=jnp.asarray(v[start:]), intvp=jnp.asarray(pairs * w[start:]))
 
 
-class VelocityFlux:
-    """Positive quadratic form for unresolved oscillations of h/M in velocity.
-
-    Differences are kept at centres with nonnegative velocity and extend across zero by parity.
-    """
-
-    order = 8
-
-    def __init__(self, grid, dv):
-        u = grid.pre.species.upar
-        self.step = jnp.sqrt(abs(u[..., 1:2, :, :, :, :] - u[..., :1, :, :, :, :]))
-        self.force = abs(grid.pre.species.utrap[..., :1, :, :, :, :]) / dv
-        self.nv = grid.nv
-        p = self.order
-        pairs = grid.pairs[:, None, None, None, None]
-        m = self.extend(grid.weight / pairs, 1)
-        self.scale = (
-            jnp.sqrt(pairs[: -p // 2])
-            * (m[..., :-p, :, :, :, :] * m[..., p:, :, :, :, :]) ** 0.25
-            / np.sqrt(comb(2 * p, p))
-        )
-
-    def extend(self, x, sign):
-        """Add the reflected nodes needed by the differences next to zero."""
-        if sign < 0 and self.nv % 2:
-            x = x.at[..., 0, :, :, :, :].set(0)
-        return unfold(x, sign, self.nv)[..., self.nv // 2 - self.order // 2 :, :, :, :, :]
-
-    def difference(self, x, sign):
-        return jnp.diff(self.extend(x, sign), n=self.order, axis=-5)
-
-
 def compiled(build, g):
     """Return a compiled coefficient construction and the arrays it takes with the parameters."""
     # topology and spacings enter as concrete metadata
@@ -103,7 +72,7 @@ class Grid:
     Weights and masses of a reflected pair count both signs.
     """
 
-    def __init__(self, g, p, velocity_damping):
+    def __init__(self, g, p):
         self.nv = len(g["vpgr"])
         self.g = half = nonnegative(g)
         self.v = np.asarray(half["vpgr"])
@@ -137,9 +106,12 @@ class Grid:
         dv = np.diff(np.asarray(g["vpgr"]))
         if len(dv) and (dv[0] <= 0 or not np.allclose(dv, dv[0], rtol=1e-12, atol=0)):
             raise ValueError("Expected increasing uniform parallel velocities")
-        self.flux = None
-        if velocity_damping and len(dv) >= VelocityFlux.order:
-            self.flux = VelocityFlux(self, dv[0])
+        r = np.sqrt(2 * np.asarray(g["mugr"]))
+        even = {1: (0, 2), -1: (0, 2)}
+        self.rows = {
+            "velocity": Rows(self.fm, self.weight, self.v, -5, {1: (0, 2), -1: (1,)}),
+            "ring": Rows(self.fm, self.weight, r, -4, even),
+        }
         self.current = -self.weight * pre.species.upar
 
         def rates(c):
@@ -147,6 +119,8 @@ class Grid:
             return drift, p.drive_scale * c.grid.ky_b * c.species.drive_per_ky
 
         # rotation adds coefficients that are odd in velocity and couple the parities
+        drifts = [(c.species.drift_x, c.species.drift_y) for c in (pre, mirror)]
+        self.drifts = [[(a + s * b) / 2 for a, b in zip(*drifts, strict=True)] for s in (1, -1)]
         (self.drift, self.cross), (self.drive, self.shear) = (
             ((a + b) / 2, (a - b) / 2) for a, b in zip(rates(pre), rates(mirror), strict=True)
         )

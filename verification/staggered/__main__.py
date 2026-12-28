@@ -24,13 +24,13 @@ from .grid import quadrature
 from .identities import identities
 
 
-def regression(c, refine, steps, velocity_damping):
+def regression(c, refine, steps, closure):
     opts = dict(c.options)
     nsub = opts.pop("substeps") or 2
     nsub *= refine * steps
     opts.update(strength=0.0, damping="curvature")
     audit = None
-    evolve = partial(integrate, velocity_damping=velocity_damping)
+    evolve = partial(integrate, closure=closure)
     if c.model in ot.CASES:
         opts["axis_correction"] = True
         per = opts.pop("samples_per_block", None)
@@ -57,8 +57,7 @@ def regression(c, refine, steps, velocity_damping):
         entry.pop("sbp_damping", None)
         entry.update(
             parallel_closure="staggered",
-            spatial_damping=0.0,
-            velocity_damping=velocity_damping,
+            closure=closure,
             substeps=nsub,
         )
     if audit is not None:
@@ -69,7 +68,7 @@ def regression(c, refine, steps, velocity_damping):
     return result
 
 
-def recurrence(n, steps, velocity_damping):
+def recurrence(n, steps, closure):
     from gyaradax.operators.precompute import stage_coefficients
 
     g, p = sbp_slab.slab(n, kx=1.0, mass_ratio=1.0, sidebands=10)
@@ -81,7 +80,7 @@ def recurrence(n, steps, velocity_damping):
         return u[:, 0, 0, :, :, 1]
 
     args = jnp.asarray(x), g, p, pre, period, 2, 1.0, observe, 128 * steps
-    _, trace, dt = integrate(*args, velocity_damping=velocity_damping)
+    _, trace, dt = integrate(*args, closure=closure)
     half, end = trace[1:, 0]
 
     def power(y):
@@ -138,10 +137,10 @@ def main():
     )
     parser.add_argument("--vcor", type=float, default=0.0, help="rotation for identities")
     parser.add_argument(
-        "--velocity-damping",
+        "--closure",
         type=float,
         default=0.0,
-        help="numerical velocity loss outside identities, 1 balances the phase winding",
+        help="strength of the numerical loss outside identities, 1 balances the transport",
     )
     args = parser.parse_args()
     grids = args.ns or [16]
@@ -158,10 +157,10 @@ def main():
         or args.steps < 1
         or args.mass <= 0
         or args.k <= 0
-        or not 0 <= args.velocity_damping < np.inf
+        or not 0 <= args.closure < np.inf
     ):
         parser.error(
-            "Expected ns>=8, finite inputs, positive refinement factors, mass and perpendicular wavenumber, nonnegative damping"
+            "Expected ns>=8, finite inputs, positive refinement factors, mass and perpendicular wavenumber, nonnegative closure"
         )
     enable_x64()
     device = jax.devices()[0].device_kind
@@ -199,13 +198,11 @@ def main():
         k = kc.CB7_K if name == "CB7" else args.k
         try:
             if name in registered:
-                result = regression(
-                    registered[name], args.refine, args.steps, args.velocity_damping
-                )
+                result = regression(registered[name], args.refine, args.steps, args.closure)
             elif name == "identities":
                 result = identities(n, args.mass, args.shear, args.collisions, args.vcor)
             elif name == "recurrence":
-                result = recurrence(n, args.steps, args.velocity_damping)
+                result = recurrence(n, args.steps, args.closure)
             else:
                 result = checker(
                     n,
@@ -215,7 +212,7 @@ def main():
                     args.steps,
                     args.nvpar,
                     args.nmu,
-                    velocity_damping=args.velocity_damping,
+                    closure=args.closure,
                 )
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False)
         except (AssertionError, FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
@@ -254,9 +251,7 @@ def main():
         )
         if name != "identities":
             evolved = name in registered or name in ("CB1", "CB7", "recurrence")
-            result.update(
-                spatial_damping=0.0, velocity_damping=args.velocity_damping if evolved else 0.0
-            )
+            result.update(closure=args.closure if evolved else 0.0)
         if name in registered:
             result["refine"] = args.refine
         if name in registered or name in ("slab", "CB1", "recurrence"):

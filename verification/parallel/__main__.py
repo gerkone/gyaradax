@@ -52,8 +52,7 @@ def run(args, n, name):
     result = harmonics.survey(
         slab,
         grid,
-        args.spatial_damping,
-        args.velocity_damping,
+        args.closure,
         box,
         args.frequency,
         args.tolerance,
@@ -101,8 +100,7 @@ def main():
     parser.add_argument(
         "--drive", type=float, help="K4 to K7 drive in wave units, AB-ITG in K4 units"
     )
-    parser.add_argument("--spatial-damping", type=float, default=0.1)
-    parser.add_argument("--velocity-damping", type=float, default=1.0)
+    parser.add_argument("--closure", type=float, default=1.0)
     parser.add_argument("--warp", type=float, default=0.4)
     parser.add_argument(
         "--frequency",
@@ -130,13 +128,12 @@ def main():
         and min(positive) > 0
         and args.nvpar >= 2
         and abs(args.warp) < 1
-        and 0 <= args.spatial_damping < np.inf
-        and 0 <= args.velocity_damping < np.inf
+        and 0 <= args.closure < np.inf
         and min(args.ns) >= 8
         and all(np.isfinite(w) and w.imag > 0 for w in args.frequency)
     ):
         parser.error(
-            "Expected positive finite scales, Im(frequency)>0, |warp|<1, damping>=0, ns>=8 and nvpar>=2"
+            "Expected positive finite scales, Im(frequency)>0, |warp|<1, closure>=0, ns>=8 and nvpar>=2"
         )
     try:
         if args.window:
@@ -184,8 +181,7 @@ def main():
                     "nvpar": 6,
                     "nmu": 3,
                     "vpmax": 5.0,
-                    "spatial_damping": 0.0,
-                    "velocity_damping": 0.0,
+                    "closure": 0.0,
                 }
             elif name in ("passive", "coupled"):
                 result["settings"] = {

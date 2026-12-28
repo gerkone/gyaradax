@@ -476,25 +476,21 @@ def test_parallel_blocks(monkeypatch, name, n):
 
     slab = response.model(name)
     ref = response.Discrete(slab, 10, 2, 4.0)
-    op = probe.operator(slab, {"ns": n, "nvpar": 10, "nmu": 2, "vpmax": 4.0}, 0.1, 0.5)
-    speed = harmonics.acoustic(ref)
+    op = probe.operator(slab, {"ns": n, "nvpar": 10, "nmu": 2, "vpmax": 4.0}, 0.5)
     monkeypatch.setattr(dispersion, "continuum", lambda *_: (0, None))
 
     def measure(block, j):
-        return harmonics.compare(
-            ref, block, j, n, 0.1, 0.5, speed, dispersion.Window(), [1 + 0.5j], 0.01
-        )
+        return harmonics.compare(ref, block, j, 0.5, dispersion.Window(), [1 + 0.5j], 0.01)
 
     blocks = dict(probe.blocks(op, ref))
     assert list(blocks) == list(range(n // 2 + 1))
     for j, block in blocks.items():
         row = measure(block, j)
         assert max(row["errors"].values()) < 1e-10
-        assert row["checks"]["velocity nonpositive"] and row["checks"]["spatial nonpositive"]
-        assert row["spatial"]["charge_source"] < 1.0e-10
+        assert row["checks"]["loss nonpositive"]
         if name == "AB":
             assert row["checks"]["conservative work"]
-    assert row["velocity"]["min_rate"] < 0
+    assert row["loss"]["min_rate"] < 0
     assert not row["checks"]["screening velocity"]
     altered = replace(block, conservative=block.conservative + np.eye(len(ref.mass)), leakage=1.0)
     bad = measure(altered, j)
@@ -600,9 +596,7 @@ def test_cb7_staggered_residual():
     kpar = 0.1 * np.sqrt(me) * 18
     grid = {"ns": 36, "nvpar": 6, "nmu": 8, "vpmax": 4.0}
     g, p, _ = wave_run.setup(point, grid, "curvature", 0.0, 1, ffun=kpar / (36 * np.pi))
-    op = Reference(
-        quadrature(g), p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False
-    )
+    op = Reference(quadrature(g), p, closure=0.0, constrain_origin=False)
     v, u, lift, b, polar = charge_response(point.k, me, 6, 8, 4.0, axis_correction=True)
     roots, velocity = kinetic_roots(point, kpar, v, u, b, polar)
     omega = roots[0]
@@ -629,9 +623,9 @@ def test_staggered_axis_quadrature():
     for power, exact in enumerate((1, 1, 2)):
         assert g["intmu"] @ (y**power * np.exp(-y)) == pytest.approx(np.pi * exact, rel=2e-4)
     with pytest.raises(ValueError, match="corrected"):
-        Reference(raw, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
+        Reference(raw, p, closure=0.0, constrain_origin=False)
 
-    op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
+    op = Reference(g, p, closure=0.0, constrain_origin=False)
     rng = np.random.default_rng(5)
     state = op.project([rng.normal(size=s) * t.fm for s, t in zip(op.shapes, op.grids)])
     weight = np.outer(op.g["intvp"], g["intmu"])
@@ -704,7 +698,6 @@ def test_parallel_driven_survey():
         slab,
         {"ns": 8, "nvpar": 12, "nmu": 4, "vpmax": 4.0},
         0.0,
-        0.0,
         dispersion.Window.for_slab(slab),
         [1 + 0.5j],
         0.01,
@@ -730,16 +723,13 @@ def test_parallel_driven_polarization():
 
     slab = response.model("AB-ITG")
     ref = response.Discrete(slab, 10, 3, 4.0)
-    op = probe.operator(slab, {"ns": 8, "nvpar": 10, "nmu": 3, "vpmax": 4.0}, 0.1, 1.0)
+    op = probe.operator(slab, {"ns": 8, "nvpar": 10, "nmu": 3, "vpmax": 4.0}, 1.0)
     block = next(b for j, b in probe.blocks(op, ref) if j == 1)
     row = harmonics.compare(
         ref,
         block,
         1,
-        8,
-        0.1,
         1.0,
-        harmonics.acoustic(ref),
         dispersion.Window.for_slab(slab),
         [1 + 0.5j],
         0.01,
@@ -777,7 +767,7 @@ def test_parallel_resolved_kinetic_screening():
 
     slab = response.model("K1")
     ref = response.Discrete(slab, 24, 16, 4.0)
-    op = probe.operator(slab, {"ns": 8, "nvpar": 24, "nmu": 16, "vpmax": 4.0}, 0.0, 0.0)
+    op = probe.operator(slab, {"ns": 8, "nvpar": 24, "nmu": 16, "vpmax": 4.0}, 0.0)
     block = next(b for j, b in probe.blocks(op, ref) if j == 1)
     result = dispersion.frequency_response(ref, block, 1, 1 + 0.5j)
     for k in ("velocity_error", "total_error", "charge_velocity_error", "charge_total_error"):
@@ -832,7 +822,7 @@ def test_staggered_cb7_grid_report(monkeypatch, tmp_path):
 def test_staggered_recurrence_substeps(monkeypatch):
     from verification.staggered import __main__ as driver
 
-    def sample(x, g, p, pre, duration, samples, safety, observe, substeps, *, velocity_damping):
+    def sample(x, g, p, pre, duration, samples, safety, observe, substeps, *, closure):
         return x, np.stack([observe(x)] * (samples + 1)), duration / (samples * substeps)
 
     monkeypatch.setattr(driver, "integrate", sample)
@@ -927,7 +917,7 @@ def test_staggered_landau_work(monkeypatch):
 def test_staggered_linked_slab_and_transfer():
     from verification.staggered.checkerboards import checker
 
-    result = checker(10, 0.04, 0.05, ["slab", "CB8"], velocity_damping=0.0)
+    result = checker(10, 0.04, 0.05, ["slab", "CB8"], closure=0.0)
     assert all(result["checks"].values()), [k for k, v in result["checks"].items() if not v]
 
 

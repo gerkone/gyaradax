@@ -93,13 +93,11 @@ def integrate(
     observe,
     substeps,
     *,
-    velocity_damping,
+    closure,
     audit=None,
 ):
     """Advance the same two-grid state for open packets, periodic orbits and waves."""
-    op = Reference(
-        g, p, spatial_damping=0.0, velocity_damping=velocity_damping, constrain_origin=False
-    )
+    op = Reference(g, p, closure=closure, constrain_origin=False)
     dt = duration / (substeps * samples)
     maps = [Sampling(c) for c in op.chains]
     e, o = split(initial)

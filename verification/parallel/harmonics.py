@@ -10,33 +10,6 @@ from . import dispersion, probe
 from .response import Discrete
 
 
-def acoustic(ref):
-    """Mixture acoustic speed from the density, momentum and energy Rayleigh quotient."""
-    ns, _nv, nm = ref.shape
-    m, t = np.array(ref.slab.point.species)[:, [0, 2]].T
-    v = ref.velocity.reshape(ref.shape)
-    x2 = v * v * (m / t)[:, None, None]
-    r2 = (np.arange(nm) + 0.5) ** 2 * (ref.vmax / nm) ** 2
-    fm = np.broadcast_to(ref.fm, ref.shape)
-    basis = np.stack(
-        [
-            *np.broadcast_to(np.eye(ns)[:, :, None, None], (ns, *ref.shape)),
-            v * (m / t)[:, None, None],
-            x2 + r2 - 1.5,
-        ]
-    )
-    basis = basis.reshape(ns + 2, -1).T * (fm.ravel() * ref.mass)[:, None]
-    q = np.linalg.svd(basis, full_matrices=False)
-    span = q.U[:, q.S > q.S[0] * max(basis.shape) * np.finfo(float).eps]
-    return np.max(
-        abs(
-            eigvalsh(
-                span.T @ (ref.velocity[:, None] * span), span.T @ np.linalg.solve(ref.metric, span)
-            )
-        )
-    ) / (2 * np.pi)
-
-
 def loss_diagnostics(ref, loss):
     """Extreme work and charge/current production on the neutral, current-free subspace."""
     h = ref.metric
@@ -71,23 +44,16 @@ def match(w, z):
     return col[np.argsort(row)]
 
 
-def compare(
-    ref, block, j, n, spatial_damping, velocity_damping, speed, box, frequencies, tolerance
-):
+def compare(ref, block, j, closure, box, frequencies, tolerance):
     target = ref.generator(j)
-    d = -spatial_damping * speed * n * np.sin(np.pi * j / n) ** 8
+    expected = closure * ref.loss(j)
     errors = {
         "field": np.max(abs(block.fields - ref.field)) / (1 + np.max(abs(ref.field))),
         "generator": np.max(abs(block.conservative - target)) / (1 + np.max(abs(target))),
         "leakage": block.leakage,
-        "spatial": np.max(abs(block.spatial - d * np.eye(len(target)))) / (1 + abs(d)),
+        "loss": np.max(abs(block.loss - expected)) / (1 + np.max(abs(expected))),
     }
-    expected_velocity = velocity_damping * ref.velocity_loss(j)
-    errors["velocity"] = np.max(abs(block.velocity - expected_velocity)) / (
-        1 + np.max(abs(expected_velocity))
-    )
-    spatial = loss_diagnostics(ref, block.spatial)
-    velocity = loss_diagnostics(ref, block.velocity)
+    loss = loss_diagnostics(ref, block.loss)
     free, signals, err = spectrum(block.conservative, block.fields)
     total, damped_signals, err_total = spectrum(block.total, block.fields)
     predicted = np.linalg.eigvals(target) * 1j
@@ -102,8 +68,7 @@ def compare(
     errors["forced"] = max(r["identity"] for r in response)
     errors["forced charge"] = max(r["charge_identity"] for r in response)
     checks = {k: v < 1e-10 for k, v in errors.items()}
-    for key, loss in (("velocity", velocity), ("spatial", spatial)):
-        checks[key + " nonpositive"] = loss["max_rate"] < 1.0e-10 * (1 + abs(loss["min_rate"]))
+    checks["loss nonpositive"] = loss["max_rate"] < 1.0e-10 * (1 + abs(loss["min_rate"]))
     checks["screening velocity"] = max(r["velocity_error"] for r in response) < tolerance
     checks["screening total"] = max(r["total_error"] for r in response) < tolerance
     for key in ("velocity", "total"):
@@ -114,8 +79,7 @@ def compare(
     row = {
         "harmonic": j,
         "errors": errors,
-        "spatial": spatial,
-        "velocity": velocity,
+        "loss": loss,
         "response": response,
         "discrete": predicted,
         "undamped": free,
@@ -161,11 +125,10 @@ def compare(
     return row
 
 
-def survey(slab, grid, spatial_damping, velocity_damping, box, frequencies, tolerance, margin):
+def survey(slab, grid, closure, box, frequencies, tolerance, margin):
     """Compare the continuum, finite velocity and measured spectra at fixed drive."""
     ref = Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    op = probe.operator(slab, grid, spatial_damping, velocity_damping)
-    speed = acoustic(ref)
+    op = probe.operator(slab, grid, closure)
     rows = []
     if slab.point.case == "K4":
         from verification.wave_theory import model
@@ -173,7 +136,7 @@ def survey(slab, grid, spatial_damping, velocity_damping, box, frequencies, tole
         base = replace(
             slab, point=model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=0.0)
         )
-        no_drive = dict(probe.blocks(probe.operator(base, grid, 0.0, 0.0), ref))
+        no_drive = dict(probe.blocks(probe.operator(base, grid, 0.0), ref))
         drive = (
             slab.point.species[0][-1]
             / model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=1.0).species[0][-1]
@@ -181,23 +144,12 @@ def survey(slab, grid, spatial_damping, velocity_damping, box, frequencies, tole
         if drive <= 0:
             raise ValueError("K4 requires a positive drive for the threshold scan")
     for j, block in probe.blocks(op, ref):
-        row = compare(
-            ref,
-            block,
-            j,
-            grid["ns"],
-            spatial_damping,
-            velocity_damping,
-            speed,
-            box,
-            frequencies,
-            tolerance,
-        )
+        row = compare(ref, block, j, closure, box, frequencies, tolerance)
         if slab.point.case == "K4" and j:
             baseline = no_drive[j].conservative
             slope = (block.conservative - baseline) / drive
             row["drive_ratio"] = drive / j
-            for key, loss in (("undamped", 0.0), ("damped", block.spatial + block.velocity)):
+            for key, loss in (("undamped", 0.0), ("damped", block.loss)):
                 onset = dispersion.boundary(slab, j, baseline, slope, loss, margin)
                 row[key + "_boundary"] = onset
                 row["checks"][key + " onset"] = (
@@ -206,6 +158,5 @@ def survey(slab, grid, spatial_damping, velocity_damping, box, frequencies, tole
         rows.append(row)
     return {
         "rows": rows,
-        "acoustic": speed,
         "checks": {f"j={r['harmonic']} {k}": v for r in rows for k, v in r["checks"].items()},
     }
