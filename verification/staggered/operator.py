@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from gyaradax.backends.jax.spectral import bracket
+from gyaradax.backends.jax.spectral import _nl_v_chunks, bracket
 from gyaradax.diagnostics.diag import ModeData, mode_residuals
 from gyaradax.operators.collisions import collision_term
 from gyaradax.operators.poisson import parallel_moment, phi_from_moment
@@ -67,11 +67,19 @@ class Bracket:
                 self.ends.append((side, mask))
 
         self.scale, self.back = [], []
-        for grid, w in zip(op.grids, self.weights, strict=True):
+        for grid, shape in zip(op.grids, op.shapes, strict=True):
             dum = grid.pre.spectral.dum_s[:, None, None]
             scale = jnp.cbrt(grid.mass * dum / grid.fz)
-            self.scale.append(scale)
-            self.back.append(scale / (grid.mass * w))
+            for table, x in ((self.scale, scale), (self.back, scale / grid.mass)):
+                x = jnp.broadcast_to(x, (*shape[:-3], *x.shape[-3:]))
+                table.append(x.reshape(-1, 1, *x.shape[-3:]))
+
+        # each product holds four real gradients on its own and its end planes
+        spectral, n = self.pre.spectral, op.shapes[1][-3]
+        planes = 4 * (4 if self.flutter else 2) * (n + 24 * len(self.ends))
+        self.blocks = _nl_v_chunks(
+            len(self.scale[0]), planes, 8 * int(spectral.mrad) * int(spectral.mphi)
+        )
 
     def faces(self, x):
         """Interpolate along each connected chain and duplicate shared faces."""
@@ -102,8 +110,22 @@ class Bracket:
         return result
 
     def form(self, state, h):
+        """Evaluate independent velocity columns in blocks of bounded working memory."""
+
+        def block(x):
+            return x.reshape(self.blocks, -1, 1, *x.shape[-3:])
+
+        rates = jax.lax.map(
+            lambda x: self._form(*x),
+            jax.tree.map(block, (tuple(state), tuple(h), self.scale, self.back)),
+        )
+        return tuple(
+            r.reshape(x.shape) / w for r, x, w in zip(rates, state, self.weights, strict=True)
+        )
+
+    def _form(self, state, h, scale, back):
         """Apply the even-even term locally and use the transpose for the odd-odd return."""
-        c, f = self.scale
+        c, f = scale
         wc, wf = self.weights
         e, o = c * state[0], f * state[1]
         ce = c * (h[0] - state[0])
@@ -114,7 +136,7 @@ class Bracket:
             odd += self._weak(self.faces(e), co, wf)
             transpose = jax.linear_transpose(self.faces, e)
             even += transpose(self._weak(o, co, wf))[0]
-        return self.back[0] * even, self.back[1] * odd
+        return back[0] * even, back[1] * odd
 
 
 class Reference:
