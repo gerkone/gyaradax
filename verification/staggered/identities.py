@@ -25,6 +25,7 @@ def identities(n, me, shear, collisions, rotation):
 
     rng = np.random.default_rng(413)
     errors, checks, work = {}, {}, {}
+    damping = {"spatial_damping": 0.1, "velocity_damping": 1.0}
 
     def record(label, value):
         errors[label] = float(value)
@@ -98,7 +99,7 @@ def identities(n, me, shear, collisions, rotation):
                 nlbpar="B" in fields,
                 **species,
             )
-            op = Reference(g, p, strength=0.1, constrain_origin=True)
+            op = Reference(g, p, **damping, constrain_origin=True)
 
             x, y = sample(op), sample(op)
             dual = op.dual(x)
@@ -186,6 +187,7 @@ def identities(n, me, shear, collisions, rotation):
         "shear": shear,
         "collisions": collisions,
         "vcor": rotation,
+        **damping,
         "errors": errors,
         "collision_work": work,
         "checks": checks,

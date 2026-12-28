@@ -142,25 +142,26 @@ class Bracket:
 class Reference:
     """Full signed arrays store even centres and odd faces with shared end traces."""
 
-    def __init__(self, g, p, *, strength, constrain_origin):
+    def __init__(self, g, p, *, spatial_damping, velocity_damping, constrain_origin):
         if not _paired_velocity(g):
             raise ValueError("Require reflection-paired nodes and weights")
         if len(g["mugr"]) > 1 and not np.allclose(
             g["intmu"], corrected_weights(g["mugr"]), rtol=1e-12, atol=0
         ):
             raise ValueError("Require the corrected magnetic moment weights from quadrature")
+        strengths = spatial_damping, velocity_damping
         if (
-            not np.isfinite(strength)
-            or strength < 0
+            not np.isfinite(strengths).all()
+            or min(strengths) < 0
             or any((p.sbp_disp, p.disp_vp, p.disp_x, p.disp_y))
         ):
-            raise ValueError("Specify only the nonnegative reference volume strength")
+            raise ValueError("Specify only the two nonnegative reference damping strengths")
         energy.check_rotation(g, p)
         self.g, self.p = g, p
         fg = face_geometry(g)
         self.pitch_only = p.collisions and not (p.coll_en_scatter or p.coll_friction)
         carrier = replace(p, collisions=self.pitch_only, non_linear=False)
-        self.c, self.f = self.grids = Grid(g, carrier), Grid(fg, carrier)
+        self.c, self.f = self.grids = tuple(Grid(x, carrier, velocity_damping) for x in (g, fg))
         self.ds = float(self.c.pre.grid.sgr_dist)
         self.mult = np.where(np.asarray(g["krho"]) == 0, 1.0, 2.0)
         self.active = np.asarray((g["kxrh"][:, None] != 0) | (g["krho"][None, :] != 0))
@@ -178,7 +179,7 @@ class Reference:
         ]
         geometries = tuple(zip((g, fg), self.grids, strict=True))
         turns = (None, None)
-        if strength:
+        if spatial_damping:
             pair = energy.parities(self.c.mass.shape[:-3])
             turns = [
                 energy.Turn(geom, grid, p, pair[i], i) for i, (geom, grid) in enumerate(geometries)
@@ -208,11 +209,11 @@ class Reference:
                 offset[1] += len(a.wf)
             self.losses.append(
                 tuple(
-                    Loss(chain, i, geom, grid, p, strength, turns[i])
+                    Loss(chain, i, geom, grid, p, *strengths, turns[i])
                     for i, (geom, grid) in enumerate(geometries)
                 )
             )
-        self._check_links(strength)
+        self._check_links(spatial_damping)
         self.joins = np.asarray(self.links, dtype=int).reshape(-1, 3).T
         self.rotation = bool(np.any(np.asarray(p.vcor)) or np.any(np.asarray(p.uprim)))
         self.bracket = Bracket(self) if p.non_linear else None
@@ -223,10 +224,10 @@ class Reference:
             collision_form = Landau(p)
             self.tables = [collision_form.table(geom, grid) for geom, grid in geometries]
 
-    def _check_links(self, strength):
+    def _check_links(self, spatial_damping):
         fields = [self.f.mass, self.f.current]
         # electrostatic charge and pressure use only the centre gyroaverage
-        if self.p.nlapar or self.p.collisions or strength:
+        if self.p.nlapar or self.p.collisions or spatial_damping:
             fields.append(self.f.pre.species.bessel)
         for k, r, y in self.links:
             for field in fields:

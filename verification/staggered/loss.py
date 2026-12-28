@@ -13,12 +13,13 @@ class Loss:
     States have shape (line, node, velocity). The work sums over lines.
     """
 
-    def __init__(self, chain, which, geom, grid, p, strength, turn):
-        self.chain, self.which, self.strength = chain, which, strength
+    def __init__(self, chain, which, geom, grid, p, spatial_damping, velocity_damping, turn):
+        self.chain, self.which = chain, which
+        self.spatial_damping, self.velocity_damping = spatial_damping, velocity_damping
         self.fold = chain.pair[which]
         a = chain.grid
         w = (a.wc, a.wf)[which]
-        if strength:
+        if spatial_damping:
             self.factor = energy.coefficients(geom, grid, p, chain, which, turn)
         self.flux = grid.flux
         if self.flux is not None:
@@ -63,7 +64,7 @@ class Loss:
         return result.T.reshape(x.shape), work
 
     def spatial(self, z):
-        if not self.strength:
+        if not self.spatial_damping:
             return jnp.zeros_like(z), 0.0
 
         def line(mode, x):
@@ -71,13 +72,13 @@ class Loss:
             return self.fold.unfold(v.T).T, work
 
         rate, work = jax.vmap(line)(self.factor.mode, z)
-        return -self.strength * rate, self.strength * work.sum()
+        return -self.spatial_damping * rate, self.spatial_damping * work.sum()
 
     def velocity(self, z):
         if self.flux is None:
             return jnp.zeros_like(z), 0.0
         rate, work = jax.vmap(self._velocity)(z)
-        return rate, work.sum()
+        return self.velocity_damping * rate, self.velocity_damping * work.sum()
 
     def _velocity(self, z):
         c = self.chain

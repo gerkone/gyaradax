@@ -10,11 +10,12 @@ from scipy.linalg import block_diag
 
 from gyaradax.backends.jax.spectral import bracket
 from verification import checkerboard as cb
-from verification import coupling, orbit_run, sbp_slab, wave_run
+from verification import coupling, orbit_run, sbp_slab, wave_run, wave_theory
 from verification import kinetic_checkerboard as kc
 from verification import orbit_theory as ot
 from verification.checkerboard_theory import Chain as DiagnosticChain
 from verification.checkerboard_theory import Polarizations, charge_response
+from verification.parallel import response
 
 from .chain import Chain, dense
 from .evolution import budgets, summary
@@ -49,12 +50,18 @@ class Checkerboards:
     geometry = staticmethod(quadrature)
     axis_correction = True
 
-    def __init__(self, n):
+    def __init__(self, n, velocity_damping):
         self.chain = PeriodicDiagnostics(n)
+        self.velocity_damping = velocity_damping
 
-    @staticmethod
-    def driven(g, p, pre, dt, substeps):
-        op = Reference(g, p, strength=0.0, constrain_origin=False)
+    def driven(self, g, p, pre, dt, substeps):
+        op = Reference(
+            g,
+            p,
+            spatial_damping=0.0,
+            velocity_damping=self.velocity_damping,
+            constrain_origin=False,
+        )
 
         def potential(u):
             return op.fields(*unpack(u))[0][0][:, 0, 0]
@@ -75,11 +82,16 @@ class Checkerboards:
         stage = -scale * chain.ns * op @ block_diag(*h)
         return b, polar, block_diag(*(b / polar[:, None])), stage, np.zeros_like(stage)
 
-    @staticmethod
-    def probe(chain, method, strength, point, grid, scale, states, shear=0.0):
+    def probe(self, chain, method, strength, point, grid, scale, states, shear=0.0):
         g, p, _ = wave_run.setup(point, grid, method, strength, 1, ffun=scale, shear=shear)
         g = quadrature(g)
-        op = Reference(g, p, strength=0.0, constrain_origin=False)
+        op = Reference(
+            g,
+            p,
+            spatial_damping=0.0,
+            velocity_damping=self.velocity_damping,
+            constrain_origin=False,
+        )
 
         def stage(u):
             x = u[..., None, None]
@@ -105,7 +117,7 @@ class Checkerboards:
 
     @staticmethod
     def transfer(g, p):
-        op = Reference(g, p, strength=0.0, constrain_origin=False)
+        op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
 
         def evaluate(u):
             state = unpack(u)
@@ -113,6 +125,31 @@ class Checkerboards:
             return pack(rate), op.fields(*rate)[0][0]
 
         return jax.jit(evaluate)
+
+
+def carrier_gains(row, velocity_damping):
+    """Predict the alternating CB1 launch from the exact finite velocity generator."""
+    n, nv, nm, vmax = (row["grid"][k] for k in ("ns", "nvpar", "nmu", "vpmax"))
+    slab = response.model("K7")
+    ref = response.Discrete(slab, nv, nm, vmax)
+    x = ref.velocity.reshape(nv, nm)
+    r2 = ((np.arange(nm) + 0.5) * vmax / nm) ** 2
+    launch = ref.fm * wave_theory.distribution(slab.point, wave_theory.frequency(slab.point), x, r2)
+    launch = launch.reshape(nv, nm)
+    even, odd = (launch + launch[::-1]) / 2, (launch - launch[::-1]) / 2
+    # a right face carries the phase i relative to its centre at the cutoff
+    initial = ref.mass * (even - 1j * odd).ravel()
+    rate = ref.generator(n // 2) + velocity_damping * ref.velocity_loss(n // 2)
+    z = row["dt"] * rate
+    eye = np.eye(len(z))
+    step = eye + z @ (eye + z / 2 @ (eye + z / 3 @ (eye + z / 4)))
+    final = np.linalg.matrix_power(step, round(8 / row["dt"])) @ initial
+    phi = [ref.field @ x for x in (initial, final)]
+    power = [
+        np.linalg.norm(x) ** 2 + ref.diagonal[0, 0] * abs(f[0]) ** 2
+        for x, f in zip((initial, final), phi, strict=True)
+    ]
+    return {"phi_gain": abs(phi[1][0] / phi[0][0]), "energy_gain": power[1] / power[0]}
 
 
 def periodic_waves(ns, blocks):
@@ -123,7 +160,13 @@ def periodic_waves(ns, blocks):
     g, p = sbp_slab.slab(n, kx=0.3, mass_ratio=0.04)
     g = quadrature(g)
     g["ffun"] = g["ffun"] / blocks
-    op = Reference(g, replace(p, drive_scale=1.0), strength=0.0, constrain_origin=False)
+    op = Reference(
+        g,
+        replace(p, drive_scale=1.0),
+        spatial_damping=0.0,
+        velocity_damping=0.0,
+        constrain_origin=False,
+    )
     basis = jnp.asarray(waves.g.reshape(2, 2, 4, 4))
 
     def probe(index):
@@ -221,7 +264,7 @@ def open_waves(ns, steps):
     """Check both electromagnetic packets using the coupled rate and its physical end work."""
     meta = orbit_run.configuration("P4", ns=ns, axis_correction=True)
     g, p, _ = orbit_run.setup(meta)
-    op = Reference(g, p, strength=0.0, constrain_origin=False)
+    op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
     (chain,) = (c for c in op.chains if c.grid.blocks == meta["blocks"])
     a = chain.grid
     count = 64 * a.n * steps
@@ -278,7 +321,7 @@ def constant_transfer(n, electromagnetic):
     g = quadrature(g)
     links = g["ixplus"].at[:, 1].set(-1)
     sbp_slab.relink(g, links, links)
-    op = Reference(g, p, strength=0.0, constrain_origin=False)
+    op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
     rng = np.random.default_rng(42)
     raw = []
     for shape, grid in zip(op.shapes, op.grids, strict=True):
@@ -305,8 +348,8 @@ def constant_transfer(n, electromagnetic):
     }
 
 
-def checker(n, me, k, parts, steps=1, nvpar=32, nmu=64):
-    exp = Checkerboards(n)
+def checker(n, me, k, parts, steps=1, nvpar=32, nmu=64, *, velocity_damping):
+    exp = Checkerboards(n, velocity_damping)
     args = (exp, "curvature", 0.0)
     rows = []
     checks = {"gradient rank": exp.chain.spurious.shape[1] == 0}
@@ -331,8 +374,15 @@ def checker(n, me, k, parts, steps=1, nvpar=32, nmu=64):
         rows.extend(kc.transfer(*args))
     if "CB9" in parts:
         rows.extend(kc.connection(*args, k, me, 1.0))
-    # the driven launch has unit velocity loss, the two-velocity slab has no loss windows
-    checks.update(cb.assess([r for r in rows if r["case"] == "CB1"], 1.0))
+    # the two-velocity slab has no loss windows
+    for row in (r for r in rows if r["case"] == "CB1"):
+        verdict = cb.assess([row], velocity_damping)
+        # the alternating profile streams here instead of copying the constant one
+        verdict.pop("undamped identity", None)
+        checks.update(verdict)
+        row["predicted"] = carrier_gains(row, velocity_damping)
+        for key, value in row["predicted"].items():
+            checks["carrier " + key] = abs(row[key] / value - 1) < 1e-10
     checks.update(cb.assess([r for r in rows if r["case"] != "CB1"], 0.0))
     result = {"ns": n, "kinetic": {"me": me, "k": k}, "checks": checks, "rows": rows}
     if "CB8" in parts:

@@ -21,7 +21,7 @@ def transit(grid, warp, *, coupled):
     slab = model("A") if coupled else passive()
     n = grid["ns"]
     ref = Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    op = operator(slab, grid, 0.0, warp=warp)
+    op = operator(slab, grid, 0.0, 0.0, warp=warp)
     coordinates = [(np.arange(n + face) + 0.5 - 0.5 * face) / n - 0.5 for face in range(2)]
     profiles = [np.exp(1j * (2 * np.pi * s + warp * np.sin(2 * np.pi * s))) for s in coordinates]
 

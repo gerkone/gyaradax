@@ -71,16 +71,18 @@ def match(w, z):
     return col[np.argsort(row)]
 
 
-def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
+def compare(
+    ref, block, j, n, spatial_damping, velocity_damping, speed, box, frequencies, tolerance
+):
     target = ref.generator(j)
-    d = -strength * speed * n * np.sin(np.pi * j / n) ** 8
+    d = -spatial_damping * speed * n * np.sin(np.pi * j / n) ** 8
     errors = {
         "field": np.max(abs(block.fields - ref.field)) / (1 + np.max(abs(ref.field))),
         "generator": np.max(abs(block.conservative - target)) / (1 + np.max(abs(target))),
         "leakage": block.leakage,
         "spatial": np.max(abs(block.spatial - d * np.eye(len(target)))) / (1 + abs(d)),
     }
-    expected_velocity = ref.velocity_loss(j)
+    expected_velocity = velocity_damping * ref.velocity_loss(j)
     errors["velocity"] = np.max(abs(block.velocity - expected_velocity)) / (
         1 + np.max(abs(expected_velocity))
     )
@@ -159,10 +161,10 @@ def compare(ref, block, j, n, strength, speed, box, frequencies, tolerance):
     return row
 
 
-def survey(slab, grid, strength, box, frequencies, tolerance, margin):
+def survey(slab, grid, spatial_damping, velocity_damping, box, frequencies, tolerance, margin):
     """Compare the continuum, finite velocity and measured spectra at fixed drive."""
     ref = Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    op = probe.operator(slab, grid, strength)
+    op = probe.operator(slab, grid, spatial_damping, velocity_damping)
     speed = acoustic(ref)
     rows = []
     if slab.point.case == "K4":
@@ -171,7 +173,7 @@ def survey(slab, grid, strength, box, frequencies, tolerance, margin):
         base = replace(
             slab, point=model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=0.0)
         )
-        no_drive = dict(probe.blocks(probe.operator(base, grid, 0.0), ref))
+        no_drive = dict(probe.blocks(probe.operator(base, grid, 0.0, 0.0), ref))
         drive = (
             slab.point.species[0][-1]
             / model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=1.0).species[0][-1]
@@ -179,7 +181,18 @@ def survey(slab, grid, strength, box, frequencies, tolerance, margin):
         if drive <= 0:
             raise ValueError("K4 requires a positive drive for the threshold scan")
     for j, block in probe.blocks(op, ref):
-        row = compare(ref, block, j, grid["ns"], strength, speed, box, frequencies, tolerance)
+        row = compare(
+            ref,
+            block,
+            j,
+            grid["ns"],
+            spatial_damping,
+            velocity_damping,
+            speed,
+            box,
+            frequencies,
+            tolerance,
+        )
         if slab.point.case == "K4" and j:
             baseline = no_drive[j].conservative
             slope = (block.conservative - baseline) / drive

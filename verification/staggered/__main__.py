@@ -20,16 +20,17 @@ from verification import orbit_theory as ot
 
 from .checkerboards import checker
 from .evolution import integrate
-from .grid import VelocityFlux, quadrature
+from .grid import quadrature
 from .identities import identities
 
 
-def regression(c, refine, steps):
+def regression(c, refine, steps, velocity_damping):
     opts = dict(c.options)
     nsub = opts.pop("substeps") or 2
     nsub *= refine * steps
     opts.update(strength=0.0, damping="curvature")
     audit = None
+    evolve = partial(integrate, velocity_damping=velocity_damping)
     if c.model in ot.CASES:
         opts["axis_correction"] = True
         per = opts.pop("samples_per_block", None)
@@ -43,19 +44,21 @@ def regression(c, refine, steps):
             **opts,
             substeps=nsub,
             samples_per_block=per,
-            integrator=partial(integrate, audit=audit),
+            integrator=partial(evolve, audit=audit),
         )
     else:
         opts["ns"] *= refine
         data = wave_run.run_wave(
-            SimpleNamespace(**opts), substeps=nsub, integrator=integrate, axis_correction=True
+            SimpleNamespace(**opts), substeps=nsub, integrator=evolve, axis_correction=True
         )
     m = data["meta"]
     for entry in [m, *m.get("scan", [])]:
+        # names a damping form of the production closure
+        entry.pop("sbp_damping", None)
         entry.update(
             parallel_closure="staggered",
-            sbp_damping="none",
-            velocity_flux_order=VelocityFlux.order,
+            spatial_damping=0.0,
+            velocity_damping=velocity_damping,
             substeps=nsub,
         )
     if audit is not None:
@@ -66,7 +69,7 @@ def regression(c, refine, steps):
     return result
 
 
-def recurrence(n, steps):
+def recurrence(n, steps, velocity_damping):
     from gyaradax.operators.precompute import stage_coefficients
 
     g, p = sbp_slab.slab(n, kx=1.0, mass_ratio=1.0, sidebands=10)
@@ -77,7 +80,8 @@ def recurrence(n, steps):
     def observe(u):
         return u[:, 0, 0, :, :, 1]
 
-    _, trace, dt = integrate(jnp.asarray(x), g, p, pre, period, 2, 1.0, observe, 128 * steps)
+    args = jnp.asarray(x), g, p, pre, period, 2, 1.0, observe, 128 * steps
+    _, trace, dt = integrate(*args, velocity_damping=velocity_damping)
     half, end = trace[1:, 0]
 
     def power(y):
@@ -133,6 +137,12 @@ def main():
         "--collisions", action="store_true", help="include the full Landau form in identities"
     )
     parser.add_argument("--vcor", type=float, default=0.0, help="rotation for identities")
+    parser.add_argument(
+        "--velocity-damping",
+        type=float,
+        default=0.0,
+        help="numerical velocity loss outside identities, 1 balances the phase winding",
+    )
     args = parser.parse_args()
     grids = args.ns or [16]
     for parity in (0, 1):
@@ -148,9 +158,10 @@ def main():
         or args.steps < 1
         or args.mass <= 0
         or args.k <= 0
+        or not 0 <= args.velocity_damping < np.inf
     ):
         parser.error(
-            "Expected ns>=8, finite inputs, positive refinement factors, mass and perpendicular wavenumber"
+            "Expected ns>=8, finite inputs, positive refinement factors, mass and perpendicular wavenumber, nonnegative damping"
         )
     enable_x64()
     device = jax.devices()[0].device_kind
@@ -158,7 +169,7 @@ def main():
         device,
         "jax",
         jax.__version__,
-        f"staggered fp64, closed Fourier and open SBP, velocity flux order {VelocityFlux.order}",
+        "staggered fp64, closed Fourier and open SBP",
         args,
         flush=True,
     )
@@ -188,13 +199,24 @@ def main():
         k = kc.CB7_K if name == "CB7" else args.k
         try:
             if name in registered:
-                result = regression(registered[name], args.refine, args.steps)
+                result = regression(
+                    registered[name], args.refine, args.steps, args.velocity_damping
+                )
             elif name == "identities":
                 result = identities(n, args.mass, args.shear, args.collisions, args.vcor)
             elif name == "recurrence":
-                result = recurrence(n, args.steps)
+                result = recurrence(n, args.steps, args.velocity_damping)
             else:
-                result = checker(n, args.mass, k, [name], args.steps, args.nvpar, args.nmu)
+                result = checker(
+                    n,
+                    args.mass,
+                    k,
+                    [name],
+                    args.steps,
+                    args.nvpar,
+                    args.nmu,
+                    velocity_damping=args.velocity_damping,
+                )
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False)
         except (AssertionError, FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
             result = {
@@ -230,6 +252,11 @@ def main():
             revision=revision,
             precision="fp64",
         )
+        if name != "identities":
+            evolved = name in registered or name in ("CB1", "CB7", "recurrence")
+            result.update(
+                spatial_damping=0.0, velocity_damping=args.velocity_damping if evolved else 0.0
+            )
         if name in registered:
             result["refine"] = args.refine
         if name in registered or name in ("slab", "CB1", "recurrence"):

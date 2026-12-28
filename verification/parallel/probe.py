@@ -26,7 +26,7 @@ class Block:
         return self.conservative + self.spatial + self.velocity
 
 
-def operator(slab, grid, strength, *, warp=0.0):
+def operator(slab, grid, spatial_damping, velocity_damping, *, warp=0.0):
     """Use the wave driver convention of unit parallel frequency at the fundamental."""
     if slab.point.adiabatic and (len(slab.point.species) != 1 or slab.point.beta):
         raise ValueError("The adiabatic solver layout requires one kinetic ion and only phi")
@@ -38,7 +38,13 @@ def operator(slab, grid, strength, *, warp=0.0):
         g["ffun"] = 1 / (2 * np.pi * (1 + warp * jnp.cos(2 * np.pi * g["sgrid"])))
         g["face_ffun"] = jnp.full(2, 1 / (2 * np.pi * (1 - warp)))
     p = replace(p, nlapar="apar" in slab.fields, nlbpar="bpar" in slab.fields)
-    return Reference(g, p, strength=strength, constrain_origin=False)
+    return Reference(
+        g,
+        p,
+        spatial_damping=spatial_damping,
+        velocity_damping=velocity_damping,
+        constrain_origin=False,
+    )
 
 
 def blocks(op, reference):

@@ -82,9 +82,24 @@ def summary(chain, history, dt, duration):
     }
 
 
-def integrate(initial, g, p, pre, duration, samples, safety, observe, substeps, *, audit=None):
+def integrate(
+    initial,
+    g,
+    p,
+    pre,
+    duration,
+    samples,
+    safety,
+    observe,
+    substeps,
+    *,
+    velocity_damping,
+    audit=None,
+):
     """Advance the same two-grid state for open packets, periodic orbits and waves."""
-    op = Reference(g, p, strength=0.0, constrain_origin=False)
+    op = Reference(
+        g, p, spatial_damping=0.0, velocity_damping=velocity_damping, constrain_origin=False
+    )
     dt = duration / (substeps * samples)
     maps = [Sampling(c) for c in op.chains]
     e, o = split(initial)

@@ -10,11 +10,11 @@ out=$(mktemp -d)
 python -m verification.parallel --out "$out" --ns 10 --ns 18 passive coupled
 python -m verification.parallel --out "$out" --ns 10 --ns 18 triad-zonal-ES triad-zonal-AB triad-sideband-ES triad-sideband-AB
 python -m verification.parallel --out "$out" --ns 12 --nvpar 12 --nmu 4 K1 K2 K3 K4 K5 K6 K7 A B AB AB-ITG
-python -m verification.parallel --out "$out/fine" --ns 8 --ns 12 --nvpar 24 --nmu 16 --strength 0 K1
+python -m verification.parallel --out "$out/fine" --ns 8 --ns 12 --nvpar 24 --nmu 16 --spatial-damping 0 K1
 python -m verification.staggered --out "$out" M2 M3a M3d
 ```
 
-Each parallel experiment writes one JSON report per grid, including failures. Complex numbers are real and imaginary pairs. The command exits one on any failed check. Unresolved evaluations retain the reason. Reports include the revision and mark whether a same-parity refinement was checked. Single-grid results cover the stated identities and absolute limits only. Use at least two resolutions per accuracy claim, changing one parameter at a time. Repeat `--ns` in increasing order for each parity. For velocity and strength scans use separate output directories and change only `--nvpar`, `--nmu`, `--vpmax` or `--strength`. The small defaults exercise the probes and can fail the continuum accuracy tests. A passing operator identity alongside a failed velocity accuracy check isolates an error in the finite approximation.
+Each parallel experiment writes one JSON report per grid, including failures. Complex numbers are real and imaginary pairs. The command exits one on any failed check. Unresolved evaluations retain the reason. Reports include the revision and mark whether a same-parity refinement was checked. Single-grid results cover the stated identities and absolute limits only. Use at least two resolutions per accuracy claim, changing one parameter at a time. Repeat `--ns` in increasing order for each parity. For velocity and damping scans use separate output directories and change only `--nvpar`, `--nmu`, `--vpmax`, `--spatial-damping` or `--velocity-damping`. The small defaults exercise the probes and can fail the continuum accuracy tests. A passing operator identity alongside a failed velocity accuracy check isolates an error in the finite approximation.
 
 ## Uniform harmonic blocks
 
@@ -40,7 +40,7 @@ For K4, `--drive` is the fixed gradient in units of the fundamental critical dri
 
 ### Dissipation
 
-Check the spatial matrix against $-d_s c n_s\sin^8(\theta/2)I$ with acoustic speed from the independent constrained moment quotient. Check the velocity matrix against the weighted eighth-difference form from the [staggered derivation](../staggered/README.md#dissipation-in-velocity), including its vanishing for $n_v\le8$. For each form report the extreme instantaneous rates of amplitude in the energy norm and the operator norms for generating charge and mixed current from a state with both moments initially zero. The undamped block excludes both losses. Setting `--strength 0` removes only the spatial term in the total block. Vary strength at fixed grid and compare frequency shifts, onset, shielding and work. These experiments do not choose a damping coefficient.
+Check the spatial matrix against $-d_s c n_s\sin^8(\theta/2)I$ with acoustic speed from the independent constrained moment quotient. Check the velocity matrix against the weighted eighth-difference form from the [staggered derivation](../staggered/README.md#dissipation-in-velocity), including its vanishing for $n_v\le8$, multiplied by the velocity damping. For each form report the extreme instantaneous rates of amplitude in the energy norm and the operator norms for generating charge and mixed current from a state with both moments initially zero. The undamped block excludes both losses. The options `--spatial-damping` and `--velocity-damping` scale the two terms in the total block separately and default to 0.1 and 1. Set both to zero to remove all numerical damping. Vary one of them at fixed grid and compare frequency shifts, onset, shielding and work. These experiments do not choose a damping coefficient.
 
 ## Variable transit metric and magnetic wells
 

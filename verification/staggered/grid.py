@@ -59,7 +59,7 @@ class VelocityFlux:
 class Grid:
     """One parity grid with full, reflected velocity arrays for the reference calculation."""
 
-    def __init__(self, g, p):
+    def __init__(self, g, p, velocity_damping):
         pre = _linear_coefficients(g, p)
         if p.collisions and len(g["mugr"]) > 1:
             # the stencil and its moments share the midpoint weak form
@@ -85,7 +85,9 @@ class Grid:
         dv = np.diff(np.asarray(g["vpgr"]))
         if len(dv) and (dv[0] <= 0 or not np.allclose(dv, dv[0], rtol=1e-12, atol=0)):
             raise ValueError("Expected increasing uniform parallel velocities")
-        self.flux = VelocityFlux(self, dv[0]) if len(dv) >= VelocityFlux.order else None
+        self.flux = None
+        if velocity_damping and len(dv) >= VelocityFlux.order:
+            self.flux = VelocityFlux(self, dv[0])
         self.current = -self.weight * pre.species.upar
         self.drift = pre.grid.kx_b * pre.species.drift_x + pre.grid.ky_b * pre.species.drift_y
         self.drive = p.drive_scale * pre.grid.ky_b * pre.species.drive_per_ky
