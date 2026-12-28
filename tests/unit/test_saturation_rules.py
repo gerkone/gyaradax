@@ -7,6 +7,7 @@ The optional kinetic integration test reads the last dump of a GKW kinetic-elect
 
 
 import types
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +15,7 @@ import numpy as np
 import pytest
 
 from conftest import reference_dir, reference_dumps  # type: ignore[import-not-found]
+from gyaradax import GKParams
 from gyaradax.quasilinear import calibration, point_eval
 from gyaradax.geometry import compute_continuous_geometry
 from gyaradax.geometry.grids import _build_mode_label
@@ -576,3 +578,33 @@ def test_sat2_geometry_factors(q, eps):
     # a miller surface without shaping is the same surface
     miller = compute_continuous_geometry(q=q, shat=0.8, eps=eps, geom_type="miller", kappa=1.0, delta=0.0, **grid)
     assert {k: float(v) for k, v in geom_sat2_factors(miller).items()} == pytest.approx(want, rel=1e-6)
+
+
+def test_fit_growth_through_a_beat():
+    gamma = np.array([0.15, -0.05])
+    t = np.linspace(15.0, 30.0, 32)
+    # two modes per ky with the same growth rate, a beat of period 5.2
+    amp = np.exp(gamma * t[:, None]) * np.abs(1.0 + 0.8 * np.exp(1.2j * t))[:, None]
+    fit, residual = point_eval.fit_growth(jnp.asarray(t), jnp.log(amp))
+    np.testing.assert_allclose(fit, gamma, atol=0.03)
+    np.testing.assert_allclose(jnp.mean(residual, axis=0), 0.0, atol=1e-12)
+    assert np.abs(np.gradient(np.log(amp[:, 0]), t) - gamma[0]).max() > 0.5
+
+
+@pytest.mark.parametrize("kinetic", [False, True])
+def test_fixed_time_run_agrees_with_the_converged_run(kinetic):
+    grid = dict(nvpar=16, nmu=4, ns=8, nkx=3, nky=3)
+    geom = compute_continuous_geometry(q=1.4, shat=0.8, eps=0.19, krhomax=0.6, ikxspace=1, vpar_max=3.0, **grid)
+    species = dict(rlt=9.0, rln=2.2) if not kinetic else dict(
+        adiabatic_electrons=False, rlt=jnp.array([9.0, 9.0]), rln=jnp.array([2.2, 2.2]), tmp=jnp.ones(2), de=jnp.ones(2),
+        mas=jnp.array([1.0, 0.01]), signz=jnp.array([1.0, -1.0]), vthrat=jnp.array([1.0, 10.0]))
+    params = GKParams(q=1.4, shat=0.8, eps=0.19, non_linear=False, dt=0.02, **species)
+    solve = partial(point_eval.ql_at_point, params, geom, tuple(grid.values()), rule="sat2", return_diagnostics=True)
+    *want, ref = solve(n_steps_linear=20000, early_stop_opts=dict(block=250, atol=1e-6, rtol=1e-6, patience=4))
+    assert ref["n_steps"] < 20000 and want[0] > 0.0
+    fixed = jax.jit(lambda df, spinup: solve(df0=df, linear_time=20.0, spinup_time=spinup, return_df=True))
+    df = point_eval.initial_df(*grid.values(), nsp=2 if kinetic else 0)
+    for spinup in (40.0, 0.0):
+        *got, fit, df = fixed(df, spinup)
+        np.testing.assert_allclose(fit["gamma_ky"], ref["gamma_ky"], atol=1e-3)
+        np.testing.assert_allclose(got, want, rtol=1e-2)

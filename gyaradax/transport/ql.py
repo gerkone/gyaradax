@@ -5,6 +5,7 @@ from typing import Annotated, Any, Dict, Literal, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
+import pydantic
 
 from gyaradax.core.params import GKParams
 from gyaradax.quasilinear import point_eval
@@ -21,6 +22,8 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
     """Quasilinear gyaradax transport model."""
 
     n_steps_linear: int
+    linear_time: Optional[float]
+    spinup_time: Optional[float]
     rule: str
     rule_options: Tuple[Tuple[str, Any], ...]
     cn: float
@@ -35,6 +38,8 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
 
     @classmethod
     def from_config(cls, cfg) -> "GyaradaxQLTransportModel":
+        if (cfg.linear_time is None) != (cfg.spinup_time is None):
+            raise ValueError("Set `linear_time` and `spinup_time` together.")
         cal = calibration.load(cfg.calibration or "", cfg.rule)
         if cfg.cn is not None:
             fitted = {"cn": float(cfg.cn)}
@@ -57,12 +62,14 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
         self, params: GKParams, geom: Dict[str, Any], df_prev: Optional[jax.Array] = None, warm: Optional[jax.Array] = None
     ) -> Tuple[Any, ...]:
         grid = (self.nvpar, self.nmu, self.ns, self.nkx, self.nky)
-        df0, n_steps = None, self.n_steps_linear
+        df0, n_steps, spinup = None, self.n_steps_linear, self.spinup_time
         if df_prev is not None:
             seed = point_eval.initial_df(*grid, nsp=2 if self.kinetic else 0)
             df0 = jnp.where(warm, df_prev.astype(jnp.complex128), seed)
             if self.early_stop:
                 n_steps = jnp.where(warm, self.warm_start_steps, self.n_steps_linear)
+            if spinup is not None:
+                spinup = jnp.where(warm, 0.0, spinup)
         return point_eval.ql_at_point(
             params,
             geom,
@@ -71,6 +78,8 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
             rule_options=dict(self.rule_options),
             cn=self.cn,
             n_steps_linear=n_steps,
+            linear_time=self.linear_time,
+            spinup_time=spinup,
             early_stop=self.early_stop,
             early_stop_opts=dict(
                 block=self.early_stop_block,
@@ -90,6 +99,8 @@ class GyaradaxQLConfig(base.GyaradaxConfig):
 
     model_name: Annotated[Literal["ql-gyx"], STATIC] = "ql-gyx"
     n_steps_linear: Annotated[int, STATIC] = 2000
+    linear_time: Annotated[Optional[pydantic.PositiveFloat], STATIC] = None
+    spinup_time: Annotated[Optional[pydantic.NonNegativeFloat], STATIC] = None
     rule: Annotated[str, STATIC] = "sat2"
     rule_options: Annotated[Optional[Dict[str, Any]], STATIC] = None
     calibration: Annotated[Optional[str], STATIC] = "auto"

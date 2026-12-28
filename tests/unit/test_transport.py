@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import torax
 from torax._src.test_utils import core_profile_helpers, default_configs
 
-from gyaradax.quasilinear import calibration
+from gyaradax.quasilinear import calibration, point_eval
 from gyaradax.transport import GyaradaxNLConfig, GyaradaxQLConfig, GyaradaxQLTransportModel
 from gyaradax.geometry import build_topology
 from gyaradax.transport import base
@@ -247,6 +247,24 @@ def test_warm_start_carries_the_distribution(monkeypatch, caplog):
     base._WARM.clear()
 
 
+def test_only_cold_calls_spin_up(monkeypatch):
+    seen = []
+
+    def solve(params, geom, grid, **kw):
+        seen.append((kw["linear_time"], kw["spinup_time"]))
+        return jnp.asarray(1.0), jnp.asarray(1.0), jnp.asarray(0.0), {}, kw["df0"]
+
+    monkeypatch.setattr(point_eval, "ql_at_point", solve)
+    df = jnp.zeros((4, 2, 4, 3, 2), jnp.complex64)
+    grid = dict(nvpar=4, nmu=2, ns=4, nkx=3, nky=2, ikxspace=1)
+    for model in (build(**grid), build(linear_time=30.0, spinup_time=200.0, **grid)):
+        for warm in (False, True):
+            model._per_radius(None, None, df, jnp.asarray(warm))
+    assert seen == [(None, None), (None, None), (30.0, 200.0), (30.0, 0.0)]
+    with pytest.raises(ValueError, match="spinup_time"):
+        build(linear_time=30.0, **grid)
+
+
 def test_diverged_solve_hands_torax_nan(monkeypatch):
     def per_radius(self, params, geom, df_prev=None, warm=None):
         return jnp.asarray(1.0), jnp.asarray(0.5), jnp.asarray(0.0), {}, df_prev * jnp.nan
@@ -263,4 +281,4 @@ def test_iterhybrid_case_builds_its_model():
 
     config = torax.ToraxConfig.from_dict(iterhybrid.CONFIG)
     model = config.transport.core_transport_models["turbulent"].build_transport_model()
-    assert (model.rule, model.kinetic, model.nkx, model.warm_start_steps) == ("sat2", True, 31, 50000)
+    assert (model.rule, model.kinetic, model.nkx, model.linear_time, model.spinup_time) == ("sat2", True, 31, 30.0, 500.0)

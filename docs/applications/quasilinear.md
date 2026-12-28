@@ -11,7 +11,7 @@ Linear theory gives the weight but not the amplitude, since a linear mode grows 
 
 {func}`~gyaradax.quasilinear.point_eval.ql_at_point` evaluates the model at one operating point (one set of gradients and geometry):
 
-1. **Linear run.** A linear initial-value run from a small perturbation, in blocks of 100 steps. It stops when the growth rates of all $k_y$ change by less than $10^{-4} + 10^{-3}\max|\gamma|$ between blocks, two blocks in a row, after at least 200 and at most `n_steps_linear` steps. Each $k_y$ is then dominated by its fastest-growing mode. With kinetic electrons the time step is capped at the linear CFL estimate. `df0` starts the run from a given distribution instead of the perturbation, as `ql-gyx` does between transport calls.
+1. **Linear run.** A linear initial-value run from a small perturbation, in blocks of 100 steps. It stops when the growth rates of all $k_y$ change by less than $10^{-4} + 10^{-3}\max|\gamma|$ between blocks, two blocks in a row, after at least 200 and at most `n_steps_linear` steps. Each $k_y$ is then dominated by its fastest-growing mode. With kinetic electrons the time step is capped at the linear CFL estimate. `df0` starts the run from a given distribution instead of the perturbation, as `ql-gyx` does between transport calls. With `linear_time` the run has a fixed length in $R/v_{th}$ instead ([below](#runs-of-fixed-length)).
 2. **Mode quantities.** From the final distribution and potential: the growth rate $\gamma(k_y)$, the linear flux $\Gamma(k_x, k_y)$ of each mode (the same flux integrals as in a nonlinear run) and the potential intensity $|\phi|^2(s, k_x, k_y)$ along the field line.
 3. **Weight.** $W(k_y) = \sum_{k_x} \Gamma / \sum_{k_x} |\phi|^2$, the flux per unit intensity, with both sums over the $\theta_0 = 0$ chain (the $k_x$ modes linked to $k_x = 0$, {func}`~gyaradax.quasilinear.rules.kx_chain0`). The mode amplitude cancels, so $W$ does not depend on how far the mode has grown.
 4. **Wavenumber.** The mode average $\langle k_\perp^2 \rangle(k_y) = \int \sum_{k_x} k_\perp^2 |\phi|^2\,ds \,/ \int \sum_{k_x} |\phi|^2\,ds$, with $k_\perp^2$ from the metric. It measures how extended the mode is along the field line and radially.
@@ -35,6 +35,12 @@ qi, qe, pfe = ql_at_point(base, geometry, (24, 8, 16, 9, 8), rule="sat2", cn=cn,
 - Electromagnetic runs add the magnetic flutter flux of $A_\parallel$ to the weight.
 
 The heat fluxes are clipped to [0, 1000], the particle flux to [-1000, 1000], and fluxes below $10^{-8}$ are set to zero.
+
+### Runs of fixed length
+
+The early stop uses the growth rate over the last few steps, and at two kinds of $k_y$ this rate does not settle. One is a damped $k_y$. The other has two modes, such as an ITG and a TEM, that grow at nearly the same rate: they beat, and the rate over a short window swings between fast growth and decay for hundreds of $R/v_{th}$. The run then goes to its step cap, and the flux depends on the phase of the beat at that step.
+
+`linear_time` instead sets the length of the run in $R/v_{th}$ and measures it over all of it ({func}`~gyaradax.quasilinear.point_eval.linear_fixed_time`). The growth rate of each $k_y$ is the slope of a straight-line fit to $\ln|\phi|$, and the flux and $|\phi|^2$ are averages with that growth taken out. `linear_time` has to cover a few beats. A run from a perturbation first takes `spinup_time`, which is not measured, to let the fastest-growing modes take over. There are no tolerances to set.
 
 ## Saturation rules
 
@@ -86,7 +92,7 @@ A record holds the rule, its `options` and the fitted `parameters` per electron 
 
 ## Gradients
 
-The rules and the linear run are differentiable. The early stop is a `lax.while_loop`, which reverse mode cannot differentiate, so set `early_stop=False` for a run of fixed length. `jax.grad` then gives for example the stiffness $\partial Q_i / \partial(R/L_T)$:
+The rules and the linear run are differentiable. The early stop is a `lax.while_loop`, which reverse mode cannot differentiate, and under `jit` so is a run of `linear_time`. Set `early_stop=False` for a run of exactly `n_steps_linear` steps. `jax.grad` then gives for example the stiffness $\partial Q_i / \partial(R/L_T)$:
 
 ```python
 def qi_of(rlt):
@@ -107,7 +113,8 @@ See {doc}`differentiable` for what can be differentiated and what it costs.
 
 - One mode per $k_y$: the run converges to the fastest-growing one, and a subdominant mode with a different weight (a TEM below an ITG, say) is missed.
   {doc}`eigenmodes` finds those.
+- Where two modes of a $k_y$ grow at the same rate to within about $10^{-3} v_{th}/R$, their mix takes a thousand $R/v_{th}$ or more to settle. Until then the flux lies between those of the two modes and depends on the start of the run. In `ql-gyx` the time adds up over the calls, since each one continues the last.
 - Near marginal stability the growth rates converge slowly, and the run may stop at `n_steps_linear` before they settle.
-- Damped $k_y$ have no converged growth rate. Their rate keeps changing, so the early stop, which waits for every $k_y$, does not fire, and the rate at the end of the run enters the rule. In the example above the run goes to the full 2000 steps, and `return_diagnostics=True` reports `gamma_max` = 0.57. That rate belongs to the highest $k_y$, which {doc}`eigenmodes` finds damped.
+- Damped $k_y$ have no converged growth rate. Their rate keeps changing, so the early stop, which waits for every $k_y$, does not fire, and the rate at the end of the run enters the rule. In the example above the run goes to the full 2000 steps, and `return_diagnostics=True` reports `gamma_max` = 0.57. That rate belongs to the highest $k_y$, which {doc}`eigenmodes` finds damped. With `linear_time=10.0` and `spinup_time=10.0`, about as many steps, it comes out as -0.13.
 - Nonlinear effects without a linear signature, such as the Dimits shift (linearly unstable cases with almost no flux), are outside the model.
 - The bundled calibrations are fitted in circular geometry. The rules run on shaped surfaces too, but have not been tested against nonlinear runs there.

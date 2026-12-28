@@ -3,7 +3,7 @@
 `gyaradax.transport` adds two TORAX transport models. Importing it registers them.
 
 - **`ql-gyx`**: quasilinear. At each `rho_match` radius it runs one linear gyaradax solve
-  (all ky at once, stopped when the growth rates converge), then applies a saturation rule.
+  (all ky at once, until the growth rates converge or for a fixed time), then applies a saturation rule.
   The weights, saturation rules and calibrations are described in {doc}`quasilinear`.
 - **`nl-gyx`**: nonlinear. At each `rho_match` radius it runs a nonlinear simulation and
   averages the fluxes over its last blocks, with adiabatic or kinetic electrons. This is ground
@@ -37,18 +37,13 @@ QL = {
     "rule": "sat2",
     "backend": "cuda",
     "fused_linear": True,
-    "n_steps_linear": 404250,  # cold first call: t = 300 at the smallest CFL step
+    "linear_time": 30.0,  # length of every linear run, in R/v_th
+    "spinup_time": 500.0,  # taken first by the cold run
     "warm_start": True,
-    "warm_start_steps": 50000,
-    "early_stop_block": 250,
-    "early_stop_atol": 1e-4,
-    "early_stop_rtol": 1e-4,
-    "early_stop_min_steps": 2000,
-    "early_stop_patience": 4,
 }
 ```
 
-Each radius is its own solve on one device (radius k on GPU k mod the GPU count), the GPUs in parallel and independent of each other, so the eight radii run one per GPU on an 8-GPU node. TORAX itself runs on the CPU: importing `gyaradax.transport` makes the CPU JAX's default device. The first transport call is cold and runs to t = 300 at most; every later call starts from that radius's previous distribution, kept on its GPU, and runs at most 50000 steps. A solve stops earlier once every growth rate has changed by less than $10^{-4} (1 + \max|\gamma|)$ in each of four consecutive blocks of 250 steps. On the `kinetic` grid, a radius whose ikxspace changes (shat crossing a choice) starts cold again, since its kx connectivity changed.
+Each radius is its own solve on one device (radius k on GPU k mod the GPU count), the GPUs in parallel and independent of each other, so the eight radii run one per GPU on an 8-GPU node. TORAX itself runs on the CPU: importing `gyaradax.transport` makes the CPU JAX's default device. Every call runs for 30 $R/v_{th}$ and measures the growth rates and weights over all of it ({doc}`quasilinear`). The first call is cold and takes 500 $R/v_{th}$ before that; every later call continues that radius's previous distribution, kept on its GPU. On the `kinetic` grid, a radius whose ikxspace changes (shat crossing a choice) starts cold again, since its kx connectivity changed.
 
 Run it as a TORAX config file, or from Python:
 
@@ -85,7 +80,7 @@ The figure shows iterhybrid with three transport models. The top row has the pro
 
 Each run restarts from the QLKNN solution at t = 20 s, where the profiles are stationary, and is shown at its last time. Over the last 2 s of each run the temperatures and the density change by less than 1 %, and the fusion gain by 0.05 % (QLKNN), 0.2 % (TGLF) and 1.9 % (`ql-gyx`).
 
-The `ql-gyx` run differs from the example in two more ways. It used earlier versions of `sat2` up to t = 35.5 s and this one from there to t = 41 s. Its linear solves tested convergence for each ky separately and had a larger step cap.
+The `ql-gyx` run differs from the example in two more ways. It used earlier versions of `sat2` up to t = 35.5 s and this one from there to t = 41 s. Its linear solves stopped once the growth rates had converged, tested for each ky separately, instead of running for a fixed time.
 
 To run the example from the same state, run QLKNN to t = 20 s first, then restart `ql-gyx` from its output. With fewer GPUs than radii the radii share them.
 
@@ -123,10 +118,11 @@ TORAX writes nothing until the run ends; `calls.jsonl` has one row per call and 
 | `kinetic`, `em` | both | false | kinetic electrons, A_par (experimental) |
 | `collisions` | both | true | linearised Fokker-Planck collisions, with frequencies from the local n_e and T_i (as `coll_nref`, `coll_tref`) and R_major (`coll_rref`) |
 | `ikxspace_choices`, `ikxspace_per_shat` | both | `kinetic` preset: 1, 2, 3, 4, 6, 8, 12, 16; 6.53 | per radius, ikxspace is the largest choice below floor(6.53 abs(s_hat)); empty keeps the fixed `ikxspace`. Each choice a radius reaches is compiled once per GPU |
-| `diagnostics_path` | both | | one jsonl row per call and radius: local parameters, fluxes, steps, wall time and the TORAX time `t` of the call |
+| `diagnostics_path` | both | | one jsonl row per call and radius: local parameters, fluxes, growth rates per ky, steps, wall time and the TORAX time `t` of the call |
 | `rule`, `rule_options` | ql | `sat2` | saturation rule (`sat2`, `canonical`, `sat0`), and its options |
 | `calibration`, `cn` | ql | `auto` | calibration name or JSON path (`auto`: the rule's default in `gyaradax/quasilinear/weights/`, `sat2_v5` or `canonical_v4`), with parameters per electron model shared by every flux channel; with kinetic electrons `canonical_v4` needs `grid_preset: kinetic`; `cn` instead sets the amplitude |
 | `n_steps_linear`, `early_stop` | ql | 2000, true | cap on RK4 steps, and stopping on converged growth rates |
+| `linear_time`, `spinup_time` | ql | | set together: length in $R/v_{th}$ of every linear run, all of it measured, and the time a cold run takes before that; `n_steps_linear`, `warm_start_steps` and `early_stop` are then not used |
 | `warm_start`, `warm_start_steps` | ql | true, 1000 | start each radius from its final distribution of the previous transport call, kept on its device (cold when the ikxspace changes), and the step cap of such a warm solve |
 | `n_steps_nl`, `nl_tail_blocks`, `nl_block` | nl | 30000, 12, 500 | run length and averaging window |
 
