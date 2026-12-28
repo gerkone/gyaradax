@@ -16,14 +16,12 @@ class Loss:
     def __init__(self, chain, which, geom, grid, p, spatial_damping, velocity_damping, turn):
         self.chain, self.which = chain, which
         self.spatial_damping, self.velocity_damping = spatial_damping, velocity_damping
-        self.fold = chain.pair[which]
         a = chain.grid
         w = (a.wc, a.wf)[which]
         if spatial_damping:
             self.factor = energy.coefficients(geom, grid, p, chain, which, turn)
         self.flux = grid.flux
         if self.flux is not None:
-            nm = chain.shape[-1]
             k = chain.index[which][0]
 
             def sample(x):
@@ -31,7 +29,7 @@ class Loss:
 
             self.scale = sample(self.flux.scale)
             self.step = sample(self.flux.step).reshape(len(w), -1, 1, 1)
-            self.force = sample(self.flux.force).reshape(len(w), -1, 1, nm)
+            self.force = sample(self.flux.force).reshape(len(w), -1, 1, chain.shape[-1])
             length = len(w) if a.closed else 2 * (len(w) - which)
             theta = 2 * np.pi * np.fft.rfftfreq(length)
             self.freq = theta if a.closed else 2 * np.sin(theta / 2)
@@ -68,8 +66,7 @@ class Loss:
             return jnp.zeros_like(z), 0.0
 
         def line(mode, x):
-            v, work = self.factor._replace(mode=mode).form(self.fold.fold(x.T).T)
-            return self.fold.unfold(v.T).T, work
+            return self.factor._replace(mode=mode).form(x)
 
         rate, work = jax.vmap(line)(self.factor.mode, z)
         return -self.spatial_damping * rate, self.spatial_damping * work.sum()
@@ -85,11 +82,11 @@ class Loss:
         n = len(z)
 
         def difference(x):
-            values = x.reshape(n, -1, *c.shape[-2:])
-            return jnp.diff(values, n=self.flux.order, axis=2).reshape(n, -1)
+            values = x.T.reshape(*c.shape, n, 1, 1)
+            return self.flux.difference(values, 1 - 2 * self.which).reshape(-1, n).T
 
         t = self.scale * difference(z)
-        u = t.reshape(n, -1, c.shape[-2] - self.flux.order, c.shape[-1])
+        u = t.reshape(n, -1, c.shape[-2] - self.flux.order // 2, c.shape[-1])
         v, work = self._mix(self.step * u)
         mirror = c.norm[self.which] * (self.force * u / self.flux.order).reshape(t.shape)
         r = (self.step * v / 2).reshape(t.shape) + mirror

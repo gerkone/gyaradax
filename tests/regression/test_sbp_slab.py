@@ -634,8 +634,8 @@ def test_staggered_axis_quadrature():
     op = Reference(g, p, spatial_damping=0.0, velocity_damping=0.0, constrain_origin=False)
     rng = np.random.default_rng(5)
     state = op.project([rng.normal(size=s) * t.fm for s, t in zip(op.shapes, op.grids)])
-    weight = np.outer(g["intvp"], g["intmu"])
-    v = np.asarray(g["vpgr"])[:, None]
+    weight = np.outer(op.g["intvp"], g["intmu"])
+    v = np.asarray(op.g["vpgr"])[:, None]
     even, odd = (np.asarray(c)[..., 0, 0] for c in op.parts(state)[0]["collisions"])
     for rate, moment in ((even, 1.0), (even, v**2 + y), (odd, v)):
         terms = (weight * moment)[..., None] * rate

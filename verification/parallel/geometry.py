@@ -5,6 +5,8 @@ from dataclasses import replace
 import numpy as np
 from scipy.linalg import expm
 
+from verification.staggered.grid import unfold
+
 from .probe import operator
 from .response import Discrete, Slab, model
 
@@ -28,13 +30,18 @@ def transit(grid, warp, *, coupled):
     def lift(x):
         g = (x / ref.mass).reshape(ref.shape)
         return tuple(
-            ((g + (-1) ** i * g[:, ::-1]) / 2)[..., None, None, None] * u[:, None, None]
+            ((g + (-1) ** i * g[:, ::-1]) / 2)[:, op.nv // 2 :, :, None, None, None]
+            * u[:, None, None]
             for i, u in enumerate(profiles)
         )
 
     def scaled(pair):
         return np.stack(
-            [np.asarray(x).reshape(len(ref.mass), -1)[:, :n] * ref.mass[:, None] for x in pair]
+            [
+                np.asarray(unfold(x, sign, op.nv)).reshape(len(ref.mass), -1)[:, :n]
+                * ref.mass[:, None]
+                for x, sign in zip(pair, (1, -1), strict=True)
+            ]
         )
 
     gen = ref.generator(1)

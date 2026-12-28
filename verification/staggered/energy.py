@@ -1,5 +1,6 @@
-"""Parity-restricted field metrics, characteristic ends and transported volume loss."""
+"""Field metrics of both parities, characteristic ends and transported volume loss."""
 
+from dataclasses import replace
 from typing import NamedTuple
 
 import jax
@@ -38,13 +39,14 @@ def invariants(j, u, energy, mass_over_temperature):
 
 
 def samples(grid, p):
-    """Build the moment columns in the physical kinetic metric on each cell."""
+    """Build the even and odd moment columns in the physical kinetic metric on each cell."""
     nv, nm, n = grid.mass.shape[-5:-2]
-    u = (np.arange(nv) + 0.5 - nv / 2) * float(grid.pre.grid.dvp)
     j = np.sqrt(np.asarray(grid.weight)).reshape(-1, nv, nm, n)
     energy = -np.log(np.asarray(grid.fm).reshape(-1, nv, nm, n) * np.pi**1.5)
     mt = np.asarray(p.mas) / np.asarray(p.tmp)
-    return np.stack([invariants(j[..., i], u[:, None], energy[..., i], mt) for i in range(n)])
+    x = np.stack([invariants(j[..., i], grid.v[:, None], energy[..., i], mt) for i in range(n)])
+    odd = np.arange(x.shape[-1]) == x.shape[-1] - 2
+    return x * ~odd, x * odd
 
 
 def generalized(b, m):
@@ -63,33 +65,6 @@ def check_rotation(g, p):
         raise ValueError("flow shear requires bt_frac and rfun")
 
 
-class Parity:
-    """Isometry between one velocity parity and its independent nodes."""
-
-    def __init__(self, shape, sign):
-        index = np.arange(np.prod(shape))
-        rev = np.flip(index.reshape(shape), axis=-2).ravel()
-        self.left = index[index <= rev] if sign > 0 else index[index < rev]
-        self.right = rev[self.left]
-        self.sign = sign
-        self.scale = np.where(self.left == self.right, 0.5, 1 / np.sqrt(2))
-        self.index = np.zeros_like(index)
-        self.index[self.left] = self.index[self.right] = np.arange(len(self.left))
-        self.lift = np.zeros(len(index))
-        self.lift[self.left] = self.scale
-        self.lift[self.right] += sign * self.scale
-
-    def fold(self, x):
-        return (x[..., self.left, :] + self.sign * x[..., self.right, :]) * self.scale[:, None]
-
-    def unfold(self, x):
-        return x[..., self.index, :] * self.lift[:, None]
-
-
-def parities(shape):
-    return Parity(shape, 1), Parity(shape, -1)
-
-
 class Response:
     """Eigenvectors and positive multipliers of the local field space."""
 
@@ -103,12 +78,11 @@ class Response:
         return x + self.columns @ ((self.values**power - 1)[..., None] * (adj(self.columns) @ x))
 
 
-def decompose(pair, c, r, ampere):
+def decompose(c, r, ampere):
     """Factor the density and pressure response apart from the parallel current."""
-    even, odd = pair
     count = c.shape[-1] - int(ampere is not None)
-    a = even.fold(c[..., :count])
-    b = even.fold(r[..., :count])
+    a, current = c[..., :count], c[..., count:]
+    b, x = r[..., :count], r[..., count:]
     q, z = np.linalg.qr(a, mode="reduced")
     k = np.eye(count) + z @ (adj(b) @ q)
     if np.any(
@@ -117,14 +91,42 @@ def decompose(pair, c, r, ampere):
         raise ValueError("nonreciprocal even response")
     eig, u = np.linalg.eigh(sym(k))
     e = Response(q @ u, eig)
-    current = odd.fold(c[..., count:])
     if ampere is None:
         return e, Response(current, eig[..., :0])
-    x = odd.fold(r[..., count:])
     d = np.asarray(ampere)[..., None]
     if not np.allclose((adj(x) @ current)[..., 0], d - 1.0, rtol=3.0e-12, atol=3.0e-12):
         raise ValueError("Inconsistent Ampère skin response")
     return e, Response(current / np.linalg.norm(current, axis=-2, keepdims=True), d)
+
+
+class FieldMaps:
+    """Mass-weighted field columns and rows of one grid, with the odd current last."""
+
+    def __init__(self, grid, p):
+        mass = np.asarray(grid.mass)
+        # half of the velocities cannot cancel products of opposite parity
+        self.even = _mode_response(grid.pre, replace(p, nlapar=False), mass, np.asarray(grid.fz))
+        self.odd = None
+        if p.nlapar:
+            f = grid.pre.fields
+            diag = np.asarray(f.apar_diag)
+            root = np.sqrt(mass)
+            row = np.asarray(f.apar_v_weight) * np.asarray(f.apar_gyro_weight) / diag / root
+            ratio = np.asarray(f.kperp_sq).reshape(diag.shape) / diag
+            self.odd = [
+                x.reshape(-1, *diag.shape[-3:])
+                for x in (np.asarray(f.g2f_factor) * root, row, ratio)
+            ]
+
+    def __call__(self, ix, iy):
+        """Return columns, rows and the Ampère ratio with the mode and the cell first."""
+        pairs = [self.even(*k)[-2:] for k in zip(ix, iy, strict=True)]
+        c, r = (np.stack(x) for x in zip(*pairs, strict=True))
+        if self.odd is None:
+            return c, r, None
+        column, row, ratio = (x[..., ix, iy].T for x in self.odd)
+        c, r = (np.concatenate((a, b[..., None]), -1) for a, b in ((c, column), (r, row)))
+        return c, r, ratio[..., 0]
 
 
 class Local:
@@ -133,27 +135,17 @@ class Local:
     def __init__(self, grid, p):
         mass = np.asarray(grid.mass)
         self.samples = samples(grid, p)
-        n, self.nodes = self.samples.shape[:2]
+        even, odd = self.samples
+        n, self.nodes = even.shape[:2]
         v = np.broadcast_to(-np.asarray(grid.pre.species.upar), mass.shape).reshape(-1, n).T
-        self.flow = adj(self.samples) @ (v[..., None] * self.samples)
-        self.mode = _mode_response(grid.pre, p, mass, np.asarray(grid.fz))
-        self.ampere = None
-        if p.nlapar:
-            fields = grid.pre.fields
-            diag = np.asarray(fields.apar_diag)
-            ratio = np.asarray(fields.kperp_sq).reshape(diag.shape) / diag
-            self.ampere = ratio.reshape(n, *diag.shape[-2:])
+        cross = adj(even) @ (v[..., None] * odd)
+        self.flow = cross + adj(cross)
+        self.response = FieldMaps(grid, p)
 
-    def response(self, ix, iy):
-        """Return the local field columns and rows with the mode first."""
-        pairs = [self.mode(*k)[-2:] for k in zip(ix, iy, strict=True)]
-        return tuple(np.stack(x) for x in zip(*pairs, strict=True))
-
-    def metric(self, c, r, ix, iy, pair):
-        """Return the two folded inverse weights and a shared local acoustic speed."""
-        ampere = None if self.ampere is None else self.ampere[:, ix, iy].T
-        response = decompose(pair, c, r, ampere)
-        states = [a.apply(f.fold(self.samples), -0.5) for f, a in zip(pair, response, strict=True)]
+    def metric(self, c, r, ampere):
+        """Return the response of both parities and a shared local acoustic speed."""
+        response = decompose(c, r, ampere)
+        states = [a.apply(x, -0.5) for x, a in zip(self.samples, response, strict=True)]
         return response, generalized(self.flow, sum(adj(x) @ x for x in states))
 
 
@@ -175,45 +167,38 @@ class Boundary:
     cores of each parity with the line first.
     """
 
-    def __init__(self, pair, c, r, ampere, velocity, j, sign):
-        even, odd = pair
+    def __init__(self, c, r, ampere, velocity, j, sign):
         self.signed = sign * velocity * j**2
-        v = (velocity[odd.left] - velocity[odd.right]) / 2
-        active = abs(v[v != 0])
-        self.forms, self.modes = [], []
+        self.streaming = velocity * j
+        active = abs(velocity[velocity != 0])
+        self.modes = []
         if not len(active):
             return
-        e, o = decompose(pair, c, r, ampere)
+        e, o = decompose(c, r, ampere)
         # bound the nonzero singular values squared by the metric extrema of all lines
         lo = active.min() ** 2 * e.values.min(initial=1) * o.values.min(initial=1)
         hi = active.max() ** 2 * e.values.max(initial=1) * o.values.max(initial=1)
         sigma, self.weights = _zolotarev_inv_sqrt(lo, hi)
         shifts = sigma[:, None] ** 2
-        self.streaming = np.zeros_like(self.signed)
-        self.streaming[odd.left] = v * j[odd.left]
-        self.streaming[odd.right] = -self.streaming[odd.left]
-        for source, target, a, b in ((even, odd, e, o), (odd, even, o, e)):
-            speed = (velocity[target.left] - velocity[target.right]) / 2
-            inverse = 1 / (speed**2 + shifts)
-            moved = speed[:, None] * a.columns[..., source.index[target.left], :]
-            columns = np.concatenate((moved, b.columns), axis=-1)
+        self.inverse = 1 / (velocity**2 + shifts)
+        for a, b in ((e, o), (o, e)):
+            columns = np.concatenate((velocity[:, None] * a.columns, b.columns), axis=-1)
             direct = np.repeat((a.values - 1)[..., None, :], len(shifts), axis=-2)
             values = np.concatenate((direct, shifts * (1 / b.values - 1)[..., None, :]), axis=-1)
-            self.forms.append((target, inverse))
-            self.modes.append((columns, pole_core(columns, values, inverse)))
+            self.modes.append((columns, pole_core(columns, values, self.inverse)))
 
     def penalty(self, modes, e, o):
         """Return separate weak corrections and the outgoing energy loss of one line."""
         de, do = self.signed * o, -self.signed * e
-        if not self.forms:
+        if not modes:
             return de / 2, do / 2, 0.0
         corrections = []
         work = 0.0
-        for (target, inverse), (columns, core), x in zip(self.forms, modes, (e, o), strict=True):
-            z = target.fold((self.streaming * x)[:, None])[:, 0]
-            moments = jnp.einsum("pij,pj->pi", core, (inverse * z) @ columns)
-            y = self.weights @ (inverse * (z - moments @ columns.T))
-            corrections.append(self.streaming * target.unfold(y[:, None])[:, 0])
+        for (columns, core), x in zip(modes, (e, o), strict=True):
+            z = self.streaming * x
+            moments = jnp.einsum("pij,pj->pi", core, (self.inverse * z) @ columns)
+            y = self.weights @ (self.inverse * (z - moments @ columns.T))
+            corrections.append(self.streaming * y)
             work += jnp.vdot(z, y).real
         return (de - corrections[0]) / 2, (do - corrections[1]) / 2, work / 2
 
@@ -247,11 +232,16 @@ def equilibrium(g, grid, p):
 def reference(g, grid, p):
     """Use the nonconstant velocity tangent and the single even field direction."""
     response, _, charge, velocity = equilibrium(g, grid, p)
+    zero = np.zeros_like(response.columns)
+    # stack the even and odd nodes, which streaming exchanges
+    response = Response(np.concatenate((response.columns, zero), axis=1), response.values)
     column, eig = response.columns, response.values[:, 0]
-    states = response.apply(samples(grid, p), -0.5)
-    normal = response.apply(np.stack([charge, charge * velocity], axis=-1), -0.5)
+    states = response.apply(np.concatenate(samples(grid, p), axis=1), -0.5)
+    charge = charge[..., None]
+    normal = np.block([[charge, zero], [zero, charge * velocity[..., None]]])
+    normal = response.apply(normal, -0.5)
     rates = []
-    for y, a, v, u, d in zip(states, normal, velocity, column, eig, strict=True):
+    for y, a, v, u, d in zip(states, normal, np.tile(velocity, 2), column, eig, strict=True):
         if not p.adiabatic_electrons:
             q = la.orth(a)
             y = y - q @ (q.T @ y)
@@ -261,7 +251,7 @@ def reference(g, grid, p):
         if not p.adiabatic_electrons:
             basis -= q @ (q.T @ basis)
         z = Response(u, np.array([d])).apply(basis, 0.5)
-        b = z.T @ (v[:, None] * z)
+        b = z.T @ (v[:, None] * np.roll(z, len(z) // 2, axis=0))
         rates.append(max(abs(la.eigvalsh((b + b.T) / 2))))
     return np.asarray(rates)
 
@@ -291,15 +281,13 @@ def windows(cells, periodic):
 class Turn:
     """Share the mass, velocity envelope and equilibrium factors across modes."""
 
-    def __init__(self, g, grid, p, fold, which):
+    def __init__(self, g, grid, p, which):
         self.local = Local(grid, p)
         local, j, _, velocity = equilibrium(g, grid, p)
-        self.mass = j[:, fold.left]
-        self.anchor = Response(fold.fold(local.columns), local.values)
-        nv, nm = grid.mass.shape[-5:-3]
-        half = (nv + 1 - which) // 2
-        column = fold.fold((j * velocity if which else j)[..., None])
-        envelope = column.reshape(len(j), -1, half, nm)
+        self.mass = j
+        # the equilibrium response is even
+        self.anchor = Response(local.columns * (1 - which), local.values)
+        envelope = (j * velocity if which else j).reshape(len(j), -1, *grid.mass.shape[-5:-3])
         self.envelope = envelope / np.linalg.norm(envelope, axis=2, keepdims=True)
 
         # open faces keep both endpoints, closed faces omit the first
@@ -372,7 +360,7 @@ class Factors(NamedTuple):
         return jax.linear_transpose(self.root, z)(y)[0], jnp.vdot(y, y).real
 
 
-def mean_factors(grid, p, fold, ix, iy, c, r, active, turn):
+def mean_factors(grid, p, ix, iy, c, r, active, turn):
     """Factor the zonal density response in the local energy representation."""
     f = grid.pre.fields
 
@@ -385,8 +373,8 @@ def mean_factors(grid, p, fold, ix, iy, c, r, active, turn):
     delta = local(total)[:, :1]
     if not np.all(np.isfinite(delta)) or np.any(delta < ADIABATIC_SURFACE_FLOOR):
         raise ValueError("the zonal surface solve is unresolved")
-    col = fold.fold(c)[..., 0] / diag
-    row = fold.fold(r)[..., 0] * diag * corr / delta
+    col = c[..., 0] / diag
+    row = r[..., 0] * diag * corr / delta
     b = active.apply(col[..., None], -0.5)
     d = active.apply(row[..., None], -0.5)
     norm = np.sqrt(1 + np.sum(b * d, axis=(1, 2, 3)))[:, None, None]
@@ -397,7 +385,6 @@ def mean_factors(grid, p, fold, ix, iy, c, r, active, turn):
 
 def coefficients(g, grid, p, chain, which, turn):
     """Compress the active response of each line onto the shared velocity envelope."""
-    fold = chain.pair[which]
     periodic = chain.grid.closed
     select = chain.rows[which]
     cells = chain.index[which][0]
@@ -417,12 +404,12 @@ def coefficients(g, grid, p, chain, which, turn):
         raise ValueError("a zonal surface needs a closed turn")
 
     def batch(ix, iy):
-        c, r = turn.local.response(ix, iy)
-        pair, speed = turn.local.metric(c, r, ix, iy, chain.pair)
+        c, r, ampere = turn.local.response(ix, iy)
+        pair, speed = turn.local.metric(c, r, ampere)
         active = pair[which]
         columns = active.columns.reshape(len(ix), *turn.envelope.shape, -1)
         profiles = np.einsum("nsvm,knsvmr->knsmr", turn.envelope, columns)
-        mean = mean_factors(grid, p, fold, ix, iy, c, r, active, turn) if zonal else None
+        mean = mean_factors(grid, p, ix, iy, c, r, active, turn) if zonal else None
         return Modes(np.sqrt(speed), profiles, 1 / np.sqrt(active.values) - 1, mean)
 
     # bound the working memory of the full velocity columns

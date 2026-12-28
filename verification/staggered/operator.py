@@ -14,7 +14,7 @@ from gyaradax.operators.sbp_parallel import _paired_velocity
 
 from . import energy
 from .chain import Transport, chains, face_geometry, interpolate
-from .grid import Grid, corrected_weights, split
+from .grid import Grid, corrected_weights, unfold
 from .loss import Loss
 
 
@@ -140,7 +140,7 @@ class Bracket:
 
 
 class Reference:
-    """Full signed arrays store even centres and odd faces with shared end traces."""
+    """Evolve the even part on centres and the odd part on faces at nonnegative velocities."""
 
     def __init__(self, g, p, *, spatial_damping, velocity_damping, constrain_origin):
         if not _paired_velocity(g):
@@ -157,11 +157,13 @@ class Reference:
         ):
             raise ValueError("Specify only the two nonnegative reference damping strengths")
         energy.check_rotation(g, p)
-        self.g, self.p = g, p
-        fg = face_geometry(g)
+        self.p = p
+        full = g, face_geometry(g)
         self.pitch_only = p.collisions and not (p.coll_en_scatter or p.coll_friction)
         carrier = replace(p, collisions=self.pitch_only, non_linear=False)
-        self.c, self.f = self.grids = tuple(Grid(x, carrier, velocity_damping) for x in (g, fg))
+        self.c, self.f = self.grids = tuple(Grid(x, carrier, velocity_damping) for x in full)
+        self.g = g = self.c.g
+        self.nv = self.c.nv
         self.ds = float(self.c.pre.grid.sgr_dist)
         self.mult = np.where(np.asarray(g["krho"]) == 0, 1.0, 2.0)
         self.active = np.asarray((g["kxrh"][:, None] != 0) | (g["krho"][None, :] != 0))
@@ -177,13 +179,9 @@ class Reference:
             Transport(lines, closed, self.c, self.f, p, g)
             for (_, closed, *_), lines in groups.items()
         ]
-        geometries = tuple(zip((g, fg), self.grids, strict=True))
         turns = (None, None)
         if spatial_damping:
-            pair = energy.parities(self.c.mass.shape[:-3])
-            turns = [
-                energy.Turn(geom, grid, p, pair[i], i) for i, (geom, grid) in enumerate(geometries)
-            ]
+            turns = [energy.Turn(grid.g, grid, p, i) for i, grid in enumerate(self.grids)]
         n = len(g["bn"])
         self.weights = tuple(np.empty((n + i, *self.active.shape)) for i in (0, 1))
         self.slots = tuple(np.empty_like(w, dtype=int) for w in self.weights)
@@ -209,8 +207,8 @@ class Reference:
                 offset[1] += len(a.wf)
             self.losses.append(
                 tuple(
-                    Loss(chain, i, geom, grid, p, *strengths, turns[i])
-                    for i, (geom, grid) in enumerate(geometries)
+                    Loss(chain, i, grid.g, grid, p, *strengths, turns[i])
+                    for i, grid in enumerate(self.grids)
                 )
             )
         self._check_links(spatial_damping)
@@ -222,7 +220,10 @@ class Reference:
             from .landau import Landau
 
             collision_form = Landau(p)
-            self.tables = [collision_form.table(geom, grid) for geom, grid in geometries]
+            self.tables = [
+                collision_form.table(geom, grid, i)
+                for i, (geom, grid) in enumerate(zip(full, self.grids, strict=True))
+            ]
 
     def _check_links(self, spatial_damping):
         fields = [self.f.mass, self.f.current]
@@ -240,11 +241,11 @@ class Reference:
         return tuple((*t.mass.shape[:-2], *self.active.shape) for t in self.grids)
 
     def project(self, state):
-        """Enforce parity, identify shared faces and apply the origin constraint."""
+        """Clear the odd part at zero, identify shared faces and apply the origin constraint."""
         if tuple(np.shape(x) for x in state) != self.shapes:
             raise ValueError(f"Expected staggered centre and face arrays of shape {self.shapes}")
-        e = split(jnp.asarray(state[0], dtype=jnp.complex128))[0]
-        o = split(jnp.asarray(state[1], dtype=jnp.complex128))[1]
+        e, o = (jnp.asarray(x, dtype=jnp.complex128) for x in state)
+        o *= (self.f.pairs == 2)[:, None, None, None, None]
         if self.links:
             k, r, y = self.joins
             x = (o[..., -1, k, y] + o[..., 0, r, y]) / 2
@@ -385,11 +386,10 @@ class Reference:
                     pair.append(rate / (c.scale[i] * c.norm[i]))
                 groups[key].append(pair)
         parts = {key: self.assemble(pairs) for key, pairs in groups.items()}
-        dc, cross = split(self.c.drift)
-        de, shear = split(self.c.drive)
-        drift = [-1j * dc * h[0], -1j * split(self.f.drift)[0] * h[1]]
-        drive = [1j * de * field[0], 1j * split(self.f.drive)[0] * field[1]]
+        drift = [-1j * t.drift * x for t, x in zip(self.grids, h, strict=True)]
+        drive = [1j * t.drive * x for t, x in zip(self.grids, field, strict=True)]
         if self.rotation:
+            cross, shear = self.c.cross, self.c.shear
             n = len(self.g["bn"])
             shift = interpolate(np.arange(n) + 0.5, np.arange(n + 1))
             rc, rf = jnp.sqrt(self.c.mass), jnp.sqrt(self.f.mass)
@@ -406,9 +406,11 @@ class Reference:
         if self.bracket is not None:
             parts["bracket"] = self.bracket.form(state, h)
         if self.pitch_only:
+            start = self.nv // 2
             parts["collisions"] = tuple(
-                split(collision_term(v, t.pre.collisions))[i] * t.collision_scale
-                for i, (v, t) in enumerate(zip((state[0], h[1]), self.grids, strict=True))
+                collision_term(unfold(v, sign, self.nv), t.collisions)[..., start:, :, :, :, :]
+                * t.collision_scale
+                for v, t, sign in zip((state[0], h[1]), self.grids, (1, -1), strict=True)
             )
         elif self.tables is not None:
             rate = []

@@ -45,6 +45,7 @@ def triads(n, *, zonal, em):
     basis = parents(g)
     ky = 0.8 / (ny - 1)
     chi = potential(g, np.hypot(0.6, ky), basis, em)
+    basis, chi = (x[..., op.nv // 2 :, :] for x in (basis, chi))
     determinant = 2 * 0.6 * ky * (-1 if zonal else 1)
     px, qx = width + 1, width - 1
     kx, iy = (4, 0) if zonal else (1, 2)

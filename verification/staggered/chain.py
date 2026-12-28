@@ -8,8 +8,6 @@ import numpy as np
 from scipy.fft import dst, next_fast_len
 from scipy.special import binom
 
-from gyaradax.operators.sbp_parallel import _mode_response
-
 from . import energy
 
 
@@ -271,7 +269,6 @@ class Transport:
         self.iys = np.array([iy for _, iy in lines])
         blocks = self.paths.shape[1]
         self.shape = c.mass.shape[:-3]
-        self.pair = energy.parities(self.shape)
         n = len(g["bn"])
         self.grid = a = Chain(n, blocks, closed)
         self.ds = float(c.pre.grid.sgr_dist)
@@ -292,37 +289,31 @@ class Transport:
         if not closed:
             v = self.local(-f.pre.species.upar, 1)
             j = self.local(np.sqrt(f.weight), 1)
-            maps = _mode_response(f.pre, p, np.asarray(f.mass), np.asarray(f.fz))
-            ratio = None
-            if p.nlapar:
-                fields = f.pre.fields
-                diag = np.asarray(fields.apar_diag)
-                ratio = np.asarray(fields.kperp_sq).reshape(diag.shape) / diag
-                ratio = ratio.reshape(-1, *diag.shape[-3:])[0]
+            maps = energy.FieldMaps(f, p)
             for k, sign in ((0, 1), (-1, -1)):
-                modes = list(zip(self.paths[:, k], self.iys, strict=True))
-                columns, rows = (
-                    np.stack(x)
-                    for x in zip(*((m[k] for m in maps(*mode)[-2:]) for mode in modes), strict=True)
-                )
-                skin = None if ratio is None else ratio[k][self.paths[:, k], self.iys]
-                self.ends.append(energy.Boundary(self.pair, columns, rows, skin, v[k], j[k], sign))
+                columns, rows, ratio = maps(self.paths[:, k], self.iys)
+                skin = None if ratio is None else ratio[:, k]
+                self.ends.append(energy.Boundary(columns[:, k], rows[:, k], skin, v[k], j[k], sign))
         self.mirror = np.any(np.asarray(c.pre.species.utrap))
         if self.mirror:
             self.jc = self.local(np.sqrt(c.weight), 0)
             self.jf = self.local(np.sqrt(f.weight), 1)
             self.turn = self.local(c.pre.species.utrap, 0)
-            nv = self.shape[-2]
+            nv = c.nv
             theta = np.fft.fftfreq(2 * nv) * 2 * np.pi
             theta[nv] = 0
             x = np.eye(nv)
             d = np.fft.ifft(
                 1j * theta[:, None] * np.fft.fft(np.vstack((x, x[::-1])), axis=0), axis=0
             ).real[:nv]
-            u = np.asarray(g["vpgr"])
+            u = float(g["dvp"]) * (np.arange(nv) - (nv - 1) / 2)
             j = np.exp(-0.5 * u * u)
             d = d / float(g["dvp"]) + np.diag(u)
-            self.dv = d - np.outer(d @ j, j) / np.dot(j, j)
+            d -= np.outer(d @ j, j) / np.dot(j, j)
+            # the map from even to odd values, both scaled by the root of the paired weights
+            rows, root = d[nv // 2 :], np.sqrt(c.pairs)
+            mirror = np.where(c.pairs == 2, rows[:, ::-1][:, nv // 2 :], 0)
+            self.dv = root[:, None] * (rows[:, nv // 2 :] + mirror) / root
 
     def local(self, x, face):
         """Broadcast a velocity tensor to distinct chain nodes."""

@@ -8,7 +8,7 @@ import numpy as np
 
 from verification import wave_run
 from verification.staggered import Reference, quadrature
-from verification.staggered.grid import split
+from verification.staggered.grid import split, unfold
 
 
 @dataclass
@@ -53,10 +53,10 @@ def blocks(op, reference):
     size = len(reference.mass)
     scale = jnp.asarray(reference.mass)
     eye = jnp.eye(size)
-    shape = op.shapes[0][:-3]
+    shape = (-1, op.nv, op.shapes[0][-4], 1, 1, 1)
 
     def column(unit, theta):
-        x = (unit / scale).reshape(*shape, 1, 1, 1)
+        x = (unit / scale).reshape(shape)
         even, odd = split(x)
         centre = jnp.exp(1j * theta * jnp.arange(n))
         face = jnp.exp(1j * theta * (jnp.arange(n + 1) - 0.5))
@@ -67,10 +67,8 @@ def blocks(op, reference):
         free = op.project(tuple(sum(group) for group in zip(*parts.values(), strict=True)))
 
         def demodulate(pair):
-            e, o = pair
-            full = (
-                e.reshape(size, n) * centre.conj() + o.reshape(size, n + 1)[:, 1:] * face[1:].conj()
-            )
+            e, o = (unfold(x, s, op.nv).reshape(size, -1) for x, s in zip(pair, (1, -1)))
+            full = e * centre.conj() + o[:, 1:] * face[1:].conj()
             return full * scale[:, None]
 
         samples = jnp.stack([demodulate(pair) for pair in (free, *losses)])

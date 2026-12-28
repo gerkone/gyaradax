@@ -14,7 +14,7 @@ from scipy.sparse import csr_matrix
 from gyaradax.operators.collisions import _collision_pairs
 from gyaradax.operators.sbp_landau import _add_rows, _contract, _parity_blocks, _Rings
 
-from .grid import midpoint_weights
+from .grid import midpoint_weights, unfold
 
 
 def weights(nodes, x, radial):
@@ -324,17 +324,16 @@ def contract(blocks, u, nodes, modes, slots, fraction):
         return _contract(blocks[node], u[..., columns])
 
     values = jax.lax.map(tile, (nodes, modes))
-    values = values.transpose(1, 2, 0, 3).reshape(*u.shape[:2], -1)
+    values = values.transpose(1, 0, 2).reshape(len(u), -1)
     return values[..., slots[0]] * (1 - fraction) + values[..., slots[1]] * fraction
 
 
 class Table:
-    """Velocity parity blocks at adaptive knots of squared perpendicular wavenumber."""
+    """Forms of one velocity parity at adaptive knots of squared perpendicular wavenumber."""
 
-    def __init__(self, blocks, families, nv, nr, metric, x, y, scale):
+    def __init__(self, blocks, families, metric, x, y, scale):
         self.blocks = jnp.asarray(np.stack(blocks))
         self.families = families
-        self.nv, self.nr = nv, nr
         self.metric, self.x, self.y = metric, x, y
         self.scale = jnp.asarray(scale)
 
@@ -354,21 +353,12 @@ class Table:
     def apply(self, u):
         """Apply the form to h/F with velocity flattened first and (s, kx, ky) last."""
         schedule, alpha = self.schedule()
-        half = (self.nv + 1) // 2
-        h = u.reshape(-1, self.nv, self.nr, alpha.size)
-        low, high = h[:, :half], h[:, ::-1][:, :half]
-        parity = jnp.stack((low + high, low - high)).reshape(2, -1, alpha.size)
-        result = contract(self.blocks, parity, *schedule, alpha)
-        even, odd = result.reshape(2, *low.shape) * 0.5
-        upper = (even - odd)[:, : self.nv // 2][:, ::-1]
-        return (
-            jnp.concatenate((even + odd, upper), axis=1).reshape(u.shape)
-            * self.scale[:, None, None]
-        )
+        result = contract(self.blocks, u.reshape(-1, alpha.size), *schedule, alpha)
+        return result.reshape(u.shape) * self.scale[:, None, None]
 
     def dense(self):
         """Return every local matrix with (s, kx, ky) first. For small checks only."""
-        n = self.blocks.shape[-1] // ((self.nv + 1) // 2) * self.nv
+        n = self.blocks.shape[-1]
         shape = (n, len(self.metric), len(self.x), self.y.size)
 
         def column(e):
@@ -383,19 +373,28 @@ def squared(metric, x, y):
 
 
 class Landau:
-    """Precompute the local gyroaveraged pair form on both parity grids."""
+    """Precompute the local gyroaveraged pair form of each parity on its own grid."""
 
     def __init__(self, p, order=32):
         self.pairs = Pairs(p, order)
 
-    def table(self, g, grid):
+    def table(self, g, grid, which):
         v, mu, b, w, f = (np.asarray(g[k]) for k in ("vpgr", "mugr", "bn", "intvp", "ffun"))
-        fm = np.asarray(grid.fm).reshape(-1, len(v), len(mu), len(b))[0]
+        fm = np.asarray(unfold(grid.fm, 1, len(v))).reshape(-1, len(v), len(mu), len(b))[0]
         # the pair form samples local densities, so it keeps the cell volumes
         volume = fm * w[:, None, None] * midpoint_weights(mu)[:, None] * b
         x, y = np.asarray(g["kxrh"])[:, None], np.asarray(g["krho"])[None, :]
         metric = np.asarray(g["little_g"]) / b[:, None] ** 2
         temperature = np.repeat(self.pairs.temps, len(v) * len(mu))
+        pairs = np.tile(np.repeat(grid.pairs, len(mu)), len(self.pairs.temps))[:, None]
+
+        def restrict(a):
+            # order by increasing speed, with rows that count both signs
+            a = _parity_blocks(a, len(v), len(mu))[which]
+            shape = len(self.pairs.temps), len(grid.pairs), len(mu)
+            order = np.arange(len(a)).reshape(shape)[:, ::-1].ravel()
+            return pairs * a[np.ix_(order, order)]
+
         blocks = []
         families = {}
         for field in np.unique(b):
@@ -411,13 +410,11 @@ class Landau:
             knots = []
             for q, a in interpolate_nodes(matrix, limit, len(self.pairs.species)):
                 knots.append(q)
-                blocks.append(_parity_blocks(a, len(v), len(mu)))
+                blocks.append(restrict(a))
             families[field] = start, np.array(knots)
         return Table(
             blocks,
             [families[field] for field in b],
-            len(v),
-            len(mu),
             metric,
             x,
             y,

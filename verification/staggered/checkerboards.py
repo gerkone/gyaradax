@@ -19,7 +19,7 @@ from verification.parallel import response
 
 from .chain import Chain, dense
 from .evolution import budgets, summary
-from .grid import quadrature, split
+from .grid import quadrature, split, unfold
 from .operator import Reference
 
 
@@ -29,9 +29,9 @@ def unpack(x):
     return e, jnp.concatenate((o[..., -1:, :, :], o), axis=-3)
 
 
-def pack(state):
+def pack(state, nv):
     e, o = state
-    return e + o[..., 1:, :, :]
+    return unfold(e, 1, nv) + unfold(o[..., 1:, :, :], -1, nv)
 
 
 class PeriodicDiagnostics(DiagnosticChain):
@@ -67,7 +67,7 @@ class Checkerboards:
             return op.fields(*unpack(u))[0][0][:, 0, 0]
 
         def step(u):
-            return pack(op.advance(unpack(u), dt, substeps)[0])
+            return pack(op.advance(unpack(u), dt, substeps)[0], op.nv)
 
         return potential, step
 
@@ -97,8 +97,8 @@ class Checkerboards:
             x = u[..., None, None]
             state = unpack(x)
             phi = op.fields(*state)[0][0]
-            rhs = pack(op.rhs(state, dissipative=False))
-            total = pack(op.rhs(state))
+            rhs = pack(op.rhs(state, dissipative=False), op.nv)
+            total = pack(op.rhs(state), op.nv)
             return phi[:, 0, 0], rhs[..., 0, 0], total[..., 0, 0]
 
         return tuple(map(np.asarray, jax.jit(jax.vmap(stage))(jnp.asarray(states, dtype=complex))))
@@ -122,7 +122,7 @@ class Checkerboards:
         def evaluate(u):
             state = unpack(u)
             rate = op.project(op.bracket.form(state, op.lift(state)[0]))
-            return pack(rate), op.fields(*rate)[0][0]
+            return pack(rate, op.nv), op.fields(*rate)[0][0]
 
         return jax.jit(evaluate)
 
@@ -177,7 +177,7 @@ def periodic_waves(ns, blocks):
         )
         state = unpack(x)
         (phi, apar, _), _, _ = op.fields(*state)
-        y = pack(op.rhs(state))
+        y = pack(op.rhs(state), op.nv)
         return (
             y[..., 2, 0].reshape(-1, n),
             phi[:, 2, 0],
@@ -285,7 +285,7 @@ def open_waves(ns, steps):
                 profile = ot.packet(nodes / ns - 0.5)
                 if seeded:
                     profile *= np.exp(1j * np.pi * (nodes - 0.5))
-                v = (polarization + sign * polarization[:, ::-1]) / 2
+                v = (polarization + sign * polarization[:, ::-1])[:, op.nv // 2 :] / 2
                 values.append((profile[:, None] * v.ravel())[None])
             pairs = [
                 values
@@ -332,12 +332,12 @@ def constant_transfer(n, electromagnetic):
     state = op.project(raw)
     h, (chi, flutter) = op.lift(state)
     rate = op.project(op.bracket.form(state, h))
-    x = pack(state)
+    x = pack(state, op.nv)
     local = bracket(
         x,
         jnp.zeros(x.shape[-3:], x.dtype),
         jnp.ones_like(x),
-        chi + flutter[..., 1:, :, :],
+        chi + unfold(flutter[..., 1:, :, :], -1, op.nv),
         op.c.pre,
         mixed_precision=False,
     )

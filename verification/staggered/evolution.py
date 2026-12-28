@@ -8,7 +8,7 @@ import numpy as np
 from scipy.integrate import simpson
 
 from .chain import interpolate
-from .grid import split
+from .grid import split, unfold
 from .operator import Reference
 
 
@@ -109,7 +109,7 @@ def integrate(
 
     def centres(u):
         pieces = [m.observe(m.chain.gather(u[1], 1)) for m in maps]
-        return u[0] + op.scatter(pieces, 0)
+        return unfold(u[0], 1, op.nv) + unfold(op.scatter(pieces, 0), -1, op.nv)
 
     measure = None
     if audit is not None:
