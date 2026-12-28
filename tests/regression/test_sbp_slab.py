@@ -22,17 +22,12 @@ OPERATORS = [
 
 
 def _dispersion_failures(*modes):
-    failures = {
+    return {
         f"CB7 {comparison} {observable} {mode}"
         for mode in modes
-        for comparison in ("spatial", "combined")
+        for comparison in ("spatial", "continuum_combined")
         for observable in ("omega", "gamma", "electron_charge")
     }
-    for mode in modes:
-        failures.update(
-            f"CB7 continuum_combined {key} {mode}" for key in ("omega", "gamma", "electron_charge")
-        )
-    return failures
 
 
 def test_electromagnetic_characteristics():
@@ -265,10 +260,10 @@ def test_checkerboard_contour_near_floor():
         branch = {"gamma": gamma, "omega": 1.0, "electron_charge": [1.0, 0.0]}
         row.update(
             branch,
-            gaussian_effective=branch,
+            gaussian_effective={"unresolved": "no isolated root"},
             physical=branch,
-            gaussian_physical=branch,
-            continuum_effective=branch,
+            gaussian_physical={**branch, "gamma": 0.0907},
+            continuum_effective=stable,
         )
         assert all(cb.assess([row], 0).values()) == (gamma < 0.04)
 
@@ -305,6 +300,31 @@ def test_step_extended_mode(monkeypatch, tmp_path, tolerance, passed):
     units = SimpleNamespace(rate=1)
     assert step.check_extended_mode(cfg, np.ones((3, 2)), 5, units, tmp_path, tolerance) is passed
     assert json.loads((tmp_path / "extended-mode.json").read_text())["passed"] is passed
+
+
+def test_step_default_config_roundtrip(monkeypatch, tmp_path):
+    from workflows.comparisons import step_pilot as step
+
+    def save(args):
+        _, _, cfg = step.configuration(args)
+        step.OmegaConf.save(cfg, args.output / "config.yaml")
+        return False, None
+
+    monkeypatch.setattr(step, "run", save)
+    assert step.main(["hybrid", str(tmp_path), "--windows", "1"]) == 0
+    cfg = step.OmegaConf.load(tmp_path / "config.yaml")
+    assert step.gkparams_from_config(cfg).parallel_closure == "sbp_4_2_linked"
+
+
+@pytest.mark.parametrize("turns,grid", [(65, []), (4, ["--grid", "9", "3", "8", "4"])])
+def test_step_invalid_chain_before_setup(monkeypatch, tmp_path, turns, grid):
+    from workflows.comparisons import step_pilot as step
+
+    monkeypatch.setattr(step, "prepare_solver", lambda *args: pytest.fail("unexpected setup"))
+    path = tmp_path / "pilot"
+    with pytest.raises(ValueError, match="--check-turns"):
+        step.main(["mtm", str(path), "--windows", "1", "--check-turns", str(turns), *grid])
+    assert not path.exists()
 
 
 def test_step_exit_status(monkeypatch, tmp_path):
@@ -381,6 +401,15 @@ def test_checkerboard_physical_dispersion(monkeypatch, capsys):
     assert abs(complex(*null["physical"]["electron_charge"])) == pytest.approx(0.4714, abs=1e-4)
     assert null["continuum_physical"]["gamma"] == pytest.approx(0.424390573)
     assert null["gaussian_physical"]["gamma"] == pytest.approx(0.42438, abs=1e-5)
+
+
+def test_checkerboard_velocity_grid(monkeypatch, capsys):
+    args = ["checkerboard", "--ns", "12", "--cases", "CB7", "--nvpar", "24", "--nmu", "16"]
+    monkeypatch.setattr("sys.argv", args)
+    assert cb.main() == 1
+    rows = json.loads(capsys.readouterr().out)["rows"]
+    assert rows and all((r["grid"]["nvpar"], r["grid"]["nmu"]) == (24, 16) for r in rows)
+    assert all(r["errors"]["eigenpair"] < 1e-10 for r in rows)
 
 
 def test_checkerboard_kinetic_failure(monkeypatch):

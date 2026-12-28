@@ -182,8 +182,6 @@ def mode_estimator(solver, rate_unit):
 def check_extended_mode(cfg, df, turns, units, path, tolerance):
     """Test a short-chain eigenvector against the entire longer-chain RHS, including its tails."""
     extra = turns - cfg.grid.nkx
-    if extra <= 0 or extra % 2:
-        raise ValueError("The extended grid needs an odd nkx larger than the original")
     cfg = OmegaConf.create(OmegaConf.to_container(cfg))
     cfg.grid.nkx = turns
     geom = compute_geometry_from_config(cfg)
@@ -214,7 +212,8 @@ def mode_window(branch, even, observed, fitted, errors, tolerance, streak):
     return parity, streak + 1 if passed else 0
 
 
-def run(args):
+def configuration(args):
+    """Resolve the STEP case and solver settings before generating any output."""
     case, units = pilot(
         args.branch, args.electron_gradient, args.ky_rhos, args.transfer_electron_drive
     )
@@ -223,9 +222,8 @@ def run(args):
         if ns < 8 or nkx % 2 != 1 or min(nkx, nvpar, nmu) < 1:
             raise ValueError("Expected ns >= 8, positive grid sizes and odd nkx")
         case = replace(case, ns=ns, nkx=nkx, nvpar=nvpar, nmu=nmu)
-    path = args.output
-    path.mkdir(parents=True, exist_ok=False)
-    reference_decks(case, path)
+    if args.check_turns is not None and (args.check_turns <= case.nkx or args.check_turns % 2 == 0):
+        raise ValueError(f"--check-turns must be odd and larger than nkx={case.nkx}")
     cfg = OmegaConf.create(config_from_case(case))
     if args.parallel_closure != ParallelClosure.NATIVE:
         del cfg.solver.disp_par
@@ -241,6 +239,14 @@ def run(args):
             "n_steps": args.steps * args.windows,
         }
     )
+    return case, units, cfg
+
+
+def run(args):
+    case, units, cfg = configuration(args)
+    path = args.output
+    path.mkdir(parents=True, exist_ok=False)
+    reference_decks(case, path)
     geom = compute_geometry_from_config(cfg)
     # Native geometry supplies the actual Miller midplane wavenumber normalization.
     cfg.geometry.update({k: float(geom[k]) for k in ("kthnorm", "kxmax", "kymax")})
@@ -369,7 +375,9 @@ def main(argv=None):
     )
     parser.add_argument("--backend", choices=("jax", "cuda"), default="jax")
     parser.add_argument(
-        "--parallel-closure", default=ParallelClosure.SBP_4_2_LINKED, choices=list(ParallelClosure)
+        "--parallel-closure",
+        default=ParallelClosure.SBP_4_2_LINKED.value,
+        choices=list(ParallelClosure),
     )
     parser.add_argument("--sbp-damping", choices=list(SBPDamping), default="curvature")
     parser.add_argument("--grid", nargs=4, type=int, metavar=("NS", "NKX", "NVPAR", "NMU"))

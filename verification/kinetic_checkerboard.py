@@ -181,11 +181,19 @@ def _continuum(point, kpar):
     }
 
 
-def dispersion(chain, method, strength, me):
+def velocity_options(parser):
+    """Select the cell quadrature used for CB7 launches and measurements."""
+    parser.add_argument("--nvpar", type=int, default=32, help="CB7 parallel velocity cells")
+    parser.add_argument("--nmu", type=int, default=64, help="CB7 perpendicular velocity cells")
+
+
+def dispersion(chain, method, strength, me, nvpar, nmu):
     """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
     point = wave_theory.model("K7", k=0.25)
     point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
-    grid = {"ns": chain.size, "nvpar": 32, "nmu": 64, "vpmax": 4.0}
+    if nvpar < 2 or nmu < 1:
+        raise ValueError("CB7 requires nvpar >= 2 and nmu >= 1")
+    grid = {"ns": chain.size, "nvpar": nvpar, "nmu": nmu, "vpmax": 4.0}
     v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
     fundamental = 0.1 * np.sqrt(me)
     scale = fundamental / (2 * np.pi)
@@ -194,7 +202,13 @@ def dispersion(chain, method, strength, me):
     def references(kpar):
         roots, velocity = kinetic_roots(point, kpar, v, u, b, polar)
         branch = _branch(roots, np.sum(b[1] * velocity[1]))
-        return branch, _gaussian(point, kpar), lift * velocity
+        try:
+            gaussian = _gaussian(point, kpar)
+            if not all(np.isfinite(v) for v in jax.tree.leaves(gaussian)):
+                raise FloatingPointError("Nonfinite Gaussian response")
+        except (ValueError, FloatingPointError) as exc:
+            gaussian = {"unresolved": str(exc)}
+        return branch, gaussian, lift * velocity
 
     modes = list(kinetic_modes(chain))
     states, rows = [], []

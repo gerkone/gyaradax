@@ -371,6 +371,8 @@ def suite(
     closure="sbp_4_2_linked",
     cases=CASES,
     me=0.04,
+    nvpar=32,
+    nmu=64,
     kperp=0.1,
     shear=1.0,
 ):
@@ -417,7 +419,7 @@ def suite(
     if "CB6" in cases:
         attempt("CB6", lambda: [kinetic.separation(slab, method, strength, kperp, me)])
     if "CB7" in cases:
-        attempt("CB7", kinetic.dispersion, slab, method, strength, me)
+        attempt("CB7", kinetic.dispersion, slab, method, strength, me, nvpar, nmu)
     if "CB8" in cases:
         attempt("CB8", kinetic.transfer, slab, method, strength)
     if "CB9" in cases:
@@ -471,9 +473,7 @@ def assess(rows, strength):
                     row["high"] < 0.5 if label == "resolved" else row["high"] > 0.5
                 )
             for comparison, reference in (
-                ("velocity", row["gaussian_effective"]),
                 ("spatial", row["physical"]),
-                ("combined", row["gaussian_physical"]),
                 ("continuum_velocity", row["continuum_effective"]),
                 ("continuum_combined", row["continuum_physical"]),
             ):
@@ -573,6 +573,7 @@ def main():
     parser.add_argument(
         "--kperp", type=float, default=0.1, help="CB6 wavenumber and CB9 central wavenumber"
     )
+    kinetic.velocity_options(parser)
     parser.add_argument("--shear", type=float, default=1.0, help="CB9 metric shear")
     args = parser.parse_args()
     if args.strength is None:
@@ -589,6 +590,8 @@ def main():
             closure=args.closure,
             cases=args.cases,
             me=args.me,
+            nvpar=args.nvpar,
+            nmu=args.nmu,
             kperp=args.kperp,
             shear=args.shear,
         )
