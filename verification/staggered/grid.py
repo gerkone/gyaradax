@@ -3,6 +3,7 @@
 from dataclasses import replace
 from math import comb
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -56,15 +57,29 @@ class VelocityFlux:
         )
 
 
+def coefficients(g):
+    """Return the compiled coefficient construction and the arrays it takes with the parameters."""
+    # topology and spacings enter as concrete metadata
+    fixed = {k: v for k, v in g.items() if not getattr(v, "ndim", 0)}
+    arrays = {k: v for k, v in g.items() if k not in fixed}
+
+    @jax.jit
+    def build(arrays, p):
+        return _linear_coefficients({**arrays, **fixed}, p)
+
+    return build, arrays
+
+
 class Grid:
     """One parity grid with full, reflected velocity arrays for the reference calculation."""
 
     def __init__(self, g, p, velocity_damping):
-        pre = _linear_coefficients(g, p)
+        build, arrays = coefficients(g)
+        pre = build(arrays, p)
         if p.collisions and len(g["mugr"]) > 1:
             # the stencil and its moments share the midpoint weak form
             midpoint = midpoint_weights(g["mugr"])
-            raw = _linear_coefficients(dict(g, intmu=jnp.asarray(midpoint)), p)
+            raw = build(dict(arrays, intmu=jnp.asarray(midpoint)), p)
             pre = replace(pre, collisions=raw.collisions)
             self.collision_scale = jnp.asarray(midpoint / g["intmu"])[:, None, None, None]
         else:
