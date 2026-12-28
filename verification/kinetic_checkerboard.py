@@ -234,7 +234,7 @@ def velocity_options(parser):
     parser.add_argument("--nmu", type=int, default=64, help="CB7 perpendicular velocity cells")
 
 
-def dispersion(experiment, method, strength, me, nvpar=32, nmu=64):
+def dispersion(experiment, method, strength, me, nvpar, nmu):
     """CB7. Separate the derivative error from velocity quadrature and RHS errors."""
     chain = experiment.chain
     point = wave_theory.model("K7", k=CB7_K)

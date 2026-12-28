@@ -120,7 +120,10 @@ def main():
     parser.add_argument(
         "--k", type=float, default=0.05, help="CB6 and CB9 perpendicular wavenumber"
     )
-    parser.add_argument("--refine", type=int, default=1)
+    kc.velocity_options(parser)
+    parser.add_argument(
+        "--refine", type=int, default=1, help="registered orbit and wave cases only"
+    )
     parser.add_argument("--steps", type=int, default=1)
     parser.add_argument("--shear", type=float, default=0.4, help="magnetic shear for identities")
     parser.add_argument(
@@ -188,7 +191,7 @@ def main():
             elif name == "recurrence":
                 result = recurrence(n, args.steps)
             else:
-                result = checker(n, args.mass, k, [name], args.steps)
+                result = checker(n, args.mass, k, [name], args.steps, args.nvpar, args.nmu)
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False)
         except (AssertionError, FloatingPointError, ValueError, np.linalg.LinAlgError) as exc:
             result = {
@@ -198,6 +201,8 @@ def main():
             }
             if name in ("slab", "CB1", "CB6", "CB7", "CB8", "CB9"):
                 result.update(ns=n, kinetic={"me": args.mass, "k": k}, rows=[])
+        if name == "CB7":
+            result["kinetic"].update(nvpar=args.nvpar, nmu=args.nmu)
         if name in ("slab", "CB7"):
             key = name, n % 2
             coarse = previous.get(key)
@@ -221,9 +226,11 @@ def main():
             operator="staggered",
             revision=revision,
             precision="fp64",
-            steps=args.steps,
-            refine=args.refine,
         )
+        if name in registered:
+            result["refine"] = args.refine
+        if name in registered or name in ("slab", "CB1", "recurrence"):
+            result["steps"] = args.steps
         (args.out / (label + ".json")).write_text(
             json.dumps(result, default=lambda x: x.tolist(), allow_nan=False, indent=2)
         )

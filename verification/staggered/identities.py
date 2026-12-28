@@ -8,13 +8,21 @@ from verification import orbit_theory as ot
 from .operator import Reference
 
 
+def minimum_work(table):
+    """Return the worst unit-norm work relative to each local symmetric form's norm."""
+    a = np.asarray(table)
+    spectrum = np.linalg.eigvalsh((a + a.swapaxes(-1, -2)) / 2)
+    scale = np.max(abs(spectrum), axis=-1)
+    return float(np.min(spectrum[..., 0] / np.maximum(scale, np.finfo(float).tiny)))
+
+
 def identities(n, me, shear, collisions, rotation):
     """Check all-plane staggered work with open links, periodic zonals and constrained origin."""
     from gyaradax.core.params import GKParams
     from gyaradax.geometry import compute_geometry
 
     rng = np.random.default_rng(413)
-    errors, checks = {}, {}
+    errors, checks, work = {}, {}, {}
 
     def record(label, value):
         errors[label] = float(value)
@@ -93,6 +101,14 @@ def identities(n, me, shear, collisions, rotation):
             dual = op.dual(x)
             h = op.lift(x)[0]
             terms, powers = op.parts(x)
+            if collisions:
+                power = label + "collision loss"
+                work[power] = float(powers["collisions"])
+                checks[power] = work[power] >= 0
+                for grid, table in zip(("centre", "face"), op.tables, strict=True):
+                    key = label + grid + " minimum relative work"
+                    work[key] = minimum_work(table)
+                    checks[key] = work[key] >= -table.shape[-1] * np.finfo(float).eps
             for key, term in terms.items():
                 norm = sum(np.sum(abs(a * b)) for a, b in zip(dual, term, strict=True))
                 residual = abs(inner(dual, term).real + powers.get(key, 0.0))
@@ -105,7 +121,7 @@ def identities(n, me, shear, collisions, rotation):
             rate = op.rhs(x)
             record(
                 label + "total",
-                abs(inner(dual, rate).real + sum(powers.values())) / sum(powers.values()),
+                abs(inner(dual, rate).real + sum(powers.values())) / sum(map(abs, powers.values())),
             )
             record(label + "project", difference(rate, op.project(rate)))
             for chain, shift in op.bracket.maps:
@@ -165,5 +181,6 @@ def identities(n, me, shear, collisions, rotation):
         "collisions": collisions,
         "vcor": rotation,
         "errors": errors,
+        "collision_work": work,
         "checks": checks,
     }

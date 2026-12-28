@@ -777,6 +777,26 @@ def test_staggered_landau_build_failure(monkeypatch, tmp_path):
     assert json.loads((tmp_path / "CB6-16.json").read_text())["status"] == "pass"
 
 
+def test_staggered_cb7_grid_report(monkeypatch, tmp_path):
+    from verification.staggered import __main__ as driver
+
+    def unresolved(point, kpar):
+        raise ValueError("unresolved Gaussian root")
+
+    monkeypatch.setattr(driver.kc, "_gaussian", unresolved)
+    args = ["staggered", "--out", str(tmp_path), "--ns", "10", "--mass", "0.04", "CB7"]
+    args.extend(["--nvpar", "24", "--nmu", "16", "--refine", "2", "--steps", "3"])
+    monkeypatch.setattr("sys.argv", args)
+    status = driver.main()
+    report = json.loads((tmp_path / "CB7-10.json").read_text())
+    assert "refine" not in report and "steps" not in report
+    assert report["rows"] and status == int(not all(report["checks"].values()))
+    for row in report["rows"]:
+        assert row["gaussian_physical"] == {"unresolved": "unresolved Gaussian root"}
+        assert (row["grid"]["nvpar"], row["grid"]["nmu"]) == (24, 16)
+        assert row["errors"]["eigenpair"] < 1e-10
+
+
 def test_staggered_recurrence_substeps(monkeypatch):
     from verification.staggered import __main__ as driver
 
@@ -813,6 +833,62 @@ def test_staggered_landau_exchange(grid):
         exchange = temps * (rate.reshape(2, -1) @ energy)
         np.testing.assert_allclose(exchange, [loss, -loss], rtol=0.01)
         assert abs(exchange.sum()) < 1e-10
+
+
+def test_staggered_landau_gyrophases():
+    from verification.staggered.landau import ring_tensor
+
+    def ring(v, r):
+        return SimpleNamespace(v=np.array([v]), r=np.array([r]), thermal=1.0)
+
+    def gradients(ring, q, angle):
+        radial = np.column_stack((np.cos(angle), np.sin(angle), np.zeros_like(angle)))
+        velocity = ring.r * radial + ring.v * np.array([0, 0, 1])
+        axial = np.broadcast_to([0, 0, 1], radial.shape)
+        phase = np.broadcast_to([1j * q, 0, 0], radial.shape)
+        gradient = np.stack((axial, radial, phase), axis=1)
+        return velocity, gradient * np.exp(1j * q * velocity[:, 0])[:, None, None]
+
+    a, b = ring(-0.4, 0.8), ring(0.7, 1.3)
+    qa, qb = 0.75, -0.3
+    angles = 2 * np.pi * np.arange(64) / 64
+    va, ga = gradients(a, qa, angles)
+    vb, gb = gradients(b, qb, angles)
+    relative = va[:, None] - vb[None, :]
+    speed = np.linalg.norm(relative, axis=-1)
+    unit = relative / speed[..., None]
+    kernel = (np.eye(3) - unit[..., :, None] * unit[..., None, :]) / speed[..., None, None]
+
+    def average(left, right):
+        return (left.conj() @ kernel @ right.swapaxes(-1, -2)).mean(axis=(0, 1)).real
+
+    left, right = ga[:, None], gb[None, :]
+    aa, bb, ab = average(left, left), average(right, right), average(left, right)
+    ix = ([0, 0, 1, 2], [0, 1, 1, 2])
+    expected = np.r_[aa[ix], bb[ix], ab.ravel()]
+    actual = ring_tensor(a, b, slice(None), qa, qb, 32)[0, 0]
+    np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-13)
+
+
+def test_staggered_landau_work(monkeypatch):
+    from verification.staggered import identities as audit
+
+    reference = audit.Reference
+
+    def corrupt_one_table(g, p, **kwargs):
+        op = reference(g, p, **kwargs)
+        if p.adiabatic_electrons:
+            op.tables[0] = op.tables[0].at[0, 0, 1].multiply(-1)
+        return op
+
+    monkeypatch.setattr(audit, "Reference", corrupt_one_table)
+    result = audit.identities(8, 0.04, 0.4, True, 0.0)
+    failed = {k for k, passed in result["checks"].items() if not passed}
+    assert failed == {
+        f"{model} adiabatic centre minimum relative work" for model in ("circ", "miller")
+    }
+    for key in failed:
+        assert result["collision_work"][key] == pytest.approx(-1)
 
 
 def test_staggered_linked_slab_and_transfer():

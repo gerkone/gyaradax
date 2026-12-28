@@ -296,7 +296,7 @@ def constant_transfer(n, electromagnetic):
     }
 
 
-def checker(n, me, k, parts, steps=1):
+def checker(n, me, k, parts, steps=1, nvpar=32, nmu=64):
     exp = Checkerboards(n)
     args = (exp, "curvature", 0.0)
     rows = []
@@ -317,7 +317,7 @@ def checker(n, me, k, parts, steps=1):
     if "CB6" in parts:
         rows.append(kc.separation(*args, k, me))
     if "CB7" in parts:
-        rows.extend(kc.dispersion(*args, me))
+        rows.extend(kc.dispersion(*args, me, nvpar, nmu))
     if "CB8" in parts:
         rows.extend(kc.transfer(*args))
     if "CB9" in parts:
