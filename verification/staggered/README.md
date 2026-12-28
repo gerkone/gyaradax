@@ -1,6 +1,6 @@
 # Staggered SBP for closed and linked gyrokinetic field lines
 
-[Reference](operator.py) owns the field response, streaming, losses, collisions, nonlinear bracket, constrained origin and RK4 advance for every topology. The reference is for small FP64 verification problems. It uses dense matrices and full signed velocity arrays. Production configurations, CUDA, sharding, adaptive stepping and checkpoints are outside its scope.
+[Reference](operator.py) owns the field response, streaming, losses, collisions, nonlinear bracket, constrained origin and RK4 advance for every topology. The reference is for small FP64 verification problems. It uses full signed velocity arrays and dense matrices along the line for streaming and interpolation. Production configurations, CUDA, sharding, adaptive stepping and checkpoints are outside its scope.
 
 The field solve, drift and gradient coefficients, perpendicular bracket and pitch scattering share production code. Circular and Miller work checks constrain the energy balance and symmetry. At zero gradients they cannot verify the driven response or determine the magnitude of a conservative drift. Use the independent [parallel surveys](../parallel/README.md), characteristic solutions and convolution tests for those coefficients and couplings within their stated geometries.
 
@@ -123,7 +123,7 @@ $$
 
 For the mirror map use the reflected velocity derivative plus the velocity diagonal, projected on the right to annihilate $\exp(-v^2/2)$. Apply it to $\sqrt{m_C}z_C$, multiply by the mirror coefficient, interpolate to faces and multiply by $\Delta s H_F\sqrt{m_F}$. The return uses the full transpose, including interpolation. These terms have zero real combined work. The projected derivative assumes an increasing uniform velocity grid with reflection-paired nodes and weights.
 
-For each physical end take $E=T_C z_C$, $O=T_F z_F$ at that end and $\sigma$ equal to minus the outward sign. The [energy factors](energy.py) use the local parity restrictions of the actual field response. In folded velocity coordinates $B_e B_o^T=a_F$ by singular decomposition of the energy-scaled streaming speed. Add
+For each physical end take $E=T_C z_C$, $O=T_F z_F$ at that end and $\sigma$ equal to minus the outward sign. The [energy factors](energy.py) use the local parity restrictions of the actual field response. Let $C_e,C_o$ be the even and odd field metrics, $V$ the folded streaming speeds, $J$ the square root of the kinetic weight and $A=C_e^{1/2}VC_o^{1/2}$. Then $B_eB_e^T=JC_e^{-1/2}(AA^T)^{1/2}C_e^{-1/2}J$, and exchanging the parities gives $B_oB_o^T$. Add
 
 $$
 \tfrac12 T_C^T(\sigma a_F O-B_e B_e^T E),\qquad
@@ -131,6 +131,14 @@ $$
 $$
 
 The work is $-(\|B_e^T E\|^2+\|B_o^T O\|^2)/2$. The sign assumes a positive active field metric and homogeneous incoming characteristics. It gives no guarantee of exact absorption or of zero reflection.
+
+The two losses use positive Zolotarev poles $\omega_p,\sigma_p$ on the nonzero squared streaming spectrum,
+
+$$
+B_eB_e^T=JV\sum_p\omega_p\left(V^TC_eV+\sigma_p^2C_o^{-1}\right)^{-1}V^TJ .
+$$
+
+Each shifted inverse is diagonal plus a Woodbury correction of rank at most three, so an end stores no velocity matrix. The streaming factors on both sides annihilate zero-speed nodes. The shifted matrices are positive definite and the weights positive, so each loss is nonnegative independently of the pole accuracy. The cross terms cancel exactly and the reported work uses the same applied forms.
 
 ## Dissipation in velocity
 
@@ -144,7 +152,7 @@ S=|v_R F|\Delta v,\qquad
 K=\frac{|b|}{p\Delta v}+\frac12\sqrt S\,|\partial_s|\,\sqrt S .
 $$
 
-On closed paths $|\partial_s|$ has multiplier $|\theta|/h$. On open paths it is formed from the singular values of the weighted first difference. Add the following term at each stage using the energy variable on that grid.
+On closed paths $|\partial_s|$ has multiplier $|\theta|/h$. On open paths an even extension about the two end faces uses the multiplier $2|\sin(\theta/2)|/h$ and half the transposed extension on return. This is a cosine transform on centres and a trapezoid-weighted cosine transform on faces. It annihilates constants, has the symbol of the first difference in the interior and does not use the SBP end weights. Both transforms cost $O(N\log N)$ and their nonnegative spectral form gives the loss directly. The eighth difference and its transpose are local. Add the following term at each stage using the energy variable on that grid.
 
 $$
 L M\,\dot x_{\rm loss}=-R_p^\top A K A R_p z,\qquad
@@ -165,7 +173,7 @@ In electrostatics $D Jx_o=0$ requires constant current. The multiplier $(r-c)/\s
 
 The spatial volume loss maps each velocity parity to a common energy metric before taking fourth differences across the full path, with a positive harmonic mean on each row and an adjoint return. Uniform active harmonics have decay rate $\epsilon c\sin^8(\theta/2)/\Delta s$ with the mixture acoustic speed $c$.
 
-Even magnetic drifts act on their own grid. The odd Coriolis coupling uses cubic interpolation and the mass adjoint. Gradients and flow shear provide physical work. A pitch-only collision model uses the existing scattering operator with its rate divided by the weight factors above. Full collisions use [the Landau pair form](landau.py) on each grid separately. This form requires a closed set of evolved species and full diffusion and drag. It compiles [the angular integral](rings.cpp) with g++ in a temporary directory on first use. For the equal-temperature identities require nonnegative sampled collision loss. At every parallel and perpendicular node on both grids, require the symmetric part of the local stiffness to satisfy $\lambda_{\min}\geq -N\epsilon\lVert S\rVert_2$ for matrix width $N$ and FP64 machine epsilon $\epsilon$. The report gives the lowest relative eigenvalue on each grid. A separate regression integrates both gyrophases directly at finite perpendicular wavenumber. For unequal temperatures the regression checks energy exchange at zero perpendicular wavenumber. With unit densities, ion temperature and ion mass, let $\sigma^2=1+T_e/m_e$. The pair rate is proportional to the product of the densities at fixed Coulomb logarithm, so its derivative with respect to either fractional density equals the rate itself. The conditional variance of either perpendicular velocity component at fixed relative velocity is $T_e/(m_e\sigma^2)$. Contracting the two transverse components with the Landau tensor and averaging the inverse relative speed gives ion energy loss $2\sqrt{2/\pi}\,\gamma_{ie}(1-T_e)/(m_e\sigma^3)$ and opposite electron loss. The check uses $T_e=1.5$, $m_e=0.04$ and a 1% rate tolerance. At equal temperatures the separate [C5](../../docs/validation/relaxation.md) check uses opposite thermal perturbations.
+Even magnetic drifts act on their own grid. The odd Coriolis coupling uses cubic interpolation and the mass adjoint. Gradients and flow shear provide physical work. A pitch-only collision model uses the existing scattering operator with its rate divided by the weight factors above. Full collisions use [the Landau pair form](landau.py) on each grid separately. This form requires a closed set of evolved species and full diffusion and drag. It stores even and odd velocity blocks at adaptive knots in $(k_\perp/B)^2$ for each field strength, so storage does not grow with the number of perpendicular modes on a fixed wavenumber range. Each interval is bisected until the midpoint defect in every species block is at most 0.5% of the geometric mean of the corresponding diagonal Frobenius norms, which is a sampled error estimate. Linear interpolation has nonnegative weights that sum to one. It therefore preserves nonnegative work at equal temperatures and every null vector common to the knots. The knot at zero keeps the collisional invariants exact there. It compiles [the angular integral](rings.cpp) with g++ in a temporary directory on first use. For the equal-temperature identities require nonnegative sampled collision loss. At every parallel and perpendicular node on both grids, require the symmetric part of the local stiffness to satisfy $\lambda_{\min}\geq -N\epsilon\lVert S\rVert_2$ for matrix width $N$ and FP64 machine epsilon $\epsilon$. The report gives the lowest relative eigenvalue on each grid. A separate regression integrates both gyrophases directly at finite perpendicular wavenumber. For unequal temperatures the regression checks energy exchange at zero perpendicular wavenumber. With unit densities, ion temperature and ion mass, let $\sigma^2=1+T_e/m_e$. The pair rate is proportional to the product of the densities at fixed Coulomb logarithm, so its derivative with respect to either fractional density equals the rate itself. The conditional variance of either perpendicular velocity component at fixed relative velocity is $T_e/(m_e\sigma^2)$. Contracting the two transverse components with the Landau tensor and averaging the inverse relative speed gives ion energy loss $2\sqrt{2/\pi}\,\gamma_{ie}(1-T_e)/(m_e\sigma^3)$ and opposite electron loss. The check uses $T_e=1.5$, $m_e=0.04$ and a 1% rate tolerance. At equal temperatures the separate [C5](../../docs/validation/relaxation.md) check uses opposite thermal perturbations.
 
 ## Nonlinear transfer
 

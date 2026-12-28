@@ -6,12 +6,13 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from scipy.sparse import csr_matrix
 
 from gyaradax.operators.collisions import _collision_pairs
-from gyaradax.operators.sbp_landau import _add_rows, _Rings
+from gyaradax.operators.sbp_landau import _add_rows, _contract, _parity_blocks, _Rings
 
 from .grid import midpoint_weights
 
@@ -274,12 +275,118 @@ class Pairs:
         return (result + result.T) / 2 + transfer
 
 
+def interpolate_nodes(matrix, limit, species, tolerance=0.005):
+    """Bisect in squared wavenumber until the midpoint defect resolves each species pair."""
+
+    def norms(a):
+        size = len(a) // species
+        return np.linalg.norm(a.reshape(species, size, species, size), axis=(1, 3))
+
+    def refine(x, a, y, b):
+        mid = (x + y) / 2
+        if not x < mid < y:
+            raise ValueError("unresolved Landau interpolation interval")
+        exact = matrix(mid)
+        scale = np.sqrt(norms(exact).diagonal())
+        if np.any(norms((a + b) / 2 - exact) > tolerance * np.outer(scale, scale)):
+            yield from refine(x, a, mid, exact)
+            yield from refine(mid, exact, y, b)
+        else:
+            yield y, b
+
+    zero = matrix(0.0)
+    yield 0.0, zero
+    if limit > 0:
+        yield from refine(0.0, zero, limit, matrix(limit))
+
+
+def tiles(indices):
+    """Pack equal node indices together so one matrix serves a tile of mode columns."""
+    order = np.argsort(indices)
+    nodes, sizes = np.unique(indices, return_counts=True)
+    width = min(32, int(sizes.max()))
+    counts = (sizes + width - 1) // width
+    padding = counts * width - sizes
+    gaps = np.cumsum(padding) - padding
+    slots = np.empty_like(order)
+    slots[order] = np.arange(len(order)) + np.repeat(gaps, sizes)
+    modes = np.zeros(counts.sum() * width, dtype=np.int32)
+    modes[slots] = np.arange(len(order)) % (len(order) // 2)
+    return np.repeat(nodes, counts), modes.reshape(-1, width), slots.reshape(2, -1)
+
+
+@jax.jit
+def contract(blocks, u, nodes, modes, slots, fraction):
+    """Apply the two endpoint forms without expanding matrices over modes."""
+
+    def tile(args):
+        node, columns = args
+        return _contract(blocks[node], u[..., columns])
+
+    values = jax.lax.map(tile, (nodes, modes))
+    values = values.transpose(1, 2, 0, 3).reshape(*u.shape[:2], -1)
+    return values[..., slots[0]] * (1 - fraction) + values[..., slots[1]] * fraction
+
+
+class Table:
+    """Velocity parity blocks at adaptive knots of squared perpendicular wavenumber."""
+
+    def __init__(self, blocks, families, nv, nr, metric, x, y, scale):
+        self.blocks = jnp.asarray(np.stack(blocks))
+        self.families = families
+        self.nv, self.nr = nv, nr
+        self.metric, self.x, self.y = metric, x, y
+        self.scale = jnp.asarray(scale)
+
+    def schedule(self):
+        """Group modes at trace time using the two bounding knots at each field strength."""
+        left, right, fraction = [], [], []
+        for (start, knots), metric in zip(self.families, self.metric, strict=True):
+            q = squared(metric, self.x, self.y).ravel()
+            hi = np.searchsorted(knots, q).clip(max=len(knots) - 1)
+            lo = np.maximum(0, hi - 1)
+            left.append(start + lo)
+            right.append(start + hi)
+            span = knots[hi] - knots[lo]
+            fraction.append((q - knots[lo]) / np.where(span > 0, span, 1))
+        return tiles(np.concatenate(left + right)), np.clip(np.concatenate(fraction), 0, 1)
+
+    def apply(self, u):
+        """Apply the form to h/F with velocity flattened first and (s, kx, ky) last."""
+        schedule, alpha = self.schedule()
+        half = (self.nv + 1) // 2
+        h = u.reshape(-1, self.nv, self.nr, alpha.size)
+        low, high = h[:, :half], h[:, ::-1][:, :half]
+        parity = jnp.stack((low + high, low - high)).reshape(2, -1, alpha.size)
+        result = contract(self.blocks, parity, *schedule, alpha)
+        even, odd = result.reshape(2, *low.shape) * 0.5
+        upper = (even - odd)[:, : self.nv // 2][:, ::-1]
+        return (
+            jnp.concatenate((even + odd, upper), axis=1).reshape(u.shape)
+            * self.scale[:, None, None]
+        )
+
+    def dense(self):
+        """Return every local matrix with (s, kx, ky) first. For small checks only."""
+        n = self.blocks.shape[-1] // ((self.nv + 1) // 2) * self.nv
+        shape = (n, len(self.metric), len(self.x), self.y.size)
+
+        def column(e):
+            return self.apply(jnp.broadcast_to(e[:, None, None, None], shape))
+
+        return jax.vmap(column)(jnp.eye(n)).transpose(2, 3, 4, 1, 0)
+
+
+def squared(metric, x, y):
+    yy, xy, xx = metric
+    return yy * y * y + 2 * xy * x * y + xx * x * x
+
+
 class Landau:
     """Precompute the local gyroaveraged pair form on both parity grids."""
 
     def __init__(self, p, order=32):
         self.pairs = Pairs(p, order)
-        self.matrices = {}
 
     def table(self, g, grid):
         v, mu, b, w, f = (np.asarray(g[k]) for k in ("vpgr", "mugr", "bn", "intvp", "ffun"))
@@ -287,19 +394,32 @@ class Landau:
         # the pair form samples local densities, so it keeps the cell volumes
         volume = fm * w[:, None, None] * midpoint_weights(mu)[:, None] * b
         x, y = np.asarray(g["kxrh"])[:, None], np.asarray(g["krho"])[None, :]
-        yy, xy, xx = np.asarray(g["little_g"]).T[:, :, None, None]
-        k = np.sqrt(yy * y * y + 2 * xy * x * y + xx * x * x)
-        width = len(self.pairs.species) * len(v) * len(mu)
+        metric = np.asarray(g["little_g"]) / b[:, None] ** 2
         temperature = np.repeat(self.pairs.temps, len(v) * len(mu))
-        a = np.zeros((*k.shape, width, width))
-        for s, i, j in np.ndindex(k.shape):
-            key = b[s], k[s, i, j]
-            if key not in self.matrices:
-                self.matrices[key] = self.pairs.matrix(
-                    v,
-                    np.sqrt(2 * mu * b[s]),
-                    volume[:, :, s],
-                    k[s, i, j] / b[s],
-                )
-            a[s, i, j] = self.matrices[key] * (temperature[:, None] / (b[s] * abs(f[s])))
-        return jnp.asarray(a)
+        blocks = []
+        families = {}
+        for field in np.unique(b):
+            rows = np.flatnonzero(b == field)
+            radius = np.sqrt(2 * mu * field)
+            limit = max(squared(metric[s], x, y).max() for s in rows)
+
+            def matrix(q, radius=radius, weights=volume[:, :, rows[0]]):
+                a = self.pairs.matrix(v, radius, weights, np.sqrt(q))
+                return temperature[:, None] * a
+
+            start = len(blocks)
+            knots = []
+            for q, a in interpolate_nodes(matrix, limit, len(self.pairs.species)):
+                knots.append(q)
+                blocks.append(_parity_blocks(a, len(v), len(mu)))
+            families[field] = start, np.array(knots)
+        return Table(
+            blocks,
+            [families[field] for field in b],
+            len(v),
+            len(mu),
+            metric,
+            x,
+            y,
+            1 / (b * abs(f)),
+        )

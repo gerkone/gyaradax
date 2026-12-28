@@ -906,7 +906,8 @@ def test_staggered_landau_work(monkeypatch):
     def corrupt_one_table(g, p, **kwargs):
         op = reference(g, p, **kwargs)
         if p.adiabatic_electrons:
-            op.tables[0] = op.tables[0].at[0, 0, 1].multiply(-1)
+            table = op.tables[0]
+            table.blocks = table.blocks.at[-1].multiply(-1)
         return op
 
     monkeypatch.setattr(audit, "Reference", corrupt_one_table)

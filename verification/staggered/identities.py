@@ -109,8 +109,9 @@ def identities(n, me, shear, collisions, rotation):
                 checks[power] = work[power] >= 0
                 for grid, table in zip(("centre", "face"), op.tables, strict=True):
                     key = label + grid + " minimum relative work"
-                    work[key] = minimum_work(table)
-                    checks[key] = work[key] >= -table.shape[-1] * np.finfo(float).eps
+                    matrix = table.dense()
+                    work[key] = minimum_work(matrix)
+                    checks[key] = work[key] >= -matrix.shape[-1] * np.finfo(float).eps
             for key, term in terms.items():
                 norm = sum(np.sum(abs(a * b)) for a, b in zip(dual, term, strict=True))
                 residual = abs(inner(dual, term).real + powers.get(key, 0.0))

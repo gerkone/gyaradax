@@ -7,7 +7,7 @@ import numpy as np
 from scipy import linalg as la
 
 from gyaradax.operators.poisson import ADIABATIC_SURFACE_FLOOR
-from gyaradax.operators.sbp_parallel import _field_diagonal, _mode_response
+from gyaradax.operators.sbp_parallel import _field_diagonal, _mode_response, _zolotarev_inv_sqrt
 
 
 def adj(a):
@@ -94,11 +94,6 @@ class Response:
         self.columns = columns
         self.values = values
 
-    def matrix(self, power):
-        return np.eye(self.columns.shape[-2]) + (
-            self.columns * (self.values**power - 1)[..., None, :]
-        ) @ adj(self.columns)
-
     def apply(self, x, power):
         return x + self.columns @ ((self.values**power - 1)[..., None] * (adj(self.columns) @ x))
 
@@ -149,33 +144,74 @@ def metric(grid, p, ix, iy, pair):
     return response, rates, j
 
 
+class _PoleForm:
+    """Apply the shifted inverse on the opposite parity through a field-size solve."""
+
+    def __init__(self, columns, values, target, velocity, shifts):
+        self.speed2 = velocity**2
+        self.columns = np.column_stack((columns, target.columns))
+        coeff = np.concatenate(
+            (
+                np.broadcast_to(values - 1, (len(shifts), len(values))),
+                shifts[:, None] * (1 / target.values - 1),
+            ),
+            axis=1,
+        )
+        inverse = 1 / (self.speed2 + shifts[:, None])
+        gram = self.columns.T @ (inverse[..., None] * self.columns)
+        # split signed updates symmetrically without dividing by vanishing coefficients
+        scale = np.sqrt(abs(coeff))
+        signs = np.where(coeff < 0, -1, 1)
+        eye = np.eye(self.columns.shape[1])
+        system = signs[..., None] * eye + scale[..., None] * gram * scale[:, None, :]
+        self.core = sym(scale[..., None] * np.linalg.solve(system, eye * scale[:, None, :]))
+
+    def apply(self, x, shifts, weights):
+        """Sum the symmetric Woodbury inverses with positive pole weights."""
+        inverse = 1 / (self.speed2 + jnp.asarray(shifts)[:, None])
+        z = (inverse * x) @ self.columns
+        y = jnp.einsum("pij,pj->pi", self.core, z)
+        return weights @ (inverse * (x - y @ self.columns.T))
+
+
 class Boundary:
-    """Store the two characteristic square roots and the oriented streaming speed."""
+    """Apply characteristic loss with shifted solves on the two parity spaces."""
 
     def __init__(self, pair, c, r, ampere, velocity, j, sign):
         even, odd = pair
-        e, o = decompose(pair, c, r, ampere)
-        v = even.fold(velocity[:, None] * odd.unfold(np.eye(len(odd.left))))
-        u, s, vt = np.linalg.svd(e.apply(v, 0.5) @ o.matrix(0.5), full_matrices=False)
-        self.factors = tuple(
-            (f, j[f.left, None] * basis * np.sqrt(s))
-            for f, basis in zip(pair, (e.apply(u, -0.5), o.apply(vt.T, -0.5)), strict=True)
-        )
         self.signed = sign * velocity * j**2
+        v = (velocity[odd.left] - velocity[odd.right]) / 2
+        active = abs(v[v != 0])
+        self.forms = []
+        if not len(active):
+            return
+        e, o = decompose(pair, c, r, ampere)
+        # bound the nonzero singular values squared by the two metric extrema
+        lo = active.min() ** 2 * e.values.min(initial=1) * o.values.min(initial=1)
+        hi = active.max() ** 2 * e.values.max(initial=1) * o.values.max(initial=1)
+        sigma, self.weights = _zolotarev_inv_sqrt(lo, hi)
+        self.shifts = sigma**2
+        self.streaming = np.zeros_like(self.signed)
+        self.streaming[odd.left] = v * j[odd.left]
+        self.streaming[odd.right] = -self.streaming[odd.left]
+        for source, target, a, b in ((even, odd, e, o), (odd, even, o, e)):
+            speed = (velocity[target.left] - velocity[target.right]) / 2
+            columns = speed[:, None] * a.columns[source.index[target.left]]
+            self.forms.append((target, _PoleForm(columns, a.values, b, speed, self.shifts)))
 
     def penalty(self, e, o):
         """Return separate weak corrections and the outgoing energy loss."""
+        de, do = self.signed * o, -self.signed * e
+        if not self.forms:
+            return de / 2, do / 2, 0.0
         corrections = []
         work = 0.0
-        for (f, basis), x in zip(self.factors, (e, o), strict=True):
-            z = basis.T @ f.fold(x[:, None])
-            corrections.append(f.unfold(basis @ z)[:, 0])
-            work += jnp.vdot(z, z).real
-        return (
-            (self.signed * o - corrections[0]) / 2,
-            (-self.signed * e - corrections[1]) / 2,
-            work / 2,
-        )
+        for (target, form), x in zip(self.forms, (e, o), strict=True):
+            z = target.fold((self.streaming * x)[:, None])[:, 0]
+            y = form.apply(z, self.shifts, self.weights)
+            corrections.append(self.streaming * target.unfold(y[:, None])[:, 0])
+            work += jnp.vdot(z, y).real
+        return (de - corrections[0]) / 2, (do - corrections[1]) / 2, work / 2
 
 
 def equilibrium(g, grid, p):

@@ -141,8 +141,7 @@ class Loss:
             )
         self.flux = grid.flux
         if self.flux is not None:
-            nv, nm = chain.shape[-2:]
-            self.diff = np.diff(np.eye(nv), n=self.flux.order, axis=0)
+            nm = chain.shape[-1]
             k = chain.index[which][0]
 
             def sample(x):
@@ -151,15 +150,36 @@ class Loss:
             self.scale = sample(self.flux.scale)
             self.step = sample(self.flux.step).reshape(len(w), -1, 1, 1)
             self.force = sample(self.flux.force).reshape(len(w), -1, 1, nm)
-            if a.closed:
-                freq = abs(2 * np.pi * np.fft.fftfreq(len(w)))
-                self.freq = np.fft.ifft(
-                    freq[:, None] * np.fft.fft(np.eye(len(w)), axis=0), axis=0
-                ).real
-            else:
-                incidence = np.diff(np.eye(len(w)), axis=0)
-                u, s, _ = np.linalg.svd((incidence / np.sqrt(w)).T, full_matrices=False)
-                self.freq = (np.sqrt(w)[:, None] * u * s) @ (np.sqrt(w)[:, None] * u).T
+            length = len(w) if a.closed else 2 * (len(w) - which)
+            theta = 2 * np.pi * np.fft.rfftfreq(length)
+            self.freq = theta if a.closed else 2 * np.sin(theta / 2)
+            self.multiplicity = np.full_like(theta, 2)
+            self.multiplicity[0] = 1
+            if length % 2 == 0:
+                self.multiplicity[-1] = 1
+
+    def _mix(self, x):
+        """Apply the absolute line derivative and evaluate its quadratic form."""
+        lines = x.reshape(len(x), -1).T
+        if jnp.iscomplexobj(x):
+            lines = jnp.stack((lines.real, lines.imag))
+
+        def extend(y):
+            # reflect about the boundary faces, counting each endpoint once
+            tail = y[..., 1:-1] if self.which else y
+            return jnp.concatenate((y, tail[..., ::-1]), axis=-1)
+
+        values = lines if self.chain.grid.closed else extend(lines)
+        modes = jnp.fft.rfft(values, norm="ortho")
+        weighted = self.freq * modes
+        work = jnp.vdot(modes, self.multiplicity * weighted).real
+        result = jnp.fft.irfft(weighted, n=values.shape[-1], norm="ortho")
+        if not self.chain.grid.closed:
+            result = jax.linear_transpose(extend, lines)(result)[0] / 2
+            work /= 2
+        if jnp.iscomplexobj(x):
+            result = jax.lax.complex(result[0], result[1])
+        return result.T.reshape(x.shape), work
 
     def spatial(self, z):
         if not self.strength:
@@ -172,13 +192,18 @@ class Loss:
             return jnp.zeros_like(z), 0.0
         c = self.chain
         n = len(z)
-        t = self.scale * c.velocity_map(self.diff, z)
-        u = t.reshape(n, -1, len(self.diff), c.shape[-1])
-        v = self.freq @ (self.step * u).reshape(n, -1)
-        r = (self.step * v.reshape(u.shape) / 2).reshape(t.shape)
-        r += c.norm[self.which] * (self.force * u / self.flux.order).reshape(t.shape)
-        result = -c.velocity_map(self.diff.T, self.scale * r)
-        return result, jnp.vdot(t, r).real
+
+        def difference(x):
+            values = x.reshape(n, -1, *c.shape[-2:])
+            return jnp.diff(values, n=self.flux.order, axis=2).reshape(n, -1)
+
+        t = self.scale * difference(z)
+        u = t.reshape(n, -1, c.shape[-2] - self.flux.order, c.shape[-1])
+        v, work = self._mix(self.step * u)
+        mirror = c.norm[self.which] * (self.force * u / self.flux.order).reshape(t.shape)
+        r = (self.step * v / 2).reshape(t.shape) + mirror
+        result = -jax.linear_transpose(difference, z)(self.scale * r)[0]
+        return result, work / 2 + jnp.vdot(t, mirror).real
 
 
 class Reference:
@@ -445,7 +470,7 @@ class Reference:
             powers["collisions"] = 0.0
             for t, x, w, table in zip(self.grids, h, self.weights, self.tables, strict=True):
                 u = (x / t.fm).reshape(-1, *x.shape[-3:])
-                weak = jnp.einsum("sxyij,jsxy->isxy", table, u)
+                weak = table.apply(u)
                 rate.append(-weak.reshape(x.shape) / (t.mass * t.fm))
                 powers["collisions"] += jnp.vdot(u, weak * w * self.ds * self.mult).real
             parts["collisions"] = tuple(rate)
