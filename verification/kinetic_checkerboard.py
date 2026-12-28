@@ -39,8 +39,14 @@ def _energy_growth(chain, b, polar, total):
 class Production:
     """Supply collocated launches, reference matrices and measurements to CB1 and CB6 to CB9."""
 
+    axis_correction = False
+
     def __init__(self, chain):
         self.chain = chain
+
+    @staticmethod
+    def geometry(g):
+        return g
 
     electrostatic = staticmethod(electrostatic_stage)
 
@@ -242,7 +248,9 @@ def dispersion(experiment, method, strength, me, nvpar, nmu):
     if nvpar < 2 or nmu < 1:
         raise ValueError("CB7 requires nvpar >= 2 and nmu >= 1")
     grid = {"ns": chain.size, "nvpar": nvpar, "nmu": nmu, "vpmax": 4.0}
-    v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
+    v, u, lift, b, polar = charge_response(
+        point.k, me, nvpar, nmu, grid["vpmax"], experiment.axis_correction
+    )
     fundamental = 0.1 * np.sqrt(me)
     scale = fundamental / (2 * np.pi)
 
@@ -327,6 +335,7 @@ def transfer(experiment, method, strength):
     chain = experiment.chain
     n = chain.size
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=2, ny=2, electromagnetic=False)
+    g = experiment.geometry(g)
     native = chain.closure == "native"
     p = replace(
         p,

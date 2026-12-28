@@ -591,7 +591,7 @@ def test_mirror_band_power():
 def test_cb7_staggered_residual():
     from verification import wave_run, wave_theory
     from verification.checkerboard_theory import charge_response, kinetic_roots
-    from verification.staggered import Reference
+    from verification.staggered import Reference, quadrature
     from verification.staggered.checkerboards import Checkerboards, unpack
 
     me = 0.000272
@@ -600,8 +600,8 @@ def test_cb7_staggered_residual():
     kpar = 0.1 * np.sqrt(me) * 18
     grid = {"ns": 36, "nvpar": 6, "nmu": 8, "vpmax": 4.0}
     g, p, _ = wave_run.setup(point, grid, "curvature", 0.0, 1, ffun=kpar / (36 * np.pi))
-    op = Reference(g, p, strength=0.0, constrain_origin=False)
-    v, u, lift, b, polar = charge_response(point.k, me, 6, 8, 4.0)
+    op = Reference(quadrature(g), p, strength=0.0, constrain_origin=False)
+    v, u, lift, b, polar = charge_response(point.k, me, 6, 8, 4.0, axis_correction=True)
     roots, velocity = kinetic_roots(point, kpar, v, u, b, polar)
     omega = roots[0]
     velocity *= lift
@@ -610,6 +610,34 @@ def test_cb7_staggered_residual():
     value, residuals = op.mode_estimate(unpack(x[..., None, None]), 0)
     assert complex(value) == pytest.approx(-1j * omega)
     assert max(map(float, residuals.values())) < 1e-10
+
+
+def test_staggered_axis_quadrature():
+    from verification import wave_run, wave_theory
+    from verification.orbit_theory import axis_factors
+    from verification.staggered import Reference, quadrature
+
+    point = wave_theory.model("C2", nu=0.1)
+    grid = {"ns": 8, "nvpar": 8, "nmu": 16, "vpmax": 4.0}
+    raw, p, _ = wave_run.setup(point, grid, "curvature", 0.0, 1)
+    p = replace(p, coll_mass_conserve=True, coll_mom_conservation=True, coll_ene_conservation=True)
+    g = quadrature(raw)
+    np.testing.assert_allclose(g["intmu"] / raw["intmu"], axis_factors(16), rtol=1e-14)
+    y = 2 * np.asarray(g["mugr"])
+    for power, exact in enumerate((1, 1, 2)):
+        assert g["intmu"] @ (y**power * np.exp(-y)) == pytest.approx(np.pi * exact, rel=2e-4)
+    with pytest.raises(ValueError, match="corrected"):
+        Reference(raw, p, strength=0.0, constrain_origin=False)
+
+    op = Reference(g, p, strength=0.0, constrain_origin=False)
+    rng = np.random.default_rng(5)
+    state = op.project([rng.normal(size=s) * t.fm for s, t in zip(op.shapes, op.grids)])
+    weight = np.outer(g["intvp"], g["intmu"])
+    v = np.asarray(g["vpgr"])[:, None]
+    even, odd = (np.asarray(c)[..., 0, 0] for c in op.parts(state)[0]["collisions"])
+    for rate, moment in ((even, 1.0), (even, v**2 + y), (odd, v)):
+        terms = (weight * moment)[..., None] * rate
+        assert abs(terms.sum(axis=(-3, -2))).max() < 1e-12 * abs(terms).sum()
 
 
 def test_staggered_refinement_exit_status(monkeypatch, tmp_path):
@@ -669,7 +697,7 @@ def test_parallel_resolves_electron_scale_and_small_channels():
 def test_parallel_driven_survey():
     from verification.parallel import dispersion, harmonics, response
 
-    slab = response.model("K4", drive=2.4)
+    slab = response.model("K4", drive=2.9)
     result = harmonics.survey(
         slab,
         {"ns": 8, "nvpar": 12, "nmu": 4, "vpmax": 4.0},
@@ -691,7 +719,7 @@ def test_parallel_driven_survey():
     for row in rows[1:]:
         assert row["undamped_boundary"]["onset_ratio"] == pytest.approx(onset)
         assert not row["checks"]["undamped onset"]
-        assert row["drive_ratio"] == pytest.approx(2.4 / row["harmonic"])
+        assert row["drive_ratio"] == pytest.approx(2.9 / row["harmonic"])
 
 
 def test_parallel_driven_polarization():
@@ -818,14 +846,14 @@ def test_staggered_landau_exchange(grid):
     z, r, w = landau.velocity(grid)
     energy = (z**2 + r**2).ravel()
     thermal = np.r_[energy - 1.5, 1.5 - energy]
-    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, w, 0.0)
+    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, 0.0)
     assert thermal @ matrix @ thermal / 3 == pytest.approx(landau_reference.rates(me)[1], rel=0.01)
 
     # a unit fractional density perturbation samples the Maxwellian exchange at fixed Coulomb log
     te = 1.5
     temps = np.array([1.0, te])
     p = replace(p, tmp=temps, vthrat=np.sqrt(temps / [1, me]))
-    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, w, 0.0)
+    matrix = Pairs(p, 32).matrix(z[:, 0], r[0], w, 0.0)
     scale = np.sqrt(2) * (14.8 - 0.5 * np.log(0.1) + np.log(te)) / (17.3 - 0.5 * np.log(0.2))
     loss = 2 * np.sqrt(2 / np.pi) * scale * (1 - te) / (me * (1 + te / me) ** 1.5)
     for density in np.eye(2):

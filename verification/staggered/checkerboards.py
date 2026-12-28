@@ -18,7 +18,7 @@ from verification.checkerboard_theory import Polarizations, charge_response
 
 from .chain import Chain
 from .evolution import budgets, summary
-from .grid import split
+from .grid import quadrature, split
 from .operator import Reference
 
 
@@ -45,6 +45,9 @@ class PeriodicDiagnostics(DiagnosticChain):
 
 class Checkerboards:
     """Adapt the shared reference to the registered checkerboard probes."""
+
+    geometry = staticmethod(quadrature)
+    axis_correction = True
 
     def __init__(self, n):
         self.chain = PeriodicDiagnostics(n)
@@ -75,6 +78,7 @@ class Checkerboards:
     @staticmethod
     def probe(chain, method, strength, point, grid, scale, states, shear=0.0):
         g, p, _ = wave_run.setup(point, grid, method, strength, 1, ffun=scale, shear=shear)
+        g = quadrature(g)
         op = Reference(g, p, strength=0.0, constrain_origin=False)
 
         def stage(u):
@@ -115,8 +119,9 @@ def periodic_waves(ns, blocks):
     """Probe the four wave polarizations on every cell of a uniform unfolded chain."""
     chain = PeriodicDiagnostics(ns, blocks)
     n = chain.size
-    waves = Polarizations()
+    waves = Polarizations(axis_correction=True)
     g, p = sbp_slab.slab(n, kx=0.3, mass_ratio=0.04)
+    g = quadrature(g)
     g["ffun"] = g["ffun"] / blocks
     op = Reference(g, replace(p, drive_scale=1.0), strength=0.0, constrain_origin=False)
     basis = jnp.asarray(waves.g.reshape(2, 2, 4, 4))
@@ -214,7 +219,7 @@ def periodic_waves(ns, blocks):
 
 def open_waves(ns, steps):
     """Check both electromagnetic packets using the coupled rate and its physical end work."""
-    meta = orbit_run.configuration("P4", ns=ns)
+    meta = orbit_run.configuration("P4", ns=ns, axis_correction=True)
     g, p, _ = orbit_run.setup(meta)
     op = Reference(g, p, strength=0.0, constrain_origin=False)
     (chain,) = (c for c in op.chains if len(c.path) == meta["blocks"])
@@ -267,6 +272,7 @@ def open_waves(ns, steps):
 def constant_transfer(n, electromagnetic):
     """Check both parities against the local slab bracket including physical ends."""
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=2, ny=2, electromagnetic=electromagnetic)
+    g = quadrature(g)
     links = g["ixplus"].at[:, 1].set(-1)
     sbp_slab.relink(g, links, links)
     op = Reference(g, p, strength=0.0, constrain_origin=False)

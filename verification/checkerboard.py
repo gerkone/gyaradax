@@ -48,6 +48,7 @@ def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1, exp
     w = wave_theory.frequency(point)
     grid = {"ns": ns, "nvpar": 32, "nmu": 32, "vpmax": 4.0}
     geom, p, pre = wave_run.setup(point, grid, method, strength, 1, closure)
+    geom = experiment.geometry(geom)
     vp = np.asarray(geom["vpgr"])[:, None]
     y = 2 * np.asarray(geom["mugr"])[None, :]
     fm = np.exp(-(vp**2) - y) / np.pi**1.5

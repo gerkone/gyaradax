@@ -20,7 +20,7 @@ Each parallel experiment writes one JSON report per grid, including failures. Co
 
 The slab has unit length and $F=1/(2\pi)$, giving unit fundamental transit frequency at reference thermal speed. For each harmonic $0\le j\le\lfloor n_s/2\rfloor$ inject every velocity basis vector. Place its even part at centres with phase $e^{i\theta l}$ and its odd part on faces with phase $e^{i\theta(l-1/2)}$, $\theta=2\pi j/n_s$. Remove the appropriate phase from each output, including $A_\parallel$. Test the remainder over the whole turn before taking the mean. Velocity reversal relates negative and positive harmonics in this nonrotating slab. At even Nyquist the chosen face phase fixes the representative.
 
-[Discrete](response.py) independently builds the midpoint velocity grid, gyroaverages, polarization and Ampère skin term. Let $x=\sqrt{nT w/F_M}\,g$, $V=v_R v_\parallel$, $U$ be the mass-scaled field lift, $D$ the symmetric field diagonal including pressure coupling, $P=D^{-1}U^T$ and $H=I+UP$. Each row of $U$ contains $\sqrt{nT w F_M}\,(Z/T)$ times the active gyroaveraged potentials. The exact-wavenumber finite velocity generator is
+[Discrete](response.py) independently builds the velocity grid with the [corrected perpendicular weights](../staggered/README.md#perpendicular-velocity-quadrature), gyroaverages, polarization and Ampère skin term. Let $x=\sqrt{nT w/F_M}\,g$, $V=v_R v_\parallel$, $U$ be the mass-scaled field lift, $D$ the symmetric field diagonal including pressure coupling, $P=D^{-1}U^T$ and $H=I+UP$. Each row of $U$ contains $\sqrt{nT w F_M}\,(Z/T)$ times the active gyroaveraged potentials. The exact-wavenumber finite velocity generator is
 
 $$
 L_j=-i\left[jVH-\omega_*^T UP\right].

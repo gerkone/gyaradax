@@ -10,6 +10,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification.sbp_slab import evolve, periodic_geometry
+from verification.staggered.grid import quadrature
 from verification.wave_theory import COLLISION_MODES
 
 
@@ -37,6 +38,8 @@ def setup(
         grid["vpmax"],
         ffun,
     )
+    if grid.get("axis_correction"):
+        g = quadrature(g)
     # The circular geometry builder converts k_theta to ky before we set the unit metric.
     g["krho"] = jnp.arange(ny) * point.k if nonlinear else jnp.array([point.k])
     g["kymax"] = g["krho"][-1]
@@ -268,7 +271,7 @@ def collide(
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
 
 
-def run_wave(args, *, substeps=None, integrator=integrate):
+def run_wave(args, *, substeps=None, integrator=integrate, axis_correction=False):
     from verification import wave_theory as wt
 
     nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
@@ -286,6 +289,8 @@ def run_wave(args, *, substeps=None, integrator=integrate):
     ):
         raise ValueError("Invalid grid, damping or timestep safety")
     grid = dict(ns=args.ns, nvpar=nvpar, nmu=args.nmu, vpmax=4.0)
+    if axis_correction:
+        grid["axis_correction"] = True
     config = dict(
         k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
     )

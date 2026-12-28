@@ -20,7 +20,7 @@ from verification import orbit_theory as ot
 
 from .checkerboards import checker
 from .evolution import integrate
-from .grid import VelocityFlux
+from .grid import VelocityFlux, quadrature
 from .identities import identities
 
 
@@ -31,6 +31,7 @@ def regression(c, refine, steps):
     opts.update(strength=0.0, damping="curvature")
     audit = None
     if c.model in ot.CASES:
+        opts["axis_correction"] = True
         per = opts.pop("samples_per_block", None)
         opts.pop("closure", None)
         m = orbit_run.configuration(c.model, **opts)
@@ -46,7 +47,9 @@ def regression(c, refine, steps):
         )
     else:
         opts["ns"] *= refine
-        data = wave_run.run_wave(SimpleNamespace(**opts), substeps=nsub, integrator=integrate)
+        data = wave_run.run_wave(
+            SimpleNamespace(**opts), substeps=nsub, integrator=integrate, axis_correction=True
+        )
     m = data["meta"]
     for entry in [m, *m.get("scan", [])]:
         entry.update(
@@ -67,7 +70,7 @@ def recurrence(n, steps):
     from gyaradax.operators.precompute import stage_coefficients
 
     g, p = sbp_slab.slab(n, kx=1.0, mass_ratio=1.0, sidebands=10)
-    p = replace(p, drive_scale=1.0)
+    g, p = quadrature(g), replace(p, drive_scale=1.0)
     pre = stage_coefficients(g, p)
     x, period, exact = sbp_slab.recurrence_launch(g, p, pre)
 

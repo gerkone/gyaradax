@@ -8,6 +8,7 @@ from gyaradax.geometry import compute_geometry
 from gyaradax.operators.fields import _compute_fields
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification import orbit_theory as ot
+from verification.staggered.grid import quadrature
 from verification.wave_run import integrate
 
 
@@ -21,6 +22,7 @@ def configuration(
     closure="sbp_4_2_linked",
     damping="curvature",
     strength=0.0,
+    axis_correction=False,
     **options,
 ):
     if case not in ot.CASES:
@@ -112,6 +114,8 @@ def configuration(
         vpmax=vpmax,
         **defaults,
     )
+    if axis_correction:
+        meta["axis_correction"] = True
     if case == "M3":
         meta["midplane_support_intervals"] = ot.midplane_intervals(meta)
     return meta
@@ -143,6 +147,8 @@ def setup(m):
     )
     if case.startswith(("M", "T")):
         g.update(mugr=jnp.array([ot.MU]), intmu=jnp.array([2 * jnp.pi]))
+    if m.get("axis_correction"):
+        g = quadrature(g)
     beta_prime = 0.0
     if case != "T1":
         s = g["sgrid"]

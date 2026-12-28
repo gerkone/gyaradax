@@ -13,6 +13,8 @@ from scipy.sparse import csr_matrix
 from gyaradax.operators.collisions import _collision_pairs
 from gyaradax.operators.sbp_landau import _add_rows, _Rings
 
+from .grid import midpoint_weights
+
 
 def weights(nodes, x, radial):
     """Match a local quartic in the cell coordinate, reflecting across the cylindrical axis."""
@@ -217,7 +219,7 @@ class Pairs:
                     raise ValueError("invalid or nonreciprocal Coulomb strength")
                 self.entries.append((i, j, ab / (2 if i == j else 1)))
 
-    def matrix(self, v, r, mass, volume, k_over_b):
+    def matrix(self, v, r, volume, k_over_b):
         """Assemble the stiffness on z=h/F with the velocity measure at one s sample."""
         if (
             len(r) < 2
@@ -225,11 +227,10 @@ class Pairs:
             or not np.allclose(v, -v[::-1])
             or not np.allclose(np.diff(v), v[1] - v[0])
             or not np.allclose(r, (1 + 2 * np.arange(len(r))) * r[0])
-            or not np.all(mass > 0)
             or not np.all(volume > 0)
         ):
             raise ValueError("expected positive midpoint weights on a uniform speed grid")
-        count = mass.size
+        count = volume.size
         width = count * len(self.species)
         result = np.zeros((width, width))
         transfer = np.zeros_like(result)
@@ -238,8 +239,8 @@ class Pairs:
             speed = np.sqrt(2 * t / m)
             nodes.append(
                 [
-                    quartic(v * speed, r * speed, speed, d * w, 1 / m, gauss=q)
-                    for q, w in ((False, mass), (True, volume))
+                    quartic(v * speed, r * speed, speed, d * volume, 1 / m, gauss=q)
+                    for q in (False, True)
                 ]
             )
         for i, j, scale in self.entries:
@@ -281,13 +282,10 @@ class Landau:
         self.matrices = {}
 
     def table(self, g, grid):
-        v, mu, b, w, wr, f = (
-            np.asarray(g[k]) for k in ("vpgr", "mugr", "bn", "intvp", "intmu", "ffun")
-        )
+        v, mu, b, w, f = (np.asarray(g[k]) for k in ("vpgr", "mugr", "bn", "intvp", "ffun"))
         fm = np.asarray(grid.fm).reshape(-1, len(v), len(mu), len(b))[0]
-        weights = fm * w[:, None, None] * wr[:, None] * b
-        r = np.sqrt(2 * mu)
-        volume = fm * w[:, None, None] * (2 * np.pi * r * 2 * r[0])[:, None] * b
+        # the pair form samples local densities, so it keeps the cell volumes
+        volume = fm * w[:, None, None] * midpoint_weights(mu)[:, None] * b
         x, y = np.asarray(g["kxrh"])[:, None], np.asarray(g["krho"])[None, :]
         yy, xy, xx = np.asarray(g["little_g"]).T[:, :, None, None]
         k = np.sqrt(yy * y * y + 2 * xy * x * y + xx * x * x)
@@ -300,7 +298,6 @@ class Landau:
                 self.matrices[key] = self.pairs.matrix(
                     v,
                     np.sqrt(2 * mu * b[s]),
-                    weights[:, :, s],
                     volume[:, :, s],
                     k[s, i, j] / b[s],
                 )

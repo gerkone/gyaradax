@@ -5,6 +5,7 @@ import numpy as np
 
 from verification import orbit_theory as ot
 
+from .grid import quadrature
 from .operator import Reference
 
 
@@ -60,6 +61,7 @@ def identities(n, me, shear, collisions, rotation):
             geom_type=model,
             **({"kappa": ot.KAPPA} if model == "miller" else {}),
         )
+        g = quadrature(g)
         for fields in ("adiabatic", "ES", "A", "B", "AB"):
             label = f"{model} {fields} "
             if fields != "adiabatic":

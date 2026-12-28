@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from verification import wave_run
-from verification.staggered import Reference
+from verification.staggered import Reference, quadrature
 from verification.staggered.grid import split
 
 
@@ -31,6 +31,7 @@ def operator(slab, grid, strength, *, warp=0.0):
     if slab.point.adiabatic and (len(slab.point.species) != 1 or slab.point.beta):
         raise ValueError("The adiabatic solver layout requires one kinetic ion and only phi")
     g, p, _ = wave_run.setup(slab.point, grid, "curvature", 0.0, 1)
+    g = quadrature(g)
     if warp:
         if not abs(warp) < 1:
             raise ValueError("Transit map must be invertible")

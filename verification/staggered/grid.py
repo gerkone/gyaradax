@@ -11,6 +11,30 @@ from gyaradax.operators.precompute import _linear_coefficients
 from gyaradax.operators.sbp_parallel import _kinetic_metric
 
 
+def midpoint_weights(mu):
+    """Return the cell weights of a uniform perpendicular speed grid."""
+    r = np.sqrt(2 * np.asarray(mu))
+    if len(r) < 2 or not np.allclose(r, (2 * np.arange(len(r)) + 1) * r[0], rtol=1e-12, atol=0):
+        raise ValueError("Expected uniform midpoints in perpendicular speed")
+    return 4 * np.pi * r * r[0]
+
+
+def corrected_weights(mu):
+    """Cancel the second and fourth order midpoint errors at the axis with two cell weights."""
+    w = midpoint_weights(mu)
+    w[:2] *= 863 / 960, 2897 / 2880
+    return w
+
+
+def quadrature(g):
+    """Replace midpoint weights by the corrected rule. A single magnetic moment has no rule."""
+    if len(g["mugr"]) == 1:
+        return g
+    if not np.allclose(g["intmu"], midpoint_weights(g["mugr"]), rtol=1e-12, atol=0):
+        raise ValueError("Expected midpoint magnetic moment weights")
+    return dict(g, intmu=jnp.asarray(corrected_weights(g["mugr"])))
+
+
 def split(x):
     mirror = jnp.flip(x, axis=-5)
     return (x + mirror) / 2, (x - mirror) / 2
@@ -37,6 +61,14 @@ class Grid:
 
     def __init__(self, g, p):
         pre = _linear_coefficients(g, p)
+        if p.collisions and len(g["mugr"]) > 1:
+            # the stencil and its moments share the midpoint weak form
+            midpoint = midpoint_weights(g["mugr"])
+            raw = _linear_coefficients(dict(g, intmu=jnp.asarray(midpoint)), p)
+            pre = replace(pre, collisions=raw.collisions)
+            self.collision_scale = jnp.asarray(midpoint / g["intmu"])[:, None, None, None]
+        else:
+            self.collision_scale = 1.0
         if p.adiabatic_electrons:
             w = 1 / (g["bn"] * abs(g["ffun"]))
             tensors = replace(

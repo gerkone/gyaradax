@@ -14,7 +14,7 @@ from gyaradax.operators.sbp_parallel import _paired_velocity
 
 from . import energy
 from .chain import Transport, chains, face_geometry, interpolate
-from .grid import Grid, split
+from .grid import Grid, corrected_weights, split
 
 
 def _apply(matrix, x):
@@ -187,6 +187,10 @@ class Reference:
     def __init__(self, g, p, *, strength, constrain_origin):
         if not _paired_velocity(g):
             raise ValueError("Require reflection-paired nodes and weights")
+        if len(g["mugr"]) > 1 and not np.allclose(
+            g["intmu"], corrected_weights(g["mugr"]), rtol=1e-12, atol=0
+        ):
+            raise ValueError("Require the corrected magnetic moment weights from quadrature")
         if (
             not np.isfinite(strength)
             or strength < 0
@@ -433,7 +437,7 @@ class Reference:
             parts["bracket"] = self.bracket.form(state, h)
         if self.pitch_only:
             parts["collisions"] = tuple(
-                split(collision_term(v, t.pre.collisions))[i]
+                split(collision_term(v, t.pre.collisions))[i] * t.collision_scale
                 for i, (v, t) in enumerate(zip((state[0], h[1]), self.grids, strict=True))
             )
         elif self.tables is not None:

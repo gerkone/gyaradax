@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from verification import coupling
-from verification.staggered import Reference
+from verification.staggered import Reference, quadrature
 
 from .response import Discrete, Slab, model
 
@@ -40,6 +40,7 @@ def triads(n, *, zonal, em):
     """Check all signed parents against the sampled product and its Galerkin truncation."""
     width, ny = (2, 2) if zonal else (1, 3)
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=width, ny=ny, electromagnetic=em)
+    g = quadrature(g)
     op = Reference(g, p, strength=0.0, constrain_origin=False)
     basis = parents(g)
     ky = 0.8 / (ny - 1)

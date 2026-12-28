@@ -8,6 +8,7 @@ from scipy.special import i0e, i1e
 
 from verification import wave_theory as wt
 from verification.checkerboard_theory import drift_response
+from verification.orbit_theory import axis_factors
 
 FIELDS = ("phi", "apar", "bpar")
 
@@ -88,7 +89,7 @@ class Discrete:
         self.vmax = vmax
         x = ((2 * np.arange(nv) + 1) / nv - 1)[:, None] * vmax
         r = (np.arange(nm) + 0.5) * vmax / nm
-        w = 4 * np.pi * r * vmax**2 / (nv * nm)
+        w = 4 * np.pi * r * vmax**2 / (nv * nm) * axis_factors(nm)
         fm = np.exp(-x * x - r * r) / np.pi**1.5
         data = []
         p, c, d = point.adiabatic, 0.0, 0.0

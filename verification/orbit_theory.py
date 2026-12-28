@@ -244,9 +244,25 @@ def grid(meta):
     return s, v, mu
 
 
+def axis_factors(nm):
+    """Solve the end correction of the midpoint rule for the weights of the first two cells.
+
+    With cells of width h, the integral of 2 r G(r**2) needs the added weights d of the
+    two cells to satisfy sum(d) = -1/12 and sum(d * (r / h)**2) = 7/480 in units of h**2.
+    """
+    if nm < 2:
+        raise ValueError("The axis correction requires two perpendicular cells")
+    r = np.array([0.5, 1.5])
+    factors = np.ones(nm)
+    factors[:2] += np.linalg.solve(np.stack((np.ones(2), r**2)), [-1 / 12, 7 / 480]) / (2 * r)
+    return factors
+
+
 def packet_waves(meta):
     mu = grid(meta)[2]
     weights = 2 * np.pi * np.sqrt(2 * mu) * meta["vpmax"] / meta["nmu"]
+    if meta.get("axis_correction"):
+        weights *= axis_factors(len(mu))
     return list(characteristics(0.3, 0.04, 0.01, mu, weights))
 
 
