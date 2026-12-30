@@ -34,7 +34,6 @@ def curvature_weights(weight, shape):
 
 def _row_taps(weight, sbp):
     """Build the four off-centre taps of -N^-1 L^T C L across reciprocal links."""
-    weight = curvature_weights(weight, (len(sbp.norm), *sbp.active.shape))
     rows = jnp.where(sbp.active, weight, 0)
     halo = jnp.concatenate((_linked(rows[-1:], sbp.minus), rows, _linked(rows[:1], sbp.plus)))
     return jnp.stack(_curvature_taps(replace(sbp, curvature_rows=halo))) / sbp.norm
@@ -98,24 +97,48 @@ def precompute_curvature(geometry, params, pre, weight):
         Compact JAX factors for the regular modes. The Fourier origin has zero rate.
     """
     sbp = pre.sbp
+    weight = curvature_weights(weight, (len(sbp.norm), *sbp.active.shape))
+    if params.physics.non_linear:
+        iy = pre.grid.iyzero
+        if abs(np.ravel(geometry["krho"])[iy]) < 1e-10 and not np.array_equal(
+            weight[:, :, iy], weight[:, ::-1, iy]
+        ):
+            raise ValueError("Nonlinear curvature weights must be even in kx at ky=0")
     taps = _row_taps(weight, sbp)
+    profile_rows = weight[:, :1, :1]
+    shared_rows = None
+    if np.all(weight == profile_rows):
+        shared_rows = np.concatenate((profile_rows[-1:], profile_rows, profile_rows[:1]))
     v = np.asarray(geometry["vpgr"]).ravel()
     velocity_mass = np.asarray(geometry["intvp"]).ravel() * np.exp(v**2)
-    even = np.asarray(pre.fields.field_vp).ravel() / np.sqrt(velocity_mass)
-    profiles = [even]
-    if params.physics.nlapar:
-        current = np.asarray(pre.fields.apar_v_weight).reshape(-1, len(v))
-        profiles.append(
-            current[np.argmax(np.linalg.norm(current, axis=1))] / np.sqrt(velocity_mass)
-        )
-    profile = np.linalg.qr(np.stack(profiles, axis=1))[0]
+    charge = np.asarray(pre.fields.field_vp).ravel()
     nmu = sbp.mass.shape[-4]
     nsp = int(np.prod(sbp.mass.shape[:-5]))
     even_fields = 1 + int(params.physics.nlbpar)
     even_rank = min(nsp * nmu, even_fields)
     rank = even_rank + int(params.physics.nlapar)
+    weights = [charge]
+    ratios = np.ones((nsp, 1 + int(params.physics.nlapar)))
+    if params.physics.nlapar:
+        current = np.asarray(pre.fields.apar_v_weight).reshape(nsp, len(v))
+        # each species uses a scalar multiple of the same current quadrature
+        reference = current[np.argmax(np.linalg.norm(current, axis=1))]
+        pivot = np.argmax(abs(reference))
+        if reference[pivot] != 0:
+            np.divide(
+                reference[pivot], current[:, pivot], out=ratios[:, 1], where=current[:, pivot] != 0
+            )
+            weights.append(reference)
+        else:
+            # no current response at zero beta
+            ratios[:, 1] = 0
+            weights.append(v * charge)
+    profile, triangular = np.linalg.qr(np.stack(weights, axis=1) / np.sqrt(velocity_mass[:, None]))
+    # E^T sqrt(M_v) = R^-T W^T for the weighted charge and current columns W
+    transforms = np.linalg.solve(triangular.T, np.eye(len(weights))) * ratios[:, None, :]
+    lift = profile.T / np.sqrt(velocity_mass)
     shape = taps.shape[1:]
-    basis = np.zeros((nsp, len(profiles), nmu, rank, *shape))
+    basis = np.zeros((nsp, len(weights), nmu, rank, *shape))
     root = np.zeros((rank, rank, *shape))
     inverse = np.zeros_like(root)
     cells = _mode_response(pre, params, sbp.mass, sbp.maxwell)
@@ -166,7 +189,9 @@ def precompute_curvature(geometry, params, pre, weight):
             ).T
     if surface is not None:
         surface_root = np.sqrt(1 + np.sum(surface**2 * np.asarray(sbp.norm), axis=(0, 1)))
-    factors = CurvatureFactors(profile, basis, root, inverse, taps, surface, surface_root)
+    factors = CurvatureFactors(
+        profile, transforms, lift, basis, root, inverse, taps, shared_rows, surface, surface_root
+    )
     return jax.tree.map(jnp.asarray, factors)
 
 
@@ -184,6 +209,29 @@ def _transform(m, factors, norm, *, inverse=False):
     return m
 
 
+def curvature_stencil(f, sbp, factors):
+    return sum(t * (u - f) for t, u in zip(factors.taps, _neighbours(f, sbp)))
+
+
+def curvature_correction(compact, sbp, factors):
+    """Apply the field projection and its complement in reduced mass coordinates."""
+
+    def spatial(f):
+        return curvature_stencil(f, sbp, factors)
+
+    def project(y):
+        return jnp.sum(factors.basis * y[:, :, :, None], axis=(0, 1, 2))
+
+    def lift(m):
+        return jnp.sum(factors.basis * m, axis=3)
+
+    m = project(compact)
+    field = lift(m)
+    energy = lift(_transform(m, factors, sbp.norm))
+    damped = _transform(project(spatial(energy)), factors, sbp.norm, inverse=True)
+    return -spatial(field) + lift(damped - project(spatial(compact - field)))
+
+
 def curvature_rate(g, sbp, factors):
     """Apply projected curvature to mixed g, with no origin or physical face penalty.
 
@@ -192,23 +240,10 @@ def curvature_rate(g, sbp, factors):
     - B^T R (y - B m))]. Only the first term needs a distribution stencil.
     """
 
-    def spatial(f):
-        return sum(t * (u - f) for t, u in zip(factors.taps, _neighbours(f, sbp)))
-
-    def project(y):
-        return jnp.einsum("admr...,adm...->r...", factors.basis, y)
-
-    def lift(m):
-        return jnp.einsum("admr...,r...->adm...", factors.basis, m)
-
     mass_root = jnp.sqrt(sbp.mass)
     x = mass_root * g
     full = x.reshape(-1, *x.shape[-5:])
     compact = jnp.einsum("vd,avm...->adm...", factors.profile, full)
-    m = project(compact)
-    field = lift(m)
-    energy = lift(_transform(m, factors, sbp.norm))
-    damped = _transform(project(spatial(energy)), factors, sbp.norm, inverse=True)
-    correction = -spatial(field) + lift(damped - project(spatial(compact - field)))
+    correction = curvature_correction(compact, sbp, factors)
     lifted = jnp.einsum("vd,adm...->avm...", factors.profile, correction)
-    return (spatial(x) + lifted.reshape(x.shape)) / mass_root
+    return (curvature_stencil(x, sbp, factors) + lifted.reshape(x.shape)) / mass_root

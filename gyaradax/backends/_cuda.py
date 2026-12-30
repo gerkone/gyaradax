@@ -118,6 +118,10 @@ class CUDAOps(SolverOps):
     def linear_rhs(self, df, phi, params, apar=None, bpar=None):
         if df.ndim not in (5, 6):
             raise ValueError(f"linear_rhs: expected df with ndim 5 or 6, got {df.ndim}")
+        sbp = self.pre.sbp
+        if apar is None and sbp is not None and sbp.projected is not None and sbp.skin_q is not None:
+            # the prepared electromagnetic projection still needs the current moment
+            apar = jnp.zeros(df.shape[-3:], dtype=df.dtype)
         moments = stage_moments(df, self.pre)
         return self._linear(df, (phi, apar, bpar), moments, params, mixed=False)
 

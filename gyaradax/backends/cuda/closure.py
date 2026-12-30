@@ -56,6 +56,7 @@ class Closure:
         damping: Coefficient of the volume damping.
         boundary: Open boundary of the SBP closure, None for the native closure.
         projection: Projected damping of the native closure, or None.
+        curvature: Optional mode-dependent taps, reduced lifts and velocity profiles for SBP.
     """
 
     maxwell: jax.Array
@@ -68,6 +69,7 @@ class Closure:
     damping: float = 0.0
     boundary: OpenBoundary | None = None
     projection: ProjectedDamping | None = None
+    curvature: tuple[jax.Array | None, jax.Array, jax.Array] | None = None
 
 
 def real(x):

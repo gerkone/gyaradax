@@ -51,6 +51,13 @@ struct Projection {
     VelocityFactor damp;
 };
 
+struct EnergyProjection {
+    // diagonal and four off-centre taps, then one lift per profile and the skin correction
+    const double *taps;
+    const Z *fields;
+    const double *profiles;
+};
+
 struct Measurement {
     view<const double, coeff_index, 2> weights;
     view<const double, mode_index> parseval;
@@ -87,7 +94,8 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.upwind(), Upwind> up;
     [[no_unique_address]] OptionalField<N.curvature(), gyro_view<const Z>> projected;
     [[no_unique_address]] OptionalField<N.speed(), SpeedMoment> speed;
-    [[no_unique_address]] OptionalField<N.projected, Projection> projection;
+    [[no_unique_address]] OptionalField<N.source_projection(), Projection> projection;
+    [[no_unique_address]] OptionalField<N.energy_projection(), EnergyProjection> curvature;
     // two planes of physical f below and above a block of a split velocity grid
     [[no_unique_address]] OptionalField<N.native, const Z *> halo;
     const Z *__restrict__ g;
@@ -103,7 +111,7 @@ template <VolumeTerms N> struct Volume {
     [[no_unique_address]] OptionalField<N.has_apar, GyroFactor> bessel;
     [[no_unique_address]] OptionalField<N.has_apar, VelocityFactor, 1> vfac;
     [[no_unique_address]] OptionalField<N.has_apar && rk, VelocityFactor, 2> ampere_v;
-    [[no_unique_address]] OptionalField<N.has_apar && rk, GyroFactor, 3> ampere_gyro;
+    [[no_unique_address]] OptionalField<N.has_apar && rk && !N.energy_projection(), GyroFactor, 3> ampere_gyro;
     [[no_unique_address]] OptionalField<N.has_apar, bool> mixed;
     view<const double, coeff_index, volume_coeffs> coeff;
     view<const double, coeff_index, volume_taps> taps;
@@ -182,6 +190,15 @@ __device__ __forceinline__ Z upwind_stream(Z orbit, double2 sp89, double damping
     Z flux = axpy(diff(corr.template get<-2>(), corr.template get<1>()), 3,
                   diff(corr.template get<0>(), corr.template get<-1>()));
     return axpy(orbit, -damping, flux);
+}
+
+template <stencil::WindowFor<stencil::Stream5> Window>
+__device__ __forceinline__ Z projected_stream(Z orbit, Window field, const double *w, size_t stride) {
+    orbit = axpy(orbit, w[0], field.template get<0>());
+    orbit = axpy(orbit, w[stride], field.template get<-2>());
+    orbit = axpy(orbit, w[2 * stride], field.template get<-1>());
+    orbit = axpy(orbit, w[3 * stride], field.template get<1>());
+    return axpy(orbit, w[4 * stride], field.template get<2>());
 }
 
 struct FaceCell {

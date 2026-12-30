@@ -124,8 +124,11 @@ def specialization(manifest, tile, apar, rk, collisions):
     """Match the complete template axes relevant to each production sweep."""
     conserve = collisions and manifest["conserve"]
     measured = False
-    flags = (apar, rk, collisions, conserve, measured, manifest["native"], manifest["projected"])
+    flags = (
+        apar, rk, collisions, conserve, measured,
+        manifest["native"], manifest["projected"], manifest["mode_taps"],
+    )
     terms = ", ".join([str(manifest["rank"]), *(str(bool(flag)).lower() for flag in flags)])
     prefix = f"sbp::sbp_volume<stencil::VolumeTerms{{{terms}}}, "
-    suffix = f">, {tile['register_floor']}, {tile['launch_bound_blocks']}, stencil::SmResources> >"
+    suffix = f">, {tile['register_floor']}, {tile['schedule_blocks']}, stencil::SmResources> >"
     return prefix, suffix

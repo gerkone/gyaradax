@@ -297,6 +297,8 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
             projected = replace(
                 projected,
                 profile=layout(table.projected.profile, ("vp",)),
+                from_moments=layout(table.projected.from_moments, ("sp",)),
+                lift=layout(table.projected.lift, (None, "vp")),
                 basis=layout(table.projected.basis, ("sp", None, "mu")),
             )
         sbp = replace(
@@ -326,7 +328,7 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
             curvature_rows=layout(table.curvature_rows, phase),
             skin_q=layout(table.skin_q, phase),
             skin_t=layout(table.skin_t, phase),
-            skin_speed_q=layout(table.skin_speed_q, phase),
+            skin_damping=layout(table.skin_damping, phase),
             skin_conserved=layout(table.skin_conserved, (None, *sp)),
             mu_basis=layout(table.mu_basis, (None, "sp", "mu")),
             volume_basis=layout(table.volume_basis, ("sp", "mu")),

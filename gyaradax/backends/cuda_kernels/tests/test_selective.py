@@ -15,8 +15,8 @@ def main(bundle, family, sm):
         "ds": ("electrostatic::Electrostatic", "1,1,0,16,0", "1,0,0,16,0", "linear_rhs_ds_kernel"),
         "sbp": (
             "sbp::VolumeSweep",
-            "2,1,1,1,1,1,1,0,0",
-            "0,1,1,0,0,0,0,1,1",
+            "2,1,1,1,1,1,1,0,0,0",
+            "0,1,1,0,0,0,0,1,1,0",
             "sbp_volume_measured",
         ),
     }

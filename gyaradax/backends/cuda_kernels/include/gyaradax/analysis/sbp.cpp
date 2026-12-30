@@ -82,15 +82,16 @@ const char* variant_name(SolveVariant variant) {
 
 int main() try {
     int ns, nk, na, nv, nm, rank, ke, ko, poles, sm;
-    bool upwind, collisions, apar, conserve, paired, face_paired, native, projected;
+    bool upwind, collisions, apar, conserve, paired, face_paired, native, projected, mode_taps;
     int nf, face_rank;
     SharedMemory shared;
     require(bool(std::cin >> ns >> nk >> na >> nv >> nm >> rank >> upwind
                  >> collisions >> apar >> conserve >> paired >> ke >> ko >> poles >> sm
                  >> shared.per_sm >> shared.per_block >> shared.reserved
-                 >> nf >> face_rank >> face_paired >> native >> projected), "Invalid SBP parameters");
+                 >> nf >> face_rank >> face_paired >> native >> projected >> mode_taps), "Invalid SBP parameters");
     require(!native || !(upwind || nf || face_rank), "The native closure has no open faces or poles");
-    require(native || !projected, "Only the native closure projects its damping");
+    require(!upwind || !projected, "Upwinding does not project curvature");
+    require(!mode_taps || (projected && !native), "Mode taps require projected SBP curvature");
     require(ns >= (native ? VolumeTile<VolumeTerms{0, false, true, false, false, false, true}>::min_extent : sbp::min_cells) && nk > 0 && na > 0 && nv > 0 && nm > 0 &&
             int64_t(na) * nm <= SmResources::max_grid_yz &&
             int64_t(ns) * nk <= INT_MAX / (na * nm) &&
@@ -169,7 +170,7 @@ int main() try {
              << R"(,"correction_loads":)" << (upwind ? ns * nk + sweep.corrections : 0);
     };
     auto with_terms = [&](bool coll, bool rk, auto visit) {
-        dispatch_volume({rank, apar, rk, coll, conserve, false, native, projected}, visit);
+        dispatch_volume({rank, apar, rk, coll, conserve, false, native, projected, mode_taps}, visit);
     };
     with_terms(collisions, true, [&]<VolumeTerms N>() {
         using Family = VolumeFamily<N>;
@@ -193,6 +194,7 @@ int main() try {
         comma = true;
         cout << R"({"collisions":)" << N.collisions << R"(,"moments":)" << N.moments()
              << R"(,"register_floor":)" << S::register_floor
+             << R"(,"schedule_blocks":)" << S::blocks
              << R"(,"launch_bound_threads":)" << S::threads
              << R"(,"launch_bound_blocks":)" << VolumePolicy<N, S>::launch_blocks(sm)
              << R"(,"capacity":)" << S::capacity(shared, S::threads, resident) << ',';

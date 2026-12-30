@@ -14,6 +14,10 @@ template <class Run>
 auto dispatch_volume(VolumeTerms terms, Run run) {
     return stencil::specialize([&]<bool Apar, bool RK, bool Coll, bool Conserve, bool Measured>() {
         constexpr bool conserving = Coll && Conserve, measuring = RK && Measured;
+        if (terms.mode_taps)
+            return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring, false, true, true}>();
+        if (terms.projected && !terms.native)
+            return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring, false, true}>();
         if (terms.projected)
             return run.template operator()<VolumeTerms{0, Apar, RK, Coll, conserving, measuring, true, true}>();
         if (terms.native)
@@ -47,7 +51,8 @@ struct HeldFields {
     static constexpr int damped = projected + N.curvature();
     // the next plane of both magnetic moment neighbours, their fields and the conserved rates,
     // then the gyroaveraged fields of the measured slope
-    static constexpr int neighbours = damped + 2 * N.projected;
+    static constexpr int neighbours = damped + 2 * N.source_projection()
+        + N.energy_projection() * (1 + 2 * N.has_apar);
     static constexpr int neighbour_skins = neighbours + 2 * N.collisions;
     static constexpr int conserved = neighbour_skins + 2 * (N.collisions && N.has_apar);
     static constexpr int slope = conserved + 2 * N.conserve;
@@ -189,6 +194,7 @@ inline constexpr int target_sm = 0;
 template <VolumeTerms N, class Schedule>
 struct VolumePolicy {
     static constexpr int launch_blocks(int sm) {
+        if constexpr (N.mode_taps) return N.collisions ? 1 : Schedule::blocks - 1;
         return Schedule::blocks - int(sm == 103 && N.collisions);
     }
 };

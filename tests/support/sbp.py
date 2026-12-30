@@ -78,6 +78,12 @@ def _case(
     return geom, params, pre, create_ops(pre, params)
 
 
+def _mode_weights(shape):
+    weight = np.random.default_rng(413).uniform(0.1, 1, shape)
+    weight[..., 0] = (weight[..., 0] + weight[:, ::-1, 0]) / 2
+    return weight
+
+
 def _state(pre):
     rng = np.random.default_rng(42)
     shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)

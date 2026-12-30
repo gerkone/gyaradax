@@ -41,8 +41,8 @@ def stage_moments(df, pre):
         pre: Precomputed coefficients.
 
     Returns:
-        ``(charge, adjoint, speed, conserved)``: the charge, the SBP adjoint moment, the
-        charge weighted by the speed of the damping, and the rates of the conserving
+        ``(charge, adjoint, damping, conserved)``: the charge, the SBP adjoint moment, the
+        speed-weighted charge or unaveraged projected current, and the rates of conserving
         collisions. Moments that the closure does not use are None.
     """
     if pre.sbp is not None:
@@ -58,7 +58,7 @@ def skin_moments(moments, apar, pre):
     """Moments of physical f = g + K A_parallel from those of the evolved g."""
     if pre.sbp is not None:
         sbp = pre.sbp
-        skin = (sbp.skin_q, sbp.skin_t, sbp.skin_speed_q, sbp.skin_conserved)
+        skin = (sbp.skin_q, sbp.skin_t, sbp.skin_damping, sbp.skin_conserved)
     else:
         skin = pre.native.skin
     return tuple(None if m is None else m + k * apar for m, k in zip(moments, skin, strict=True))
@@ -66,12 +66,15 @@ def skin_moments(moments, apar, pre):
 
 def stage_carry(dg, params, pre):
     """Contract the evolved g once: its moments and, with A_parallel, the Ampère current."""
+    moments = stage_moments(dg, pre)
     current = None
-    if params.physics.nlapar:
+    if params.physics.nlapar and pre.sbp is not None and pre.sbp.projected is not None:
+        current = jnp.sum(moments[2] * pre.fields.apar_gyro_weight, axis=(0, 1, 2))
+    elif params.physics.nlapar:
         g = dg[None] if dg.ndim == 5 else dg
         weight = pre.fields.apar_v_weight * pre.fields.apar_gyro_weight
         current = parallel_moment(g, weight, axis=(0, 1, 2))[0, 0, 0]
-    return stage_moments(dg, pre), current
+    return moments, current
 
 
 def projected_carry(dg, params, pre, carry):

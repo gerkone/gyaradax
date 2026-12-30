@@ -38,6 +38,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     auto conserved = layout.input<Z>();
     auto damped = layout.input<Z>();
     auto damp = layout.input<double>();
+    auto curvature = layout.input<double>();
+    auto lift = layout.input<Z>();
+    auto profiles = layout.input<double>();
     auto halo = layout.input<Z>();
     auto out = layout.output(), stage = layout.output(), q = layout.output(), t = layout.output();
     auto speed_q = layout.output(), current = layout.output();
@@ -98,8 +101,11 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(field, 2 * reduced);
         check(adjoint, N.sbp() ? reduced : 0);
         check(projected, N.curvature() ? reduced : 0);
-        check(damped, N.projected ? 4 * reduced : 0);
-        check(damp, N.projected ? size_t(na) * nv : 0);
+        check(damped, N.source_projection() ? 4 * reduced : 0);
+        check(damp, N.source_projection() ? size_t(na) * nv : 0);
+        check(curvature, N.mode_taps ? 5 * reduced : 0);
+        check(lift, N.energy_projection() ? (1 + 2 * N.has_apar) * reduced : 0);
+        check(profiles, N.energy_projection() ? (1 + N.has_apar) * size_t(nv) : 0);
         const bool has_halo = check(halo, N.native ? 4 * cells * nk : 0, true);
         check(apar, N.has_apar ? ns * nk : 0);
         check(face, size_t(na) * nv * face_rank * nf);
@@ -112,7 +118,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
         check(bessel, N.has_apar ? reduced : 0);
         check(vfac, N.has_apar ? size_t(na) * nv : 0);
         check(ampere_v, N.has_apar && rk ? size_t(na) * nv : 0);
-        check(ampere_gyro, N.has_apar && rk ? reduced : 0);
+        check(ampere_gyro, N.has_apar && rk && !N.energy_projection() ? reduced : 0);
         check(coeff, volume_coeffs * count);
         check(taps, volume_taps * count);
         check(spatial, 2 * N.stream_width() * count);
@@ -184,7 +190,9 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 if (has_speed) v.speed.value.speed = {speed(b)};
                 if (rk && has_speed) v.speed.value.charge = speed_q(b);
             }
-            if constexpr (N.projected) {
+            if constexpr (N.energy_projection())
+                v.curvature.value = {curvature(b), lift(b), profiles(b)};
+            if constexpr (N.source_projection()) {
                 const Z *fields = damped(b);
                 v.projection.value = {{fields}, {fields + 2 * reduced}, {damp(b)}};
             }
@@ -194,7 +202,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 v.vfac.value = {vfac(b)};
                 if constexpr (rk) {
                     v.ampere_v.value = {ampere_v(b)};
-                    v.ampere_gyro.value = {ampere_gyro(b)};
+                    if constexpr (!N.energy_projection()) v.ampere_gyro.value = {ampere_gyro(b)};
                     v.current.value = current(b);
                 }
             }
@@ -258,7 +266,7 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
                 return ffi::Error::InvalidArgument("measured SBP sweeps use the wide layout");
             } else {
                 using Recipe = VolumeSweep<N.upwind_rank, N.has_apar, rk, N.collisions, N.conserve, wide, N.measured,
-                                           N.native, N.projected>;
+                                           N.native, N.projected, N.mode_taps>;
                 static_assert(std::is_same_v<typename Recipe::Schedule, Schedule>);
                 return launch_status(prepare_recipe(submit, launch(plan), Recipe{}, bind));
             }
@@ -269,8 +277,11 @@ ffi::Error volume(Submit& submit, ffi::RemainingArgs args, ffi::RemainingRets re
     if (conserve && !fused) return ffi::Error::InvalidArgument("conservation needs fused collisions");
     const bool has_apar = layout.size(apar), measured = layout.size(metric);
     if (measured && !is_rk) return ffi::Error::InvalidArgument("measurement needs an RK stage");
-    const bool project = native && layout.size(damp);
-    return dispatch_volume({upwind_rank, has_apar, is_rk, fused, conserve, measured, native, project}, run);
+    const bool mode_taps = layout.size(curvature);
+    if ((mode_taps || layout.size(profiles)) && (native || upwind_rank))
+        return ffi::Error::InvalidArgument("projected curvature requires SBP curvature");
+    const bool project = native ? layout.size(damp) : layout.size(profiles);
+    return dispatch_volume({upwind_rank, has_apar, is_rk, fused, conserve, measured, native, project, mode_taps}, run);
 }
 } // namespace
 

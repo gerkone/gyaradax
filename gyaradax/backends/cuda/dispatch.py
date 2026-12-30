@@ -93,6 +93,8 @@ def resolve(
             return ExecutionPlan(rk, LinearStrategy.DS, coll, bracket, parallel, execution)
         diagnostics = (f"linear_arith='ds' falls back to fp64: {reason}",)
 
+    if pre.sbp is not None and pre.sbp.projected is not None:
+        diagnostics += ("Projected curvature uses explicit row weights on regular modes.",)
     coll = volume_collisions(params, pre)
     return ExecutionPlan(
         RKStrategy.VOLUME, LinearStrategy.VOLUME, coll, bracket, parallel, execution, diagnostics

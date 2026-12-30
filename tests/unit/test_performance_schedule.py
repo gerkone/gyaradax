@@ -46,6 +46,7 @@ def inputs(ns=47, nk=35, **changes):
         "reserved": 1024,
         "native": False,
         "projected": False,
+        "mode_taps": False,
     }
     return args | changes
 
@@ -232,3 +233,15 @@ def test_sm103_launch_bounds_share_tile_capacity():
     for h, b in zip(hopper, blackwell, strict=True):
         assert b["launch_bound_blocks"] == h["launch_bound_blocks"] - int(h["collisions"])
         assert b["capacity"] == h["capacity"]
+
+
+@pytest.mark.parametrize("mode_taps", [False, True])
+def test_projected_sweep_schedules(mode_taps):
+    args = inputs(upwind=False, rank=0, projected=True, mode_taps=mode_taps, conserve=True)
+    plan = sbp_manifest(**args)
+    for tile in plan["volume_choices"]:
+        assert tile["moments"] in (0, 5 if tile["collisions"] else 3)
+        blocks = tile["schedule_blocks"]
+        assert blocks == (2 if tile["wide"] else 3)
+        expected = 1 if tile["collisions"] else blocks - 1
+        assert tile["launch_bound_blocks"] == (expected if mode_taps else blocks)

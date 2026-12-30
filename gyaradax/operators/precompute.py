@@ -230,11 +230,9 @@ def stage_coefficients(geometry, params, *, curvature_weight=None) -> GKPre:
     mesh = build_mesh(params.execution)
     scheme = params.numerics.parallel
     if curvature_weight is not None and (
-        not isinstance(scheme, SBP)
-        or scheme.damping is not SBPDamping.CURVATURE
-        or params.execution.backend is not Backend.JAX
+        not isinstance(scheme, SBP) or scheme.damping is not SBPDamping.CURVATURE
     ):
-        raise ValueError("curvature_weight requires backend='jax' and sbp_damping='curvature'")
+        raise ValueError("curvature_weight requires sbp_damping='curvature'")
     if not isinstance(scheme, SBP):
         if mesh is not None:
             return sharded_coefficients(geometry, params, mesh)
