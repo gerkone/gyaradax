@@ -6,8 +6,8 @@
 |---|---|
 | [run](run.py) | Evolve a STEP perturbation and track the mode in time |
 | [linear](checks/spectra.py) | Estimate eigenpairs with restarted Arnoldi |
-| [nodal](checks/driver.py) | Check energy identities, waves, packets and the bracket on the staggered arrays |
-| [parallel](checks/parallel/README.md) | Compare against independent predictions for harmonic response, transit and triads |
+
+`python -m verification.staggered.checks` runs the [verification suite](#verification) on this operator.
 
 ## STEP time evolution
 
@@ -59,33 +59,24 @@ The nonlinear bracket follows `GKParams.mixed_precision`. Set `p = dataclasses.r
 
 ## Verification
 
-The [suite](../README.md) runs its orbits, waves and checkerboards with the staggered scheme through [the adapter](checks/adapter.py). The two damping strengths are the operator options and default to zero.
+`python -m verification.staggered.checks` is the command of the [suite](../INTERFACE.md) with the staggered scheme as default operator. It runs the shared orbits, waves and checkerboards through [the adapter](checks/adapter.py) and adds the [cases](checks/cases.py) that need the staggered arrays. The two damping strengths are operator options and default to zero.
 
 ```sh
 export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
-staggered=verification.staggered.checks.adapter:Staggered
-python -m verification run P2 P4 K4 CB7 recurrence --operator $staggered
-python -m verification run K4 --operator $staggered --options closure=1.25 spatial=0.0025
+python -m verification.staggered.checks list
+python -m verification.staggered.checks run P2 P4 K4 CB7 recurrence
+python -m verification.staggered.checks run K4 carrier --options closure=1.25 spatial=0.0025
+python -m verification.staggered.checks run identities --refine ns --grids 17 --set me=0.04 collisions=True
 ```
 
-The adapter estimates the RK4 limit from the staggered right-hand side with the same probe as the production timestep. CB2 to CB5 probe a collocated distribution and do not apply. CB6 and CB9 have no reference for the spatial damping and report the case as unresolved if it is on. The odd part is interpolated to the centres for observation, so the opposite wave of P4 is an accuracy error here and not an identity.
-
-Use `nodal` for the cases that need the staggered arrays and `parallel` for the [independent surveys](checks/parallel/README.md). Their default velocity damping strengths are 0 and 1 respectively. Both use zero spatial damping by default.
-
-```sh
-out=$(mktemp -d)
-python -m verification.staggered nodal identities waves packets transfer --out "$out"
-python -m verification.staggered nodal identities --ns 17 --set me=0.04 collisions=True --out "$out/collisions"
-python -m verification.staggered nodal carrier --closure 1.25 --spatial 0.0025 --out "$out/damped"
-```
-
-[The nodal driver](checks/driver.py) prints the report of the suite and writes one JSON file per case. It exits nonzero for a broken identity or an unresolved case. `--ns` replaces the grids, `--grid` other resolutions and `--set` the physics.
+The adapter estimates the RK4 limit from the staggered right-hand side with the same probe as the production timestep. CB2 to CB5 probe a collocated distribution and are left out. CB6 and CB9 have no reference for the spatial damping and report the case as unresolved if it is on. The odd part is interpolated to the centres for observation, so the opposite wave of P4 is an accuracy error here and not an identity.
 
 * `identities` reports the largest error over circular and Miller geometry with five field choices. It checks the projected state and rate, work, reciprocity, topology and the moments of the bracket interpolation and its adjoint. The defaults use 3 by 3 perpendicular indices, 10 by 6 velocity nodes, shear 0.4, beta 0.01, mass ratio 0.0002724486 and zero gradients. The check fixes the velocity and parallel strengths at 1 and uses GX perpendicular damping with $D=0.05$ and $R/a=3$. Set `shear=0` for closed paths only and `vcor` for rotation. `collisions=True` uses the full pair operator at frequency 0.03.
 * `waves` replaces CB2 to CB4 on closed lines, without damping. Harmonics are exact eigenvectors here, so the transit error is an identity.
 * `packets` replaces CB5. It launches both electromagnetic packets on the staggered arrays, without damping, and accounts for their energy. The budget error comes from the timestep and falls with `steps`, the RK4 steps per cell crossing.
 * `carrier` compares the alternating CB1 launch with the exact finite velocity generator at the cutoff, advanced by the same RK4 polynomial. It needs an even grid. The alternating profile has no null mode in this scheme.
 * `transfer` checks constant parallel profiles against the local slab bracket with periodic zonals and open nonzonal modes, in electrostatics and with both magnetic fields.
+* `harmonics`, `onset`, `transit` and `triads` compare the [parallel dynamics](checks/parallel/README.md) with independent predictions.
 
 ## Reduced linear spectra
 

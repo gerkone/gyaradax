@@ -12,11 +12,11 @@ from gyaradax.core.params import gkparams_from_config, load_config
 from gyaradax.geometry.geom import compute_geometry_from_config
 from gyaradax.interop.case import case_from_config, config_from_case
 from gyaradax.solver.krylov import slice_ky_geometry
+from verification.__main__ import provenance
 from verification.staggered import Nodal
 from workflows.comparisons import step
 
 from .core.velocity import quadrature
-from .report import provenance
 
 CASES = ("543", "775", "cbc_ad", "cbc_ke", "mtm", "hybrid")
 COMPARISONS = Path(step.__file__).parent
@@ -157,6 +157,9 @@ def even_fraction(x):
 
 def configure(parser, cases):
     parser.add_argument("case", choices=cases)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--closure", type=float, default=0.0, help="velocity damping strength")
+    parser.add_argument("--spatial", type=float, default=0.0, help="spatial damping strength")
     parser.add_argument(
         "--grid", nargs=4, metavar=("NS", "TURNS", "NVPAR", "NMU"), type=int, required=True
     )
@@ -176,12 +179,15 @@ def prepare(args, parser):
         parser.error("need NS >= 8, positive odd TURNS, NVPAR >= 4 and NMU >= 2")
     if not (0 < args.dt < np.inf and args.seed >= 0 and min(args.steps, args.workers) > 0):
         parser.error("need a positive timestep, step and worker counts, and nonnegative seed")
+    if not all(0 <= x < np.inf for x in (args.closure, args.spatial)):
+        parser.error("damping strengths must be finite and nonnegative")
     with jax.default_device(jax.devices("cpu")[0]):
         cfg, comparison = configuration(args.case, args.grid, getattr(args, "archive", None))
     cfg.solver.update(dt=args.dt, n_steps=args.steps)
     op, order = build(cfg, args.closure, args.spatial, workers=args.workers)
     report = {
         **provenance(),
+        "operator": "staggered",
         "parameters": vars(args).copy(),
         "origin": "absent",
         "parallel": "open staggered",

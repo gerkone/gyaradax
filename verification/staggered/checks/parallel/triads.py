@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from verification import coupling
+from verification.checkerboard import observed
 from verification.staggered import Nodal, quadrature
 
 from .response import Discrete, Slab, model
@@ -36,8 +37,8 @@ def potential(g, k, basis, em):
     return (fields @ factors.reshape(len(factors), -1)).reshape(basis.shape)
 
 
-def triads(n, *, zonal, em):
-    """Check all signed parents against the sampled product and its Galerkin truncation."""
+def transfer(n, *, zonal, em):
+    """Compare all signed parents with the sampled product and its Galerkin truncation."""
     width, ny = (2, 2) if zonal else (1, 3)
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=width, ny=ny, electromagnetic=em)
     g = quadrature(g)
@@ -107,16 +108,26 @@ def triads(n, *, zonal, em):
                     "galerkin_error": values[2],
                 }
             )
-    checks = {
-        "nonzero reference": min(r["amplitude"] for r in rows) > 0,
-        "all coefficients": max(r["stencil_error"] for r in rows) < 1e-10,
-        "even product": max(r["sampled_error"] for r in rows if sum(r["parities"]) == 0) < 1e-10,
-    }
-    smooth = max(r["sampled_error"] for r in rows if max(map(abs, r["parents"])) <= 1)
-    return {
-        "rows": rows,
-        "checks": checks,
-        "smooth_error": smooth,
-        "alias_gain": max(r["galerkin_error"] for r in rows if r["wrapped"]),
-        "resolved_error": max(r["sampled_error"] for r in rows if not r["wrapped"]),
-    }
+    return rows
+
+
+def triads(operator, ns, zonal, em):
+    """Yield the largest error over all pairs of parent harmonics and parities.
+
+    The bracket has no numerical loss, so the damping of ``operator`` is not used.
+    """
+    rows = transfer(ns, zonal=zonal, em=em)
+    if min(r["amplitude"] for r in rows) == 0:
+        raise ValueError("A pair of parents has no product")
+
+    def largest(key, group):
+        return np.max([r[key] for r in group])
+
+    yield observed("stencil", largest("stencil_error", rows))
+    even = [r for r in rows if sum(r["parities"]) == 0]
+    yield observed("even_product", largest("sampled_error", even))
+    smooth = [r for r in rows if max(map(abs, r["parents"])) <= 1]
+    yield observed("smooth_product", largest("sampled_error", smooth))
+    resolved = [r for r in rows if not r["wrapped"]]
+    yield observed("resolved_product", largest("sampled_error", resolved))
+    yield observed("aliased_product", largest("galerkin_error", [r for r in rows if r["wrapped"]]))

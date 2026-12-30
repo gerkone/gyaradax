@@ -5,9 +5,10 @@ from dataclasses import replace
 import numpy as np
 from scipy.linalg import expm
 
+from verification.checkerboard import observed
 from verification.staggered.core.velocity import unfold
 
-from .probe import operator
+from . import probe
 from .response import Discrete, Slab, model
 
 
@@ -18,12 +19,16 @@ def passive():
     return Slab(point, point.fields)
 
 
-def transit(grid, warp, *, coupled):
-    """Sample an exact characteristic or self-consistent slab wave at three transit phases."""
+def transit(operator, ns, nvpar, nmu, vpmax, warp, coupled):
+    """Compare the lossless rate with an exact wave at three transit phases.
+
+    The wave is a passive characteristic or a self-consistent electromagnetic slab wave.
+    """
     slab = model("A") if coupled else passive()
-    n = grid["ns"]
-    ref = Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    op = operator(slab, grid, 0.0, warp=warp)
+    n = ns
+    ref = Discrete(slab, nvpar, nmu, vpmax)
+    grid = {"ns": ns, "nvpar": nvpar, "nmu": nmu, "vpmax": vpmax}
+    op = probe.solver(operator.undamped, slab, grid, warp=warp)
     coordinates = [(np.arange(n + face) + 0.5 - 0.5 * face) / n - 0.5 for face in range(2)]
     profiles = [np.exp(1j * (2 * np.pi * s + warp * np.sin(2 * np.pi * s))) for s in coordinates]
 
@@ -80,19 +85,11 @@ def transit(grid, warp, *, coupled):
         norm = sum(np.vdot(a, b).real for a, b in zip(dual, state, strict=True))
         rows.append(
             {
-                "time": time,
-                "error": np.linalg.norm(diff) / reference,
-                "upper_error": np.linalg.norm(spectrum[..., high]) / reference,
-                "field_error": field_error,
+                "rate": np.linalg.norm(diff) / reference,
+                "upper_band_rate": np.linalg.norm(spectrum[..., high]) / reference,
+                "field": field_error,
                 "work": abs(work) / norm,
             }
         )
-    return {
-        "rows": rows,
-        "error": max(r["error"] for r in rows),
-        "upper_error": max(r["upper_error"] for r in rows),
-        "checks": {
-            "field": max(r["field_error"] for r in rows) < 1e-10,
-            "work": max(r["work"] for r in rows) < 1e-10,
-        },
-    }
+    for name in rows[0]:
+        yield observed(name, np.max([row[name] for row in rows]))

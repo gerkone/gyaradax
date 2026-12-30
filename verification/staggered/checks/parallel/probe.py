@@ -7,7 +7,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from verification import wave_run
-from verification.staggered.checks.adapter import Staggered
 from verification.staggered.core.velocity import split, unfold
 
 
@@ -26,19 +25,18 @@ class Block:
         return self.conservative + self.loss
 
 
-def operator(slab, grid, closure, *, warp=0.0, spatial=0.0):
+def solver(operator, slab, grid, *, warp=0.0):
     """Use the wave driver convention of unit parallel frequency at the fundamental."""
     if slab.point.adiabatic and (len(slab.point.species) != 1 or slab.point.beta):
         raise ValueError("The adiabatic solver layout requires one kinetic ion and only phi")
-    staggered = Staggered(closure, spatial)
-    g, p = wave_run.inputs(staggered, slab.point, grid)
+    g, p = wave_run.inputs(operator, slab.point, grid)
     if warp:
         if not abs(warp) < 1:
             raise ValueError("Transit map must be invertible")
         g["ffun"] = 1 / (2 * np.pi * (1 + warp * jnp.cos(2 * np.pi * g["sgrid"])))
         g["face_ffun"] = jnp.full(2, 1 / (2 * np.pi * (1 - warp)))
     p = replace(p, nlapar="apar" in slab.fields, nlbpar="bpar" in slab.fields)
-    return staggered.solver(g, p)
+    return operator.solver(g, p)
 
 
 def blocks(op, reference):

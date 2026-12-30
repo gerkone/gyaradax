@@ -9,14 +9,16 @@ import pytest
 
 pytestmark = pytest.mark.verification
 
+STAGGERED = "verification.staggered.checks.adapter:Staggered"
+
 
 def test_parallel_winding_and_critical_drive():
     from verification.common import winding
     from verification.staggered.checks.parallel import dispersion, response
     from verification.wave_theory import marginal
 
-    box = dispersion.Window()
-    w = box.contour(512)
+    slab = response.model("K4", drive=1.2)
+    w = dispersion.contour(slab, 512)
     count, moment = winding(lambda z: (z - 1j) * (z - 1 - 2j) * (z + 1j), w)
     assert count == 2
     assert moment == pytest.approx(1 + 3j, abs=1e-4)
@@ -26,16 +28,10 @@ def test_parallel_winding_and_critical_drive():
         winding(lambda z: np.where(z == w[1], -1.0, 1.0), w)
     zeta, _ = marginal(0.5)
     for j in (1, 3):
-        slab = response.model("K4", drive=j)
-        assert abs(slab.dielectric(j, j * zeta)[0, 0]) < 1e-12
-    slab = response.model("K4", drive=1.2)
-    count, root = dispersion.continuum(slab, 1, box)
-    assert count == 1 and box.contains(root)
-    assert dispersion.continuum(slab, 2, box) == (0, None)
-    # a real growth threshold with an independently known displacement
-    onset = dispersion.boundary(slab, 3, np.array([[-3.0]]), np.eye(1), -0.15, 1.0e-6)
-    assert onset["relative_shift"] == pytest.approx(0.050001)
-    assert "unresolved" in dispersion.boundary(slab, 3, np.zeros((1, 1)), np.eye(1), -9.0, 1e-6)
+        assert abs(response.model("K4", drive=j).dielectric(j, j * zeta)[0, 0]) < 1e-12
+    count, root = dispersion.continuum(slab, 1)
+    assert count == 1 and root.imag > dispersion.FLOOR
+    assert dispersion.continuum(slab, 2) == (0, None)
 
 
 @pytest.mark.parametrize("nv", [2, 3, 4, 5, 6, 9, 16, 33, 64])
@@ -110,35 +106,25 @@ def test_compact_frozen_origin(nv):
         ("K1", 9, 10, 0.2),
     ],
 )
-def test_parallel_blocks(monkeypatch, name, n, nv, spatial):
-    from verification.staggered.checks.parallel import dispersion, harmonics, probe, response
+def test_parallel_blocks(name, n, nv, spatial):
+    from verification.staggered.checks.adapter import Staggered
+    from verification.staggered.checks.parallel import harmonics, probe, response
 
     slab = response.model(name)
     ref = response.Discrete(slab, nv, 2, 4.0)
-    op = probe.operator(slab, {"ns": n, "nvpar": nv, "nmu": 2, "vpmax": 4.0}, 0.5, spatial=spatial)
-    monkeypatch.setattr(dispersion, "continuum", lambda *_: (0, None))
-
-    def measure(block, j):
-        return harmonics.compare(
-            ref, block, j, 0.5, dispersion.Window(), [1 + 0.5j], 0.01, spatial=spatial
-        )
-
+    operator = Staggered(0.5, spatial)
+    op = probe.solver(operator, slab, {"ns": n, "nvpar": nv, "nmu": 2, "vpmax": 4.0})
     blocks = dict(probe.blocks(op, ref))
     assert list(blocks) == list(range(n // 2 + 1))
+    exact = ["field", "generator", "loss", "leakage", "loss_gain"]
+    exact += ["conservative_work"] * (name == "AB")
     for j, block in blocks.items():
-        row = measure(block, j)
-        assert max(row["errors"].values()) < 1e-10
-        assert row["checks"]["loss nonpositive"]
-        if name == "AB":
-            assert row["checks"]["conservative work"]
-    assert row["loss"]["min_rate"] < 0
-    assert not row["checks"]["screening velocity"]
+        errors = harmonics.block_errors(ref, block, operator, j)
+        assert max(errors[k] for k in exact) < 1e-10
+    assert errors["fastest_loss"] > 0
     altered = replace(block, conservative=block.conservative + np.eye(len(ref.mass)), leakage=1.0)
-    bad = measure(altered, j)
-    assert not bad["checks"]["generator"]
-    assert not bad["checks"]["leakage"]
-    assert not bad["checks"]["forced"]
-    assert not bad["checks"]["undamped count"]
+    bad = harmonics.block_errors(ref, altered, operator, j)
+    assert min(bad["generator"], bad["leakage"]) > 1e-3
 
 
 @pytest.mark.parametrize(
@@ -196,12 +182,12 @@ def test_staggered_velocity_return(nv, nu, alpha, tolerance):
 
 
 def test_parallel_wrapped_zonal_transfer():
-    from verification.staggered.checks.parallel.triads import triads
+    from verification.staggered.checks.parallel.triads import transfer
 
-    result = triads(8, zonal=True, em=True)
-    assert all(result["checks"].values())
-    assert len(result["rows"]) == 4 * 9**2
-    for row in result["rows"]:
+    rows = transfer(8, zonal=True, em=True)
+    assert len(rows) == 4 * 9**2
+    assert max(row["stencil_error"] for row in rows) < 1e-10
+    for row in rows:
         if row["parents"] == [4, 4] and row["parities"] == [1, 1]:
             assert row["wrapped"]
             assert row["sampled_error"] == pytest.approx(2)
@@ -212,51 +198,17 @@ def test_parallel_wrapped_zonal_transfer():
 
 
 def test_parallel_transit_refinement():
-    from verification.staggered.checks.parallel.driver import refinement
-    from verification.staggered.checks.parallel.geometry import transit
+    from verification import report
+    from verification.staggered.checks.adapter import Staggered
+    from verification.staggered.checks.cases import CASES
 
-    points = [
-        transit({"ns": n, "nvpar": 4, "nmu": 2, "vpmax": 3.0}, 0.4, coupled=True) for n in (10, 18)
-    ]
-    assert all(all(row["checks"].values()) for row in points)
-    coarse, fine = points
-    coarse["ns"], fine["ns"] = 10, 18
-    refinement(coarse, fine, ["error", "upper_error"])
-    assert all(fine["checks"].values())
-
-
-def test_parallel_transit_rejects_wrong_speed(monkeypatch, tmp_path):
-    from verification.staggered.checks.parallel import driver
-    from verification.staggered.cli import main
-
-    def wrong_speed(*args, **kwargs):
-        return {"error": 1.0, "upper_error": 0.0, "checks": {"work": True, "field": True}}
-
-    monkeypatch.setattr(driver.geometry, "transit", wrong_speed)
-    assert main(["parallel", "--out", str(tmp_path), "passive"]) == 1
-    report = json.loads((tmp_path / "passive-12.json").read_text())
-    assert not report["checks"]["transit rate"]
-
-
-def test_parallel_unresolved_exit(monkeypatch, tmp_path):
-    from verification.staggered.checks.parallel import driver
-    from verification.staggered.cli import main
-
-    def result(args, n, name):
-        return {"error": np.nan if n == 8 else 1 / n, "checks": {"field": True}}, ["error"]
-
-    monkeypatch.setattr(driver, "run", result)
-    assert (
-        main(
-            ["parallel", "--out", str(tmp_path), "--ns", "8", "--ns", "9", "--ns", "10", "passive"]
-        )
-        == 1
+    fixed = {"nvpar": 4, "nmu": 2, "vpmax": 3.0}
+    result = report.report(
+        CASES["transit"], Staggered(), axes=("ns",), values=[10, 18], fixed=fixed
     )
-    reports = [json.loads((tmp_path / f"passive-{n}.json").read_text()) for n in (8, 9, 10)]
-    assert [r["status"] for r in reports] == ["fail", "pass", "fail"]
-    assert "reason" in reports[0]
-    assert reports[2]["from_ns"] == 8
-    assert not reports[2]["checks"]["refinement resolved"]
+    assert report.passed(result), report.render(result)
+    rows = {row["observable"]: row for row in result["series"][0]["observables"]}
+    assert min(rows[k]["order"][0] for k in ("rate", "upper_band_rate")) > 3
 
 
 def test_cb7_staggered_residual():
@@ -315,17 +267,9 @@ def test_staggered_axis_quadrature():
 def test_parallel_resolves_electron_scale_and_small_channels():
     from verification.staggered.checks.parallel import dispersion, response
 
-    slab = response.model("K6")
-    box = dispersion.Window.for_slab(slab)
-    count, root = dispersion.continuum(slab, 1, box)
+    count, root = dispersion.continuum(response.model("K6"), 1)
     assert count == 1 and root.real < -6 and root.imag > 1
-    assert dispersion.coverage(np.array([root]), 1, box)[0] == 1
-    narrow = dispersion.Window()
-    count, excluded = dispersion.coverage(np.array([root]), 1, narrow)
-    assert count == 0
-    np.testing.assert_array_equal(excluded, [root])
-    mixture = response.model("K3")
-    assert dispersion.continuum(mixture, 1, dispersion.Window.for_slab(mixture)) == (0, None)
+    assert dispersion.continuum(response.model("K3"), 1) == (0, None)
     field = np.array([[0.1, 8.0], [1.0e-3, 1.0]])
     changed = field.copy()
     changed[1, 0] *= 1.25
@@ -337,53 +281,33 @@ def test_parallel_resolves_electron_scale_and_small_channels():
 
 
 def test_parallel_driven_survey():
-    from verification.staggered.checks.parallel import dispersion, harmonics, response
+    from verification.staggered.checks.adapter import Staggered
+    from verification.staggered.checks.parallel import harmonics
 
-    slab = response.model("K4", drive=2.9)
-    result = harmonics.survey(
-        slab,
-        {"ns": 8, "nvpar": 12, "nmu": 4, "vpmax": 4.0},
-        0.0,
-        dispersion.Window.for_slab(slab),
-        [1 + 0.5j],
-        0.01,
-        1.0e-6,
-    )
-    rows = result["rows"]
-    assert [r["continuum_count"] for r in rows] == [0, 1, 1, 0, 0]
-    assert all(r["checks"]["undamped count"] for r in rows)
-    first = rows[1]
-    assert first["undamped_root_error"].real > 0
-    assert not first["checks"]["undamped frequency"]
-    assert "undamped polarization" not in first["checks"]
-    onset = first["undamped_boundary"]["onset_ratio"]
-    assert onset > 1.01
-    for row in rows[1:]:
-        assert row["undamped_boundary"]["onset_ratio"] == pytest.approx(onset)
-        assert not row["checks"]["undamped onset"]
-        assert row["drive_ratio"] == pytest.approx(2.9 / row["harmonic"])
+    grid = {"ns": 8, "nvpar": 12, "nmu": 4, "vpmax": 4.0}
+    rows = harmonics.harmonics(Staggered(), **grid, model="K4", drive=2.9)
+    errors = {row["observable"]: row["measured"] for row in rows}
+    assert errors["root_count"] == 0
+    assert 0 < errors["frequency"] < 1
+    assert "polarization" not in errors and "conservative_work" not in errors
+    (row,) = harmonics.onset(Staggered(), **grid, k=None, te=None, margin=1e-6)
+    assert row["measured"] > 1.01
 
 
 def test_parallel_driven_polarization():
+    from verification.staggered.checks.adapter import Staggered
     from verification.staggered.checks.parallel import dispersion, harmonics, probe, response
 
     slab = response.model("AB-ITG")
     ref = response.Discrete(slab, 10, 3, 4.0)
-    op = probe.operator(slab, {"ns": 8, "nvpar": 10, "nmu": 3, "vpmax": 4.0}, 1.0)
-    block = next(b for j, b in probe.blocks(op, ref) if j == 1)
-    row = harmonics.compare(
-        ref,
-        block,
-        1,
-        1.0,
-        dispersion.Window.for_slab(slab),
-        [1 + 0.5j],
-        0.01,
-    )
-    assert row["checks"]["undamped count"]
-    assert row["continuum_count"] == 1
-    assert max(row["undamped_polarization_errors"].values()) > 0.01
-    vector = np.linalg.svd(slab.dielectric(1, row["continuum_root"]))[2][-1].conj()
+    grid = {"ns": 8, "nvpar": 10, "nmu": 3, "vpmax": 4.0}
+    blocks = probe.blocks(probe.solver(Staggered(1.0), slab, grid), ref)
+    block = next(b for j, b in blocks if j == 1)
+    errors = harmonics.root_errors(ref, replace(block, loss=0 * block.loss), 1)
+    assert errors["root_count"] == 0
+    assert errors["polarization"] > 0.01
+    _, root = dispersion.continuum(slab, 1)
+    vector = np.linalg.svd(slab.dielectric(1, root))[2][-1].conj()
     measured = vector * (1 - 3j)
     assert max(dispersion.polarization_errors(ref, measured, vector).values()) < 1e-12
     for i, field in enumerate(slab.fields):
@@ -395,36 +319,25 @@ def test_parallel_driven_polarization():
                 dispersion.polarization_errors(ref, changed, vector)
         else:
             assert dispersion.polarization_errors(ref, changed, vector)[field] == pytest.approx(1)
-    assert not row["checks"]["undamped polarization"]
-
-
-def test_parallel_refinement_rejects_plateau():
-    from verification.staggered.checks.parallel.driver import refinement
-
-    previous = {"ns": 8, "error": 0.5}
-    fine = {"ns": 16, "error": 0.49, "checks": {}}
-    refinement(previous, fine, ["error"])
-    assert not fine["checks"]["refine error"]
-    assert fine["observed_order"]["error"] < 1
 
 
 def test_parallel_resolved_kinetic_screening():
+    from verification.staggered.checks.adapter import Staggered
     from verification.staggered.checks.parallel import dispersion, probe, response
 
     slab = response.model("K1")
     ref = response.Discrete(slab, 24, 16, 4.0)
-    op = probe.operator(slab, {"ns": 8, "nvpar": 24, "nmu": 16, "vpmax": 4.0}, 0.0)
+    op = probe.solver(Staggered(), slab, {"ns": 8, "nvpar": 24, "nmu": 16, "vpmax": 4.0})
     block = next(b for j, b in probe.blocks(op, ref) if j == 1)
-    result = dispersion.frequency_response(ref, block, 1, 1 + 0.5j)
-    for k in ("velocity_error", "total_error", "charge_velocity_error", "charge_total_error"):
-        assert result[k] < 0.01
+    errors = dispersion.frequency_response(ref, block.total, block.fields, 1, 1 + 0.5j)
+    assert max(errors.values()) < 0.01
 
 
 def test_staggered_landau_build_failure(monkeypatch, tmp_path):
     import subprocess
 
-    from verification.staggered.checks import driver
-    from verification.staggered.cli import main
+    from verification.__main__ import main
+    from verification.staggered.checks.cases import CASES
     from verification.staggered.operators import landau
 
     def missing(*args, **kwargs):
@@ -438,11 +351,11 @@ def test_staggered_landau_build_failure(monkeypatch, tmp_path):
     def passing(*args):
         return {"meta": {}, "rows": [{"observable": "field", "reference": 0.0, "measured": 0.0}]}
 
-    for name, run in (("identities", build), ("waves", passing)):
-        monkeypatch.setitem(driver.CASES, name, replace(driver.CASES[name], run=run))
-    assert main(["nodal", "identities", "waves", "--ns", "16", "--out", str(tmp_path)]) == 1
-    reports = [json.loads((tmp_path / f"{x}.json").read_text()) for x in ("identities", "waves")]
-    broken, good = (r["results"][0]["series"][0] for r in reports)
+    runs = {"identities": build, "waves": passing}
+    cases = {name: replace(CASES[name], run=run) for name, run in runs.items()}
+    out = tmp_path / "report.json"
+    assert main(["run", *cases, "--operator", STAGGERED, "--out", str(out)], cases=cases) == 1
+    broken, good = (r["series"][0] for r in json.loads(out.read_text())["results"])
     assert broken["status"] == "unresolved"
     assert "missing g++" in broken["points"][0]["unresolved"]
     assert good["status"] == "identities hold"
@@ -633,11 +546,12 @@ def test_staggered_open_characteristics(ns):
         assert simpson(flux, dx=0.25) < 0.005
 
 
-def test_staggered_linked_slab_and_transfer(tmp_path):
-    from verification.staggered.cli import main
+def test_staggered_linked_slab_and_transfer():
+    from verification.__main__ import main
+    from verification.staggered.checks.cases import CASES
 
-    args = ["nodal", "waves", "packets", "transfer", "--ns", "10", "--out", str(tmp_path)]
-    assert main(args) == 0
+    args = ["run", "waves", "packets", "transfer", "--refine", "ns", "--grids", "10"]
+    assert main([*args, "--operator", STAGGERED], cases=CASES) == 0
 
 
 @pytest.mark.parametrize("name,ns", [("P2", 16), ("CB8", 10), ("CB9", 10)])

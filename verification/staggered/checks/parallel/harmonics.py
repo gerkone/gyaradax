@@ -1,164 +1,116 @@
-"""Full velocity-block checks and accuracy diagnostics for every parallel harmonic."""
-
-from dataclasses import replace
+"""Full velocity blocks of every parallel harmonic against the exact generator and the continuum."""
 
 import numpy as np
 from scipy.linalg import eigvalsh, null_space, schur
-from scipy.optimize import linear_sum_assignment
+from scipy.optimize import brentq
+
+from verification.checkerboard import observed
 
 from . import dispersion, probe
-from .response import Discrete
+from .response import Discrete, model
 
 
-def loss_diagnostics(ref, loss):
-    """Extreme work and charge/current production on the neutral, current-free subspace."""
-    h = ref.metric
-    work = h @ loss
-    rates = eigvalsh((work + work.conj().T) / 2, h)
-    moments = np.stack((ref.charge, ref.current))
-    neutral = null_space(moments)
-    induced = moments @ loss @ neutral
-    return {
-        "min_rate": rates[0],
-        "max_rate": rates[-1],
-        "charge_source": np.linalg.norm(induced[0]),
-        "current_source": np.linalg.norm(induced[1]),
+def block_errors(ref, block, operator, j):
+    """Compare one measured block with the exact finite velocity matrices."""
+    loss = operator.closure * ref.loss(j)
+    if operator.spatial:
+        loss += operator.spatial * ref.spatial_loss(block.ns, j)
+    pairs = {
+        "field": (block.fields, ref.field),
+        "generator": (block.conservative, ref.generator(j)),
+        "loss": (block.loss, loss),
     }
-
-
-def spectrum(matrix, field):
-    """Complex frequencies, polarization and normalized residual of each right eigenpair."""
-    # use a unitary basis to avoid ill-conditioned balancing of weakly coupled modes
-    triangular, basis = schur(matrix, output="complex")
-    values, vectors = np.linalg.eig(triangular)
-    vectors = basis @ vectors
-    error = np.linalg.norm(matrix @ vectors - vectors * values, axis=0) / (
-        1 + np.linalg.norm(matrix, np.inf)
-    )
-    signals = field @ vectors
-    return 1j * values, signals, error.max()
-
-
-def match(w, z):
-    row, col = linear_sum_assignment(abs(w[:, None] - z))
-    return col[np.argsort(row)]
-
-
-def compare(ref, block, j, closure, box, frequencies, tolerance, spatial=0.0):
-    target = ref.generator(j)
-    expected = closure * ref.loss(j)
-    if spatial:
-        expected += spatial * ref.spatial_loss(block.ns, j)
-    errors = {
-        "field": np.max(abs(block.fields - ref.field)) / (1 + np.max(abs(ref.field))),
-        "generator": np.max(abs(block.conservative - target)) / (1 + np.max(abs(target))),
-        "leakage": block.leakage,
-        "loss": np.max(abs(block.loss - expected)) / (1 + np.max(abs(expected))),
-    }
-    loss = loss_diagnostics(ref, block.loss)
-    free, signals, err = spectrum(block.conservative, block.fields)
-    total, damped_signals, err_total = spectrum(block.total, block.fields)
-    predicted = np.linalg.eigvals(target) * 1j
-    pairing = match(free, total)
-    errors["eigenpair"] = max(err, err_total)
-    errors["spectrum"] = np.max(abs(predicted - free[match(predicted, free)])) / (
-        1 + np.max(abs(predicted))
-    )
-    response = [
-        dispersion.frequency_response(ref, block, j, omega * max(1, j)) for omega in frequencies
-    ]
-    errors["forced"] = max(r["identity"] for r in response)
-    errors["forced charge"] = max(r["charge_identity"] for r in response)
-    checks = {k: v < 1e-10 for k, v in errors.items()}
-    checks["loss nonpositive"] = loss["max_rate"] < 1.0e-10 * (1 + abs(loss["min_rate"]))
-    checks["screening velocity"] = max(r["velocity_error"] for r in response) < tolerance
-    checks["screening total"] = max(r["total_error"] for r in response) < tolerance
-    for key in ("velocity", "total"):
-        checks["charge " + key] = max(r["charge_" + key + "_error"] for r in response) < tolerance
+    errors = {k: np.max(abs(a - b)) / (1 + np.max(abs(b))) for k, (a, b) in pairs.items()}
+    errors["leakage"] = block.leakage
+    work = ref.metric @ block.loss
+    rates = eigvalsh((work + work.conj().T) / 2, ref.metric)
+    errors["loss_gain"] = max(0.0, rates[-1]) / (1 + abs(rates[0]))
+    errors["fastest_loss"] = abs(rates[0])
     if not ref.drive.any():
-        h = ref.metric @ block.conservative
-        checks["conservative work"] = np.max(abs(h + h.conj().T)) < 1e-10 * (1 + np.max(abs(h)))
-    row = {
-        "harmonic": j,
-        "errors": errors,
-        "loss": loss,
-        "response": response,
-        "discrete": predicted,
-        "undamped": free,
-        "polarization": signals.T,
-        "damped": total[pairing],
-        "damped_polarization": damped_signals[:, pairing].T,
-        "delta_omega": total[pairing] - free,
-        "checks": checks,
-    }
-    spectra = {"discrete": predicted, "undamped": free, "damped": total}
-    for key, w in spectra.items():
-        row[key + "_count"], outside = dispersion.coverage(w, j, box)
-        row[key + "_excluded"] = outside
-        checks[key + " coverage"] = len(outside) == 0
-    try:
-        count, root = dispersion.continuum(ref.slab, j, box)
-    except ValueError as exc:
-        checks["continuum resolved"] = False
-        row["unresolved"] = str(exc)
-        return row
-    row["continuum_count"] = count
-    if count > 1:
-        checks["individual roots resolved"] = False
-        row["unresolved"] = "Multiple growing roots require separate frequency windows"
-    for key in spectra:
-        checks[key + " count"] = row[key + "_count"] == count
-    if root is not None:
-        row["continuum_root"] = root
-    for name, w, fields in (("undamped", free, signals), ("damped", total, damped_signals)):
-        inside = box.contains(w / max(1, j))
-        if root is not None and inside.sum() == 1:
-            diff = w[inside][0] - root
-            row[name + "_root_error"] = diff
-            checks[name + " growth"] = abs(diff.imag) < tolerance * root.imag
-            checks[name + " frequency"] = abs(diff.real) < tolerance * abs(root)
-            if len(ref.slab.fields) == 1:
-                continue
-            a = fields[:, inside][:, 0]
-            vector = np.linalg.svd(ref.slab.dielectric(j, root))[2][-1].conj()
-            errors_by_field = dispersion.polarization_errors(ref, a, vector)
-            row[name + "_polarization_errors"] = errors_by_field
-            checks[name + " polarization"] = all(e < tolerance for e in errors_by_field.values())
-    return row
+        work = ref.metric @ block.conservative
+        errors["conservative_work"] = np.max(abs(work + work.conj().T)) / (1 + np.max(abs(work)))
+    # sources of a state without charge and current
+    moments = np.stack((ref.charge, ref.current))
+    induced = moments @ block.loss @ null_space(moments)
+    errors["charge_source"], errors["current_source"] = np.linalg.norm(induced, axis=1)
+    return errors
 
 
-def survey(slab, grid, closure, box, frequencies, tolerance, margin, spatial=0.0):
-    """Compare the continuum, finite velocity and measured spectra at fixed drive."""
-    ref = Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
-    op = probe.operator(slab, grid, closure, spatial=spatial)
-    rows = []
-    if slab.point.case == "K4":
-        from verification.wave_theory import model
+def root_errors(ref, block, j):
+    """Compare the growing eigenvectors of one block with the roots of the continuum."""
+    count, root = dispersion.continuum(ref.slab, j)
+    # use a unitary basis to avoid ill-conditioned balancing of weakly coupled modes
+    triangular, basis = schur(block.total, output="complex")
+    values, vectors = np.linalg.eig(triangular)
+    w = 1j * values
+    growing = w.imag >= dispersion.FLOOR * max(1, j)
+    errors = {"root_count": abs(int(growing.sum()) - count)}
+    if root is None or growing.sum() != 1:
+        return errors
+    diff = w[growing][0] - root
+    errors["growth"] = abs(diff.imag) / root.imag
+    errors["frequency"] = abs(diff.real) / abs(root)
+    if len(ref.slab.fields) > 1:
+        fields = block.fields @ basis @ vectors[:, growing][:, 0]
+        vector = np.linalg.svd(ref.slab.dielectric(j, root))[2][-1].conj()
+        errors["polarization"] = max(dispersion.polarization_errors(ref, fields, vector).values())
+    return errors
 
-        base = replace(
-            slab, point=model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=0.0)
-        )
-        no_drive = dict(probe.blocks(probe.operator(base, grid, 0.0), ref))
-        drive = (
-            slab.point.species[0][-1]
-            / model("K4", k=slab.point.k, te=1 / slab.point.adiabatic, drive=1.0).species[0][-1]
-        )
-        if drive <= 0:
-            raise ValueError("K4 requires a positive drive for the threshold scan")
-    for j, block in probe.blocks(op, ref):
-        row = compare(ref, block, j, closure, box, frequencies, tolerance, spatial)
-        if slab.point.case == "K4" and j:
-            baseline = no_drive[j].conservative
-            slope = (block.conservative - baseline) / drive
-            row["drive_ratio"] = drive / j
-            for key, loss in (("undamped", 0.0), ("damped", block.loss)):
-                onset = dispersion.boundary(slab, j, baseline, slope, loss, margin)
-                row[key + "_boundary"] = onset
-                row["checks"][key + " onset"] = (
-                    "relative_shift" in onset and abs(onset["relative_shift"]) < tolerance
-                )
-        rows.append(row)
-    return {
-        "rows": rows,
-        "checks": {f"j={r['harmonic']} {k}": v for r in rows for k, v in r["checks"].items()},
-    }
+
+def harmonics(operator, ns, nvpar, nmu, vpmax, **physics):
+    """Yield the largest error of every observable over the nonnegative harmonics.
+
+    The first group compares with the exact finite velocity matrices and does not depend on
+    the resolution. The second group compares with the Maxwellian continuum.
+    """
+    slab = model(physics.pop("model"), **physics)
+    ref = Discrete(slab, nvpar, nmu, vpmax)
+    grid = {"ns": ns, "nvpar": nvpar, "nmu": nmu, "vpmax": vpmax}
+    largest, unresolved = {}, []
+    for j, block in probe.blocks(probe.solver(operator, slab, grid), ref):
+        groups = [block_errors(ref, block, operator, j)]
+        for omega in dispersion.FREQUENCIES:
+            groups.append(
+                dispersion.frequency_response(ref, block.total, block.fields, j, omega * max(1, j))
+            )
+        try:
+            groups.append(root_errors(ref, block, j))
+        except ValueError as exc:
+            unresolved.append(f"harmonic {j}: {exc}")
+        for name, error in (item for group in groups for item in group.items()):
+            # np.maximum keeps nonfinite values
+            largest[name] = np.maximum(largest.get(name, 0.0), error)
+    if unresolved:
+        largest.pop("root_count", None)
+        yield {"observable": "root_count", "unresolved": ", ".join(unresolved)}
+    for name, error in largest.items():
+        yield observed(name, error)
+
+
+def onset(operator, ns, nvpar, nmu, vpmax, k, te, margin):
+    """Find the drive at which a mode grows by ``margin`` per harmonic, relative to K4.
+
+    A neutral finite spectrum has no negative growth to bracket, so the margin is positive.
+    """
+    grid = {"ns": ns, "nvpar": nvpar, "nmu": nmu, "vpmax": vpmax}
+    blocks = []
+    for drive in (0.0, 1.0):
+        slab = model("K4", k=k, te=te, drive=drive)
+        ref = Discrete(slab, nvpar, nmu, vpmax)
+        blocks.append(dict(probe.blocks(probe.solver(operator, slab, grid), ref)))
+    ratios = np.array([0.0, 0.5, 0.9, 0.97, 1.0, 1.03, 1.1, 1.5, 2.0])
+    onsets = []
+    for j in range(1, ns // 2 + 1):
+        base, unit = (b[j].conservative for b in blocks)
+
+        def growth(ratio, base=base, slope=unit - base, loss=blocks[0][j].loss, j=j):
+            rate = base + j * ratio * slope + loss
+            return np.linalg.eigvals(rate).real.max() / j - margin
+
+        above = np.array([growth(r) for r in ratios]) > 0
+        crossings = np.flatnonzero(np.diff(above))
+        if len(crossings) != 1 or above[0]:
+            raise ValueError(f"No unique onset of harmonic {j} up to twice the threshold")
+        i = crossings[0]
+        onsets.append(brentq(growth, ratios[i], ratios[i + 1], xtol=1e-8))
+    yield observed("critical_drive", max(onsets, key=lambda r: abs(r - 1)), 1.0)

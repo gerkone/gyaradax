@@ -1,62 +1,34 @@
-"""Upper half-plane counts, complex field response and the slab ITG boundary."""
-
-from dataclasses import dataclass
+"""Upper half-plane roots and complex field response of the Maxwellian slab."""
 
 import numpy as np
-from scipy.optimize import brentq
 
-from verification import common, wave_theory
+from verification import common
 
-
-@dataclass(frozen=True)
-class Window:
-    """Rectangle in frequency divided by max(1, harmonic), above the real poles."""
-
-    width: float = 6.0
-    floor: float = 0.04
-    top: float = 4.0
-
-    def __post_init__(self):
-        if not (
-            0 < self.floor < self.top
-            and self.width > 0
-            and np.isfinite([self.width, self.floor, self.top]).all()
-        ):
-            raise ValueError("Invalid upper half-plane window")
-
-    def contains(self, w):
-        return (abs(w.real) < self.width) & (w.imag > self.floor) & (w.imag < self.top)
-
-    @classmethod
-    def for_slab(cls, slab):
-        """Include the fastest species transit scale without moving the growth floor."""
-        speed = max(np.sqrt(t / m) for m, _, t, *_ in slab.point.species)
-        return cls(width=6 * speed, top=4 * speed)
-
-    def contour(self, steps):
-        # cluster near the origin to retain ion-scale resolution in electron-scale windows
-        x = np.sinh(np.linspace(-np.arcsinh(self.width), np.arcsinh(self.width), steps + 1))
-        y = np.sinh(np.linspace(np.arcsinh(self.floor), np.arcsinh(self.top), steps + 1))
-        return np.concatenate(
-            [
-                x[:-1] + 1j * self.floor,
-                self.width + 1j * y[:-1],
-                x[:0:-1] + 1j * self.top,
-                -self.width + 1j * y[:0:-1],
-            ]
-        )
+# smallest growth per harmonic counted as a root, the Landau poles lie below the real axis
+FLOOR = 0.04
+# external frequencies per harmonic
+FREQUENCIES = (0.5 + 0.5j, 1 + 0.5j, 2 + 0.5j)
 
 
-def coverage(w, j, box):
-    """Count in the window and retain significant growing branches beyond its edges."""
-    z = w / max(1, j)
-    inside = box.contains(z)
-    outside = w[(z.imag >= box.floor) & ~inside]
-    return int(inside.sum()), outside
+def contour(slab, steps):
+    """Return a closed path above the real poles out to the fastest species transit rate."""
+    speed = max(np.sqrt(t / m) for m, _, t, *_ in slab.point.species)
+    width, top = 6 * speed, 4 * speed
+    # cluster near the origin to retain ion-scale resolution in electron-scale windows
+    x = np.sinh(np.linspace(-np.arcsinh(width), np.arcsinh(width), steps + 1))
+    y = np.sinh(np.linspace(np.arcsinh(FLOOR), np.arcsinh(top), steps + 1))
+    return np.concatenate(
+        [
+            x[:-1] + 1j * FLOOR,
+            width + 1j * y[:-1],
+            x[:0:-1] + 1j * top,
+            -width + 1j * y[:0:-1],
+        ]
+    )
 
 
-def continuum(slab, j, box):
-    """Check independent contour and velocity refinements, refining an isolated zero."""
+def continuum(slab, j):
+    """Count the growing roots with independent refinements and polish a single one."""
     scale = max(1, j)
 
     def determinant(w, order):
@@ -68,7 +40,7 @@ def continuum(slab, j, box):
         return np.array([determinant(z, order) for z in w])
 
     def integrate(order, steps):
-        return common.winding(lambda w: sample(w, order), box.contour(steps))
+        return common.winding(lambda w: sample(w, order), contour(slab, steps))
 
     low, _ = integrate(24, 256)
     mid, _ = integrate(48, 256)
@@ -84,7 +56,7 @@ def continuum(slab, j, box):
         return z.real, z.imag
 
     root = complex(*common.dispersion_zero(residual, [moment.real, moment.imag]))
-    if not box.contains(root) or abs(determinant(root, 96)) > 1.0e-8:
+    if root.imag <= FLOOR or abs(determinant(root, 96)) > 1.0e-8:
         raise ValueError("Unresolved isolated continuum root")
     return count, root * scale
 
@@ -123,75 +95,32 @@ def polarization_errors(ref, actual, vector):
     }
 
 
-def frequency_response(ref, measured, j, omega):
-    """Inject an external gyrokinetic potential into each field channel at fixed frequency."""
-    a = ref.resonance(j) - ref.drive
-    forcing = -1j * a[:, None] * ref.lift
-    identity = np.eye(len(ref.mass))
+def frequency_response(ref, rate, field, j, omega):
+    """Inject an external gyrokinetic potential into each field channel at fixed frequency.
 
-    def deposit(state):
-        return (ref.charge[:, None] * state).reshape(ref.shape[0], -1, state.shape[1]).sum(axis=1)
+    Args:
+        ref: Independent finite velocity slab.
+        rate: Generator in mass coordinates.
+        field: Field solve in mass coordinates.
+        j: Parallel harmonic.
+        omega: Complex frequency of the external potential.
 
-    def solve(matrix):
-        state = np.linalg.solve(-1j * omega * identity - matrix, forcing)
-        return np.eye(len(ref.slab.fields)) + measured.fields @ state, deposit(state)
+    Returns:
+        Largest relative errors of the total field and of the charge of every species.
+    """
+    forcing = -1j * (ref.resonance(j) - ref.drive)[:, None] * ref.lift
+    state = np.linalg.solve(-1j * omega * np.eye(len(ref.mass)) - rate, forcing)
+    total = np.eye(len(ref.slab.fields)) + field @ state
+    charge = (ref.charge[:, None] * state).reshape(ref.shape[0], -1, state.shape[1]).sum(axis=1)
 
     rows = np.array([-1.0, -ref.slab.point.beta / 2, -ref.slab.point.beta / 2])[ref.slab.indices]
-    rhs = rows[:, None] * ref.diagonal
-    discrete = np.linalg.solve(ref.response(j, omega), rhs)
-    charge = deposit((a / (omega - ref.resonance(j)))[:, None] * (ref.lift @ discrete))
-    actual, free_charge = solve(measured.conservative)
-    total, damped_charge = solve(measured.total)
-    target = ref.slab.dielectric(j, omega)
     vacuum = vacuum_matrix(ref)
-    maxwell = np.linalg.solve(target, rows[:, None] * vacuum)
-    continuum_charge = ref.slab.charges(j, omega) @ maxwell
+    maxwell = np.linalg.solve(ref.slab.dielectric(j, omega), rows[:, None] * vacuum)
     energy = np.abs(np.diag(vacuum))
     field_scale = np.sqrt(energy[None, :] / energy[:, None])
     susceptibility = np.array([n * z * z / t for _, z, t, n, *_ in ref.slab.point.species])
     charge_scale = np.sqrt(susceptibility[:, None] * energy[None, :])
     return {
-        "omega": omega,
-        "species_charge": {
-            "continuum": continuum_charge,
-            "discrete": charge,
-            "measured": free_charge,
-            "damped": damped_charge,
-        },
-        "charge_identity": np.linalg.norm(free_charge - charge) / (1 + np.linalg.norm(charge)),
-        "charge_velocity_error": channel_error(charge, continuum_charge, charge_scale),
-        "charge_total_error": channel_error(damped_charge, continuum_charge, charge_scale),
-        "identity": np.linalg.norm(actual - discrete) / np.linalg.norm(discrete),
-        "velocity_error": channel_error(discrete, maxwell, field_scale),
-        "total_error": channel_error(total, maxwell, field_scale),
-        "continuum": maxwell,
-        "discrete": discrete,
-        "measured": actual,
-        "damped": total,
+        "response": channel_error(total, maxwell, field_scale),
+        "species_charge": channel_error(charge, ref.slab.charges(j, omega) @ maxwell, charge_scale),
     }
-
-
-def boundary(slab, j, base, unit_drive, loss, margin):
-    """Find the first bracketed significant growing mode on a predeclared K4 drive scan."""
-    point = slab.point
-    zeta, critical = wave_theory.marginal(point.k, 1 / point.adiabatic)
-
-    def growth(ratio):
-        return np.linalg.eigvals(base + j * ratio * unit_drive + loss).real.max() / j
-
-    ratios = np.array([0.0, 0.5, 0.9, 0.97, 1.0, 1.03, 1.1, 1.5, 2.0])
-    values = np.array([growth(r) for r in ratios])
-    above = values > margin
-    crossings = np.flatnonzero(np.diff(above))
-    result = {
-        "ratios": ratios,
-        "growth_per_harmonic": values,
-        "critical_drive": j * critical,
-        "marginal_frequency": j * zeta,
-        "margin": margin,
-    }
-    if len(crossings) != 1 or above[0]:
-        return dict(result, unresolved="No unique onset in the sampled drive range")
-    i = crossings[0]
-    root = brentq(lambda r: growth(r) - margin, ratios[i], ratios[i + 1], xtol=1.0e-8)
-    return dict(result, onset_ratio=root, relative_shift=root - 1)

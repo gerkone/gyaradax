@@ -74,7 +74,7 @@ class Slab:
 
 
 def model(name, *, drive=None, me=0.04, beta=0.01, k=None, te=None):
-    """Use the registered wave species, including the three-species acoustic control."""
+    """Use the species of the wave cases, including the three-species acoustic control."""
     if name in ("K4", "K5", "K6", "K7"):
         point = wt.model(name, drive=drive, k=k, te=te, me=me if name in ("K5", "K6") else None)
     elif name in ("K1", "K2", "K3"):
@@ -205,12 +205,4 @@ class Discrete:
         return -1j * (
             self.resonance(j)[:, None] * self.metric
             - self.drive[:, None] * (self.lift @ self.field)
-        )
-
-    def response(self, j, omega):
-        """Field residual in the same row normalization as the Maxwellian integral."""
-        a = (self.resonance(j) - self.drive) / (omega - self.resonance(j))
-        factors = np.array([-1.0, -self.slab.point.beta / 2, -self.slab.point.beta / 2])
-        return factors[self.slab.indices, None] * (
-            self.diagonal - self.lift.T @ (a[:, None] * self.lift)
         )
