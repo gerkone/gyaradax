@@ -154,7 +154,7 @@ def shell_parameters(meta):
 def midplane_intervals(meta):
     """Check the M3 launch and count velocity intervals across its positive support."""
     centre, width = shell_parameters(meta)
-    if centre + width > meta["vpmax"]**2:
+    if centre + width > meta["vpmax"] ** 2:
         raise ValueError("Shell exceeds the velocity box")
     span = np.sqrt(centre + width) - np.sqrt(max(0, centre - width))
     intervals = span * meta["nvpar"] / (2 * meta["vpmax"])
@@ -244,9 +244,25 @@ def grid(meta):
     return s, v, mu
 
 
+def perpendicular_weights(meta, mu):
+    """Midpoint cell weights in units of the cell width, with any factors of the operator."""
+    return np.sqrt(2 * mu) * np.asarray(meta.get("mu_factors", 1.0))
+
+
+def cell_weights(meta):
+    """Parallel weights of one block relative to a uniform cell."""
+    if "cell_weights" in meta:
+        return np.asarray(meta["cell_weights"])
+    weights = np.ones(meta["ns"])
+    if meta["parallel_closure"] == "sbp_4_2_linked":
+        weights[:4] = np.array([433, 285, 451, 367]) / 384
+        weights[-4:] = weights[:4][::-1]
+    return weights
+
+
 def packet_waves(meta):
     mu = grid(meta)[2]
-    weights = 2 * np.pi * np.sqrt(2 * mu) * meta["vpmax"] / meta["nmu"]
+    weights = 2 * np.pi * perpendicular_weights(meta, mu) * meta["vpmax"] / meta["nmu"]
     return list(characteristics(0.3, 0.04, 0.01, mu, weights))
 
 
@@ -358,7 +374,7 @@ def packet_results(d, ref):
             d["phi"][:, None, None, None, :]
             - 2 * speed[..., None] * d["apar"][:, None, None, None, :]
         )
-        weight = np.sqrt(2 * mu) / fm
+        weight = perpendicular_weights(m, mu) / fm
         energy = np.einsum("tavmx,tavmx,m->tx", g.conj(), h, weight).real
         # The spatial axis follows the packet, while V keeps its physical sign.
         mv = (m["direction"] * weight * speed).ravel()
@@ -374,11 +390,7 @@ def packet_results(d, ref):
     if m["case"] == "P3":
         energy = abs(y) ** 2
         h, mv = y[:, None, :], np.array([abs(c)])
-    weights = np.ones(ns)
-    if m["parallel_closure"] == "sbp_4_2_linked":
-        weights[:4] = np.array([433, 285, 451, 367]) / 384
-        weights[-4:] = weights[:4][::-1]
-    weighted = energy * np.tile(weights, length) / ns
+    weighted = energy * np.tile(cell_weights(m), length) / ns
     power = weighted.sum(axis=1)
     yield (
         "remaining_energy_max_error",
@@ -568,7 +580,8 @@ def measurements(case, d):
         d["weights"].shape != target.shape[1:3] or np.any(d["weights"] <= 0)
     ):
         raise ValueError("Invalid velocity quadrature")
-    if y.shape != target.shape or not np.allclose(y[0], target[0], rtol=1e-10, atol=1e-11):
+    first = d.get("first_sample", target[0])
+    if y.shape != target.shape or not np.allclose(y[0], first, rtol=1e-10, atol=1e-11):
         raise ValueError("Inconsistent initial distribution or trace shape")
     scale = np.linalg.norm(target[0])
     if scale < 1e-10:

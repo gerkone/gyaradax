@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.backends import create_ops
-from gyaradax.operators.precompute import stage_coefficients
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification.checkerboard_theory import (
     VOLUME_FORMS,
     Chain,
@@ -65,31 +65,47 @@ class Collocated:
             claims.add("no energy growth")
         return frozenset(claims)
 
-    @property
-    def labels(self):
-        """Entries identifying the operator in a trace."""
+    def labels(self, ns, nmu):
+        """Entries identifying the operator in a trace.
+
+        An operator whose quadrature differs from the production rules adds ``mu_factors``,
+        its perpendicular weights relative to the midpoint rule, and ``cell_weights``, the
+        parallel weights of one block relative to a uniform cell.
+        """
         return {
             "parallel_closure": self.closure,
             "sbp_damping": self.damping,
             "disp_par": self.strength,
         }
 
-    def dt_limit(self, pre):
-        """Largest stable RK4 step, estimated from the production coefficients."""
-        return float(pre.linear_dt_limit)
+    def mu_factors(self, nmu):
+        """Perpendicular weights relative to the midpoint rule, None if they are equal."""
 
-    def evolve(self, initial, g, p, pre, duration, samples, observe, substeps):
+    def geometry(self, g):
+        """Replace the velocity quadrature of a case geometry where the operator needs it."""
+        return g
+
+    def first_sample(self, meta, centres):
+        """Predict the first observation of a packet, None if it is the sampled launch."""
+
+    def coefficients(self, g, p, *, limit):
+        """Production coefficients, with the largest stable RK4 step of this operator if requested."""
+        return (linear_precompute if limit else stage_coefficients)(g, p)
+
+    def evolve(self, initial, g, p, pre, duration, samples, observe, substeps, *, sample=None):
         """Advance by RK4 and observe the state at every interval including both ends.
 
         Args:
             initial: Launch at the cell centres.
-            g: Geometry.
+            g: Geometry returned by ``geometry``.
             p: Run parameters including ``parameters``.
-            pre: Production coefficients, also used by the observation.
+            pre: Result of ``coefficients``, also used by the observation.
             duration: Time span of the trace.
             samples: Number of observation intervals.
             observe: Function of a state at the cell centres.
             substeps: RK4 steps per interval.
+            sample: Launch as a function of the positions in one block, in cells from its
+                lower end. Given where the case has a closed form.
 
         Returns:
             Final state at the cell centres, the observations and the timestep.
@@ -169,6 +185,10 @@ class Collocated:
     def modes(self, ns):
         """Yield label, target harmonic, derivative eigenvalue and profile."""
         return kinetic_modes(self.chain(ns))
+
+    def lift(self, velocity, profile):
+        """Shift a velocity eigenfunction onto the points where the operator stores it."""
+        return velocity
 
     def electrostatic(self, chain, k, me, scale):
         """Charge row, polarization, field matrix, central rate and loss of CB6 and CB9."""

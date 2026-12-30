@@ -292,7 +292,8 @@ def null_mode(operator, ns, nvpar, nmu, **options):
     """CB1. Drive the extra null mode next to the physical mode."""
     row = driven(operator, ns, nvpar=nvpar, nmu=nmu, **options)
     yield observed("isolation", max(row["transfer_from_constant"], row["transfer_to_constant"]))
-    if operator.strength == 0:
+    # only a carrier in the kernel of the derivative follows the constant profile
+    if operator.strength == 0 and operator.chain(ns).spurious.shape[1]:
         yield observed("undamped_copy", row["trace_error"])
     for key in ("gamma", "omega"):
         yield observed(key, row["physical"][key], row[key + "_ref"])

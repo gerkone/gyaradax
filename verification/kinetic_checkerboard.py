@@ -161,7 +161,9 @@ def dispersion(operator, ns, me, nvpar, nmu):
     if nvpar < 2 or nmu < 1:
         raise ValueError("CB7 requires nvpar >= 2 and nmu >= 1")
     grid = {"ns": chain.size, "nvpar": nvpar, "nmu": nmu, "vpmax": 4.0}
-    v, u, lift, b, polar = charge_response(point.k, me, nvpar, nmu, grid["vpmax"])
+    v, u, lift, b, polar = charge_response(
+        point.k, me, nvpar, nmu, grid["vpmax"], operator.mu_factors(nmu)
+    )
     fundamental = 0.1 * np.sqrt(me)
     scale = fundamental / (2 * np.pi)
 
@@ -187,6 +189,7 @@ def dispersion(operator, ns, me, nvpar, nmu):
             target, gaussian_physical, _ = references(physical)
         except ValueError as exc:
             raise FloatingPointError(f"Unresolved {label} dispersion root: {exc}") from exc
+        velocity = operator.lift(velocity, profile)
         states.append(velocity[..., None] * profile)
         rows.append(
             {
@@ -246,7 +249,7 @@ def transfer(operator, ns):
     chain = operator.chain(ns)
     n = chain.size
     g, p = coupling.kinetic_slab(6, 3, ns=n, width=2, ny=2, electromagnetic=False)
-    p = replace(p, **operator.parameters)
+    g, p = operator.geometry(g), replace(p, **operator.parameters)
     evaluate = operator.bracket(g, p)
     initial, potential, rhs = coupling.zonal_triad(g)
     target = rhs(0, initial.ravel()).reshape(initial.shape)
