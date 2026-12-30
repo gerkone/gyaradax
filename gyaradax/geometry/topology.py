@@ -10,6 +10,31 @@ from __future__ import annotations
 import numpy as np
 
 
+def field_line_chains(ixplus, ixminus):
+    """Cover open paths and cycles exactly once, validating both directions."""
+    plus, minus = np.asarray(ixplus), np.asarray(ixminus)
+    if plus.ndim != 2 or plus.shape != minus.shape:
+        raise ValueError("Invalid link tables")
+    for links, back in ((plus, minus), (minus, plus)):
+        i, j = np.nonzero(links >= 0)
+        if np.any(links < -1) or np.any(links >= len(plus)) or np.any(back[links[i, j], j] != i):
+            raise ValueError("Nonreciprocal field-line links")
+    remaining = set(np.ndindex(plus.shape))
+    for closed in (False, True):
+        for start, iy in np.ndindex(plus.shape):
+            if (start, iy) not in remaining or (not closed and minus[start, iy] >= 0):
+                continue
+            path = []
+            ix = start
+            while ix >= 0 and (ix, iy) in remaining:
+                remaining.remove((ix, iy))
+                path.append(ix)
+                ix = int(plus[ix, iy])
+            if (closed and ix != start) or (not closed and ix >= 0):
+                raise ValueError("Invalid chain termination")
+            yield path, iy, closed
+
+
 def connection_flip(q, shat, eps, signB=1.0, signJ=1.0) -> bool:
     """Whether a field line runs towards lower kx: signB signJ q shat / eps < 0 (GKW mode.f90)."""
     return bool(np.sign(float(signB) * float(signJ) * float(q) * float(shat) * float(eps)) < 0)
