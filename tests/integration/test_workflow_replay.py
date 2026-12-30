@@ -84,7 +84,7 @@ def test_workflow_replay_and_integrity(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "plan, count", [("suite", 46), ("separatrix", 32), ("wave", 336), ("linear", 39), ("rk", 16)]
+    "plan, count", [("suite", 46), ("separatrix", 32), ("wave", 336), ("linear", 39), ("rk", 10)]
 )
 def test_shards_partition_the_plan(plan, count, capsys):
     def names(*args):

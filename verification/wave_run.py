@@ -87,7 +87,7 @@ def integrate(operator, initial, g, p, pre, duration, samples, safety, observe, 
     dt_sample = duration / samples
     nsub = substeps
     if nsub is None:
-        nsub = stable_substeps(dt_sample, safety, float(pre.linear_dt_limit))
+        nsub = stable_substeps(dt_sample, safety, operator.dt_limit(pre))
     elif not isinstance(nsub, int) or nsub < 1:
         raise ValueError("Expected positive integer substeps")
     return operator.evolve(initial, g, p, pre, duration, samples, observe, nsub)
@@ -176,7 +176,7 @@ def run(operator, point, grid, safety=0.75, *, substeps=None):
         model=asdict(point),
         grid=grid,
         dt=dt,
-        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
+        linear_dt_limit=operator.dt_limit(pre) if substeps is None else None,
         fit_start=float(start),
         t_rec=rec,
         **operator.labels,
@@ -239,7 +239,7 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
         model=asdict(point),
         grid=grid,
         dt=dt,
-        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
+        linear_dt_limit=operator.dt_limit(pre) if substeps is None else None,
         modes=COLLISION_MODES,
         amplitude=amplitude,
         **operator.labels,

@@ -1,4 +1,4 @@
-"""Predeclared absolute error limits from the production RK4 regressions."""
+"""Trace specifications and the absolute error limits of cases outside the suite registry."""
 
 from argparse import Namespace
 from dataclasses import dataclass
@@ -17,22 +17,7 @@ class Case:
 
 def orbit_case(model, options, limit):
     name = options.get("variant", model)
-    if options.get("branch") == "slow":
-        name = "P4-slow"
-    limits = {"max_relative_l2": limit}
-    if model == "P4":
-        limits.update(
-            opposite_wave_norm=1e-10,
-            residual_energy_fraction=1e-4,
-            net_outflow_fraction=5e-4,
-            energy_balance_defect=5e-4,
-        )
-    else:
-        limits.update(phi_max=1e-10, electron_max=1e-10, ion_sum_max=1e-10)
-    if model == "P3":
-        limits.update(net_outflow_fraction=0.01, energy_balance_defect=0.01)
-    if model in ("P3", "P4"):
-        limits.update(interior_balance_defect=5e-4)
+    limits = dict(max_relative_l2=limit, phi_max=1e-10, electron_max=1e-10, ion_sum_max=1e-10)
     if name in ("M3a", "M3d"):
         limits.update(trapped_power_error=0.05, passing_power_error=0.05)
     if name == "M3d":
@@ -74,11 +59,6 @@ def wave_options(model, ns, nvpar, nmu, *, beta=None, threshold=False):
 
 def regressions():
     for model, options, limit in (
-        ("P1", {"nvpar": 12, "nmu": 4, "substeps": 30}, 0.015),
-        ("P2", {"direction": -1, "iy": 2, "shear": -1, "substeps": 12}, 0.07),
-        ("P3", {"field_sign": -1, "closure": "native", "substeps": 12}, 0.12),
-        ("P4", {"direction": -1, "substeps": 12}, 0.06),
-        ("P4", {"branch": "slow", "samples_per_block": 32, "substeps": 32}, 0.06),
         ("D1", {"drift": "gradB", "charge": -2, "temperature": 1.5, "substeps": 6}, 1e-8),
         ("D2", {"substeps": 60}, 1e-7),
         ("D3", {"substeps": 14}, 0.02),
@@ -91,12 +71,6 @@ def regressions():
         ("T1", {"ns": 64, "nvpar": 128, "geometry": "miller", "substeps": 54}, 0.68),
     ):
         yield orbit_case(model, options, limit)
-    yield Case(
-        "K4",
-        "K4",
-        dict(wave_options("K4", 12, 56, 16), substeps=None),
-        dict(omega=0.02, gamma=0.01, relative_L2_0=0.2),
-    )
 
 
 def decide(case, rows):
