@@ -5,18 +5,17 @@ These experiments compare the evolution of a complex Fourier coefficient with ch
 ## Running and scoring
 
 ~~~sh
-python -m verification.theory orbit P2 --direction -1 --shear -1 --iy 2 --blocks 4
-python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
-python -m verification.theory orbit P4 --branch slow --ns 64 --samples-per-block 256 --substeps 12
-python -m verification.theory score P4 /tmp/p4.npz
-python -m verification.theory orbit D1 --drift gradB --charge -2 --temperature 1.5
-python -m verification.theory orbit M2 --ns 64 --nvpar 128 --bounces 10
-python -m verification.theory orbit M3 --ns 128 --nvpar 256 --substeps 48
-python -m verification.theory orbit T1 --geometry miller --ns 128 --nvpar 256
+python -m verification list
+python -m verification run P2 --set direction=-1 shear=-1 iy=2 blocks=4
+python -m verification run P4-slow --set samples_per_block=256 --grid substeps=12
+python -m verification run D1 --set drift=gradB charge=-2 temperature=1.5
+python -m verification run M2 --set bounces=10
+python -m verification run M3a M3d
+python -m verification run T1 --refine ns nvpar --grids 32 64 128
 python -m pytest -q tests/unit/test_orbit_validation.py
 ~~~
 
-By default the closure is `sbp_4_2_linked` with zero volume damping. Use `--closure native` for the native stencil. Both accept `--strength` for parallel dissipation. SBP accepts `--damping curvature` or `--damping upwind`. Velocity and perpendicular numerical dissipation, drive gradients, collisions and rotation are zero. An automatic run uses 65% of the estimated RK4 limit, rounded down to reach each sample exactly. `--substeps` fixes the number of RK steps per sample interval instead. The metadata includes the actual timestep, precision, grid and closure.
+By default the closure is `sbp_4_2_linked` with zero volume damping. Set the operator with `--options`, for example `--options closure=native` or `--options damping=upwind strength=0.1`. Set physical parameters with `--set` and resolutions with `--grid`. Velocity and perpendicular numerical dissipation, drive gradients, collisions and rotation are zero. An automatic run uses 65% of the estimated RK4 limit, rounded down to reach each sample exactly. `substeps` fixes the number of RK steps per sample interval instead. The metadata includes the actual timestep, precision, grid and closure.
 
 A trace contains sample times `t`, complex samples `y`, and JSON `meta`. Passive runs include the maximum potential, summed active distribution and third-species signal as `leakage`. P1 and D2 include velocity `weights`. P4 includes `phi` and `apar`. Score reconstructs the reference from the inputs and checks the time grid and initial state. The distribution errors are Euclidean norms on the sampled nodes divided by the initial reference norm. This normalization remains defined after a packet exits. Each scalar is scored separately. Regression bounds detect changes on particular grids and do not certify physical convergence.
 
@@ -63,18 +62,18 @@ All tests use a nonzero perpendicular wave number. The constrained Fourier origi
 
 | Case | Initial data and reference | Observables |
 |---|---|---|
-| P1 | $e^{-v^2-2\mu}e^{2\pi i j(s-vt)}$ with `--harmonic` $j$. | Signed phase speed at the node closest to $+1$, harmonic amplitude, phase mixing and recurrence. |
+| P1 | $e^{-v^2-2\mu}e^{2\pi i j(s-vt)}$ with `harmonic` $j$. | Signed phase speed at the node closest to $+1$, harmonic amplitude, phase mixing and recurrence. |
 | P2 | A packet traverses the prescribed number of connected radial modes. Stop at the last block centre. | Complex transmission and full profile. |
 | P3 | Continue through the open end with zero inflow until the packet centre is half a block outside. | Remaining energy, upstream residual, backward spectral band and outgoing flux. |
 | P4 | The slow or fast electromagnetic characteristic crosses one link and leaves through the open end. | Complex distribution, both fields, counterpropagating characteristic, energy and signed flux. |
 
 P1 compares the ungyroaveraged Fourier moment with $\exp[-(\pi jt)^2]$ through half the recurrence time. At $t=1/(j\Delta v)$ the discrete moment returns with sign $(-1)^{N_v-1}$ on a centred midpoint rule.
 
-In P2 and P3, set `--blocks`, `--iy`, `--shear`, `--field-sign` and `--direction`. The expected radial indices follow from the prescribed Fourier stride and orientation. They are constructed without reading the solver links. In the direction of propagation the unfolded packet is $\exp[-x^2/(2\sigma^2)+8ix]$ with $x=S-1/2-|c|t$, $\sigma=0.11$ and $0<S<L$. Set it to zero where the backtracked point lies outside. Integrating its square gives the remaining energy by a difference of error functions. Transfer is the complex least-squares coefficient against the exact packet at the last block centre.
+In P2 and P3, set `blocks`, `iy`, `shear`, `field_sign` and `direction`. The expected radial indices follow from the prescribed Fourier stride and orientation. They are constructed without reading the solver links. In the direction of propagation the unfolded packet is $\exp[-x^2/(2\sigma^2)+8ix]$ with $x=S-1/2-|c|t$, $\sigma=0.11$ and $0<S<L$. Set it to zero where the backtracked point lies outside. Integrating its square gives the remaining energy by a difference of error functions. Transfer is the complex least-squares coefficient against the exact packet at the last block centre.
 
 The open-face flux uses a quadratic extrapolation from the final three cell centres. Its integral uses trapezoidal time quadrature. The P3 backward band uses the negative group velocity region $4\cos\theta-\cos(2\theta)<0$ of the interior fourth-order centred derivative. It estimates grid-scale contamination after exit. The scalar continuum equation has no independent reflected characteristic. The upstream residual counts energy at least half a block from the exit.
 
-P4 uses the [two-speed slab dispersion relation](../numerics/sbp-upwind.md#two-analytic-slab-checks) with $\beta=0.01$, mass ratio $0.04$ and $(k_x,k_y)=(\pm0.18,0.24)$. Connecting the outer modes at stride two preserves $k_\perp=0.3$. Use `--branch slow` or `fast` and either direction. A least-squares decomposition of the mixed distribution $g$ on the four analytic polarizations estimates the backward component. Its norm is divided by the initial distribution norm. SBP imposes the coupled characteristic condition. The native open stencil treats velocity directions separately, so a discrepancy with this outgoing solution can persist under refinement.
+P4 uses the [two-speed slab dispersion relation](../numerics/sbp-upwind.md#two-analytic-slab-checks) with $\beta=0.01$, mass ratio $0.04$ and $(k_x,k_y)=(\pm0.18,0.24)$. Connecting the outer modes at stride two preserves $k_\perp=0.3$. Use `branch=slow` or `fast` and either direction. A least-squares decomposition of the mixed distribution $g$ on the four analytic polarizations estimates the backward component. Its norm is divided by the initial distribution norm. SBP imposes the coupled characteristic condition. The native open stencil treats velocity directions separately, so a discrepancy with this outgoing solution can persist under refinement.
 
 ### Open-boundary energy balance
 
@@ -92,11 +91,11 @@ $$
 J_{i-1/2}=(8P_{i-1,i}-P_{i-2,i}-P_{i-1,i+1})/6.
 $$
 
-Normalize this defect by the same full initial energy. Refine the time quadrature using `--samples-per-block` (default 16 for P3 and P4). Hold its product with `--substeps` fixed to preserve the RK4 timestep.
+Normalize this defect by the same full initial energy. Refine the time quadrature using `samples_per_block` (default 16 for P3 and P4). Hold its product with `substeps` fixed to preserve the RK4 timestep.
 
 ## Magnetic drift
 
-D1 and D2 prescribe $\omega_d=(T/Z)(av^2+b\mu)$ at $B=1$. The common magnetic drift coefficient is $b$ and the pressure-gradient correction is $a-b$. Choose `--drift combined`, `curvature` or `gradB` for $(a,b)=(0.8,0.5),(0.8,0),(0,0.5)$. `--temperature` and `--charge` change the species scaling. The active mass equals the temperature to keep the streaming normalization fixed. These manufactured coefficients isolate the velocity dependences. They do not independently establish equilibrium force balance.
+D1 and D2 prescribe $\omega_d=(T/Z)(av^2+b\mu)$ at $B=1$. The common magnetic drift coefficient is $b$ and the pressure-gradient correction is $a-b$. Choose `drift=combined`, `curvature` or `gradB` for $(a,b)=(0.8,0.5),(0.8,0),(0,0.5)$. `temperature` and `charge` change the species scaling. The active mass equals the temperature to keep the streaming normalization fixed. These manufactured coefficients isolate the velocity dependences. They do not independently establish equilibrium force balance.
 
 D1 fits both coefficients from the first phase increment and checks the maximum frequency error over the velocity grid. D2 compares the normalized ungyroaveraged density with
 
@@ -112,10 +111,10 @@ The per-node phase is exact in the continuum. The integrated density also tests 
 
 The mirror experiments use a single prescribed $\mu=1/2$. M1 and M3 use $F=1$ and $B=1+\sin^2(\pi s)$.
 
-* M1 starts from a function of $E$. Use `--profile maxwell`, `temperature`, `polynomial` or `shell`. All should be stationary in the unbounded continuum.
-* M2 uses $B=1+16s^2$. A smooth compact bump of radius 0.95 around $(4s,v)=(0,0.8)$ rotates at frequency 4. Its support stays inside the spatial domain. `--bounces 100` reports returns at 1, 10 and 100 periods. The centroid of $|f|^2$ measures frequency and turning position.
+* M1 starts from a function of $E$. Use `profile=maxwell`, `temperature`, `polynomial` or `shell`. All should be stationary in the unbounded continuum.
+* M2 uses $B=1+16s^2$. A smooth compact bump of radius 0.95 around $(4s,v)=(0,0.8)$ rotates at frequency 4. Its support stays inside the spatial domain. `bounces=100` reports the return after 100 periods. The centroid of $|f|^2$ measures frequency and turning position.
 * M4 starts the same bump a quarter period later. The initial packet fits in the smallest scanned velocity box but later encounters its boundary. Errors at the outer two rows and in $|v|<1$ are relative to the unbounded solution. Loss due to truncation is intentional.
-* M3b, M3c and T1 use a pulse supported on one side of the trapped-passing boundary. `--pitch` specifies $m=(E-2\mu B_{\min})/[2\mu(B_{\max}-B_{\min})]$. Choose $0<m<1$ for trapped or $m>1$ for passing. The separatrix itself has no finite period. Refine both grids as $m$ approaches one.
+* M3b, M3c and T1 use a pulse supported on one side of the trapped-passing boundary. `pitch` specifies $m=(E-2\mu B_{\min})/[2\mu(B_{\max}-B_{\min})]$. Choose $0<m<1$ for trapped or $m>1$ for passing. The separatrix itself has no finite period. Refine both grids as $m$ approaches one.
 
 For M3c the trapped period is $4K(m)/\pi$, and the passing transit time is $2K(1/m)/(\pi\sqrt m)$ in the elliptic parameter convention. T1 uses circular or concentric elliptical Miller geometry at $q=1.4$, $\epsilon=0.2$, zero shear, $k_\theta\rho=0.35$ and Miller elongation $1.35$. The reference computes the surface in poloidal angle, integrates the zero-shear condition and transforms normal and tangential derivatives independently of the production tensor assembly. It interpolates periodic profiles on 16,385 angle samples. It integrates
 
@@ -130,10 +129,9 @@ with a sine substitution near the turning point. In both tests a separate backwa
 ## M3 separatrix controls
 
 ~~~sh
-python -m verification.theory orbit M3 --variant M3a --ns 128 --nvpar 256
-python -m verification.theory orbit M3 --variant M3b --pitch 0.9 --ns 384 --nvpar 1024 --vpmax 1.5
-python -m verification.theory orbit M3 --variant M3c --pitch 1.05 --ns 192 --nvpar 512 --vpmax 1.5
-python -m verification.theory orbit M3 --variant M3d --ns 128 --nvpar 256
+python -m verification run M3a M3d
+python -m verification run M3b --set pitch=0.9 --refine ns nvpar --grids 192 384
+python -m verification run M3c --set pitch=1.05 --refine ns nvpar --grids 192 384
 ~~~
 
 Define $m=v_\parallel^2+\sin^2(\pi s)$ and $H(r)=\exp(1-1/(1-r^2))$ for $|r|<1$, zero elsewhere. All runs have zero volume damping and 40 equal sampling intervals. M3a, M3b and M3d end at $t=2$ so that proximity to the separatrix does not change the elapsed time. The fourth-order velocity stencil is unchanged.

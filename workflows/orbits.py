@@ -4,7 +4,7 @@ import csv
 from collections import defaultdict
 
 from verification import orbit_theory
-from verification.cases import Case
+from workflows.core import Job
 
 CLOSURES = ("native", "sbp_4_2_linked")
 
@@ -79,7 +79,7 @@ CAMPAIGNS = {"suite": suite, "separatrix": separatrix}
 
 
 def point(model, name, options):
-    return Case(f"{options['closure']}/{name}", model, options, {})
+    return Job(f"{options['closure']}/{name}", model, options)
 
 
 def plan(case, closure, substeps):

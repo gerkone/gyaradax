@@ -1,4 +1,4 @@
-"""Plan, run and replay a set of solver traces. Run 'python -m workflows plan rk' to start."""
+"""Plan, run and replay a set of solver traces. Run 'python -m workflows plan suite' to start."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from verification import cases, orbit_theory
+from verification import orbit_theory
 from workflows import linear, orbits, physics, waves
 from workflows.linear_run import EM
 
@@ -17,8 +17,6 @@ from workflows.linear_run import EM
 def points(name, substeps=None):
     if name == "linear":
         yield from linear.plan()
-    elif name == "rk":
-        yield from cases.regressions()
     elif name == "wave":
         for job in waves.plan():
             yield waves.point(*job)
@@ -66,9 +64,7 @@ def main(argv=None):
     parser.add_argument(
         "action", choices=("plan", "run", "resume", "re-score", "summary", "report")
     )
-    parser.add_argument(
-        "plan", choices=("rk", "wave", "linear", *orbits.CAMPAIGNS, *orbit_theory.CASES)
-    )
+    parser.add_argument("plan", choices=("wave", "linear", *orbits.CAMPAIGNS, *orbit_theory.CASES))
     parser.add_argument("output", nargs="?", type=Path)
     parser.add_argument("--case", action="append", help="Exact ID from plan, repeatable")
     parser.add_argument("--group", help="Wave group, closure, or linear scan family")
@@ -106,8 +102,6 @@ def main(argv=None):
             result = store.execute(case, args.action)
             status = result["status"]
             message = result.get("reason", "")
-            if status == "fail":
-                message = [c for c in result["checks"] if not c["passed"]]
         except (
             OSError,
             BadZipFile,
@@ -123,7 +117,7 @@ def main(argv=None):
         print(case.name, status, message, flush=True)
         counts[status] += 1
     print(json.dumps(dict(counts)))
-    if counts["missing"] or counts["fail"]:
+    if counts["missing"]:
         raise SystemExit(1)
 
 

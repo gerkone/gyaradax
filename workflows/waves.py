@@ -8,7 +8,8 @@ from dataclasses import asdict
 import numpy as np
 
 from verification import theory
-from verification.cases import Case, wave_options
+from verification.wave_run import THRESHOLD_DRIVES
+from workflows.core import Job
 
 # Fixed RK4 steps per diagnostic interval, based on the pilot stability limits.
 # Keep the same physical time grid across spatial and dissipation comparisons.
@@ -38,14 +39,14 @@ def plan():
         nv = {"K3": 144, "E3": 128, "N1": 24, "K4": 64, "C2": 64}.get(case, 96)
         mu = 8 if case == "N1" else 16
         base = argparse.Namespace(
-            **wave_options(
-                case,
-                24,
-                nv,
-                mu,
-                threshold=label == "K4-critical",
-                beta={"E2-high": 10.0, "E2-mid": 1.0}.get(label),
-            )
+            case=case,
+            ns=24,
+            nvpar=nv,
+            nmu=mu,
+            threshold=label == "K4-critical",
+            beta={"E2-high": 10.0, "E2-mid": 1.0}.get(label),
+            damping="upwind",
+            strength=0.1,
         )
         for ns in (24, 12, 36):
             for damping, strength in (
@@ -71,19 +72,17 @@ def plan():
 
 
 def point(name, options, steps):
-    return Case(name, options.case, dict(vars(options), substeps=steps), {})
+    return Job(name, options.case, dict(vars(options), substeps=steps))
 
 
 def verify(data, options, steps):
     """Reject stale traces and any change to the actual timestep or model."""
-    from verification.wave_run import sample_count, stable_substeps, window
+    from verification.wave_run import sample_count, window
 
     meta, times = data["meta"], data["t"]
     grid = {"ns": options.ns, "nvpar": options.nvpar, "nmu": options.nmu, "vpmax": 4.0}
-    drives = (0.9, 0.97, 1.0, 1.03, 1.1) if options.threshold else (None,)
+    drives = THRESHOLD_DRIVES if options.threshold else (None,)
     points = meta.get("scan", [meta])
-    if steps is None:
-        steps = stable_substeps(times[1], options.safety, meta["linear_dt_limit"])
     if steps < 1 or len(points) != len(drives) or meta["substeps"] != steps:
         raise ValueError("Unexpected drive scan or step count")
     if options.threshold and any(meta[k] != v for k, v in points[2].items()):

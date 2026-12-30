@@ -31,6 +31,12 @@ class Collocated:
     damping: str = "curvature"
     strength: float = 0.0
 
+    def __post_init__(self):
+        if not np.isfinite(self.strength) or self.strength < 0:
+            raise ValueError("Expected a finite nonnegative strength")
+        if self.closure == "native" and self.damping != "curvature":
+            raise ValueError("The native closure has no damping variants")
+
     @property
     def undamped(self):
         return replace(self, strength=0.0)
@@ -49,9 +55,15 @@ class Collocated:
     @property
     def claims(self):
         """Named exact properties of this operator, tested by the cases that refer to them."""
+        native = self.closure == "native"
+        claims = set()
         # curvature damping acts on f and couples the waves, the native ends do not separate them
-        coupled = self.closure == "native" or (self.damping == "curvature" and self.strength)
-        return frozenset() if coupled else frozenset({"decoupled waves"})
+        if not native and not (self.damping == "curvature" and self.strength):
+            claims.add("decoupled waves")
+        # the native damping of f can add energy when the species speeds differ
+        if not native or not self.strength:
+            claims.add("no energy growth")
+        return frozenset(claims)
 
     @property
     def labels(self):

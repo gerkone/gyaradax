@@ -21,7 +21,7 @@ def grids(case, axes, values=None, fixed=None):
     if values is None:
         if base[axes[0]] is None:
             raise ValueError(f"Give the values of {axes[0]}, which has no default")
-        values = [base[axes[0]] * factor for factor in (1, 2, 4)]
+        values = [base[axes[0]] * factor for factor in case.factors]
     if any(b <= a for a, b in pairwise(values)):
         raise ValueError("Expected increasing grids")
     out = []
@@ -43,8 +43,18 @@ def measure(case, operator, grid, physics):
         rows = list(case.score(data))
     except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
         return {"grid": grid, "unresolved": str(exc) or type(exc).__name__}
-    values = {row["observable"]: (row["reference"], row["measured"]) for row in rows}
-    return {"grid": grid, "dt": float(data["meta"]["dt"]), "values": values}
+    point, reasons = {"grid": grid, "values": {}}, []
+    if "dt" in data["meta"]:
+        point["dt"] = float(data["meta"]["dt"])
+    for row in rows:
+        pair = [float(row.get(key, np.nan)) for key in ("reference", "measured")]
+        if np.isfinite(pair).all():
+            point["values"][row["observable"]] = pair
+        else:
+            reasons.append(f"{row['observable']}: {row.get('unresolved', 'nonfinite')}")
+    if reasons:
+        point["unresolved"] = ", ".join(reasons)
+    return point
 
 
 def order(errors, ratio):
@@ -145,7 +155,8 @@ def render(result):
         lines += ["", f"  refine {', '.join(s['refine'])}" + (f" at {note}" if note else "")]
         for axis in s["refine"]:
             lines.append(_line(["", axis, *(str(p["grid"][axis]) for p in points), "order"]))
-        lines.append(_line(["", "dt", *(_number(p.get("dt"), ".2e") for p in points)]))
+        if any("dt" in p for p in points):
+            lines.append(_line(["", "dt", *(_number(p.get("dt"), ".2e") for p in points)]))
         for kind in (IDENTITY, ACCURACY, DIAGNOSTIC):
             for row in (r for r in s["observables"] if r["kind"] == kind):
                 cells = [_number(x, ".2e") for x in row.get("error", row["measured"])]

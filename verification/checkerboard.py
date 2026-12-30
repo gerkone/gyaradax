@@ -1,7 +1,9 @@
-"""Checkerboard verification on the JAX linear, nonlinear and RK4 paths."""
+"""Checkerboard cases on the JAX linear, nonlinear and RK4 paths.
 
-import argparse
-import json
+Each case is a generator of rows with an observable, its reference and the measured value.
+"""
+
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
@@ -12,16 +14,16 @@ from scipy.sparse.linalg import expm_multiply
 from scipy.special import i0e
 
 from gyaradax.backends import create_ops
-from gyaradax.core.config import ParallelClosure, SBPDamping
-from gyaradax.core.jax_config import enable_x64
-from gyaradax.core.params import NATIVE_DISP, SBP_DISP
 from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import stage_coefficients
 from verification import kinetic_checkerboard as kinetic
 from verification import orbit_run, orbit_theory, wave_run, wave_theory
-from verification.checkerboard_theory import Polarizations, carrier
-from verification.operators import Collocated
+from verification.checkerboard_theory import Chain, Polarizations, carrier
 from verification.sbp_slab import relink
+
+
+def observed(name, measured, reference=0.0):
+    return {"observable": name, "reference": reference, "measured": measured}
 
 
 def _fit(time, signal):
@@ -36,16 +38,16 @@ def _fit(time, signal):
     return {"gamma": slope.real, "omega": -slope.imag, "residual": error}
 
 
-def driven(operator, ns, *, step_factor=1):
-    """CB1. Evolve separate physical and spurious launches to resolve transfer."""
+def driven(operator, ns, *, nvpar=32, nmu=32, step_factor=1):
+    """Evolve separate physical and spurious launches of the K7 mode to resolve transfer."""
     if ns % 2:
-        raise ValueError("CB1 requires an even grid")
+        raise ValueError("An odd grid has no extra null mode")
     chain = operator.chain(ns)
     seed = carrier(chain)
     profiles = np.stack((np.ones(ns), seed))
     point = wave_theory.model("K7")
     w = wave_theory.frequency(point)
-    grid = {"ns": ns, "nvpar": 32, "nmu": 32, "vpmax": 4.0}
+    grid = {"ns": ns, "nvpar": nvpar, "nmu": nmu, "vpmax": 4.0}
     geom, p = wave_run.inputs(operator, point, grid)
     vp = np.asarray(geom["vpgr"])[:, None]
     y = 2 * np.asarray(geom["mugr"])[None, :]
@@ -83,7 +85,6 @@ def driven(operator, ns, *, step_factor=1):
     initial_power = np.sum(weight * abs(velocity) ** 2) + polar * abs(gridscale[0]) ** 2
     final_power = np.sum(abs(energy) ** 2 * chain.norm)
     return {
-        "case": "CB1",
         "grid": grid,
         "dt": dt,
         "gamma_ref": w.imag,
@@ -179,92 +180,82 @@ def _path(generator, mode, seed, duration, count):
     return values.reshape(count + 1, 4, size)
 
 
-def _spectrum(chain, waves, central, total, form, strength):
-    """CB3. Record the complex Rayleigh quotient and non-Fourier remainder."""
+@dataclass
+class Slab:
+    """Measured generators in characteristic coordinates with their analytic weak forms."""
+
+    chain: Chain
+    waves: Polarizations
+    central: np.ndarray
+    total: np.ndarray
+    volume: np.ndarray
+    faces: np.ndarray
+    errors: dict
+
+
+def slab(operator, ns, blocks=1, closed=True):
+    """Compare the full reduced operator with theory before measuring trajectories."""
+    if ns < 10:
+        raise ValueError("The interior symbol needs at least ten cells per block")
+    chain, waves = operator.chain(ns, blocks, closed), Polarizations()
+    central, total, errors = _probe(operator, chain, waves)
+    ref, volume, faces = waves.matrices(chain, operator.form)
+    volume = operator.strength * volume
+    weight = np.tile(chain.norm, 4)[:, None]
+    stage = weight * total
+    errors = {
+        "probe": max(errors.values()),
+        "central_rate": np.max(abs(weight * central - ref)),
+        "damping_rate": np.max(abs(weight * (central - total) - volume)),
+        "energy_balance": np.max(abs(stage + stage.T + faces + volume + volume.T)),
+    }
+    return Slab(chain, waves, central, total, volume, faces, errors)
+
+
+def _identities(errors):
+    for name, error in errors.items():
+        yield observed(name, error)
+
+
+def _path(generator, mode, seed, duration, count):
+    """Propagate the measured semidiscrete operator without an RK error."""
+    size = len(seed)
+    initial = np.zeros((4, size), dtype=seed.dtype)
+    initial[mode] = seed
+    values = expm_multiply(generator, initial.ravel(), start=0, stop=duration, num=count + 1)
+    return values.reshape(count + 1, 4, size)
+
+
+def spectrum(slab, form, strength):
+    """Record the complex Rayleigh quotient and the non-Fourier remainder of every harmonic."""
+    chain, waves = slab.chain, slab.waves
     n = chain.size
     k = np.arange(n // 2 + 1)
     theta = 2 * np.pi * k / n
     modes = np.exp(1j * theta[:, None] * np.arange(n))
     order, matrix = form.order, form.wave_power(waves)
-    rows = []
+    branches = []
     for i, c in enumerate(waves.c):
         sl = slice(i * n, (i + 1) * n)
         expected = strength * matrix[i, i] * chain.ns * (2 * np.sin(theta / 2)) ** (2 * order)
-        response = modes @ total[sl, sl].T
+        response = modes @ slab.total[sl, sl].T
         rate = np.sum(modes.conj() * response * chain.norm, axis=1)
-        interior = modes @ central[sl, sl][n // 2] / modes[:, n // 2]
+        interior = modes @ slab.central[sl, sl][n // 2] / modes[:, n // 2]
         fd4 = 4 / 3 * np.sin(theta) - np.sin(2 * theta) / 6
         remainder = np.sqrt(abs(response - rate[:, None] * modes) ** 2 @ chain.norm)
-        rows.append(
+        crossing = abs(c) * chain.ns
+        branches.append(
             {
-                "c": c,
-                "omega": -rate.imag,
-                "decay": -rate.real,
-                "expected": expected,
-                "symbol_error": np.max(abs(interior / (-1j * c * chain.ns) - fd4)),
-                # one is the allowed relative error plus the roundoff of the central part
-                "decay_error": np.max(
-                    abs(-rate.real - expected) / (1e-10 * expected + 1e-14 * abs(c) * chain.ns)
+                "symbol": np.max(abs(interior / (-1j * c * chain.ns) - fd4)),
+                # the second term allows for roundoff of the central part
+                "projected_damping": np.max(
+                    abs(-rate.real - expected) / (expected + 1e-4 * crossing)
                 ),
-                "leakage": remainder,
+                "remainder": np.max(remainder) / crossing,
+                "fundamental_loss": -2 * rate[1].real / abs(c),
             }
         )
-    return {"case": "CB3", "theta": theta, "branches": rows}
-
-
-def _periodic(chain, waves, generator):
-    """CB2 and CB4. Monitor each characteristic and both nonzero fields."""
-    n = chain.size
-    if chain.spurious.shape[1] != int(n % 2 == 0):
-        raise AssertionError("Unexpected periodic nullity")
-    harmonic = np.exp(2j * np.pi * np.arange(n) / n)
-    seed = carrier(chain)
-    rows = []
-    for i, c in enumerate(waves.c):
-        if chain.blocks == 1:
-            t = 10 / (chain.ns * abs(c))
-            path = _path(generator, i, seed, t, 40)
-            energy = abs(path) ** 2 @ chain.norm
-            fields = waves.fields @ path
-            ratios = np.sqrt(abs(fields) ** 2 @ chain.norm)
-            ratios /= ratios[0].copy()
-            rows.append(
-                {
-                    "case": "CB2",
-                    "c": c,
-                    "duration": t,
-                    "energy": energy[-1].sum() / energy[0].sum(),
-                    "other_peak": np.delete(energy, i, axis=1).sum(axis=1).max() / energy[0].sum(),
-                    "phi": ratios[-1, 0],
-                    "apar": ratios[-1, 1],
-                    "phi_peak": ratios[:, 0].max(),
-                    "apar_peak": ratios[:, 1].max(),
-                    "seed": chain.diagnostics(seed),
-                    "g": chain.diagnostics(path[-1]),
-                    "phi_content": chain.diagnostics(fields[-1, 0]),
-                    "apar_content": chain.diagnostics(fields[-1, 1]),
-                }
-            )
-        path = _path(generator, i, harmonic, chain.blocks / abs(c), 16)
-        phase = np.exp(-2j * np.pi * np.sign(c) * np.arange(17) / 16)
-        error = path.copy()
-        error[:, i] -= phase[:, None] * harmonic
-        norm = np.sqrt(np.sum(abs(error) ** 2 @ chain.norm, axis=1) / chain.blocks)
-        fields = waves.fields @ path[-1]
-        rows.append(
-            {
-                "case": "CB4",
-                "c": c,
-                "blocks": chain.blocks,
-                "transit_error": norm[-1],
-                "max_error": norm.max(),
-                "seed": chain.diagnostics(harmonic),
-                "g": chain.diagnostics(path[-1]),
-                "phi": chain.diagnostics(fields[0]),
-                "apar": chain.diagnostics(fields[1]),
-            }
-        )
-    return rows
+    return branches
 
 
 def _work(form, flat, dt):
@@ -272,333 +263,170 @@ def _work(form, flat, dt):
     return simpson(rate, dx=dt)
 
 
-def _packets(chain, waves, generator, volume, faces):
-    """CB5. Account for volume and boundary work on the two-block P4 chain."""
+def packets(slab):
+    """Account for the volume and boundary work of fast and slow packets on an open pair."""
+    chain, waves = slab.chain, slab.waves
+    generator, volume, faces = map(csr_matrix, (slab.total, slab.volume, slab.faces))
     x = (np.arange(chain.size) + 0.5) / chain.ns - 0.5
     packet = orbit_theory.packet(x)
-    rows = []
+    count = 16 * chain.size
+    exact = orbit_theory.packet_energy(chain.blocks, np.linspace(0, chain.blocks, count + 1))
     for i in (0, 2):
-        c = waves.c[i]
         for seeded in (False, True):
             seed = packet * (-1.0) ** np.arange(chain.size) if seeded else packet
-            duration = chain.blocks / c
-            count = 16 * chain.size
+            duration = chain.blocks / waves.c[i]
             path = _path(generator, i, seed, duration, count)
             power = np.sum(abs(path) ** 2 @ chain.norm, axis=1)
             flat = path.reshape(count + 1, -1)
-
             loss = _work(2 * volume, flat, duration / count) / power[0]
             boundary = _work(faces, flat, duration / count) / power[0]
-            remaining = power[-1] / power[0]
-            exact = orbit_theory.packet_energy(
-                chain.blocks, np.linspace(0, chain.blocks, count + 1)
-            )
-            rows.append(
-                {
-                    "case": "CB5",
-                    "c": c,
-                    "seeded": seeded,
-                    "volume": loss,
-                    "faces": boundary,
-                    "remaining": remaining,
-                    "defect": 1 - loss - boundary - remaining,
-                    "energy_error": np.max(abs(power / power[0] - exact)),
-                    "initial": chain.diagnostics(seed),
-                    "midpoint": chain.diagnostics(path[count // 2]),
-                }
-            )
-    return rows
+            yield {
+                "seeded": seeded,
+                "volume": loss,
+                "defect": 1 - loss - boundary - power[-1] / power[0],
+                "energy_error": np.max(abs(power / power[0] - exact)),
+            }
 
 
-def slab_cases(operator, ns, blocks=1, closed=True):
-    """Compare the full reduced operator with theory before measuring trajectories."""
-    chain, waves = operator.chain(ns, blocks, closed), Polarizations()
-    strength, form = operator.strength, operator.form
-    central, total, probe = _probe(operator, chain, waves)
-    ref, volume, faces = waves.matrices(chain, form)
-    weight = np.tile(chain.norm, 4)[:, None]
-    stage = weight * total
-    errors = {
-        "central": np.max(abs(weight * central - ref)),
-        "damping": np.max(abs(weight * (central - total) - strength * volume)),
-        "balance": np.max(abs(stage + stage.T + faces + strength * (volume + volume.T))),
-    }
-    mixing = strength * form.wave_power(waves)
-    decoupled = not np.any(mixing - np.diag(np.diag(mixing)))
-    rows = [
-        dict(
-            case="operator",
-            blocks=chain.blocks,
-            closed=chain.closed,
-            decoupled=decoupled,
-            **probe,
-            **errors,
-        )
-    ]
-    generator = csr_matrix(total)
-    if chain.closed:
-        if chain.blocks == 1:
-            rows.append(_spectrum(chain, waves, central, total, form, strength))
-        rows.extend(_periodic(chain, waves, generator))
-    else:
-        rows.extend(
-            _packets(chain, waves, generator, csr_matrix(strength * volume), csr_matrix(faces))
-        )
-    return rows
+def null_mode(operator, ns, nvpar, nmu, **options):
+    """CB1. Drive the extra null mode next to the physical mode."""
+    row = driven(operator, ns, nvpar=nvpar, nmu=nmu, **options)
+    yield observed("isolation", max(row["transfer_from_constant"], row["transfer_to_constant"]))
+    if operator.strength == 0:
+        yield observed("undamped_copy", row["trace_error"])
+    for key in ("gamma", "omega"):
+        yield observed(key, row["physical"][key], row[key + "_ref"])
+    yield observed("fit_residual", row["physical"]["residual"])
+    yield observed("null_growth_rate", row["net_gamma"])
+    yield observed("null_energy_gain", row["energy_gain"])
 
 
-CASES = tuple(f"CB{i}" for i in range(1, 10))
-
-
-def inapplicable(ns, closure):
-    """Return the cases without a reference on this grid and closure, with the reason."""
-    reasons = {}
-    if ns % 2:
-        reasons["CB1"] = "no extra null mode on odd grids"
-    if closure == "native":
-        reasons["CB5"] = "no open-end reference for the native closure"
-    return reasons
-
-
-def suite(
-    operator,
-    ns,
-    *,
-    cases=CASES,
-    me=0.04,
-    nvpar=32,
-    nmu=64,
-    kperp=0.1,
-    shear=1.0,
-):
-    """Run one resolution with separate mathematical and suppression checks.
-
-    The native closure has no damping variants and no reference for open ends.
-    """
-    closure, method, strength = operator.closure, operator.damping, operator.strength
-    if closure == "native" and method != "curvature":
-        raise ValueError("The native closure has no damping variants. Leave the default")
-    if not jax.config.x64_enabled:
-        raise ValueError("Checkerboard verification requires FP64")
-    if ns < 10 or strength < 0 or not np.isfinite(strength):
-        raise ValueError("Expected ns >= 10 and a finite nonnegative strength")
-    if not cases or not set(cases) <= set(CASES):
-        raise ValueError("Expected a nonempty selection from CB1 through CB9")
-    if min(me, kperp) <= 0 or not np.isfinite([me, kperp, shear]).all():
-        raise ValueError("Expected positive mass and wavenumber and finite shear")
-    skipped = {k: v for k, v in inapplicable(ns, closure).items() if k in cases}
+def carrier_decay(operator, ns):
+    """CB2. Propagate the grid-scale carrier of each branch for ten cell crossings."""
+    s = slab(operator, ns)
+    yield from _identities(s.errors)
+    seed = carrier(s.chain)
+    generator = csr_matrix(s.total)
     rows = []
-
-    def attempt(source, run, *args):
-        try:
-            result = run(*args)
-            for row in result:
-                if not all(
-                    np.isfinite(v).all() for v in jax.tree.leaves(row) if not isinstance(v, str)
-                ):
-                    raise FloatingPointError(f"Nonfinite {row['case']} result")
-            rows.extend(result)
-        except FloatingPointError as error:
-            rows.append({"case": "unresolved", "source": source, "reason": str(error)})
-
-    if "CB1" in cases and "CB1" not in skipped:
-        attempt("driven", lambda: [driven(operator, ns)])
-    shapes = [(1, True)] if set(cases).intersection(("CB2", "CB3", "CB4")) else []
-    if "CB4" in cases:
-        shapes.append((2, True))
-    if "CB5" in cases and "CB5" not in skipped:
-        shapes.append((2, False))
-    for blocks, closed in shapes:
-        attempt(_label(blocks, closed), slab_cases, operator, ns, blocks, closed)
-    rows = [r for r in rows if r["case"] in (*cases, "operator", "unresolved")]
-    if "CB6" in cases:
-        attempt("CB6", lambda: [kinetic.separation(operator, ns, kperp, me)])
-    if "CB7" in cases:
-        attempt("CB7", kinetic.dispersion, operator, ns, me, nvpar, nmu)
-    if "CB8" in cases:
-        attempt("CB8", kinetic.transfer, operator, ns)
-    if "CB9" in cases:
-        attempt("CB9", kinetic.connection, operator, ns, kperp, me, shear)
-    return {
-        "ns": ns,
-        "cases": list(cases),
-        "skipped": skipped,
-        "kinetic": {"me": me, "kperp": kperp, "shear": shear},
-        "parallel_closure": closure,
-        "damping": None if closure == "native" else method,
-        "strength": strength,
-        "precision": "fp64",
-        "sbp_origin": "frozen",
-        "backend": "jax",
-        "device": jax.devices()[0].device_kind,
-        "checks": assess(rows, strength),
-        "rows": rows,
-    }
-
-
-def _label(blocks, closed):
-    return f"{blocks} blocks " + ("closed" if closed else "open")
-
-
-def assess(rows, strength):
-    """Separate the driven suppression criterion from the discrete identities."""
-    checks = {}
-    volume = {(r["c"], r["seeded"]): r["volume"] for r in rows if r["case"] == "CB5"}
-    for row in rows:
-        case = row["case"]
-        if case == "operator":
-            decoupled = row["decoupled"]
-            label = _label(row["blocks"], row["closed"])
-            checks[label] = max(row["central"], row["damping"]) < 1e-10 and row["balance"] < 1e-11
-            checks["probe " + label] = (
-                row["imaginary"] < 1e-12 and max(row["field"], row["span"]) < 2e-12
+    for i, c in enumerate(s.waves.c):
+        path = _path(generator, i, seed, 10 / (ns * abs(c)), 40)
+        energy = abs(path) ** 2 @ s.chain.norm
+        fields = np.sqrt(abs(s.waves.fields @ path) ** 2 @ s.chain.norm)
+        rows.append(
+            (
+                np.sqrt(np.delete(energy, i, axis=1).sum(axis=1).max() / energy[0].sum()),
+                np.sqrt(energy[-1].sum() / energy[0].sum()),
+                (fields / fields[0]).max(),
             )
-            checks["support " + label] = row["leakage"] < 1e-12
-        if case == "unresolved":
-            checks["resolved " + row["source"]] = False
-        if case in ("CB6", "CB7", "CB8", "CB9"):
-            label = str(row.get("mode", row.get("parents", row.get("q", ""))))
-            for key, error in row["errors"].items():
-                checks[f"{case} {key} {label}".strip()] = error < 1e-10
-            if "energy_growth" in row:
-                checks[f"{case} energy {label}".strip()] = row["energy_growth"] < 1e-10
-        if case == "CB7":
-            if label in ("edge", "null", "resolved"):
-                checks[f"CB7 carrier {label}"] = (
-                    row["high"] < 0.5 if label == "resolved" else row["high"] > 0.5
-                )
-            for comparison, reference in (
-                ("spatial", row["physical"]),
-                ("continuum_velocity", row["continuum_effective"]),
-                ("continuum_combined", row["continuum_physical"]),
-            ):
-                if "unresolved" in reference:
-                    checks[f"CB7 {comparison} resolved {label}"] = False
-                    continue
-                if reference.get("count") == 0:
-                    checks[f"CB7 {comparison} below floor {label}"] = (
-                        row["gamma"] < reference["floor"]
-                    )
-                    continue
-                if reference.get("count", 1) > 1:
-                    checks[f"CB7 {comparison} isolated {label}"] = False
-                    continue
-                for key in ("gamma", "omega", "electron_charge"):
-                    actual, target = row[key], reference[key]
-                    if key == "electron_charge":
-                        actual, target = complex(*actual), complex(*target)
-                    name = f"CB7 {comparison} {key} {label}"
-                    checks[name] = abs(actual - target) < 0.01 * abs(target)
-        if case == "CB3":
-            for branch in row["branches"]:
-                checks[f"symbol {branch['c']}"] = branch["symbol_error"] < 1e-11
-                checks[f"projected damping {branch['c']}"] = branch["decay_error"] < 1
-        if case == "CB1":
-            for key in ("gamma", "omega"):
-                checks[key] = abs(row["physical"][key] / row[key + "_ref"] - 1) < 0.01
-            checks["constant isolation"] = (
-                max(row["transfer_from_constant"], row["transfer_to_constant"]) < 1e-10
-            )
-            if strength == 0:
-                checks["undamped identity"] = row["trace_error"] < 1e-10
-            else:
-                checks["absolute suppression"] = row["net_gamma"] < 0 and row["energy_gain"] < 1
-        if case == "CB2":
-            checks[f"energy {row['c']}"] = (
-                row["energy"] < 1 if strength else abs(row["energy"] - 1) < 1e-11
-            )
-            if decoupled:
-                checks[f"polarization {row['c']}"] = row["other_peak"] < 1e-20
-        if case == "CB5":
-            checks[f"budget {row['c']} seeded={row['seeded']}"] = abs(row["defect"]) < 1e-6
-            if row["seeded"] and strength > 0:
-                checks[f"selective damping {row['c']}"] = (
-                    row["volume"] > volume[row["c"], False] > 0
-                )
-    return checks
-
-
-def refinement(coarse, fine):
-    """Compare smooth transits, packets and kinetic parallel wavenumbers on like grids."""
-    a, b = coarse["ns"], fine["ns"]
-    settings = (coarse.keys() | fine.keys()) - {"ns", "rows", "checks", "refinement"}
-    if (
-        a >= b
-        or a % 2 != b % 2
-        or any(not np.array_equal(coarse.get(k), fine.get(k)) for k in settings)
-    ):
-        raise ValueError("Expected increasing grids of like parity and matching settings")
-    if [r["case"] for r in coarse["rows"]] != [r["case"] for r in fine["rows"]]:
-        return {"comparable cases": False}
-    # decoupled branches give both fields the profile of g
-    decoupled = any(r["case"] == "operator" and r["decoupled"] for r in coarse["rows"])
-    checks = {}
-    for first, last in zip(coarse["rows"], fine["rows"], strict=True):
-        if first["case"] == "CB7" and first["mode"] == "resolved":
-            target = 0.1 * np.sqrt(coarse["kinetic"]["me"])
-            checks["CB7 resolved wavenumber"] = abs(last["kpar_effective"] / target - 1) < max(
-                abs(first["kpar_effective"] / target - 1), 1e-12
-            )
-        if first["case"] == "CB4":
-            label = f"{first['blocks']} blocks c={first['c']}"
-            checks["transit " + label] = last["transit_error"] < max(first["transit_error"], 1e-12)
-            for field in ("g",) if decoupled else ("g", "phi", "apar"):
-                # a translation-invariant operator leaves only roundoff in the upper band
-                checks[field + " high " + label] = last[field]["high"] < max(
-                    first[field]["high"], 1e-24
-                )
-        if first["case"] == "CB5" and not first["seeded"]:
-            checks[f"packet c={first['c']}"] = last["energy_error"] < first["energy_error"]
-    return checks
-
-
-def main():
-    """Report every grid and return one if any check fails."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ns", type=int, nargs="+", default=[16, 17, 32, 33])
-    parser.add_argument(
-        "--closure", choices=[*ParallelClosure], default=ParallelClosure.SBP_4_2_LINKED
-    )
-    parser.add_argument("--damping", choices=[*SBPDamping], default=SBPDamping.CURVATURE)
-    parser.add_argument("--strength", type=float, help="Production default of the closure if unset")
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
-    parser.add_argument(
-        "--me", type=float, default=0.04, help="Electron to ion mass ratio in CB6, CB7 and CB9"
-    )
-    parser.add_argument(
-        "--kperp", type=float, default=0.1, help="CB6 wavenumber and CB9 central wavenumber"
-    )
-    kinetic.velocity_options(parser)
-    parser.add_argument("--shear", type=float, default=1.0, help="CB9 metric shear")
-    args = parser.parse_args()
-    if args.strength is None:
-        args.strength = NATIVE_DISP if args.closure == "native" else SBP_DISP
-    if all(set(args.cases) <= inapplicable(ns, args.closure).keys() for ns in args.ns):
-        parser.error("No requested case applies to this closure on any grid")
-    operator = Collocated(args.closure, args.damping, args.strength)
-    enable_x64()
-    previous, passed = {}, True
-    for ns in args.ns:
-        result = suite(
-            operator,
-            ns,
-            cases=args.cases,
-            me=args.me,
-            nvpar=args.nvpar,
-            nmu=args.nmu,
-            kperp=args.kperp,
-            shear=args.shear,
         )
-        if ns % 2 in previous:
-            coarse = previous[ns % 2]
-            result["refinement"] = {"from_ns": coarse["ns"], "checks": refinement(coarse, result)}
-            passed &= all(result["refinement"]["checks"].values())
-        passed &= all(result["checks"].values())
-        previous[ns % 2] = result
-        print(json.dumps(result, default=lambda x: x.tolist(), allow_nan=False), flush=True)
-        jax.clear_caches()
-    return int(not passed)
+    transfer, amplitude, peak = np.max(rows, axis=0)
+    yield observed("opposite_waves", transfer)
+    yield observed("energy_growth", max(0.0, amplitude - 1))
+    yield observed("remaining_amplitude", amplitude)
+    yield observed("field_peak", peak)
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def symbol(operator, ns):
+    """CB3. Compare the derivative and the damping of every harmonic with their symbols."""
+    s = slab(operator, ns)
+    yield from _identities(s.errors)
+    branches = spectrum(s, operator.form, operator.strength)
+    for name in branches[0]:
+        yield observed(name, max(branch[name] for branch in branches))
+
+
+def transit(operator, ns):
+    """CB4. Propagate the fundamental once around one block and around a linked pair."""
+    slabs = [slab(operator, ns, blocks) for blocks in (1, 2)]
+    yield from _identities({k: max(s.errors[k] for s in slabs) for k in slabs[0].errors})
+    for prefix, s in zip(("", "linked_"), slabs, strict=True):
+        chain = s.chain
+        harmonic = np.exp(2j * np.pi * np.arange(chain.size) / chain.size)
+        generator = csr_matrix(s.total)
+        errors, high = [], []
+        for i, c in enumerate(s.waves.c):
+            final = _path(generator, i, harmonic, chain.blocks / abs(c), 16)[-1]
+            high += [chain.diagnostics(u)["high"] for u in (final, *(s.waves.fields @ final))]
+            final[i] -= harmonic
+            errors.append(np.sqrt(np.sum(abs(final) ** 2 @ chain.norm) / chain.blocks))
+        yield observed(prefix + "transit_error", max(errors))
+        yield observed(prefix + "upper_band_fraction", max(high))
+
+
+def open_packets(operator, ns):
+    """CB5. Balance the energy of packets that leave an open pair of blocks."""
+    s = slab(operator, ns, 2, closed=False)
+    yield from _identities(s.errors)
+    rows = list(packets(s))
+    smooth, seeded = ([r for r in rows if r["seeded"] == flag] for flag in (False, True))
+    yield observed("energy_budget", max(abs(r["defect"]) for r in rows))
+    yield observed("packet_energy", max(r["energy_error"] for r in smooth))
+    yield observed("smooth_volume_loss", max(r["volume"] for r in smooth))
+    yield observed("carrier_volume_loss", min(r["volume"] for r in seeded))
+
+
+def charge_separation(operator, ns, k, me):
+    """CB6. Damp cancelling ion and electron charges at different rates."""
+    row = kinetic.separation(operator, ns, k, me)
+    yield from _identities(row["errors"])
+    yield observed("energy_growth", max(0.0, row["energy_growth"]))
+    for key in ("peak_charge", "peak_phi", "peak_energy_gain"):
+        yield observed(key, row[key])
+
+
+def _distance(row, reference):
+    """Largest relative error of the complex frequency and the electron charge."""
+    pairs = [
+        [complex(r["omega"], r["gamma"]), complex(*r["electron_charge"])] for r in (row, reference)
+    ]
+    measured, target = np.array(pairs)
+    return np.max(abs(measured - target) / abs(target))
+
+
+def kinetic_response(operator, ns, nvpar, nmu, me):
+    """CB7. Compare driven modes with the cell, spatial and Maxwellian dispersion roots."""
+    rows = kinetic.dispersion(operator, ns, me, nvpar, nmu)
+    yield from _identities({k: max(r["errors"][k] for r in rows) for k in rows[0]["errors"]})
+    for row in rows:
+        mode = row["mode"]
+        if mode != "constant" and (row["high"] > 0.5) == (mode == "resolved"):
+            raise ValueError(f"The {mode} mode lies in the wrong band")
+        if mode == "resolved":
+            target = 0.1 * np.sqrt(me)
+            yield observed("resolved_wavenumber", row["kpar_effective"] / target, 1.0)
+        references = {"velocity": row["continuum_effective"]}
+        # both wavenumbers of the constant mode vanish
+        if mode != "constant":
+            references.update(spatial=row["physical"], combined=row["continuum_physical"])
+            if "unresolved" not in row["gaussian_physical"]:
+                yield observed(mode + "_gaussian_growth", row["gaussian_physical"]["gamma"])
+        for comparison, reference in references.items():
+            name = f"{mode}_{comparison}"
+            if reference.get("count", 1) == 0:
+                excess = max(0.0, row["gamma"] - reference["floor"])
+                yield observed(name + "_excess_growth", excess)
+            elif "unresolved" in reference or reference.get("count", 1) > 1:
+                reason = reference.get("unresolved", "several growing roots")
+                yield {"observable": name, "unresolved": reason}
+            else:
+                yield observed(name, _distance(row, reference))
+        yield observed(mode + "_growth", row["gamma"])
+        if operator.strength:
+            yield observed(mode + "_damped_growth", row["initial_gamma"])
+
+
+def zonal_transfer(operator, ns):
+    """CB8. Multiply smooth and grid-scale parents in the nonlinear bracket."""
+    rows = kinetic.transfer(operator, ns)
+    yield from _identities({k: max(r["errors"][k] for r in rows) for k in rows[0]["errors"]})
+    for row in rows:
+        yield observed(row["parents"] + "_upper_band", row["zonal"]["high"])
+
+
+def connection_length(operator, ns, k, me, shear):
+    """CB9. Scale the connection length on a sheared metric."""
+    rows = kinetic.connection(operator, ns, k, me, shear)
+    yield from _identities({k: max(r["errors"][k] for r in rows) for k in rows[0]["errors"]})
+    yield observed("energy_growth", max(0.0, *(r["energy_growth"] for r in rows)))
+    yield observed("phi_peak", rows[0]["phi_peak"])
+    yield observed("phi_upper_band", rows[0]["phi"]["high"])

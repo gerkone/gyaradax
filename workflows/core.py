@@ -5,7 +5,7 @@ import json
 import math
 import os
 import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from inspect import getsource
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -13,6 +13,15 @@ from tempfile import NamedTemporaryFile
 from verification.common import load_npz, save_npz
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class Job:
+    """One archived trace with the options passed to its driver."""
+
+    name: str
+    model: str
+    options: dict
 
 
 def digest(path):
@@ -89,14 +98,8 @@ def write_json(path, record):
             staging.unlink(missing_ok=True)
 
 
-def controls(case):
-    values = asdict(case)
-    values.pop("limits", None)
-    return values
-
-
 def input_digest(case, meta):
-    payload = json.dumps([controls(case), meta], sort_keys=True, allow_nan=False)
+    payload = json.dumps([asdict(case), meta], sort_keys=True, allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -117,7 +120,7 @@ class Archive:
         write_json(
             self.root / f"{case.name}.run.json",
             dict(
-                case=controls(case),
+                case=asdict(case),
                 revision=self.version,
                 resolved=data["meta"],
                 inputs_sha256=input_digest(case, data["meta"]),
@@ -133,7 +136,7 @@ class Archive:
         record = json.loads((self.root / f"{case.name}.run.json").read_text())
         if not isinstance(record, dict) or not isinstance(record.get("revision"), dict):
             raise ValueError(f"{case.name}: invalid run manifest")
-        if record.get("case") != controls(case) or any(
+        if record.get("case") != asdict(case) or any(
             record["revision"].get(k) != self.version[k] for k in ("solver", "producer")
         ):
             raise ValueError(f"{case.name}: stale case or source revision")
