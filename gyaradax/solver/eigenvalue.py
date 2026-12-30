@@ -56,20 +56,34 @@ import numpy as np
 import scipy.sparse.linalg as spla
 
 from gyaradax.backends import create_ops
-from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
-from gyaradax.sharding import grid_shape_from
-from gyaradax.solver.cfl import estimate_linear_timestep
-from gyaradax.solver.krylov import arnoldi_factory, restart_basis, slice_ky_geometry
+from gyaradax.operators.sbp_origin import project_origin
+from gyaradax.sharding import build_mesh, grid_shape_from, shard_coefficients
+from gyaradax.solver.cfl import estimate_linear_timestep, linear_stability_limit
+from gyaradax.solver.krylov import arnoldi_factory, restart_basis, slice_ky_geometry, slice_ky_stage
 
 
-def _eigenproblem_grid(geometry, params, ky_select, pre):
+def _eigenproblem_grid(geometry, params, ky_select, pre, *, need_limit):
+    """Prepare the full operator or a single block with its own RK4 limit."""
     full_shape = grid_shape_from(params, geometry).distribution_shape(
         kinetic=not params.physics.adiabatic_electrons
     )
-    if ky_select is None:
-        return geometry, pre, full_shape, full_shape
-    return slice_ky_geometry(geometry, ky_select), None, full_shape, (*full_shape[:-1], 1)
+    shape = full_shape
+    if ky_select is not None:
+        shape = (*full_shape[:-1], 1)
+        if pre is not None and pre.sbp is not None:
+            geometry, pre = slice_ky_stage(geometry, params, pre, ky_select)
+            mesh = build_mesh(params.execution)
+            if mesh is not None:
+                pre = shard_coefficients(pre, mesh, grid_shape_from(params, geometry))
+        else:
+            geometry, pre = slice_ky_geometry(geometry, ky_select), None
+    if pre is None:
+        build = linear_precompute if need_limit else stage_coefficients
+        pre = build(geometry, params)
+    elif need_limit and pre.linear_dt_limit is None:
+        pre = replace(pre, linear_dt_limit=linear_stability_limit(geometry, params, pre))
+    return geometry, pre, full_shape, shape
 
 
 def _flat_matvec(matvec, shape):
@@ -206,8 +220,7 @@ def eigensolve_linear(
         ncv: ARPACK Krylov subspace size.
         dt: time step for mode='exp' (defaults to the capped RK4 step; must be RK4-stable).
         n_steps_per_matvec: RK4 steps per matvec for mode='exp'.
-        ky_select: restrict the solve to one ky block (see module docstring); ``pre``
-            is then rebuilt for that block.
+        ky_select: restrict the solve to one ky block, slicing any supplied SBP tables.
         refine: mode='exp' only: re-evaluate each eigenvalue with a Rayleigh
             quotient through the 'rhs' matvec (fixes log-branch ambiguity).
         return_residuals: also return ``||L v - lambda v|| / (|lambda| ||v||)``
@@ -224,14 +237,12 @@ def eigensolve_linear(
     _check_linear(params)
 
     iky = None if ky_select is None else int(ky_select)
-    geometry, pre, full_shape, df_shape = _eigenproblem_grid(geometry, params, iky, pre)
+    params = replace(params, backend=backend)
+    geometry, pre, full_shape, df_shape = _eigenproblem_grid(
+        geometry, params, iky, pre, need_limit=mode == "exp" and dt is None
+    )
     n = int(np.prod(df_shape))
-
-    if pre is None:
-        build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
-        pre = build(geometry, replace(params, backend=backend))
-
-    ops = create_ops(pre, replace(params, backend=backend))
+    ops = create_ops(pre, params)
 
     rhs_matvec = _build_rhs_matvec(geometry, params, ops)
     if mode == "rhs":
@@ -425,7 +436,7 @@ def eigensolve_linear_jax(
         v0: Start vector (flat complex128), or None.
         dt: Timestep of ``mode="exp"``; the capped RK4 step when None.
         n_steps_per_matvec: RK4 steps per matvec in ``mode="exp"``.
-        ky_select: Solve only this ky block; ``pre`` is then rebuilt for it.
+        ky_select: Solve only this ky block, slicing any supplied SBP tables.
         refine: Re-evaluate each eigenvalue as a Rayleigh quotient of L (``mode="exp"``).
         tol: Relative residual tolerance.
         max_restarts: Largest number of restart cycles.
@@ -442,13 +453,12 @@ def eigensolve_linear_jax(
     _check_linear(params)
 
     iky = None if ky_select is None else int(ky_select)
-    geometry, pre, full_shape, df_shape = _eigenproblem_grid(geometry, params, iky, pre)
+    params = replace(params, backend=backend)
+    geometry, pre, full_shape, df_shape = _eigenproblem_grid(
+        geometry, params, iky, pre, need_limit=mode == "exp" and dt is None
+    )
     n = int(np.prod(df_shape))
-
-    if pre is None:
-        build = linear_precompute if mode == "exp" and dt is None else stage_coefficients
-        pre = build(geometry, replace(params, backend=backend))
-    ops = create_ops(pre, replace(params, backend=backend))
+    ops = create_ops(pre, params)
 
     rhs_mv = _build_rhs_matvec(geometry, params, ops)
     if mode == "rhs":

@@ -1,10 +1,13 @@
 """Matrix-free Arnoldi and ky-block restriction shared by both spectral solvers."""
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
 
+from gyaradax.operators.precompute import _linear_coefficients
+from gyaradax.operators.sbp_parallel import slice_sbp_ky
 
 # every ky-dependent geometry array carries ky as its trailing axis
 _KY_GEOM_KEYS = (
@@ -39,6 +42,17 @@ def slice_ky_geometry(geometry: dict[str, jnp.ndarray], iky: int) -> dict[str, j
             out[key] = jax.lax.dynamic_slice_in_dim(geometry[key], iky, 1, axis=-1)
     out["iyzero"] = 0
     return out
+
+
+def slice_ky_stage(geometry, params, pre, iky):
+    """Restrict the linear stage to one ky, retaining the prepared SBP operator."""
+    block = slice_ky_geometry(geometry, iky)
+    # keep grid topology concrete under the CFL map
+    block.update(ixzero=pre.grid.ixzero, dvp=pre.grid.dvp, sgr_dist=pre.grid.sgr_dist)
+    coeff = _linear_coefficients(block, params)
+    if pre.sbp is not None:
+        coeff = replace(coeff, sbp=slice_sbp_ky(pre.sbp, iky))
+    return block, coeff
 
 
 def arnoldi_factory(matvec_flat: Callable, m: int, dtype, start: int = 0):
