@@ -1204,7 +1204,6 @@ def test_projected_curvature_selection():
         replace(params, backend="cuda"),
         replace(params, backend="auto"),
         replace(params, sbp_damping="upwind"),
-        replace(params, sbp_origin="constrained"),
         replace(params, parallel_closure="native", sbp_disp=None),
     ):
         with pytest.raises(ValueError, match="curvature_weight"):

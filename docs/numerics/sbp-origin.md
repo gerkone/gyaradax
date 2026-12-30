@@ -4,7 +4,7 @@
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
-The JAX and CUDA backends evaluate the same constrained rate on the origin plane. The fused CUDA volume kernel uses this rate in each Runge–Kutta stage and accumulates moments of the updated distribution. Rebuild the CUDA library when switching to this interface.
+For the configured damping forms JAX and CUDA evaluate the same constrained rate on the origin plane. The explicit curvature weights described below are available through JAX preparation only. The fused CUDA volume kernel uses this rate in each Runge–Kutta stage and accumulates moments of the updated distribution. Rebuild the CUDA library when switching to this interface.
 
 ## Adiabatic electrons
 
@@ -125,6 +125,24 @@ For dissipative terms with a free-energy sign, write $\mathsf M\,\partial_t x = 
 With $B_\parallel$ the numerical dissipation enters as $-H^{-T} P^T D P$, with $P$ built from $H^{-1} u_i$ in the metric $\mathsf M H$. It conserves charge exactly, preserves the raw quadratic dissipation on the constraint set, and gives $\partial_t(\tfrac12 x^T \mathsf M H x) = -x^T P^T D P x$.
 
 All dissipative current rates enter $R x$, so the multiplier keeps the constraint set invariant.
+
+### Projected curvature on cut cells
+
+When [preparing projected curvature](index.md#projected-curvature-with-explicit-weights-on-jax), use the supplied row weight $c_i$ at the origin. Take the unscaled periodic second difference $L$ of the orbit variable $h$. This is $x+u\phi$ for adiabatic electrons, $x$ for kinetic electrostatics and $Hx$ with magnetic compression. The projection below removes $u\phi$ for any potential. The velocity dissipation and collision operators are unchanged.
+
+For each velocity node let $t_i=\min(\theta_{i-1},\theta_i,\theta_{i+1})$. This is the largest common quadrature fraction bounded by the three cut weights, including merged cells. Let $D_i$ be the diagonal cell mass $\mathsf M_i/N_i$ with $\theta_i$ replaced by $t_i$. A missing node deletes its entire row, including its transpose contributions. Every retained row uses three samples at the same velocity. No velocity extrapolation is needed.
+
+For $B_\parallel$ use the inverse pressure response of this common quadrature. Otherwise take $\lambda_i=0$. Define
+
+$$
+W_i=D_i+N_i\lambda_i(D_i\zeta)(D_i\zeta)^T,\qquad
+R_i=W_i-\frac{(W_i u)(W_i u)^T}{u^T W_i u},\qquad
+\mathsf M\dot x_d=-L^T\operatorname{diag}_i(c_i R_i)Lh .
+$$
+
+The rank-one subtraction removes charge from each row. Projecting after differencing avoids spatial variation of cell averages when the active velocity set changes. The common box contains the innermost active nodes, so $u^T W_i u>0$. Each $R_i$ is positive semidefinite by Cauchy-Schwarz, with $R_i u=0$. Thus the charge rate vanishes in every cell. Apply the current multiplier to the total rate as above. It does no work on admissible states, so $\dot W_d=-\sum_i c_i(Lh)_i^*R_i(Lh)_i\le0$.
+
+Every profile $h_{ik}=a_k+u_k b_i$ on active nodes has zero parallel work. This includes the stationary $h(\mu)$ family. A general function of particle energy can vary with $s$ at fixed velocity and need not be annihilated. On a uniform box $W_i H_i=\mathsf M_i/N_i$, giving ordinary scalar curvature on cell-neutral states. For smooth profiles and bounded weights each retained difference is $O(\Delta s^2)$, hence the summed work is $O(\Delta s^3)$ at fixed velocity resolution. This is a work estimate. Truncating rows at changing velocity cuts can reduce pointwise accuracy. Rows on active intervals shorter than three cells contribute no parallel damping.
 
 ### Collisions on the energy box
 
