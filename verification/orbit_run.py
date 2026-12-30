@@ -1,4 +1,4 @@
-"""Orbit experiments on the production JAX field solve, linear stage and RK4 step."""
+"""Orbit experiments with a field solve, linear stage and RK4 step."""
 
 import jax.numpy as jnp
 import numpy as np
@@ -8,6 +8,7 @@ from gyaradax.geometry import compute_geometry
 from gyaradax.operators.fields import _compute_fields
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification import orbit_theory as ot
+from verification.operators import Collocated
 from verification.wave_run import integrate
 
 
@@ -117,7 +118,13 @@ def configuration(
     return meta
 
 
-def setup(m):
+def production(m):
+    """Return the production closure recorded in the configuration."""
+    return Collocated(m["parallel_closure"], m["sbp_damping"], m["disp_par"])
+
+
+def setup(m, operator=None):
+    operator = production(m) if operator is None else operator
     case, ns = m["case"], m["ns"]
     linked = "blocks" in m
     stride = 2 if case == "P4" else 1
@@ -191,12 +198,9 @@ def setup(m):
             "vthrat": jnp.ones(3),
         }
     n = len(species["mas"])
-    strength = "disp_par" if m["parallel_closure"] == "native" else "sbp_disp"
     p = GKParams(
         backend="jax",
-        parallel_closure=m["parallel_closure"],
-        sbp_damping=m["sbp_damping"],
-        sbp_origin="frozen",
+        **operator.parameters,
         disp_x=0.0,
         disp_y=0.0,
         disp_vp=0.0,
@@ -207,7 +211,6 @@ def setup(m):
         betaprime=beta_prime,
         disable_per_ky_norm=True,
         mixed_precision=False,
-        **{strength: m["disp_par"]},
         **species,
     )
     # Construct the expected chain directly from the prescribed shear and Fourier indices.
@@ -231,10 +234,15 @@ def sample_count(m, samples_per_block=None):
     return 40 if case in ("M3", "T1") else 16
 
 
-def run(case, *, substeps=None, samples_per_block=None, **options):
+def run(case, *, substeps=None, samples_per_block=None, operator=None, **options):
+    """Run one registered orbit. The production closure of ``options`` is used without an operator."""
     m = configuration(case, **options)
+    if operator is None:
+        operator = production(m)
+    else:
+        m.update(operator.labels)
     samples = sample_count(m, samples_per_block)
-    g, p, ix = setup(m)
+    g, p, ix = setup(m, operator)
     pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
     duration = ot.duration(m)
     ref = ot.exact(m, np.array([0.0]))[0]
@@ -272,7 +280,7 @@ def run(case, *, substeps=None, samples_per_block=None, **options):
 
     initial = jnp.asarray(initial)
     initial_device = initial.device.device_kind
-    _, trace, dt = integrate(initial, g, p, pre, duration, samples, 0.65, observe, substeps)
+    _, trace, dt = integrate(operator, initial, g, p, pre, duration, samples, 0.65, observe, substeps)
     m.update(
         device=initial_device,
         dt=float(dt),

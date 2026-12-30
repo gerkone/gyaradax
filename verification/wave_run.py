@@ -1,29 +1,20 @@
-"""Initial-value measurements on the production JAX SBP and RK4 path."""
+"""Initial-value measurements of slab waves."""
 
 from dataclasses import asdict
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.core.params import GKParams
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
-from verification.sbp_slab import evolve, periodic_geometry
+from verification.operators import Collocated
+from verification.sbp_slab import periodic_geometry
 from verification.wave_theory import COLLISION_MODES
 
 
-def setup(
-    point,
-    grid,
-    damping,
-    strength,
-    substeps,
-    closure="sbp_4_2_linked",
-    *,
-    ffun=1 / (2 * np.pi),
-    shear=0.0,
-):
+def inputs(operator, point, grid, *, ffun=1 / (2 * np.pi), shear=0.0):
+    """Construct the geometry and the parameters of a wave for one operator."""
     nonlinear = point.case == "N1"
     nx, ny = (5, 3) if nonlinear else (1, 1)
     g = periodic_geometry(
@@ -51,10 +42,7 @@ def setup(
     m, z, t, n, rn, rt = species[0] if point.adiabatic else species.T
     p = GKParams(
         backend="jax",
-        parallel_closure=closure,
-        sbp_origin="frozen",
-        sbp_damping=damping,
-        **{"disp_par" if closure == "native" else "sbp_disp": strength},
+        **operator.parameters,
         disp_vp=0.0,
         disp_x=0.0,
         disp_y=0.0,
@@ -79,6 +67,11 @@ def setup(
         coll_en_scatter=False,
         coll_friction=False,
     )
+    return g, p
+
+
+def setup(operator, point, grid, substeps):
+    g, p = inputs(operator, point, grid)
     build = linear_precompute if substeps is None else stage_coefficients
     return g, p, build(g, p)
 
@@ -89,24 +82,15 @@ def stable_substeps(interval, safety, limit):
     return max(1, int(np.ceil(interval / (safety * limit))))
 
 
-def integrate(initial, g, p, pre, duration, samples, safety, observe, substeps):
-    """Return measurements including t=0. Only diagnostics cross the device boundary."""
+def integrate(operator, initial, g, p, pre, duration, samples, safety, observe, substeps):
+    """Advance with the given substeps, or the largest stable step if they are None."""
     dt_sample = duration / samples
     nsub = substeps
     if nsub is None:
         nsub = stable_substeps(dt_sample, safety, float(pre.linear_dt_limit))
     elif not isinstance(nsub, int) or nsub < 1:
         raise ValueError("Expected positive integer substeps")
-    dt = dt_sample / nsub
-
-    def sample(u, _):
-        return evolve(u, g, p, pre, dt, nsub), observe(u)
-
-    final, trace = jax.lax.scan(sample, initial, None, length=samples)
-    trace = np.concatenate((np.asarray(trace), np.asarray(observe(final))[None]))
-    if not np.isfinite(trace).all():
-        raise ValueError("Nonfinite RK4 trace, reduce the timestep")
-    return final, trace, dt
+    return operator.evolve(initial, g, p, pre, duration, samples, observe, nsub)
 
 
 def window(point, grid):
@@ -147,9 +131,9 @@ def sample_count(point, end):
     return samples
 
 
-def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=None):
+def run(operator, point, grid, safety=0.75, *, substeps=None):
     start, end, rec = window(point, grid)
-    g, p, pre = setup(point, grid, damping, strength, substeps)
+    g, p, pre = setup(operator, point, grid, substeps)
     vp = g["vpgr"][:, None]
     y = 2 * g["mugr"][None, :]
     fm = jnp.exp(-(vp**2) - y) / np.pi**1.5
@@ -184,7 +168,9 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
         return jnp.concatenate((amps, moments.ravel()))
 
     samples = sample_count(point, end)
-    final, trace, dt = integrate(initial, g, p, pre, end, samples, safety, observe, substeps)
+    final, trace, dt = integrate(
+        operator, initial, g, p, pre, end, samples, safety, observe, substeps
+    )
     meta = dict(
         code="gyaradax",
         model=asdict(point),
@@ -193,9 +179,7 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
         linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         fit_start=float(start),
         t_rec=rec,
-        parallel_closure=p.parallel_closure,
-        sbp_damping=damping,
-        disp_par=strength,
+        **operator.labels,
         channels=point.channels,
         precision="fp64",
     )
@@ -210,11 +194,11 @@ def run(point, grid, damping="upwind", strength=0.1, safety=0.75, *, substeps=No
     )
 
 
-def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None):
+def collide(operator, point, grid, safety, amplitude, *, substeps=None):
     """Two perpendicular counterpropagating shear waves, at two drive amplitudes."""
     if not np.isfinite(amplitude) or amplitude <= 0:
         raise ValueError("N1 requires positive finite amplitude")
-    g, p, pre = setup(point, grid, damping, strength, substeps)
+    g, p, pre = setup(operator, point, grid, substeps)
     va = 1 / np.sqrt(point.beta)
     period = 2 * np.pi / va
     vp = g["vpgr"][:, None]
@@ -246,7 +230,9 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
 
     traces = []
     for scale in (amplitude, amplitude / 2):
-        _, signal, dt = integrate(scale * u, g, p, pre, period, 32, safety, observe, substeps)
+        _, signal, dt = integrate(
+            operator, scale * u, g, p, pre, period, 32, safety, observe, substeps
+        )
         traces.append(signal)
     meta = dict(
         code="gyaradax",
@@ -256,15 +242,14 @@ def collide(point, grid, damping, strength, safety, amplitude, *, substeps=None)
         linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         modes=COLLISION_MODES,
         amplitude=amplitude,
-        parallel_closure=p.parallel_closure,
-        sbp_damping=damping,
-        disp_par=strength,
+        **operator.labels,
         precision="fp64",
     )
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
 
 
-def run_wave(args, *, substeps=None):
+def run_wave(args, *, substeps=None, operator=None):
+    """Run one registered wave. The production closure of ``args`` is used without an operator."""
     from verification import wave_theory as wt
 
     nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
@@ -285,12 +270,19 @@ def run_wave(args, *, substeps=None):
     config = dict(
         k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
     )
-    options = (grid, args.damping, args.strength, args.safety)
+    if operator is None:
+        operator = Collocated(damping=args.damping, strength=args.strength)
     if args.threshold:
         if args.case != "K4" or args.drive is not None:
             raise ValueError("--threshold selects the K4 drives automatically")
         traces = [
-            run(wt.model("K4", drive=f, **config), *options, substeps=substeps)
+            run(
+                operator,
+                wt.model("K4", drive=f, **config),
+                grid,
+                args.safety,
+                substeps=substeps,
+            )
             for f in (0.9, 0.97, 1.0, 1.03, 1.1)
         ]
         data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
@@ -299,7 +291,6 @@ def run_wave(args, *, substeps=None):
         return data
     point = wt.model(args.case, drive=args.drive, **config)
     if args.case == "N1":
-        return collide(
-            point, *options, 8.0 if args.amplitude is None else args.amplitude, substeps=substeps
-        )
-    return run(point, *options, substeps=substeps)
+        amplitude = 8.0 if args.amplitude is None else args.amplitude
+        return collide(operator, point, grid, args.safety, amplitude, substeps=substeps)
+    return run(operator, point, grid, args.safety, substeps=substeps)

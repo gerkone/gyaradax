@@ -113,7 +113,14 @@ Spatial and combined errors count toward the CLI exit status. The collocated clo
 
 ### Adding an operator
 
-Supply the production closure and its independent norm and derivative in `Chain`. Register the unit-strength difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. The optional `nyquist_rates` supplies a further closed-form charge check when the even carrier decays independently by species. A new damping form on an existing closure does not require changing the cases or their thresholds. Keep the references independent of production coefficients.
+Every orbit, wave and checkerboard takes its discretization from one object. [operators.py](operators.py) defines the interface and `Collocated` implements it for the production closures. The cases contain no branch for a particular operator. An operator supplies two groups of members.
+
+| Group | Members | Use |
+|---|---|---|
+| Solver | `parameters`, `evolve`, `stepper`, `probe`, `bracket`, `undamped`, `strength` | Run the code under test. States enter and leave as signed distributions at the cell centres. |
+| Reference | `chain`, `modes`, `electrostatic`, `nyquist_rates`, `labels` | State the norm, derivative and eigenvectors of the scheme, derived independently of the solver. |
+
+For a new damping form of a production closure, register the difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. For a new closure, also add its norm and derivative to `Chain`. For another operator, write a class with the members above and pass it as `operator=` to `orbit_run.run`, `wave_run.run_wave` or the functions in [checkerboard.py](checkerboard.py) and [kinetic_checkerboard.py](kinetic_checkerboard.py). The launches, velocity quadrature and reference weights assume a state at the cell centres. A scheme that stores it elsewhere has to extend them. Keep the references independent of production coefficients.
 
 ### Diagnostics
 
