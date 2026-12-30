@@ -19,8 +19,9 @@ from gyaradax.operators.fields import g_to_f
 from gyaradax.operators.precompute import stage_coefficients
 from verification import kinetic_checkerboard as kinetic
 from verification import orbit_run, orbit_theory, wave_run, wave_theory
-from verification.checkerboard_theory import Chain, Polarizations, carrier
-from verification.sbp_slab import evolve, relink
+from verification.checkerboard_theory import Polarizations, carrier
+from verification.operators import Collocated
+from verification.sbp_slab import relink
 
 
 def _fit(time, signal):
@@ -35,34 +36,35 @@ def _fit(time, signal):
     return {"gamma": slope.real, "omega": -slope.imag, "residual": error}
 
 
-def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1):
+def driven(operator, ns, *, step_factor=1):
     """CB1. Evolve separate physical and spurious launches to resolve transfer."""
-    chain = Chain(ns, closure=closure)
-    if chain.spurious.shape[1] != 1:
-        raise ValueError("CB1 requires exactly one nonconstant null mode")
-    profiles = np.stack((np.ones(ns), chain.spurious[:, 0]))
+    if ns % 2:
+        raise ValueError("CB1 requires an even grid")
+    chain = operator.chain(ns)
+    seed = carrier(chain)
+    profiles = np.stack((np.ones(ns), seed))
     point = wave_theory.model("K7")
     w = wave_theory.frequency(point)
     grid = {"ns": ns, "nvpar": 32, "nmu": 32, "vpmax": 4.0}
-    geom, p, pre = wave_run.setup(point, grid, method, strength, 1, closure)
+    geom, p = wave_run.inputs(operator, point, grid)
     vp = np.asarray(geom["vpgr"])[:, None]
     y = 2 * np.asarray(geom["mugr"])[None, :]
     fm = np.exp(-(vp**2) - y) / np.pi**1.5
     velocity = fm * wave_theory.distribution(point, w, vp, y)[0]
     initial = jnp.asarray((velocity[..., None] * profiles[:, None, None, :])[..., None, None])
-    ops = create_ops(pre, p)
     if not isinstance(step_factor, int) or step_factor < 1:
         raise ValueError("Expected a positive timestep subdivision factor")
     substeps = step_factor * ((ns + 31) // 32)
     dt = 1 / (32 * substeps)
 
+    potential, step = operator.stepper(geom, p, dt, substeps)
+
     def advance(u, _):
-        phi = ops.compute_fields(u, geom, p)[0][:, 0, 0]
-        return evolve(u, geom, p, pre, dt, substeps), phi
+        return step(u), potential(u)
 
     def trace(u):
         final, values = jax.lax.scan(advance, u, None, length=256)
-        last = ops.compute_fields(final, geom, p)[0][:, 0, 0]
+        last = potential(final)
         return final[..., 0, 0], jnp.vstack((values, last))
 
     final, phi = map(np.asarray, jax.vmap(trace)(initial))
@@ -105,7 +107,7 @@ def driven(ns, method, strength, *, closure="sbp_4_2_linked", step_factor=1):
     }
 
 
-def _probe(chain, waves, method, strength):
+def _probe(operator, chain, waves):
     """Probe all input cells and characteristics, including the field solve.
 
     Returns:
@@ -116,13 +118,9 @@ def _probe(chain, waves, method, strength):
     if chain.blocks != 2 and not (chain.closed and chain.blocks == 1):
         raise ValueError("Expected a periodic block or a linked P4 pair")
 
-    def configure(d):
-        return orbit_run.setup(
-            orbit_run.configuration("P4", ns=ns, closure=chain.closure, damping=method, strength=d)
-        )
-
-    geom, p, ix = configure(strength)
-    undamped = configure(0.0)[1]
+    meta = orbit_run.configuration("P4", ns=ns)
+    geom, p, ix = orbit_run.setup(meta, operator)
+    undamped = orbit_run.setup(meta, operator.undamped)[1]
     ix = ix[: chain.blocks]
     if chain.closed:
         targets = [2, 0] if chain.blocks == 2 else [0, 2]
@@ -312,11 +310,11 @@ def _packets(chain, waves, generator, volume, faces):
     return rows
 
 
-def slab_cases(chain, method, strength, waves=None):
+def slab_cases(operator, ns, blocks=1, closed=True):
     """Compare the full reduced operator with theory before measuring trajectories."""
-    waves = Polarizations() if waves is None else waves
-    central, total, probe = _probe(chain, waves, method, strength)
-    form = chain.form(method)
+    chain, waves = operator.chain(ns, blocks, closed), Polarizations()
+    strength, form = operator.strength, operator.form
+    central, total, probe = _probe(operator, chain, waves)
     ref, volume, faces = waves.matrices(chain, form)
     weight = np.tile(chain.norm, 4)[:, None]
     stage = weight * total
@@ -363,12 +361,9 @@ def inapplicable(ns, closure):
 
 
 def suite(
+    operator,
     ns,
-    method,
-    strength,
-    waves=None,
     *,
-    closure="sbp_4_2_linked",
     cases=CASES,
     me=0.04,
     nvpar=32,
@@ -380,6 +375,7 @@ def suite(
 
     The native closure has no damping variants and no reference for open ends.
     """
+    closure, method, strength = operator.closure, operator.damping, operator.strength
     if closure == "native" and method != "curvature":
         raise ValueError("The native closure has no damping variants. Leave the default")
     if not jax.config.x64_enabled:
@@ -406,24 +402,23 @@ def suite(
             rows.append({"case": "unresolved", "source": source, "reason": str(error)})
 
     if "CB1" in cases and "CB1" not in skipped:
-        attempt("driven", lambda: [driven(ns, method, strength, closure=closure)])
+        attempt("driven", lambda: [driven(operator, ns)])
     shapes = [(1, True)] if set(cases).intersection(("CB2", "CB3", "CB4")) else []
     if "CB4" in cases:
         shapes.append((2, True))
     if "CB5" in cases and "CB5" not in skipped:
         shapes.append((2, False))
-    for chain in (Chain(ns, *shape, closure) for shape in shapes):
-        attempt(_label(chain.blocks, chain.closed), slab_cases, chain, method, strength, waves)
+    for blocks, closed in shapes:
+        attempt(_label(blocks, closed), slab_cases, operator, ns, blocks, closed)
     rows = [r for r in rows if r["case"] in (*cases, "operator", "unresolved")]
-    slab = Chain(ns, closure=closure)
     if "CB6" in cases:
-        attempt("CB6", lambda: [kinetic.separation(slab, method, strength, kperp, me)])
+        attempt("CB6", lambda: [kinetic.separation(operator, ns, kperp, me)])
     if "CB7" in cases:
-        attempt("CB7", kinetic.dispersion, slab, method, strength, me, nvpar, nmu)
+        attempt("CB7", kinetic.dispersion, operator, ns, me, nvpar, nmu)
     if "CB8" in cases:
-        attempt("CB8", kinetic.transfer, slab, method, strength)
+        attempt("CB8", kinetic.transfer, operator, ns)
     if "CB9" in cases:
-        attempt("CB9", kinetic.connection, slab, method, strength, kperp, me, shear)
+        attempt("CB9", kinetic.connection, operator, ns, kperp, me, shear)
     return {
         "ns": ns,
         "cases": list(cases),
@@ -580,14 +575,13 @@ def main():
         args.strength = NATIVE_DISP if args.closure == "native" else SBP_DISP
     if all(set(args.cases) <= inapplicable(ns, args.closure).keys() for ns in args.ns):
         parser.error("No requested case applies to this closure on any grid")
+    operator = Collocated(args.closure, args.damping, args.strength)
     enable_x64()
     previous, passed = {}, True
     for ns in args.ns:
         result = suite(
+            operator,
             ns,
-            args.damping,
-            args.strength,
-            closure=args.closure,
             cases=args.cases,
             me=args.me,
             nvpar=args.nvpar,

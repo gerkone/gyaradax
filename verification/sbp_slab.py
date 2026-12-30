@@ -66,6 +66,9 @@ def periodic_geometry(ns, nx, ny, kxmax, kymax, nvpar, nmu, vpmax, ffun):
     )
     links = jnp.broadcast_to(jnp.arange(nx)[:, None], (nx, ny))
     relink(geom, links, links)
+    # the analytic slab replaces the circular equilibrium, including its endpoint samples
+    for name in ("face_bn", "face_ffun", "face_little_g"):
+        geom.pop(name)
     geom.update(
         efun=-jnp.ones(ns),
         bn=jnp.ones(ns),
@@ -183,7 +186,7 @@ def check(ns, strength=0.1):
     return results
 
 
-def recurrence_launch(geom, p, pre):
+def recurrence_launch(geom, p):
     """Build the travelling pump and return the exact neutral solution at any time."""
     sidebands = len(geom["kxrh"]) // 2
     # Equal masses leave the species sum field-free. The fast branch drives the shear.
@@ -199,7 +202,7 @@ def recurrence_launch(geom, p, pre):
     scale = zero * np.pi * (c - v) / (ky * chi)
     s = np.asarray(geom["sgrid"])
     pump = scale / 2 * g[..., None] * np.exp(2j * np.pi * s)
-    initial = np.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex)
+    initial = np.zeros((*pump.shape, len(geom["kxrh"]), len(geom["krho"])), complex)
     initial[..., sidebands + 1, 0] = pump
     initial[..., sidebands - 1, 0] = pump.conj()
     initial[:, 0, 0, :, sidebands, 1] = 1.0
@@ -216,7 +219,7 @@ def recurrence(ns, strengths=(0.0, 0.1, 0.2), *, sidebands=10, steps=128):
     """Self-consistent travelling wave shearing a charge-neutral perturbation."""
     geom, p = slab(ns, kx=1.0, mass_ratio=1.0, sidebands=sidebands)
     pre = stage_coefficients(geom, p)
-    initial, period, neutral_exact = recurrence_launch(geom, p, pre)
+    initial, period, neutral_exact = recurrence_launch(geom, p)
     norm = np.asarray(pre.sbp.norm).ravel()
     reference = neutral_exact(period / 2)
     zero = jn_zeros(0, 1)[0]

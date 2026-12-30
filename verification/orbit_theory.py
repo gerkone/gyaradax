@@ -419,6 +419,16 @@ def packet_results(d, ref):
 def mirror_results(d, ref):
     m, t, y = d["meta"], d["t"], d["y"]
     s, v, _ = grid(m)
+    high = abs(np.fft.fftfreq(len(s))) >= 3 / 8
+
+    def power(signal):
+        coeff = np.fft.fft(signal, axis=-1, norm="ortho")[..., high]
+        return np.sum(abs(coeff) ** 2, axis=(1, 2)) / np.sum(abs(ref[0]) ** 2)
+
+    expected, measured = power(ref), power(y)
+    worst = np.argmax(abs(measured - expected))
+    yield "upper_band_power", expected[worst], measured[worst]
+    yield "upper_band_error_power", 0.0, np.max(power(y - ref))
     if m["case"] in ("M2", "M4"):
         z = v[:, None] + 1j * OMEGA * s
         centroid = np.sum(abs(y) ** 2 * z, axis=(1, 2)) / np.sum(abs(y) ** 2, axis=(1, 2))

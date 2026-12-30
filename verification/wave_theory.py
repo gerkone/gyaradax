@@ -120,12 +120,16 @@ def quadrature(order):
     return y, wy, u, wu / np.sqrt(np.pi)
 
 
-def response(model, w, order=48, *, drift_kpar=0.0):
+def response(model, w, order=48, *, kpar=None):
     """Field residual and gyroaveraged physical f moments, one column per field.
 
     Landau-contour integration in x=v_parallel/v_Ts, Laguerre in y. For K7
     integrate x^2 as well, valid only above the magnetic drift branch cut.
     """
+    if kpar is None:
+        kpar = 0.0 if model.drift else 1.0
+    if kpar < 0:
+        raise ValueError("Expected nonnegative parallel wavenumber")
     nf = len(model.fields)
     matrix = np.diag([-model.adiabatic, model.k**2, 1.0])[:nf, :nf].astype(complex)
     moments = []
@@ -135,20 +139,21 @@ def response(model, w, order=48, *, drift_kpar=0.0):
         v = np.sqrt(t / m)
         j, b = gyro(model.k, sp, y)
         a = model.k * t / z
-        if model.drift:
+        if model.drift or kpar == 0:
             d = model.k * model.drift * t / z * (u[:, None] + y / 2)
             numerator = w - a * (rn + rt * (u[:, None] + y - 1.5))
-            shift = drift_kpar * v * np.sqrt(u[:, None])
+            shift = kpar * v * np.sqrt(u[:, None])
             plus = numerator / (w - d - shift)
             minus = numerator / (w - d + shift)
             h = (plus + minus) / 2
-            integrals = [wu @ h, (np.sqrt(u) * wu) @ ((plus - minus) / 2), (u * wu) @ h]
+            odd = (plus - minus) / 2
+            integrals = [wu @ h, (np.sqrt(u) * wu) @ odd, (u * wu) @ h, (u**1.5 * wu) @ odd]
         else:
-            xi = w / v
+            xi = w / (kpar * v)
             # L_p = <x^p/(w-v*x)>, using polynomial division.
-            L = [-cm.plasma_dispersion(xi) / v]
+            L = [-cm.plasma_dispersion(xi) / (kpar * v)]
             for moment in (1, 0, 0.5, 0, 0.75):
-                L.append(xi * L[-1] - moment / v)
+                L.append(xi * L[-1] - moment / (kpar * v))
             integrals = [
                 (w - a * (rn + rt * (y - 1.5))) * L[p] - a * rt * L[p + 2] for p in range(4)
             ]
@@ -173,9 +178,9 @@ def response(model, w, order=48, *, drift_kpar=0.0):
     return matrix, np.array(moments)
 
 
-def root(model, guess, order=48, *, drift_kpar=0.0):
+def root(model, guess, order=48):
     def residual(pair):
-        matrix, _ = response(model, complex(*pair), order, drift_kpar=drift_kpar)
+        matrix, _ = response(model, complex(*pair), order)
         det = np.linalg.det(matrix) / (model.k**2 if model.beta else 1)
         return det.real, det.imag
 

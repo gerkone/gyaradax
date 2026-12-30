@@ -59,7 +59,7 @@ def _drift_pair(direction):
 def test_discrete_signed_spectrum_and_rk4():
     from gyaradax.solver.eigenvalue import eigensolve_linear
     from verification.common import matrix_pencil
-    from verification.wave_run import integrate
+    from verification.operators import Collocated
 
     for direction in (1, -1):
         g, p, pre, values, modes = _drift_pair(direction)
@@ -81,8 +81,8 @@ def test_discrete_signed_spectrum_and_rk4():
             start = jnp.broadcast_to(jnp.asarray(mode)[..., None, None, None], (2, 3, 8, 1, 1))
             errors = []
             for substeps in (1, 2, 4):
-                final, trace, dt = integrate(
-                    start, g, p, pre, 2.0, 32, None, lambda u: u[0, 0, 0, 0, 0], substeps
+                final, trace, dt = Collocated().evolve(
+                    start, g, p, pre, 2.0, 32, lambda u: u[0, 0, 0, 0, 0], substeps
                 )
                 ratio = np.vdot(start, final) / np.vdot(start, start) / np.exp(2 * exact)
                 errors.append([abs(abs(ratio) - 1), abs(np.angle(ratio)), abs(ratio - 1)])
@@ -103,7 +103,7 @@ def test_adaptive_electromagnetic_recurrence():
 
     g, p = slab(24, kx=1.0, mass_ratio=1.0, sidebands=8)
     pre = linear_precompute(g, p)
-    initial, period, exact = recurrence_launch(g, p, pre)
+    initial, period, exact = recurrence_launch(g, p)
     start = jnp.asarray(initial)
     errors = []
     for steps in (80, 160):

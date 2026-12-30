@@ -9,7 +9,9 @@ import pytest
 
 from gyaradax.core.params import SBP_DISP
 from verification import checkerboard as cb
+from verification import operators
 from verification.checkerboard_theory import VOLUME_FORMS, Chain, Polarizations, growing_roots
+from verification.operators import Collocated
 from verification.sbp_slab import check, recurrence
 
 pytestmark = pytest.mark.verification
@@ -92,15 +94,15 @@ def test_checkerboard_signed_fit():
     "closure,method,strength", [(*x, 0.2) for x in OPERATORS if x[1] != "upwind"]
 )
 def test_driven_checkerboard(closure, method, strength):
-    control = cb.driven(16, method, 0.0, closure=closure)
+    control = cb.driven(Collocated(closure, method), 16)
     assert control["trace_error"] < 1e-10
     assert control["net_gamma"] > 0
     assert control["g"]["null"] == pytest.approx(1)
-    damped = cb.driven(16, method, strength, closure=closure)
+    damped = cb.driven(Collocated(closure, method, strength), 16)
     assert damped["net_gamma"] < 0 and damped["energy_gain"] < 1
     assert all(cb.assess([damped], strength).values())
     # half the strength slows the growth on 16 cells but does not stop it
-    weak = cb.driven(16, method, strength / 2, closure=closure)
+    weak = cb.driven(Collocated(closure, method, strength / 2), 16)
     assert damped["net_gamma"] < weak["net_gamma"] < control["net_gamma"]
     checks = cb.assess([weak], strength / 2)
     assert not checks.pop("absolute suppression")
@@ -115,7 +117,7 @@ def test_driven_checkerboard(closure, method, strength):
     "closure,method,packets", [("sbp_4_2_linked", "upwind", 4), ("native", "curvature", 0)]
 )
 def test_checkerboard_slab_refinement(closure, method, packets):
-    results = [cb.suite(n, method, 0.1, closure=closure) for n in (17, 33)]
+    results = [cb.suite(Collocated(closure, method, 0.1), n) for n in (17, 33)]
     for report in results:
         failed = {k for k, passed in report["checks"].items() if not passed}
         assert failed == _dispersion_failures("edge")
@@ -128,7 +130,7 @@ def test_checkerboard_slab_refinement(closure, method, packets):
 
 @pytest.mark.parametrize("closure,method", OPERATORS)
 def test_checkerboard_even_slab(closure, method):
-    rows = cb.slab_cases(Chain(16, closure=closure), method, 0.1)
+    rows = cb.slab_cases(Collocated(closure, method, 0.1), 16)
     assert all(cb.assess(rows, 0.1).values())
     assert rows[0]["balance"] < 1e-11
     for row in rows:
@@ -142,11 +144,12 @@ def test_checkerboard_even_slab(closure, method):
 
 
 def test_checkerboard_detects_damping_error():
-    chain, waves = Chain(32), Polarizations()
-    central, total, _ = cb._probe(chain, waves, "upwind", SBP_DISP)
+    operator = Collocated(damping="upwind", strength=SBP_DISP)
+    chain, waves = operator.chain(32), Polarizations()
+    central, total, _ = cb._probe(operator, chain, waves)
     for scale, passes in ((1.0, True), (1 + 1e-6, False)):
         rate = central + scale * (total - central)
-        row = cb._spectrum(chain, waves, central, rate, chain.form("upwind"), SBP_DISP)
+        row = cb._spectrum(chain, waves, central, rate, operator.form, SBP_DISP)
         checks = cb.assess([row], SBP_DISP)
         assert all(checks[f"projected damping {c}"] == passes for c in waves.c)
 
@@ -156,7 +159,7 @@ def test_checkerboard_detects_damping_error():
     [(*x, closed) for x in OPERATORS for closed in (True, False) if closed or x[0] != "native"],
 )
 def test_checkerboard_linked_pair(closure, method, closed):
-    rows = cb.slab_cases(Chain(16, 2, closed, closure), method, 0.1)
+    rows = cb.slab_cases(Collocated(closure, method, 0.1), 16, 2, closed)
     checks = cb.assess(rows, 0.1)
     assert all(checks.values()), checks
     assert sum(r["case"] == ("CB4" if closed else "CB5") for r in rows) == 4
@@ -177,7 +180,7 @@ def test_checkerboard_reports_failures(monkeypatch, capsys):
 
 @pytest.mark.parametrize("closure,method", OPERATORS)
 def test_checkerboard_kinetic_cases(closure, method):
-    result = cb.suite(16, method, 0.1, closure=closure, cases=("CB6", "CB7", "CB8", "CB9"))
+    result = cb.suite(Collocated(closure, method, 0.1), 16, cases=("CB6", "CB7", "CB8", "CB9"))
     failed = {k for k, passed in result["checks"].items() if not passed}
     # raw damping of f can add energy when the species speeds differ
     if closure == "native":
@@ -206,7 +209,7 @@ def test_checkerboard_kinetic_cases(closure, method):
 
 def test_checkerboard_kinetic_odd_and_equal_masses():
     control = cb.suite(
-        17, "curvature", 0.0, cases=("CB6", "CB7", "CB8", "CB9"), me=1.0, kperp=0.2, shear=0.0
+        Collocated(), 17, cases=("CB6", "CB7", "CB8", "CB9"), me=1.0, kperp=0.2, shear=0.0
     )
     failed = {k for k, passed in control["checks"].items() if not passed}
     assert failed == _dispersion_failures("edge")
@@ -312,7 +315,7 @@ def test_checkerboard_kinetic_failure(monkeypatch):
         return {"case": "CB6", "peak_phi": np.nan}
 
     monkeypatch.setattr(cb.kinetic, "separation", invalid)
-    result = cb.suite(16, "curvature", 0.1, cases=("CB6",))
+    result = cb.suite(Collocated(strength=0.1), 16, cases=("CB6",))
     assert result["checks"] == {"resolved CB6": False}
     for case in ("CB6", "CB8", "CB9"):
         assert not all(cb.assess([{"case": case, "errors": {"field": 1e-5}}], 0.1).values())
@@ -323,8 +326,8 @@ def test_checkerboard_nonfinite_transfer(monkeypatch):
         compute_fields=lambda u, g, p: (u[0, 0, 0] * np.nan,),
         nonlinear_term_iii=lambda u, phi: u * np.nan,
     )
-    monkeypatch.setattr(cb.kinetic, "create_ops", lambda *args: ops)
-    result = cb.suite(16, "curvature", 0.1, cases=("CB8",))
+    monkeypatch.setattr(operators, "create_ops", lambda *args: ops)
+    result = cb.suite(Collocated(strength=0.1), 16, cases=("CB8",))
     assert result["checks"] == {"resolved CB8": False}
 
 
@@ -332,6 +335,28 @@ def test_checkerboard_rejects_mismatched_volume(monkeypatch):
     form = VOLUME_FORMS["curvature"]
     wrong = replace(form, electrostatic=lambda *args: 1.01 * form.electrostatic(*args))
     monkeypatch.setitem(VOLUME_FORMS, "curvature", wrong)
-    checks = cb.suite(12, "curvature", 0.1, cases=("CB6",))["checks"]
+    checks = cb.suite(Collocated(strength=0.1), 12, cases=("CB6",))["checks"]
     assert checks["CB6 central"] and checks["CB6 field"]
     assert not checks["CB6 damping"]
+
+
+def test_mirror_band_power():
+    from verification import orbit_run, orbit_theory
+
+    meta = orbit_run.configuration("M1", ns=16, nvpar=8)
+    t = np.array([0.0, 1.0])
+    ref = orbit_theory.exact(meta, t)
+    y = ref.copy()
+    y[1] += (-1.0) ** np.arange(16) * np.linalg.norm(ref[0]) / np.sqrt(ref[0].size)
+    rows = {k: v for k, _, v in orbit_theory.mirror_results({"meta": meta, "t": t, "y": y}, ref)}
+    assert rows["upper_band_error_power"] == pytest.approx(1.0)
+    # identical initial maxima must not mask a later loss of physical band power
+    initial = (-1.0) ** np.arange(16) * np.ones_like(ref)
+    target = initial.copy()
+    target[1] *= 0.5
+    initial[1] = 0
+    data = {"meta": meta, "t": t, "y": initial}
+    key, expected, actual = next(orbit_theory.mirror_results(data, target))
+    assert key == "upper_band_power"
+    assert expected == pytest.approx(0.25)
+    assert actual == 0

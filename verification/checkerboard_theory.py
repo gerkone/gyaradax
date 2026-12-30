@@ -76,9 +76,6 @@ class Chain:
             q[np.ix_(idx, idx)] += correction
         return q
 
-    def form(self, method):
-        return VOLUME_FORMS["native" if self.closure == "native" else method]
-
     def difference(self, order):
         eye = np.eye(self.size)
         if self.closed:
