@@ -2,10 +2,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
+from itertools import pairwise
 
 import numpy as np
 from scipy.linalg import block_diag, eigh, eigvalsh, null_space
+from scipy.special import i0e, j0, wofz
 
 from verification import orbit_theory as ot
 
@@ -188,8 +190,6 @@ def kinetic_modes(chain):
 
 def charge_response(k, me, nv, nm, vmax):
     """Independent velocity quadrature, polarization and charge in kinetic energy coordinates."""
-    from scipy.special import i0e, j0
-
     v = (2 * (np.arange(nv) + 0.5) / nv - 1) * vmax
     u = (np.arange(nm) + 0.5) * vmax / nm
     fm = np.exp(-(v[:, None] ** 2) - u**2) / np.pi**1.5
@@ -266,6 +266,89 @@ VOLUME_FORMS = {
     "curvature": VolumeForm(2, lambda w: w.f.T @ (w.speed * w.f) / 12, _curvature),
     "upwind": VolumeForm(3, lambda w: np.diag(abs(w.c)) / 64, _characteristic),
 }
+
+
+@lru_cache(maxsize=32)
+def drift_response(point, kpar, order):
+    """Integrate the CB7 Maxwellian analytically in v_parallel above the real axis."""
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    y = (np.arange(48)[:, None] + (nodes + 1) / 2).ravel()
+    weight = np.tile(weights / 2, 48) * np.exp(-y)
+    species = []
+    for mass, charge, temp, density, rn, rt in point.species:
+        a = point.k * temp / charge
+        b = kpar * np.sqrt(temp / mass)
+        gyro = j0(point.k * np.sqrt(mass * temp * y) / charge)
+        species.append((a, b, rn, rt, density * charge**2 / temp, weight * gyro**2))
+
+    def response(w):
+        w = np.asarray(w)[..., None]
+        terms = []
+        for a, b, rn, rt, scale, quadrature in species:
+            gap = np.sqrt(b**2 + 4 * a * (w - a * y / 2))
+            integral = rt
+            for pole in (-gap, gap):
+                v = (pole - b) / (2 * a)
+                side = np.sign(v.imag)
+                z = side * 1j * np.sqrt(np.pi) * wofz(side * v)
+                integral = integral - (w - a * (rn + rt * (v**2 + y - 1.5))) * z / pole
+            terms.append(scale * (integral @ quadrature - 1))
+        return np.array(terms)
+
+    return response
+
+
+CB7_FLOOR = 0.04
+
+
+@lru_cache(maxsize=128)
+def growing_drift(point, kpar):
+    """Count and locate the isolated growing CB7 branch by the argument principle."""
+    from verification.common import dispersion_zero, winding
+
+    low = 1j * CB7_FLOOR
+    corners = (-12 + low, 12 + low, 12 + 6j, -12 + 6j, -12 + low)
+
+    def integrate(order, spacing):
+        response = drift_response(point, kpar, order)
+        contour = np.concatenate(
+            [
+                np.linspace(a, b, int(np.ceil(abs(b - a) / spacing)), endpoint=False)
+                for a, b in pairwise(corners)
+            ]
+        )
+
+        def sample(w):
+            return np.concatenate(
+                [response(w[i : i + 64]).sum(axis=0) for i in range(0, len(w), 64)]
+            )
+
+        return winding(sample, contour)
+
+    coarse, guess = integrate(12, 0.04)
+    refined, _ = integrate(24, 0.04)
+    count, fine_guess = integrate(24, 0.02)
+    if not coarse == refined == count:
+        raise ValueError(f"Inconsistent CB7 counts {coarse}, {refined}, {count}")
+    if count != 1:
+        return count, None, None
+    roots = []
+    for order, initial in ((12, guess), (24, fine_guess)):
+        response = drift_response(point, kpar, order)
+
+        def residual(pair, response=response):
+            value = response(complex(*pair)).sum()
+            return value.real, value.imag
+
+        root = complex(*dispersion_zero(residual, [initial.real, initial.imag]))
+        if not (-12 < root.real < 12 and CB7_FLOOR < root.imag < 6):
+            raise ValueError("CB7 root outside the counted region")
+        roots.append(root)
+    if abs(roots[1] - roots[0]) > 1e-8:
+        raise ValueError("Unresolved CB7 Maxwellian quadrature")
+    # convert the electron field residual to the gyroaveraged physical charge
+    electron = response(root)[1] + 1 - i0e(point.species[1][0] * point.k**2 / 2)
+    return count, root, electron
 
 
 def growing_roots(poles, residues):

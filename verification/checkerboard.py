@@ -371,6 +371,8 @@ def suite(
     closure="sbp_4_2_linked",
     cases=CASES,
     me=0.04,
+    nvpar=32,
+    nmu=64,
     kperp=0.1,
     shear=1.0,
 ):
@@ -417,7 +419,7 @@ def suite(
     if "CB6" in cases:
         attempt("CB6", lambda: [kinetic.separation(slab, method, strength, kperp, me)])
     if "CB7" in cases:
-        attempt("CB7", kinetic.dispersion, slab, method, strength, me)
+        attempt("CB7", kinetic.dispersion, slab, method, strength, me, nvpar, nmu)
     if "CB8" in cases:
         attempt("CB8", kinetic.transfer, slab, method, strength)
     if "CB9" in cases:
@@ -471,10 +473,21 @@ def assess(rows, strength):
                     row["high"] < 0.5 if label == "resolved" else row["high"] > 0.5
                 )
             for comparison, reference in (
-                ("velocity", row["gaussian_effective"]),
                 ("spatial", row["physical"]),
-                ("combined", row["gaussian_physical"]),
+                ("continuum_velocity", row["continuum_effective"]),
+                ("continuum_combined", row["continuum_physical"]),
             ):
+                if "unresolved" in reference:
+                    checks[f"CB7 {comparison} resolved {label}"] = False
+                    continue
+                if reference.get("count") == 0:
+                    checks[f"CB7 {comparison} below floor {label}"] = (
+                        row["gamma"] < reference["floor"]
+                    )
+                    continue
+                if reference.get("count", 1) > 1:
+                    checks[f"CB7 {comparison} isolated {label}"] = False
+                    continue
                 for key in ("gamma", "omega", "electron_charge"):
                     actual, target = row[key], reference[key]
                     if key == "electron_charge":
@@ -533,7 +546,7 @@ def refinement(coarse, fine):
             )
         if first["case"] == "CB4":
             label = f"{first['blocks']} blocks c={first['c']}"
-            checks["transit " + label] = last["transit_error"] < first["transit_error"]
+            checks["transit " + label] = last["transit_error"] < max(first["transit_error"], 1e-12)
             for field in ("g",) if decoupled else ("g", "phi", "apar"):
                 # a translation-invariant operator leaves only roundoff in the upper band
                 checks[field + " high " + label] = last[field]["high"] < max(
@@ -560,6 +573,7 @@ def main():
     parser.add_argument(
         "--kperp", type=float, default=0.1, help="CB6 wavenumber and CB9 central wavenumber"
     )
+    kinetic.velocity_options(parser)
     parser.add_argument("--shear", type=float, default=1.0, help="CB9 metric shear")
     args = parser.parse_args()
     if args.strength is None:
@@ -576,6 +590,8 @@ def main():
             closure=args.closure,
             cases=args.cases,
             me=args.me,
+            nvpar=args.nvpar,
+            nmu=args.nmu,
             kperp=args.kperp,
             shear=args.shear,
         )
