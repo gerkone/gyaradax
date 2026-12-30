@@ -232,13 +232,9 @@ def stage_coefficients(geometry, params, *, curvature_weight=None) -> GKPre:
     if curvature_weight is not None and (
         not isinstance(scheme, SBP)
         or scheme.damping is not SBPDamping.CURVATURE
-        or scheme.origin is not SBPOrigin.FROZEN
         or params.execution.backend is not Backend.JAX
     ):
-        raise ValueError(
-            "curvature_weight requires backend='jax', sbp_damping='curvature' and "
-            "sbp_origin='frozen'"
-        )
+        raise ValueError("curvature_weight requires backend='jax' and sbp_damping='curvature'")
     if not isinstance(scheme, SBP):
         if mesh is not None:
             return sharded_coefficients(geometry, params, mesh)
@@ -252,7 +248,8 @@ def stage_coefficients(geometry, params, *, curvature_weight=None) -> GKPre:
         )
     sbp = precompute_sbp_parallel(geometry, params, pre, curvature_weight=curvature_weight)
     if scheme.origin == SBPOrigin.CONSTRAINED:
-        sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
+        origin = precompute_sbp_origin(geometry, params, pre, curvature_weight=curvature_weight)
+        sbp = replace(sbp, origin=origin)
     pre = replace(pre, sbp=sbp)
     if mesh is None:
         return pre

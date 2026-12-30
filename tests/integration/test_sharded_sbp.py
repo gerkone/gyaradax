@@ -200,7 +200,7 @@ def test_sharded_projected_curvature(model):
     if jax.device_count() < 4 * nsp:
         pytest.skip(f"needs {4 * nsp} devices")
     geom = _geometry(4)
-    params = _params("frozen", model, "b" if kinetic else "es", kinetic)
+    params = _params("constrained", model, "b" if kinetic else "es", kinetic)
     distributed = replace(params, n_gpus_sp=nsp, n_gpus_mu=2, n_gpus_vp=2)
     single = prepare_solver(geom, params, curvature_weight=0.2)
     sharded = prepare_solver(geom, distributed, curvature_weight=0.2)

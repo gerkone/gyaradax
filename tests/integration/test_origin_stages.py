@@ -59,7 +59,8 @@ def test_nearly_uniform_production(sign):
 
 
 @pytest.mark.parametrize("nonlinear", [False, True])
-def test_steps(nonlinear):
+@pytest.mark.parametrize("weight", [None, 0.05])
+def test_steps(nonlinear, weight):
     geom, p = _case(9, 8, 2, "circ", 1, 1.72, 0.6, nkx=3)
     p = replace(p, non_linear=nonlinear)
     if not nonlinear:
@@ -76,10 +77,9 @@ def test_steps(nonlinear):
         )
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
-    pre = linear_precompute(geom, p)
+    pre = linear_precompute(geom, p, curvature_weight=weight)
     assert np.isfinite(pre.linear_dt_limit) and pre.linear_dt_limit > 0
-    print(f"cfl={float(pre.linear_dt_limit):.6g}")
-    other = linear_precompute(geom, frozen)
+    other = linear_precompute(geom, frozen, curvature_weight=weight)
     o = pre.sbp.origin
     ix = int(o.ix)
     rng = np.random.default_rng(50)
@@ -125,9 +125,10 @@ def test_steps(nonlinear):
     _check("step_charge", drift, 1)
 
 
-def test_single_ky_blocks():
+@pytest.mark.parametrize("weight", [None, 0.05])
+def test_single_ky_blocks(weight):
     geom, p = _case(9, 15, 3, "circ", 1, 1.72, 0.6)
-    pre = stage_coefficients(geom, p)
+    pre = stage_coefficients(geom, p, curvature_weight=weight)
     o = pre.sbp.origin
     rng = np.random.default_rng(42)
     df = jnp.asarray(
@@ -136,7 +137,7 @@ def test_single_ky_blocks():
     full = create_ops(pre, p).linear_stage(df, geom, p)[0]
     for iy in range(2):
         geom_ky = slice_ky_geometry(geom, iy)
-        coeff = stage_coefficients(geom_ky, p)
+        coeff = stage_coefficients(geom_ky, p, curvature_weight=weight)
         sbp = slice_sbp_ky(pre.sbp, iy)
         assert bool(sbp.origin.present) == (iy == 0)
         block = replace(coeff, sbp=sbp)
@@ -196,9 +197,12 @@ def test_k_file_projects_before_initial_amplitude(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("nonlinear", [False, True])
-@pytest.mark.parametrize("em", ["es", "a", "b"])
-def test_kinetic_steps(nonlinear, em):
+@pytest.mark.parametrize(
+    "nonlinear,em,weight",
+    [(nl, em, None) for em in ("es", "a", "b") for nl in (False, True)]
+    + [(False, "es", 0.05), (True, "b", 0.05)],
+)
+def test_kinetic_steps(nonlinear, em, weight):
     geom, p = _case(9, 8, 2, "circ", 1, 1.0, 0.6, nkx=3)
     p = replace(
         _kinetic(p, 0.000272, 1.0),
@@ -210,7 +214,9 @@ def test_kinetic_steps(nonlinear, em):
     )
     frozen = replace(p, sbp_origin="frozen")
     df, geom, state = gk_init(geom, p)
-    pre, other = (linear_precompute(geom, params) for params in (p, frozen))
+    pre, other = (
+        linear_precompute(geom, params, curvature_weight=weight) for params in (p, frozen)
+    )
     o = pre.sbp.origin
     m, fm, ix = o.mass, o.fm, o.ix
     mask = np.asarray(pre.sbp.active)
@@ -247,11 +253,11 @@ def test_kinetic_steps(nonlinear, em):
         next_energy = energy_of(x)
         assert 0 < next_energy <= energy
         energy = next_energy
-        for weight, derivative in (
+        for moment_weight, derivative in (
             (fm * o.charge, jnp.eye(9)),
             (o.u * o.current, jnp.eye(9) if p.nlapar else o.s),
         ):
-            moment = weight * x
+            moment = moment_weight * x
             _check(
                 "step_constraint", derivative @ moment.sum((0, 1, 2)), abs(moment).sum((0, 1, 2))
             )

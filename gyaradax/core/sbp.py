@@ -69,6 +69,10 @@ class OriginFactors:
     charge_norm: Array
     charge_inverse: Array
     parallel_weight: Array
+    curvature_weight: Array | None = None
+    row_charge_norm: Array | None = None
+    row_coupling: Array | None = None
+    row_shift: Array | None = None
     velocity_weight: Array
     ix: Array
     iy: Array
