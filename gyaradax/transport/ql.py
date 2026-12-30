@@ -26,6 +26,7 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
     spinup_time: Optional[float]
     rule: str
     rule_options: Tuple[Tuple[str, Any], ...]
+    calibration: str
     cn: float
     early_stop: bool
     early_stop_block: int
@@ -40,17 +41,30 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
     def from_config(cls, cfg) -> "GyaradaxQLTransportModel":
         if (cfg.linear_time is None) != (cfg.spinup_time is None):
             raise ValueError("Set `linear_time` and `spinup_time` together.")
-        cal = calibration.load(cfg.calibration or "", cfg.rule)
-        if cfg.cn is not None:
-            fitted = {"cn": float(cfg.cn)}
-        elif cal is None:
-            raise ValueError(f"no calibration for rule {cfg.rule!r}: set `calibration` or `cn`.")
-        else:
-            # one set of parameters per electron model, shared by every flux channel
-            fitted = calibration.parameters(cal, "kinetic" if cfg.kinetic else "adiabatic")
-        cn = float(fitted.pop("cn"))
-        options = {**(cal.get("options", {}) if cal else {}), **fitted, **(cfg.rule_options or {})}
-        return super().from_config(cfg, rule_options=tuple(sorted(options.items())), cn=cn)
+        options = tuple(sorted((cfg.rule_options or {}).items()))
+        electrons = "kinetic" if cfg.kinetic else "adiabatic"
+        if cfg.rule not in point_eval.RULES_GYX and cfg.cn is not None:
+            return super().from_config(cfg, rule_options=options, cn=float(cfg.cn), calibration="")
+        if not cfg.calibration and cfg.preset() not in calibration.WEIGHTS:
+            raise ValueError(
+                f"no bundled weight set for the grid preset {cfg.preset()!r} (has {sorted(calibration.WEIGHTS)}): "
+                "set `calibration` to a weight set, or `cn` with rule canonical or sat0."
+            )
+        path = str(cfg.calibration or calibration.bundled(cfg.preset()))
+        # the record must exist and be fitted for these electrons
+        fitted = calibration.parameters(calibration.load(cfg.rule, path), electrons)
+        if cfg.rule in point_eval.RULES_GYX:
+            return super().from_config(cfg, rule_options=options, cn=float(cfg.cn if cfg.cn is not None else 1.0),
+                                       calibration=path)
+        return super().from_config(cfg, rule_options=options, cn=float(fitted["cn"]), calibration=path)
+
+    def _rule_args(self):
+        if self.rule in point_eval.RULES_GYX:
+            cal = calibration.load(self.rule, self.calibration)
+            options = {**calibration.parameters(cal, "kinetic" if self.kinetic else "adiabatic"), "weights": cal["weights"],
+                       "dky": self.krhomax / (self.nky - 1)}
+            return dict(rule_options={**options, **dict(self.rule_options)}, cn=self.cn)
+        return dict(rule_options=dict(self.rule_options), cn=self.cn)
 
     def _warm_df_shape(self) -> Optional[Tuple[int, ...]]:
         if not self.warm_start:
@@ -75,8 +89,7 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
             geom,
             grid,
             rule=self.rule,
-            rule_options=dict(self.rule_options),
-            cn=self.cn,
+            **self._rule_args(),
             n_steps_linear=n_steps,
             linear_time=self.linear_time,
             spinup_time=spinup,
@@ -103,7 +116,7 @@ class GyaradaxQLConfig(base.GyaradaxConfig):
     spinup_time: Annotated[Optional[pydantic.NonNegativeFloat], STATIC] = None
     rule: Annotated[str, STATIC] = "sat2"
     rule_options: Annotated[Optional[Dict[str, Any]], STATIC] = None
-    calibration: Annotated[Optional[str], STATIC] = "auto"
+    calibration: Annotated[Optional[str], STATIC] = None
     cn: Annotated[Optional[float], STATIC] = None
     early_stop: Annotated[bool, STATIC] = True
     early_stop_block: Annotated[int, STATIC] = 100

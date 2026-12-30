@@ -16,6 +16,7 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.cfl import estimate_linear_timestep
 from gyaradax.solver.rk4 import default_state, gkstep_single, gksolve, mode_amplitude
 
+from .gyx import ql_flux_gyx
 from .rules import (
     RULES,
     RULES_WITH_DLNPDR,
@@ -27,6 +28,9 @@ from .rules import (
 )
 
 DF_SEED_AMPLITUDE = 1e-3
+
+# rules evaluated by gyx.ql_flux_gyx, with the constants of a weight-set record
+RULES_GYX = ("sat2",)
 
 
 def initial_df(
@@ -222,10 +226,11 @@ def ql_at_point(
         params: Run parameters.
         geom: Geometry dict.
         grid_shape: ``(nvpar, nmu, ns, nkx, nky)``.
-        cn: Amplitude of the saturated intensity.
-        rule: Name of an entry of ``quasilinear.rules.RULES``.
-        rule_options: Keyword arguments passed to the rule, the same for every channel, e.g. ``flux_exponent``
-            from :func:`~gyaradax.quasilinear.calibration.parameters`.
+        cn: Amplitude of the saturated intensity. Must be 1 for ``sat2``, which has none.
+        rule: ``"sat2"`` (:func:`~gyaradax.quasilinear.gyx.ql_flux_gyx`) or an entry of ``quasilinear.rules.RULES``.
+        rule_options: Keyword arguments passed to the rule, the same for every channel. For ``sat2`` the parameters
+            of a weight-set record (:func:`~gyaradax.quasilinear.calibration.parameters`), ``dky`` (the k_theta
+            rho_ref spacing of the ky grid) and optionally ``weights`` (``"kx_chain0"`` or ``"all_kx"``).
         n_steps_linear: Most linear steps.
         early_stop: Stop when the growth rates have converged (:func:`linear_early_stop`).
         early_stop_opts: Options of :func:`linear_early_stop`.
@@ -250,11 +255,22 @@ def ql_at_point(
         early_stop=early_stop, early_stop_opts=early_stop_opts,
         linear_time=linear_time, spinup_time=spinup_time, df0=df0,
     )
+    out = _rule_fluxes(params, geom, spec, gamma, flux_kxy_sp, rule=rule, cn=cn, rule_options=rule_options,
+                       qi_clip=qi_clip, qi_tiny=qi_tiny)
+    if return_diagnostics:
+        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(gamma), "gamma_ky": gamma},)
+    if return_df:
+        out += (df_final,)
+    return out
+
+
+def _rule_fluxes(params, geom, spec, gamma, flux_kxy_sp, *, rule, cn, rule_options, qi_clip, qi_tiny):
     extra = ({"dlnpdr": _dlnpdr_from_params(params)}
              if rule in RULES_WITH_DLNPDR else {})
     if rule in RULES_WITH_KTHNORM:
         extra["kthnorm"] = jnp.asarray(geom.get("kthnorm", 1.0), dtype=jnp.float64)
-        extra.update(geom_sat2_factors(geom))
+        g = geom_sat2_factors(geom)
+        extra["grad_r0"], extra["gq"] = g["grad_r0"], g["gq"]
     chain = kx_chain0(jnp.asarray(geom["mode_label"]), spec["kxrh"])
     if rule in RULES_WITH_KX_CHAIN:
         extra["kx_chain"] = chain
@@ -272,18 +288,43 @@ def ql_at_point(
         # one shared saturated intensity; channels differ only in their weights (on the theta0 = 0 chain)
         return RULES[rule](flux_kxy=flux_kxy * chain, phi2_kxy=phi2_chain, **rest, cn=cn, **extra)
 
-    if flux_kxy_sp is not None:
+    if rule in RULES_GYX:
+        if not (isinstance(cn, (int, float)) and cn == 1.0):
+            raise ValueError(f"{rule} has no extra amplitude; cn must be 1, got {cn}")
+        opts = dict(rule_options or {})
+        w = ql_weights(spec, flux_kxy_sp, chain, opts.pop("weights", "kx_chain0"))
+        f = ql_flux_gyx(
+            gamma, w, spec["krho"], _dlnpdr_from_params(params),
+            jnp.asarray(geom.get("kthnorm", 1.0), dtype=jnp.float64), geom_sat2_factors(geom), **opts,
+        )
+        q_i = _clean(f[0])
+        q_e, pfe = (_clean(f[1]), _clean(f[2], lo=-qi_clip)) if flux_kxy_sp is not None else (q_i, jnp.asarray(0.0))
+    elif flux_kxy_sp is not None:
         q_i, q_e = _clean(channel(flux_kxy_sp[0, 1])), _clean(channel(flux_kxy_sp[1, 1]))
         pfe = _clean(channel(flux_kxy_sp[1, 0]), lo=-qi_clip)
     else:
         q_i = _clean(channel(spec["flux_kxy"]))
         q_e, pfe = q_i, jnp.asarray(0.0)
-    out = (q_i, q_e, pfe)
-    if return_diagnostics:
-        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(gamma), "gamma_ky": gamma},)
-    if return_df:
-        out += (df_final,)
-    return out
+    return (q_i, q_e, pfe)
+
+
+def ql_weights(spec, flux_kxy_sp, chain, weights="kx_chain0"):
+    """QL weights ``W_c(ky)`` of Qi, Qe and Gamma, (3, nky): ``sum flux_c / sum |phi|^2`` over kx.
+
+    ``weights`` is the record's ``weights`` field: ``"kx_chain0"`` sums over the kx = 0 chain ``chain``,
+    ``"all_kx"`` over every kx. Adiabatic runs (``flux_kxy_sp`` None) have zero Qe and Gamma weights.
+    """
+    if weights == "kx_chain0":
+        mask = chain
+    elif weights == "all_kx":
+        mask = jnp.ones_like(chain)
+    else:
+        raise ValueError(f"unknown QL weights {weights!r}: 'kx_chain0' or 'all_kx'")
+    den = jnp.maximum(jnp.sum(spec["phi2_kxy"] * mask, axis=0), 1e-30)
+    if flux_kxy_sp is not None:
+        return jnp.stack([jnp.sum(flux_kxy_sp[sp, c] * mask, axis=0) / den for sp, c in ((0, 1), (1, 1), (1, 0))])
+    wi = jnp.sum(spec["flux_kxy"] * mask, axis=0) / den
+    return jnp.stack([wi, jnp.zeros_like(wi), jnp.zeros_like(wi)])
 
 
 def _species_geom(geom, params):

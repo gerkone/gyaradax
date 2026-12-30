@@ -13,6 +13,11 @@ Saturation rules, the single-point linear solve and the calibrations.
 
 .. automodule:: gyaradax.quasilinear.rules
 
+``gyaradax.quasilinear.gyx``
+----------------------------
+
+.. automodule:: gyaradax.quasilinear.gyx
+
 ``gyaradax.quasilinear.calibration``
 ------------------------------------
 

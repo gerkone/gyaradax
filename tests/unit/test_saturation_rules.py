@@ -16,13 +16,12 @@ import pytest
 
 from conftest import reference_dir, reference_dumps  # type: ignore[import-not-found]
 from gyaradax import GKParams
-from gyaradax.quasilinear import calibration, point_eval
 from gyaradax.geometry import compute_continuous_geometry
+from gyaradax.quasilinear import calibration, point_eval
 from gyaradax.geometry.grids import _build_mode_label
 from gyaradax.quasilinear.rules import (
     RULES,
     dlnpdr_tglf,
-    geom_sat2_factors,
     kx_chain0,
     ql_flux,
     ql_flux_per_species,
@@ -237,8 +236,8 @@ class TestRuleSpecifics:
         doubled["growth_rate"] = spec["growth_rate"] * 2.0
         r_sat2 = float(call_rule(RULES["sat2"], doubled)) / float(call_rule(RULES["sat2"], spec))
         r_can = float(call_rule(ql_flux, doubled)) / float(call_rule(ql_flux, spec))
-        assert r_sat2 == pytest.approx(4.0, rel=1e-12)
-        # canonical's smooth gate is not fully open at the smallest gamma
+        # the stability gate is not fully open at the smallest gamma
+        assert 3.9 < r_sat2 < 4.5
         assert 1.9 < r_can < 2.2
 
     def test_rules_trace_under_vmap_with_rule_options(self):
@@ -255,30 +254,27 @@ class TestRuleSpecifics:
         spec = {k: v for k, v in synthetic_spectrum().items() if k in sig}
         base = dict(cn=1.0, dlnpdr=8.0, kthnorm=3.8, grad_r0=1.0, gq=0.83)
 
-        def one(p):
-            return ql_flux_sat2(flux_exponent=p, **base, **spec)
+        def one(d):
+            return ql_flux_sat2(**{**base, "dlnpdr": d}, **spec)
 
-        out = np.asarray(jax.vmap(one)(jnp.array([0.648, 1.0, 0.5])))
+        out = np.asarray(jax.vmap(one)(jnp.array([6.0, 8.0, 12.0])))
         assert out.shape == (3,) and np.all(np.isfinite(out))
-        # differentiable in the exponent, which q**p alone is not at q = 0
-        assert np.isfinite(float(jax.grad(one)(0.648)))
+        assert np.isfinite(float(jax.grad(one)(8.0)))
 
     def test_sat2_zero_flux_stays_exactly_zero(self):
         """The eps floor must not turn a stable spectrum into a tiny flux."""
         spec = synthetic_spectrum()
         spec["growth_rate"] = jnp.full_like(spec["growth_rate"], -1.0)
-        for p in (1.0, 0.620):
-            q = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
-            assert q == 0.0, f"flux_exponent={p} gave {q}"
+        q = float(call_rule(RULES["sat2"], spec))
+        assert q == 0.0, f"stable spectrum gave {q}"
 
     def test_sat2_preserves_the_sign_of_the_flux(self):
         """A per-species particle flux can be negative (inward pinch); the
-        exponent must not clip it, or ql_flux_per_species stops summing."""
+        rule must not clip it, or ql_flux_per_species stops summing."""
         spec = dict(synthetic_spectrum())
         spec["flux_kxy"] = -spec["flux_kxy"]
-        for p in (1.0, 0.648):
-            q = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
-            assert q < 0.0, f"flux_exponent={p} gave {q}, sign lost"
+        q = float(call_rule(RULES["sat2"], spec))
+        assert q < 0.0, f"gave {q}, sign lost"
 
     def test_sat2_kperp_floor_no_blowup(self):
         spec = synthetic_spectrum()
@@ -424,16 +420,16 @@ class TestDlnpdr:
 
     def test_sat2_scales_with_the_normalization(self):
         """cnorm = 12/dlnpdr enters the intensity linearly, so the flux
-        scales with it raised to flux_exponent."""
+        scales with it."""
         spec = synthetic_spectrum()
-        for p in (1.0, 0.620):
-            q_off = float(call_rule(RULES["sat2"], spec, flux_exponent=p))
-            q_on = float(RULES["sat2"](
-                spec["growth_rate"], spec["phi2"], spec["phi2_kxy"],
-                spec["flux_kxy"], spec["krho"], spec["kxrh"], spec["little_g"],
-                spec["ds"], dlnpdr=6.0, flux_exponent=p,
-            ))
-            assert q_on == pytest.approx(q_off * (12.0 / 6.0) ** p, rel=1e-10)
+        q_off = float(call_rule(RULES["sat2"], spec))
+        q_on = float(RULES["sat2"](
+            spec["growth_rate"], spec["phi2"], spec["phi2_kxy"],
+            spec["flux_kxy"], spec["krho"], spec["kxrh"], spec["little_g"],
+            spec["ds"], dlnpdr=6.0,
+        ))
+        assert q_on == pytest.approx(q_off * (12.0 / 6.0), rel=1e-10)
+
 
 
 def test_kx_chain0_selects_the_theta0_chain():
@@ -447,126 +443,150 @@ def test_kx_chain0_selects_the_theta0_chain():
     assert float(call_rule(ql_flux, spec, kx_chain=full)) == pytest.approx(float(call_rule(ql_flux, spec)))
 
 
-@pytest.mark.parametrize("name", [n for n in calibration.names() if calibration.load(n)["rule"] in RULES])
-def test_bundled_calibration_drives_its_rule(name):
-    cal = calibration.load(name)
-    assert cal["rule"] in RULES and set(cal["parameters"]) == {"adiabatic", "kinetic"}
-    for electrons in cal["parameters"]:
-        kw = calibration.parameters(cal, electrons)
-        assert kw["cn"] > 0
-        q = float(call_rule(RULES[cal["rule"]], synthetic_spectrum(), **{**cal["options"], **kw}))
-        assert np.isfinite(q) and q > 0, electrons
+# geometry factors of a typical circular surface, for tests that call the gyx rule directly
+GEO = dict(grad_r0=1.0, gq=0.84, sat_geo1=0.59, sat_geo2=0.59, bt0_bgeo0=1.19)
 
 
-def test_per_channel_calibration_raises():
-    cal = {"rule": "sat2", "options": {}, "parameters": {"kinetic": {"Qi": {"cn": 1.0}, "Qe": {"cn": 2.0}}}}
-    with pytest.raises(ValueError, match="per flux channel"):
-        calibration.parameters(cal, "kinetic")
+@pytest.mark.parametrize("preset", sorted(calibration.WEIGHTS))
+def test_bundled_records_drive_their_rules(preset):
+    from gyaradax.quasilinear.gyx import CONSTANTS, ql_flux_gyx
+
+    path = calibration.bundled(preset)
+    assert sorted(calibration.weight_set(str(path))) == ["canonical", "sat2"]
+    cal = calibration.load("sat2", path)
+    assert cal["rule"] == "sat2" and cal["electrons"] == "kinetic" and cal["weights"] == "kx_chain0"
+    assert sorted(cal["parameters"]) == sorted(CONSTANTS + ("dky_fit",))
+    krho = jnp.linspace(0.0, 1.5, 32) / 1.3
+    gamma = 0.3 * jnp.sin(jnp.pi * jnp.linspace(0.0, 1.0, 32))
+    weights = jnp.stack([jnp.ones(32), 0.6 * jnp.ones(32), 0.1 * jnp.ones(32)])
+    q = np.asarray(ql_flux_gyx(gamma, weights, krho, 6.0, 1.3, GEO, 1.5 / 31, **calibration.parameters(cal, "kinetic")))
+    assert np.all(np.isfinite(q)) and q[0] > 0
+    canonical = calibration.load("canonical", path)
+    assert canonical["electrons"] == "kinetic" and list(canonical["parameters"]) == ["cn"] and canonical["parameters"]["cn"] > 0
+    for record in (cal, canonical):
+        with pytest.raises(ValueError, match="fitted on kinetic"):
+            calibration.parameters(record, "adiabatic")
 
 
-@pytest.mark.parametrize("rule", ["sat2", "canonical"])
-def test_channels_share_one_intensity(monkeypatch, rule):
+def test_weight_sets_belong_to_grid_presets():
+    with pytest.raises(ValueError, match="no bundled weight set"):
+        calibration.bundled("adiabatic")
+    with pytest.raises(ValueError, match="no 'sat0'"):
+        calibration.load("sat0", calibration.bundled("kinetic"))
+
+
+def test_stable_ky_get_no_intensity():
+    from gyaradax.quasilinear.gyx import TGLF, sat2_intensity
+
+    ky = jnp.linspace(0.05, 2.0, 32)
+    gamma = jnp.where(ky < 1.0, 0.3 * jnp.sin(jnp.pi * ky), -0.05)
+    inten = np.asarray(sat2_intensity(gamma, ky, 6.0, GEO, **TGLF))
+    assert np.all(inten[np.asarray(gamma) <= 0] == 0.0) and np.all(inten[np.asarray(gamma) > 0] > 0)
+
+
+def _point(kinetic=True):
+    """Synthetic params, geometry and spectra for point_eval._rule_fluxes."""
     spec = synthetic_spectrum()
-    spec = {k: v for k, v in spec.items() if k != "frequency"}
-    w = spec["flux_kxy"]
-    geom = {
-        "mode_label": _build_mode_label(NKX, NKY, 1), "kthnorm": 1.0,
-        "little_g": np.asarray(spec["little_g"]).T, "bn": np.ones(NS),
-        "ints": np.full(NS, 1.0 / NS), "bt_frac": np.ones(NS), "eps": 0.15,
-    }
-    params = types.SimpleNamespace(adiabatic_electrons=False, tmp=[1.0, 1.0], rlt=[6.0, 6.0], rln=[2.0, 2.0])
-    cal = calibration.load("auto", rule)
-    fit = calibration.parameters(cal, "kinetic")
-    cn = fit.pop("cn")
+    s = -0.5 + (np.arange(NS) + 0.5) / NS
+    geom = dict(mode_label=_build_mode_label(NKX, NKY, 1), kxrh=spec["kxrh"], krho=spec["krho"], kthnorm=1.2,
+                little_g=spec["little_g"], bn=jnp.asarray(1.0 - 0.15 * np.cos(2 * np.pi * s)), sgrid=jnp.asarray(s),
+                ints=jnp.full(NS, 1.0 / NS), bt_frac=jnp.full(NS, 0.99), eps=0.15)
+    params = types.SimpleNamespace(
+        adiabatic_electrons=not kinetic, rlt=[6.0, 6.0] if kinetic else 6.0, rln=[2.0, 2.0] if kinetic else 2.0,
+        tmp=[1.0, 1.0] if kinetic else 1.0, collisions=False, shat=1.0, q=1.5, eps=0.15)
+    rest = {k: spec[k] for k in ("growth_rate", "phi2", "phi2_kxy", "flux_kxy", "krho", "kxrh", "little_g", "ds")}
+    return params, geom, rest, spec["growth_rate"]
+
+
+def _rule_args(name, preset="kinetic_linear"):
+    cal = calibration.load(name, calibration.bundled(preset))
+    fitted = calibration.parameters(cal, "kinetic")
+    if name == "canonical":
+        return name, fitted["cn"], {}
+    return name, 1.0, {**fitted, "weights": cal["weights"], "dky": 1.5 / 31}
+
+
+@pytest.mark.parametrize("name", ["sat2", "canonical"])
+def test_channels_share_one_intensity(name):
+    from gyaradax.quasilinear.point_eval import _rule_fluxes
+
+    rule, cn, opts = _rule_args(name)
+    params, geom, spec, gamma = _point()
 
     def fluxes(flux_sp):
-        harvest = (spec, 1, 1, spec["growth_rate"], jnp.asarray(flux_sp), None)
-        monkeypatch.setattr(point_eval, "_linear_harvest", lambda *a, **k: harvest)
-        out = point_eval.ql_at_point(params, geom, (1, 1, NS, NKX, NKY), rule=rule, cn=cn,
-                                     rule_options={**cal["options"], **fit}, qi_tiny=0.0)
-        return [float(q) for q in out]
+        out = _rule_fluxes(params, geom, spec, gamma, jnp.asarray(flux_sp), rule=rule, cn=cn, rule_options=opts,
+                           qi_clip=1e30, qi_tiny=0.0)
+        return np.asarray([float(q) for q in out])
 
-    same = np.zeros((2, 3, NKX, NKY))
-    same[0, 1] = same[1, 1] = same[1, 0] = w
-    qi, qe, pfe = fluxes(same)
-    assert qi > 0 and qi == qe == pfe
-    # channels differ only through their weights: the flux is linear in W
+    f = np.asarray(spec["flux_kxy"])
+    same = np.zeros((2, 3) + f.shape)
+    same[0, 1] = same[1, 1] = same[1, 0] = f
+    q = fluxes(same)
+    assert q[0] > 0 and np.all(np.isfinite(q))
+    np.testing.assert_allclose(q, q[0], rtol=1e-12)
+    # channels differ only through their weights: scaling one channel's flux scales only that channel
     scaled = same.copy()
-    scaled[1, 1], scaled[1, 0] = 2.0 * w, -0.5 * w
-    qi2, qe2, pfe2 = fluxes(scaled)
-    assert qi2 == qi and qe2 == pytest.approx(2.0 * qi, rel=1e-12) and pfe2 == pytest.approx(-0.5 * qi, rel=1e-12)
+    scaled[1, 1] *= 2.0
+    scaled[1, 0] *= -0.5
+    np.testing.assert_allclose(fluxes(scaled), q * np.array([1.0, 2.0, -0.5]), rtol=1e-12)
 
 
-def test_auto_resolves_the_rule_default():
-    for rule, name in calibration.DEFAULTS.items():
-        assert calibration.load("auto", rule) == calibration.load(name)
-    assert calibration.load("auto", "sat0") is None
-    with pytest.raises(ValueError, match="is for rule"):
-        calibration.load("sat2_v5", "canonical")
+def test_generic_sat2_matches_the_gyx_rule():
+    from gyaradax.quasilinear.gyx import TGLF, ql_flux_gyx
+
+    spec = synthetic_spectrum()
+    kth, dl = 1.3, 6.0
+    w = jnp.sum(spec["flux_kxy"], axis=0) / jnp.maximum(jnp.sum(spec["phi2_kxy"], axis=0), 1e-30)
+    # unit geometry factor and level: the generic rule has neither
+    one = dict(grad_r0=1.0, gq=1.0, sat_geo1=1.0, sat_geo2=1.0, bt0_bgeo0=1.0)
+    gyx = ql_flux_gyx(spec["growth_rate"], jnp.stack([w, w, w]), spec["krho"], dl, kth, one, 1.0, **{**TGLF, "b2": 1.0}, dky_fit=1.0)
+    generic = call_rule(RULES["sat2"], spec, dlnpdr=dl, kthnorm=kth, gate_sharpness=None)
+    assert float(gyx[0]) > 0
+    np.testing.assert_allclose(float(gyx[0]), float(generic), rtol=1e-10)
 
 
-def sat2_per_ky(growth_rate, ky, **kw):
-    """sat2's flux of each ky alone, at unit weight."""
-    weights = jnp.eye(ky.shape[0])
-    rule = RULES["sat2"]
-    one = jnp.ones((1, ky.shape[0]))
-    return np.asarray(jax.vmap(lambda w: rule(growth_rate, None, one, w[None], ky, None, None, None, **kw))(weights))
+_KY = jnp.linspace(0.05, 2.0, 40)
 
 
-SAT2_GEO = dict(grad_r0=1.2, gq=0.8, sat_geo1=0.6, sat_geo2=0.5, bt0_bgeo0=1.15)
+def _inferred_kymax(gamma, grad_r0):
+    # below b0 kymax the intensity is (1 / kymax) (gamma grad_r0 / (b0 kymax ky))^2 at dlnpdr 12
+    from gyaradax.quasilinear.gyx import TGLF, sat2_intensity
+    from gyaradax.quasilinear.rules import _SAT2_B0
 
-
-def test_sat2_intensity_below_the_peak():
-    """Below kymax the mixing leaves gamma unchanged, so the flux per ky follows the SAT2 formula."""
-    ky = jnp.linspace(0.0, 2.0, 81)
-    peak = 0.9
-    gamma = 0.3 * ky * jnp.exp(-(((ky - peak) / 0.4) ** 2))
-    b0, b1, b3, cn, dlnpdr = 0.3, 4.0, 15.0, 3.0, 6.0
-    got = sat2_per_ky(gamma, ky, cn=cn, b0=b0, b1=b1, b3=b3, dlnpdr=dlnpdr, **SAT2_GEO)
-    k, g = np.asarray(ky)[1:30], np.asarray(gamma)[1:30]
-    geo = SAT2_GEO
-    kc = b0 * peak
-    width = np.where(k < kc, kc / geo["grad_r0"], kc / geo["grad_r0"] + b1 * geo["gq"] * (k - kc))
-    low, high = geo["bt0_bgeo0"] ** 4 * geo["sat_geo1"] / geo["grad_r0"], b3 * geo["sat_geo2"] / geo["gq"] ** 2
-    factor = np.where(k < kc, low, (low * kc + high * (k - kc)) / k)
-    want = cn * 0.025 * factor / peak * 12.0 / dlnpdr * (g / (width * k)) ** 2
-    assert (k < kc).any() and (k > kc).any()
-    np.testing.assert_allclose(got[1:30], want, rtol=1e-3)
+    # geometry factor 1 below kycut (d1 sat_geo1 = 1) and level 1
+    geo = dict(grad_r0=grad_r0, gq=1.0, sat_geo1=1.0, sat_geo2=1.0, bt0_bgeo0=grad_r0**0.25)
+    i = np.asarray(sat2_intensity(gamma, _KY, 12.0, geo, **{**TGLF, "b2": 1.0}))
+    g, k = float(gamma[0]), float(_KY[0])
+    return (grad_r0**2 * g**2 / (_SAT2_B0**2 * k**2 * i[0])) ** (1 / 3)
 
 
 @pytest.mark.parametrize("grad_r0", [1.0, 1.3])
-@pytest.mark.parametrize("peak, kymax", [(0.05, 0.173 * 2.0), (1.0, 1.0), (3.0, 0.8 * 2.0**0.5)])
-def test_sat2_peak_search_window(grad_r0, peak, kymax):
-    """kymax follows the peak of gamma/ky between TGLF's 0.173 sqrt(2) / rho_i and 0.8 / rho_i, in 1/rho_ref = 1/(sqrt(2) rho_i)."""
-    ky = jnp.linspace(0.0, 4.0, 401)
-    gamma = 0.3 * ky * jnp.exp(-((ky - peak * grad_r0) ** 2))
-    q1 = sat2_per_ky(gamma, ky, grad_r0=grad_r0, bt0_bgeo0=grad_r0**0.25)[1]
-    # the lowest ky has I = (gamma grad_r0 / (b0 kymax ky))^2 / kymax
-    got = (float(ky[1]) * (float(gamma[1]) * grad_r0 / (0.76 * float(ky[1]))) ** 2 / q1) ** (1 / 3)
-    assert got == pytest.approx(kymax * grad_r0, rel=2e-2)
+def test_peak_search_floor_is_tglf_kymin(grad_r0):
+    # TGLF's kymin 0.173 sqrt(2) / rho_ion is 0.173 * 2 in k_theta rho_ref (rho_ref = sqrt(2) rho_i)
+    gamma = 0.3 * _KY * jnp.exp(-_KY)
+    assert _inferred_kymax(gamma, grad_r0) == pytest.approx(0.173 * 2.0 * grad_r0, rel=1e-6)
 
 
-def test_sat2_stable_modes_carry_no_flux():
-    """The high-ky average of gamma does not reach modes whose own growth rate is not positive."""
-    ky = jnp.linspace(0.0, 1.5, 32)
-    gamma = jnp.where((ky > 0.9) & (ky < 1.1), -0.05, 0.3 * jnp.sin(jnp.pi * ky / 1.6))
-    per_ky = sat2_per_ky(gamma, ky)
-    stable = np.asarray(gamma) <= 0
-    assert stable[1:].any() and np.all(per_ky[stable] == 0.0) and np.all(per_ky[~stable] > 0.0)
+@pytest.mark.parametrize("grad_r0", [1.0, 1.3])
+def test_peak_search_reaches_tglf_kycut(grad_r0):
+    # gamma / ky peaks at 1.0 grad_r0: inside TGLF's kycut 0.8 sqrt(2) grad_r0, outside 0.8 grad_r0
+    kp = 1.0 * grad_r0
+    gamma = 0.3 * _KY * jnp.exp(-(((_KY - kp) / 0.3) ** 2))
+    assert _inferred_kymax(gamma, grad_r0) == pytest.approx(kp, rel=2e-2)
 
 
-def test_sat2_flux_is_an_integral_over_ky():
-    """Halving the ky spacing changes the flux by the error of the ky sum only."""
+def test_sat2_constants_are_tglf():
+    from gyaradax.quasilinear import gyx, rules
 
-    def flux(nky):
-        ky = jnp.linspace(0.0, 1.5, nky)
-        return float(np.sum(sat2_per_ky(0.3 * jnp.sin(jnp.pi * ky / 1.5), ky, dlnpdr=6.0, **SAT2_GEO)))
-
-    assert flux(63) == pytest.approx(flux(32), rel=0.05)
+    assert (rules._SAT2_B0, rules._SAT2_B1, rules._SAT2_CZ2, rules._CKY) == (0.76, 1.22, 1.05, 3.0)
+    assert gyx.TGLF == dict(b0=0.76, b1=1.22, b2=3.74, b3=1.0, cz2=1.05, cky=3.0)
+    assert (rules._DLNPDR_FLOOR, rules._DLNPDR_CUTOFF) == (4.0, 18.0)
 
 
 @pytest.mark.parametrize("q, eps", [(1.4, 0.1), (2.0, 0.19)])
 def test_sat2_geometry_factors(q, eps):
+    from gyaradax.quasilinear.rules import geom_sat2_factors
+
     grid = dict(ns=32, nkx=5, nky=4, nvpar=8, nmu=4, ikxspace=1)
     circ = compute_continuous_geometry(q=q, shat=0.8, eps=eps, **grid)
     got = {k: float(v) for k, v in geom_sat2_factors(circ).items()}
@@ -578,6 +598,30 @@ def test_sat2_geometry_factors(q, eps):
     # a miller surface without shaping is the same surface
     miller = compute_continuous_geometry(q=q, shat=0.8, eps=eps, geom_type="miller", kappa=1.0, delta=0.0, **grid)
     assert {k: float(v) for k, v in geom_sat2_factors(miller).items()} == pytest.approx(want, rel=1e-6)
+
+
+def test_sat2_takes_no_extra_amplitude():
+    from gyaradax.quasilinear.point_eval import _rule_fluxes
+
+    rule, _, opts = _rule_args("sat2")
+    params, geom, spec, gamma = _point()
+    with pytest.raises(ValueError, match="no extra amplitude"):
+        _rule_fluxes(params, geom, spec, gamma, None, rule=rule, cn=2.0, rule_options=opts, qi_clip=1e30, qi_tiny=0.0)
+
+
+def test_gyx_flux_is_a_ky_integral():
+    from gyaradax.quasilinear.gyx import TGLF, ql_flux_gyx
+
+    def flux(nky, dky_fit):
+        krho = jnp.linspace(0.0, 1.5, nky)
+        gamma = 0.3 * jnp.sin(jnp.pi * krho / 1.5)
+        w = jnp.stack([jnp.ones(nky), 0.6 * jnp.ones(nky), 0.1 * jnp.ones(nky)])
+        return np.asarray(ql_flux_gyx(gamma, w, krho, 6.0, 1.0, GEO, 1.5 / (nky - 1), **TGLF, dky_fit=dky_fit))
+
+    coarse, fine = flux(32, 1.5 / 31), flux(63, 1.5 / 31)
+    # on the fit grid the spacing ratio is exactly one; a finer grid integrates the same spectrum
+    np.testing.assert_allclose(fine, coarse, rtol=0.05)
+    assert not np.allclose(flux(63, 1.5 / 62), coarse, rtol=0.05)
 
 
 def test_fit_growth_through_a_beat():
@@ -599,7 +643,10 @@ def test_fixed_time_run_agrees_with_the_converged_run(kinetic):
         adiabatic_electrons=False, rlt=jnp.array([9.0, 9.0]), rln=jnp.array([2.2, 2.2]), tmp=jnp.ones(2), de=jnp.ones(2),
         mas=jnp.array([1.0, 0.01]), signz=jnp.array([1.0, -1.0]), vthrat=jnp.array([1.0, 10.0]))
     params = GKParams(q=1.4, shat=0.8, eps=0.19, non_linear=False, dt=0.02, **species)
-    solve = partial(point_eval.ql_at_point, params, geom, tuple(grid.values()), rule="sat2", return_diagnostics=True)
+    from gyaradax.quasilinear.gyx import TGLF
+
+    solve = partial(point_eval.ql_at_point, params, geom, tuple(grid.values()), rule="sat2",
+                    rule_options={**TGLF, "dky": 0.3, "dky_fit": 0.3}, return_diagnostics=True)
     *want, ref = solve(n_steps_linear=20000, early_stop_opts=dict(block=250, atol=1e-6, rtol=1e-6, patience=4))
     assert ref["n_steps"] < 20000 and want[0] > 0.0
     fixed = jax.jit(lambda df, spinup: solve(df0=df, linear_time=20.0, spinup_time=spinup, return_df=True))

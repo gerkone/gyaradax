@@ -64,9 +64,7 @@ def test_invariant_to_overall_eigenmode_amplitude(name):
 @pytest.mark.parametrize("name", sorted(RULES))
 def test_linear_in_the_flux(name):
     """The QL weight enters linearly, so doubling the linear flux doubles Q.
-    This is what lets ql_flux_per_species decompose by species and channel,
-    and it must hold at the CALIBRATED exponent, not just at 1 -- which is
-    why sat2 applies its exponent per mode rather than to the summed flux."""
+    This is what lets ql_flux_per_species decompose by species and channel."""
     s = spectrum()
     t = dict(s)
     t["flux_kxy"] = s["flux_kxy"] * 2.0
