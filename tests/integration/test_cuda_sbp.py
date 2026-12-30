@@ -272,13 +272,43 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
     params = replace(params, backend="cuda", disp_vp=0.1, drive_scale=1.0, idisp=idisp)
     if conserve:
         params = replace(params, fused_linear=True, **CONSERVING)
-    pre = stage_coefficients(geom, params)
+    _check_volume(geom, params, conserve)
+
+
+@pytest.mark.parametrize(
+    "model,ns,box,quadrature,conserve,shared",
+    [
+        ("adiabatic", 9, True, None, False, False),
+        ("adiabatic_em", 19, True, None, False, False),
+        ("kinetic", 17, False, "one-sided", False, False),
+        ("em", 11, True, "balanced", False, False),
+        ("bpar_only", 17, True, None, False, False),
+        ("compressive", 37, True, None, True, False),
+        ("adiabatic", 13, True, None, False, True),
+        ("em", 17, False, None, True, True),
+        ("compressive", 37, True, None, True, True),
+    ],
+)
+def test_cuda_projected_curvature(model, ns, box, quadrature, conserve, shared):
+    geom, params, _, _ = _grid_case(model, 9, quadrature, ns=ns, box=box)
+    params = replace(params, backend="cuda", drive_scale=1.0, disp_vp=0.1)
+    if conserve:
+        params = replace(params, fused_linear=True, **CONSERVING)
+    shape = (ns, len(geom["kxrh"]), len(geom["krho"]))
+    weight = np.random.default_rng(413).uniform(0.1, 1, ns if shared else shape)
+    _check_volume(geom, params, conserve, weight)
+
+
+def _check_volume(geom, params, conserve, weight=None):
+    pre = stage_coefficients(geom, params, curvature_weight=weight)
     g = _state(pre)
     ops = create_ops(pre, params)
     ref = create_ops(pre, replace(params, backend="jax"))
     plan = ops.plan(g, params)
     assert plan.rk is RKStrategy.VOLUME
     assert plan.collisions is (CollisionStrategy.FUSED if conserve else CollisionStrategy.OFF)
+    if weight is not None:
+        assert "Projected curvature" in str(plan)
     moments, fields = stage_fields(g, params, pre)
     phi, apar, bpar = fields
     f = g_to_f(g, apar, params, pre)
@@ -524,12 +554,17 @@ def test_cuda_landau(nv, nmu, ns, paired):
 
 @pytest.mark.parametrize("collisions", [False, True], ids=("collisionless", "collisions"))
 @pytest.mark.parametrize("model", ["adiabatic", "kinetic", "compressive"])
-@pytest.mark.parametrize("damping", ["curvature", "upwind"])
+@pytest.mark.parametrize("damping", ["curvature", "upwind", "projected"])
 def test_cuda_constrained_origin(model, collisions, damping):
     """Compare the origin slope and a two-step fused scan with the JAX evolution."""
+    weight = 0.2 if damping == "projected" else None
     ns = 19 if model == "kinetic" else 9
     geom, params, _, _ = _case(
-        model, ns=ns, nvpar=8, compute=stage_coefficients, damping=damping
+        model,
+        ns=ns,
+        nvpar=8,
+        compute=stage_coefficients,
+        damping="curvature" if weight is not None else damping,
     )
     params = replace(
         params,
@@ -542,7 +577,7 @@ def test_cuda_constrained_origin(model, collisions, damping):
         coll_freq=0.002,
     )
     _, geom, state = gk_init(geom, params)
-    pre = linear_precompute(geom, params)
+    pre = linear_precompute(geom, params, curvature_weight=weight)
     origin = pre.sbp.origin
     ix, iy = origin.ix, origin.iy
     noise = np.random.default_rng(42).standard_normal(origin.fm.shape)

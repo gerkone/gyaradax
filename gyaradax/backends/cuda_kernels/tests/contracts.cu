@@ -114,6 +114,9 @@ static_assert(Upwind{14}.bytes() - Upwind{13}.bytes() == sizeof(Upwind::Row) + 2
 
 using Schedules = sbp::VolumeFamily<VolumeTerms{2, true, true, false}>;
 using Curvature = sbp::VolumeFamily<VolumeTerms{0, true, true, false}>;
+constexpr VolumeTerms projected{0, true, true, true, true, false, false, true};
+static_assert(projected.energy_projection() && !projected.speed() && !projected.curvature());
+static_assert(projected.moments() == 5);
 using Family = Schedules::Plans;
 constexpr SharedMemory hopper{228 * 1024, 227 * 1024, 1024};
 constexpr SharedMemory ga10x{100 * 1024, 99 * 1024, 1024};
@@ -200,6 +203,8 @@ constexpr VolumeTerms native{0, true, true, true, true, true, true, true};
 using Native = sbp::VolumeFamily<native>;
 static_assert(sbp::VolumeTile<native>::min_extent == 4);
 static_assert(sizeof(sbp::RowRecord<VolumeTerms{0, false, true, false, false, false, true}>) == (12 + 2 * 6) * sizeof(double));
+using Projected = sbp::VolumeFamily<projected>;
+static_assert(valid_plans<Projected>(hopper) && valid_plans<Projected>(ga10x));
 static_assert(valid_plans<Native>(hopper) && valid_plans<Native>(ga10x));
 static_assert(valid_plans<Schedules>(hopper) && valid_plans<Schedules>(ga10x));
 static_assert(valid_plans<Curvature>(hopper) && valid_plans<Curvature>(ga10x));

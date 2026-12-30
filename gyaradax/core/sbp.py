@@ -15,10 +15,13 @@ class CurvatureFactors[T: (np.ndarray, Array)]:
     """Reduced field metric and scalar stencil on regular Fourier modes."""
 
     profile: T  # (vpar, profile)
+    from_moments: T  # (species, profile, moment)
+    lift: T  # (profile, vpar)
     basis: T  # (species, profile, mu, field, s, kx, ky)
     root: T  # (field, field, s, kx, ky)
     inverse: T
     taps: T  # (neighbour, s, kx, ky)
+    shared_rows: T | None  # parallel weights with one halo row at each end
     surface: T | None  # (field, s, kx, ky)
     surface_root: T | None  # (kx, ky)
 
@@ -164,6 +167,6 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     # compact skin moments and constrained Fourier origin
     skin_q: T | None = None
     skin_t: T | None = None
-    skin_speed_q: T | None = None
+    skin_damping: T | None = None
     skin_conserved: T | None = None  # leading (momentum, energy) axis
     origin: OriginFactors | None = None

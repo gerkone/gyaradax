@@ -26,6 +26,7 @@ from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
 from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
+from gyaradax.operators.sbp_curvature import curvature_correction, curvature_stencil
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.stencils import VPAR_D4
@@ -73,6 +74,15 @@ def _upwind_taps(data, damping, linked):
         d: scale * w[:, None, None] * jnp.roll(data.amplitude, -d, axis=-3)
         for d, w in zip(range(-3, 4), weights)
     }
+
+
+def _mass_taps(taps, root):
+    """Change kinetic mass coordinates back to physical distribution samples."""
+    neighbours = [
+        t * jnp.roll(root, -d, axis=-3) / root
+        for t, d in zip(taps, (-2, -1, 1, 2), strict=True)
+    ]
+    return -sum(taps), neighbours
 
 
 def _spatial_weights(data, damping):
@@ -123,9 +133,17 @@ def _spatial_weights(data, damping):
             block = replace(data, minus=edge, plus=edge)
             taps = sbp._spatial_taps(block, damping)
             centre = velocity * data.stream_sum
-            curvature.append(
-                jnp.stack([c * data.inv_mu for c in sbp._curvature_taps(block)], axis=-1)
-            )
+            if data.projected is None:
+                curvature.append(
+                    jnp.stack([c * data.inv_mu for c in sbp._curvature_taps(block)], axis=-1)
+                )
+            elif data.projected.shared_rows is not None:
+                rows_block = replace(block, curvature_rows=data.projected.shared_rows)
+                raw = [c / data.norm for c in sbp._curvature_taps(rows_block)]
+                diagonal, neighbours = _mass_taps(raw, jax.lax.rsqrt(data.inv_mu * data.norm))
+                taps = [t + w for t, w in zip(taps, neighbours, strict=True)]
+                # folded_stream multiplies the centre by the row sum
+                centre += diagonal + sum(neighbours)
         centre += local(i, linked)
         folded = []
         for d, tap in zip(offsets, taps):
@@ -447,6 +465,41 @@ def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> Volum
     )
 
 
+def _projected_curvature(data, q, current, apar, bessel):
+    """Prepare M^-1/2 R M^1/2 on f and the reduced lifts for the mixed variable."""
+    factors = data.projected
+    if factors is None:
+        return None
+    # the parallel velocity mass cancels between neighbouring spatial rows
+    root = jax.lax.rsqrt(data.inv_mu * data.norm)
+    weights = None
+    if factors.shared_rows is None:
+        diagonal, neighbours = _mass_taps(factors.taps, root)
+        weights = jnp.stack((jnp.broadcast_to(diagonal, neighbours[0].shape), *neighbours))
+
+    # recover the moments of g from physical f before applying the field metric
+    if apar is None:
+        moments = q
+    else:
+        moments = jnp.concatenate(
+            (q - data.skin_q * apar, current - data.skin_damping * apar), axis=-5
+        )
+    compact = moments.reshape(-1, *moments.shape[-5:])
+    scale = root.reshape(-1, *root.shape[-5:])
+    transform = factors.from_moments[..., None, None, None, None]
+    compact = scale * jnp.sum(transform * compact[:, None], axis=2)
+    correction = curvature_correction(compact, data, factors) / scale
+    fields = list(jnp.moveaxis(correction, 1, 0))
+    if apar is not None:
+        # remove R(sqrt(M) K A) using the separable maxwellian at one velocity
+        mid = data.maxwell.shape[-5] // 2
+        fm = data.maxwell[..., mid : mid + 1, :, :, :, :]
+        skin = root * fm
+        change = curvature_stencil(skin * bessel * apar, data, factors) / skin
+        fields.append(change.reshape(fields[0].shape))
+    return weights, jnp.stack(fields), factors.lift
+
+
 def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> Closure:
     """Form the tables, streaming fields and surface terms of the sweep.
 
@@ -460,7 +513,7 @@ def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> 
     if data.origin is not None:
         rate = origin_rate(g, params, data.origin, landau=_landau)
     g6 = cplx(g if g.ndim == 6 else g[None])
-    q, t, speed_q, _ = moments
+    q, t, damping_moment, _ = moments
     psi = gyro_field(phi, bpar, pre)
     convert = mixed and apar is not None
     bessel = pre.species.bessel if convert else None
@@ -470,7 +523,13 @@ def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> 
         left, following = _upwind_corrections(g6, psi, apar, bessel, vfac, data, links, mesh)
         upwind = data.volume_basis, left, following
     adjoint, projected = _field_lifts(
-        q if speed_q is None else speed_q, t, psi, pre, tables.curvature, links, mesh
+        q if damping_moment is None else damping_moment,
+        t,
+        psi,
+        pre,
+        tables.curvature,
+        links,
+        mesh,
     )
     return Closure(
         maxwell=data.maxwell,
@@ -483,6 +542,7 @@ def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> 
         links=links,
         speed=data.speed_v,
         damping=tables.volume_damping,
+        curvature=_projected_curvature(data, q, damping_moment, apar, pre.species.bessel),
         boundary=OpenBoundary(
             adjoint=adjoint,
             face=_face_response(g6, psi, apar, bessel, vfac, data, mesh=mesh),

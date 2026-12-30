@@ -11,14 +11,17 @@ struct VolumeTerms {
     bool measured = false;
     // upwinded differences without face lifts
     bool native = false;
-    // removes the damping of the field sources, native only
+    // native source projection or sbp energy projection
     bool projected = false;
+    bool mode_taps = false;
 
     consteval bool sbp() const { return !native; }
     consteval bool upwind() const { return upwind_rank != 0; }
-    consteval bool curvature() const { return sbp() && !upwind(); }
+    consteval bool curvature() const { return sbp() && !upwind() && !projected; }
+    consteval bool energy_projection() const { return sbp() && projected; }
+    consteval bool source_projection() const { return native && projected; }
     // carries the charge weighted by a function of the velocity
-    consteval bool speed() const { return curvature() || projected; }
+    consteval bool speed() const { return curvature() || source_projection(); }
     consteval int stream_width() const { return native ? 6 : upwind() ? 10 : 8; }
     // weights of both magnetic moment neighbours, then their maxwellian for the reconstruction
     consteval int neighbour_width() const { return 6 + 2 * has_apar; }

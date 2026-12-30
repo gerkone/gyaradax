@@ -646,7 +646,7 @@ def test_em_skin_moments(model, nvpar, idisp):
     moments, (phi, apar, _) = stage_fields(g, params, pre)
     f = g_to_f(g, apar, params, pre)
     direct = sbp_moments(f, pre)
-    assert (direct[2] is None) == (idisp != 1) == (sbp.skin_speed_q is None)
+    assert (direct[2] is None) == (idisp != 1) == (sbp.skin_damping is None)
     for corrected, expected in zip(moments, direct):
         if expected is not None:
             assert corrected.shape == expected.shape
@@ -1151,7 +1151,8 @@ def test_projected_curvature_ky_slice(model):
     params = replace(params, idisp=1, drive_scale=1)
     weight = np.random.default_rng(42).uniform(0.1, 1, (8, 5, 3))
     pre = stage_coefficients(geom, params, curvature_weight=weight)
-    assert pre.sbp.curvature_rows is pre.sbp.speed_v is pre.sbp.skin_speed_q is None
+    assert pre.sbp.curvature_rows is pre.sbp.speed_v is None
+    assert (pre.sbp.skin_damping is not None) == params.physics.nlapar
     g = _state(pre)
     full = create_ops(pre, params).linear_stage(g, geom, params)[0]
     _check_stage_slices(geom, params, pre, g, full)
@@ -1197,12 +1198,10 @@ def test_projected_curvature_solver(adaptive):
 
 def test_projected_curvature_selection():
     geom, params, _, _ = _case("kinetic", compute=stage_coefficients)
-    pre = stage_coefficients(geom, params, curvature_weight=0.1)
-    with pytest.raises(ValueError, match="backend='jax'"):
-        create_ops(pre, replace(params, backend="cuda"))
+    for backend in ("cuda", "auto"):
+        pre = stage_coefficients(geom, replace(params, backend=backend), curvature_weight=0.1)
+        assert pre.sbp.projected is not None
     for other in (
-        replace(params, backend="cuda"),
-        replace(params, backend="auto"),
         replace(params, sbp_damping="upwind"),
         replace(params, parallel_closure="native", sbp_disp=None),
     ):

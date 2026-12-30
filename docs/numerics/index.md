@@ -166,9 +166,9 @@ The row sum restores the streaming diagonal when the amplitude varies. The dampi
 RK4 forms the velocity contractions of each updated stage and carries them across steps inside the scan. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
-### Projected curvature with explicit weights on JAX
+### Projected curvature with explicit weights
 
-For operator studies use `prepare_solver(geometry, params, curvature_weight=weight)` with `backend="jax"` and SBP curvature. The weight is real, finite and nonnegative: a scalar, a parallel profile of shape `(ns,)` or an array of shape `(ns, nkx, nky)`. Each entry is the complete weight of a second-difference row for all species and velocities. Neither `sbp_disp` nor `idisp` scales it. Omitting the keyword selects the configured operator.
+For operator studies use `prepare_solver(geometry, params, curvature_weight=weight)` with SBP curvature on JAX or CUDA. The weight is real, finite and nonnegative: a scalar, a parallel profile of shape `(ns,)` or an array of shape `(ns, nkx, nky)`. Each entry is the complete weight of a second-difference row for all species and velocities. Neither `sbp_disp` nor `idisp` scales it. Omitting the keyword selects the configured operator.
 
 On regular modes let $x=M^{1/2}g$ and let $z=Sx$ satisfy $W=z^*Nz/2$ for the coupled field energy. The factor $S$ includes the adiabatic zonal surface response. Let $P$ project orthogonally onto the field response directions in these coordinates, $Q=I-P$ and $R=-N^{-1}\Delta^* C\Delta$, where $C$ contains the supplied weights. The dissipative rate is
 
@@ -178,6 +178,10 @@ $$
 $$
 
 The discrete first velocity moment of the Maxwellian must vanish for the current direction to be orthogonal to charge and pressure. In this direction the energy eigenvalue is $k_\perp^2/\mathtt{apar\_diag}$ by the discrete Ampère equation. Evaluating this ratio directly avoids subtracting nearly equal terms at long wavelengths. Setup checks the identity to an absolute tolerance of $2\times10^{-13}$.
+
+When all Fourier modes share the same row weights, CUDA folds the mass-scaled stencil into the streaming coefficients for open and linked rows. For $D=M^{-1/2} R M^{1/2}$, each off-centre tap gains $D_{ij}$ and the centre gains $\sum_j D_{ij}$ because the sweep multiplies off-centre taps by differences. This row sum can be nonzero when the kinetic mass varies along the field line. Weights that vary with Fourier mode require separate taps in the same sweep.
+
+CUDA applies the stencil to physical $f$ and subtracts the stencil of the separable skin contribution $K A_\parallel$ to obtain the rate on $g$. The RK update retains the current before gyroaveraging alongside the charge for each species and magnetic moment. JAX uses those two moments to compute the projected correction on the GPU. The electrostatic case needs only the charge.
 
 Streaming, trapping and collisions still act on physical $f$. The [constrained origin](sbp-origin.md#projected-curvature-on-cut-cells) uses the weight at its Fourier index and the energy variable on a shared velocity box. The weight is a Python argument outside the serialized configuration. Supply it again when rebuilding the solver for a continuation.
 

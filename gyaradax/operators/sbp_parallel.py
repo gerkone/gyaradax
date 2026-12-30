@@ -1323,9 +1323,9 @@ def precompute_sbp_parallel(
     device = _volume_factors(geometry, params, pre, device, pair_moments)
     if params.physics.nlapar:
         # A_parallel is constant in velocity, so M(g + K A) = M(g) + M(K) A.
-        q, t, speed_q, conserved = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
+        q, t, damping, conserved = sbp_moments(pre.fields.g2f_factor, replace(pre, sbp=device))
         device = replace(
-            device, skin_q=q, skin_t=t, skin_speed_q=speed_q, skin_conserved=conserved
+            device, skin_q=q, skin_t=t, skin_damping=damping, skin_conserved=conserved
         )
     return device
 
@@ -1390,7 +1390,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
         projected=projected,
         skin_q=plane(sbp.skin_q),
         skin_t=plane(sbp.skin_t),
-        skin_speed_q=plane(sbp.skin_speed_q),
+        skin_damping=plane(sbp.skin_damping),
         skin_conserved=plane(sbp.skin_conserved),
         link_pairs=pairs,
         link_slot=link_slot,
@@ -1564,7 +1564,7 @@ def _project_lift(fields, pre):
 
 
 def sbp_moments(df, pre: GKPre):
-    """Contract the even field, odd adjoint, optional speed and conservation weights."""
+    """Contract the even field, odd adjoint, damping and conservation weights."""
     sbp = pre.sbp
     assert sbp is not None and sbp.t_link is not None and sbp.t_open is not None
     q = even_moment(df, pre)
@@ -1576,8 +1576,13 @@ def sbp_moments(df, pre: GKPre):
     linked = jnp.where(first, sbp.minus, sbp.plus) >= 0
     weight = jnp.where(linked, sbp.t_link, sbp.t_open)
     t = parallel_moment(odd, weight)
-    speed_q = even_moment(df, pre, sbp.speed_v) if sbp.speed_v is not None else None
-    return q, t, speed_q, conserved_moments(df, pre.collisions)
+    damping = None
+    if sbp.projected is not None and pre.fields.apar_v_weight is not None:
+        weight = pre.fields.apar_v_weight.reshape(df.shape[:-4] + (1,) * 4)
+        damping = parallel_moment(df, weight)
+    elif sbp.speed_v is not None:
+        damping = even_moment(df, pre, sbp.speed_v)
+    return q, t, damping, conserved_moments(df, pre.collisions)
 
 
 def _adjoint_response(t, psi, pre):

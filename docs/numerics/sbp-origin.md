@@ -128,7 +128,7 @@ All dissipative current rates enter $R x$, so the multiplier keeps the constrain
 
 ### Projected curvature on cut cells
 
-When [preparing projected curvature](index.md#projected-curvature-with-explicit-weights-on-jax), use the supplied row weight $c_i$ at the origin. Take the unscaled periodic second difference $L$ of the orbit variable $h$. This is $x+u\phi$ for adiabatic electrons, $x$ for kinetic electrostatics and $Hx$ with magnetic compression. The projection below removes $u\phi$ for any potential. The velocity dissipation and collision operators are unchanged.
+When [preparing projected curvature](index.md#projected-curvature-with-explicit-weights), use the supplied row weight $c_i$ at the origin. Take the unscaled periodic second difference $L$ of the orbit variable $h$. This is $x+u\phi$ for adiabatic electrons, $x$ for kinetic electrostatics and $Hx$ with magnetic compression. The projection below removes $u\phi$ for any potential. The velocity dissipation and collision operators are unchanged.
 
 For each velocity node let $t_i=\min(\theta_{i-1},\theta_i,\theta_{i+1})$. This is the largest common quadrature fraction bounded by the three cut weights, including merged cells. Let $D_i$ be the diagonal cell mass $\mathsf M_i/N_i$ with $\theta_i$ replaced by $t_i$. A missing node deletes its entire row, including its transpose contributions. Every retained row uses three samples at the same velocity. No velocity extrapolation is needed.
 

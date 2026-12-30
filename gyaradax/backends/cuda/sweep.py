@@ -156,13 +156,15 @@ def volume(
         dpsi = gyro_field(dphi, dbpar, pre)
     upwind = (boundary and boundary.upwind) or (None, None, None)
     ampere = has_apar and rk is not None
+    projected = closure.curvature is not None
+    taps, lift, profiles = closure.curvature or (None, None, None)
     operands = inputs + (
         (cplx(acc), cell),
         (cplx(bracket), cell),
         (real(bessel), cell),
         (real(vfac), cell),
         (real(pre.fields.apar_v_weight if ampere else None), full),
-        (real(pre.fields.apar_gyro_weight if ampere else None), full),
+        (real(pre.fields.apar_gyro_weight if ampere and not projected else None), full),
         (closure.coeff, cell),
         (closure.taps, cell),
         (closure.stream, (None, *cell)),
@@ -192,6 +194,9 @@ def volume(
         (cplx(conserved.reshape(2, nsp, ns, nx, ny) if conserve else None), (None, "sp")),
         (cplx(projection and projection.fields), (None, None, *cell)),
         (real(projection and projection.factor), cell),
+        (real(taps), (None, *cell)),
+        (cplx(lift), (None, "sp", "mu")),
+        (real(profiles), (None, "vp")),
     )
     states = (not defer, prev is not None)
     sums = (
@@ -247,12 +252,11 @@ def volume(
             conserved = group_moments(totals, pre.collisions.self_groups)
         else:
             conserved = conserved_moments(total if prev is None else stage, pre.collisions)
-    carried = (
-        charge,
-        dual if boundary is not None else None,
-        speed if closure.speed is not None else None,
-        conserved,
-    )
+    damping_moment = speed if closure.speed is not None else None
+    if projected and has_apar:
+        damping_moment = current
+        current = current * pre.fields.apar_gyro_weight.reshape(current.shape)
+    carried = charge, dual if boundary is not None else None, damping_moment, conserved
     flux = jnp.sum(current.reshape(nsp, nmu, ns, nx, ny), axis=(0, 1)) if has_apar else None
     measurement = None
     if partial_shape:

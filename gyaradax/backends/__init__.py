@@ -56,8 +56,6 @@ def _select_backend(backend: Backend) -> type[JAXOps] | type["CUDAOps"]:
 def create_ops(pre: GKPre, params: GKParams) -> SolverOps:
     """Bind the same backend, FFT settings and mesh for every solver entry point."""
     settings = params.execution
-    if pre.sbp is not None and pre.sbp.projected is not None and settings.backend is not Backend.JAX:
-        raise ValueError("Projected SBP curvature coefficients require backend='jax'")
     implementation = _select_backend(settings.backend)
     mesh = build_mesh(settings)
     log.info("Backend: %s", implementation.__name__)

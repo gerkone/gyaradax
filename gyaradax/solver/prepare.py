@@ -88,7 +88,7 @@ def prepare_solver(
     """Normalize species, build coefficients and resolve a plan without allocating df.
 
     A nonnegative scalar, parallel profile or (s, kx, ky) array in
-    curvature_weight selects projected SBP curvature on JAX. It is the
+    curvature_weight selects projected SBP curvature. It is the
     complete weight of each second-difference row. A constrained origin
     applies it to h over shared velocity nodes. Omit it for the configured
     operator.
