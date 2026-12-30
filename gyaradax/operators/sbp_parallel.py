@@ -1263,7 +1263,9 @@ def _paired_velocity(geometry):
     return np.array_equal(w, w[::-1]) and np.allclose(v, -v[::-1], atol=tolerance, rtol=0)
 
 
-def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax.Array]:
+def precompute_sbp_parallel(
+    geometry, params, pre: GKPre, *, curvature_weight=None
+) -> SBPCoefficients[jax.Array]:
     """Concrete, one-time metric validation and face eigensolves before time stepping."""
     ns = len(geometry["ints"])
     paired = _paired_velocity(geometry)
@@ -1311,6 +1313,11 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
             slots[iy, : len(indices)] = indices
         sbp = replace(sbp, ky_face_indices=slots)
     device = jax.tree.map(jnp.asarray, sbp)
+    if curvature_weight is not None:
+        from gyaradax.operators.sbp_curvature import precompute_curvature
+
+        factors = precompute_curvature(geometry, params, replace(pre, sbp=device), curvature_weight)
+        device = replace(device, projected=factors)
     # only pair nodes within a shard for volume moments
     pair_moments = paired and params.execution.n_gpus_vp == 1
     device = _volume_factors(geometry, params, pre, device, pair_moments)
@@ -1340,6 +1347,17 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
     ix = jnp.arange(len(minus), dtype=jnp.int32)
     pairs = jnp.stack((ix, jnp.maximum(minus[:, 0], 0), jnp.zeros_like(ix)))
     link_slot = jnp.stack((jnp.where(minus >= 0, ix[:, None], -1), plus))
+    projected = sbp.projected
+    if projected is not None:
+        projected = replace(
+            projected,
+            basis=plane(projected.basis),
+            root=plane(projected.root),
+            inverse=plane(projected.inverse),
+            taps=plane(projected.taps),
+            surface=plane(projected.surface),
+            surface_root=plane(projected.surface_root),
+        )
     up = sbp.volume_upwind
     if sbp.damping is SBPDamping.UPWIND:
         assert up is not None
@@ -1369,6 +1387,7 @@ def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Ar
         zonal_lift=plane(sbp.zonal_lift),
         volume_basis=plane(sbp.volume_basis),
         volume_upwind=up,
+        projected=projected,
         skin_q=plane(sbp.skin_q),
         skin_t=plane(sbp.skin_t),
         skin_speed_q=plane(sbp.skin_speed_q),
@@ -1473,7 +1492,7 @@ def _volume_factors(geometry, params, pre, sbp, paired):
     # cancel sqrt(w_v / E_v) between the streaming amplitudes and the metric
     a = factor(sbp.amplitude, np.sqrt(vp_mass))
     sbp = _streaming_taps(sbp, a, f0)
-    if sbp.damping is SBPDamping.UPWIND:
+    if sbp.damping is SBPDamping.UPWIND or sbp.projected is not None:
         return sbp
     speed_v = None
     speed = np.asarray(pre.species.abs_dum2_par)
@@ -1667,6 +1686,8 @@ def _streaming_field(psi, sbp):
 
 def _spatial_taps(sbp, damping):
     """Combine the four common streaming and curvature coefficients."""
+    if sbp.projected is not None:
+        return tuple(sbp.velocity * s for s in sbp.stream_taps[:4])
     d = damping * (sbp.speed_v if sbp.speed_v is not None else 1.0) * sbp.inv_mu
     return tuple(
         sbp.velocity * s + d * c for s, c in zip(sbp.stream_taps[:4], _curvature_taps(sbp))
@@ -1728,7 +1749,7 @@ def sbp_parallel_rhs(df, phi, bpar, params, pre: GKPre, moments, *, mesh=None):
     lift = sbp.skew_lift + 0.5 * sbp.stream_v * sbp.stream_gradient
     adjoint = pre.fields.field_vp * _adjoint_response(t, psi, pre)
     result = orbit + local + lift * psi - 0.5 * adjoint * sbp.inv_metric
-    if sbp.damping is SBPDamping.UPWIND or (
+    if sbp.damping is SBPDamping.UPWIND or sbp.projected is not None or (
         isinstance(params.numerics.parallel_disp, (int, float)) and params.numerics.parallel_disp == 0
     ):
         return result

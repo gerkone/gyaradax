@@ -10,6 +10,20 @@ from gyaradax.core.config import SBPDamping
 
 
 @jax.tree_util.register_dataclass
+@dataclass(frozen=True, slots=True)
+class CurvatureFactors[T: (np.ndarray, Array)]:
+    """Reduced field metric and scalar stencil on regular Fourier modes."""
+
+    profile: T  # (vpar, profile)
+    basis: T  # (species, profile, mu, field, s, kx, ky)
+    root: T  # (field, field, s, kx, ky)
+    inverse: T
+    taps: T  # (neighbour, s, kx, ky)
+    surface: T | None  # (field, s, kx, ky)
+    surface_root: T | None  # (kx, ky)
+
+
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UpwindFactors[T: (np.ndarray, Array)]:
     """Zolotarev poles, even and odd modes, and their velocity Gram tables."""
@@ -137,6 +151,7 @@ class SBPCoefficients[T: (np.ndarray, Array)](SBPStencil[T]):
     stream_taps: T | None = None  # leading spatial tap axis
 
     # curvature or upwind volume dissipation
+    projected: CurvatureFactors[T] | None = None
     curvature_rows: T | None = None  # s includes one halo on either side
     speed_v: T | None = None
     volume_basis: T | None = None  # (species, mu, rank, s, kx, ky)

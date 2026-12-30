@@ -82,11 +82,19 @@ class PreparedSolver:
         return RunResult(SolverState(df, history), phi, fluxes, info[0] if info else None)
 
 
-def prepare_solver(geometry: dict[str, jax.Array], params: GKParams) -> PreparedSolver:
-    """Normalize species, build coefficients and resolve a plan without allocating df."""
+def prepare_solver(
+    geometry: dict[str, jax.Array], params: GKParams, *, curvature_weight=None
+) -> PreparedSolver:
+    """Normalize species, build coefficients and resolve a plan without allocating df.
+
+    A nonnegative scalar, parallel profile or (s, kx, ky) array in
+    curvature_weight selects projected SBP curvature on JAX with a frozen
+    origin. It is the complete weight of each second-difference row.
+    Omit it for the configured operator.
+    """
     geometry = species_geometry(geometry, params)
     grid = grid_shape_from(params, geometry)
-    pre = linear_precompute(geometry, params)
+    pre = linear_precompute(geometry, params, curvature_weight=curvature_weight)
     ops = create_ops(pre, params)
     shape = grid.distribution_shape(kinetic=not params.physics.adiabatic_electrons)
     plan = ops.plan(jax.ShapeDtypeStruct(shape, jnp.complex128), params)

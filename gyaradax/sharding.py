@@ -292,8 +292,16 @@ def _coefficient_shardings(pre: GKPre, mesh: Mesh, grid: GridShape):
     if pre.sbp is not None:
         table = pre.sbp
         paired = (*sp, None, "mu") if table.paired_vp is not None else phase
+        projected = sbp.projected
+        if table.projected is not None:
+            projected = replace(
+                projected,
+                profile=layout(table.projected.profile, ("vp",)),
+                basis=layout(table.projected.basis, ("sp", None, "mu")),
+            )
         sbp = replace(
             sbp,
+            projected=projected,
             mass=layout(table.mass, phase),
             maxwell=layout(table.maxwell, phase),
             velocity=layout(table.velocity, phase),
