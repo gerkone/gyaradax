@@ -70,7 +70,7 @@ The default operator is the production closure without damping. `--options` sets
 
 ### Exit status
 
-The command exits with one if an identity is broken or a grid is unresolved, and with zero otherwise. Accuracy errors and their orders are printed and never decide the status. A scheme that does not converge therefore exits with zero. With the native closure P4 keeps a relative error of 0.8 at every grid, because its open ends reflect the fast wave. The report shows order 0.0 and the status `no identity claimed`. Read the orders before drawing a conclusion. The pytest regressions assert that identities hold and that accuracy errors decrease between two grids, and `compare` shows the size of any change.
+The command exits with one if an identity is broken or a grid is unresolved, and with zero otherwise. Accuracy errors and their orders are printed and never decide the status. A scheme that does not converge therefore exits with zero. With the native closure P4 keeps a relative error of 0.8 at every grid, because its open ends reflect the fast wave. The report marks every such error as `not converging` and counts them next to the status `no identity claimed`. The mark means that the last refinement reduced the error by less than 10% and that the error is above the roundoff bound. It refers to the refined axes only. K4 does not converge in `ns` because its error comes from `nmu`. The pytest regressions assert that identities hold and that accuracy errors decrease between two grids, and `compare` shows the size of any change.
 
 ## Where the present checks go
 

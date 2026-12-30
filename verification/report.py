@@ -9,6 +9,8 @@ from verification.suite import ACCURACY, DIAGNOSTIC, IDENTITY
 
 # largest roundoff error of a normalized exact identity
 ROUNDOFF = 1e-10
+# an accuracy error must fall by this fraction over the last refinement to count as converging
+DECREASE = 0.1
 
 
 def grids(case, axes, values=None, fixed=None):
@@ -52,6 +54,12 @@ def order(errors, ratio):
     return log(errors[0] / errors[1]) / log(ratio)
 
 
+def stalled(errors):
+    """Return True if the last refinement did not reduce an error above roundoff."""
+    errors = [e for e in errors if e is not None][-2:]
+    return len(errors) == 2 and errors[1] >= ROUNDOFF and errors[1] > (1 - DECREASE) * errors[0]
+
+
 def summarize(case, operator, axes, points):
     """Classify the measurements of one refinement and decide its status."""
     names = list(dict.fromkeys(k for p in points for k in p.get("values", ())))
@@ -73,6 +81,7 @@ def summarize(case, operator, axes, points):
                 row["order"] = [
                     order(errors[i : i + 2], size[i + 1] / size[i]) for i in range(len(size) - 1)
                 ]
+                row["converging"] = not stalled(errors)
             else:
                 row["broken"] = any(e is not None and e > ROUNDOFF for e in errors)
         rows.append(row)
@@ -141,13 +150,18 @@ def render(result):
             for row in (r for r in s["observables"] if r["kind"] == kind):
                 cells = [_number(x, ".2e") for x in row.get("error", row["measured"])]
                 cells += [_number(x, "z.1f") for x in row.get("order", ())]
-                cells += ["BROKEN"] if row.get("broken") else []
-                lines.append(_line([kind, row["observable"], *cells]))
+                line = _line([kind, row["observable"], *cells])
+                line += "  BROKEN" if row.get("broken") else ""
+                line += "" if row.get("converging", True) else "  not converging"
+                lines.append(line)
         for p in points:
             if "unresolved" in p:
                 grid = " ".join(f"{k}={p['grid'][k]}" for k in s["refine"])
                 lines.append(f"  unresolved {grid}: {p['unresolved']}")
-        lines.append(f"  {s['status']}")
+        accuracy = [r for r in s["observables"] if r["kind"] == ACCURACY]
+        count = sum(not r["converging"] for r in accuracy)
+        note = f", {count} of {len(accuracy)} accuracy errors not converging" if count else ""
+        lines.append(f"  {s['status']}{note}")
     return "\n".join(lines)
 
 

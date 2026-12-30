@@ -157,6 +157,8 @@ def test_passing_orbit_uses_transit_period():
 
 
 def test_report_orders_and_status():
+    from dataclasses import replace
+
     from verification.operators import Collocated
     from verification.report import compare, grids, passed, render, report
     from verification.suite import ACCURACY, DIAGNOSTIC, IDENTITY, Case
@@ -177,6 +179,10 @@ def test_report_orders_and_status():
     good = report(case, Collocated())
     rows = {r["observable"]: r for r in good["series"][0]["observables"]}
     assert passed(good) and rows["error"]["order"] == pytest.approx([4, 4])
+    assert rows["error"]["converging"] and "not converging" not in render(good)
+    flat = replace(case, score=lambda data: [dict(observable="error", reference=0, measured=0.8)])
+    flat = report(flat, Collocated())
+    assert passed(flat) and "1 of 1 accuracy errors not converging" in render(flat)
     assert rows["wave"]["kind"] == IDENTITY and "error" not in rows["content"]
     coupled = report(case, Collocated(strength=0.1))["series"][0]["observables"]
     assert next(r["kind"] for r in coupled if r["observable"] == "wave") == ACCURACY
