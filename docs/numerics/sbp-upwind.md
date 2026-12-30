@@ -166,7 +166,7 @@ A free-energy sign alone provides no turbulent closure calibration.
 
 ## Two analytic slab checks
 
-Run `PYTHONPATH=. python -m verification.sbp_slab` from the checkout.
+Run `python -m verification run CB2 CB3 CB4 recurrence` from the checkout.
 The tests in `tests/regression/test_sbp_slab.py` exercise the `sbp_4_2_linked` closure and the nonlinear
 RK4 path. These benchmarks solve the **discrete-velocity** equations exactly
 in continuous space, with two parallel velocities and four magnetic moments.
@@ -209,10 +209,10 @@ $$
 Both signs of both speeds are tested. The absolute speeds are
 1.35914217 and 9.29540435. The driver uses independent SciPy special
 functions and this quadratic, without the solver's characteristic factors.
-It probes the JAX field and RHS maps on every spatial basis vector, checks
-invariance of each velocity direction, the signed interior speed and
-skew-adjointness, and compares the added penalty with the Fourier construction
-of $N^{-1}L^*L/64$. Here $N$ denotes the SBP norm, and $n$ the cell count.
+CB2 to CB4 probe the JAX field and RHS maps on every spatial basis vector,
+check invariance of each velocity direction, the signed interior symbol and
+the energy balance, and compare the added penalty with the independent
+construction of $N^{-1}L^*L/64$. Here $N$ denotes the SBP norm, and $n$ the cell count.
 
 For a sampled harmonic $p_j=\exp(2\pi i m j/n)$, $p^*Np=1$ and
 $\|Lp\|^2=64 n\sin^6(\pi m/n)$. Even with the boundary rows, the initial
@@ -300,7 +300,7 @@ and the return error was 0.0518. Conservation alone would miss this error.
 Repeating the 0.1 scan with 512 steps and 13 radial
 sidebands per direction changed the loss by less than $8\times10^{-9}$
 in absolute terms. To repeat the control use
-`recurrence(n, (0.1,), steps=256, sidebands=13)` in FP64.
+`python -m verification run recurrence --options damping=upwind strength=0.1 --grid substeps=256 --set sidebands=13`.
 
 This special pair plasma tests reversible transfer and spurious loss
 under a known shear. It does not calibrate a turbulent sink, model

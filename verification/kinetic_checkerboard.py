@@ -53,10 +53,10 @@ def _matrices(operator, chain, k, me, q, shear):
     free, total = matrix(free), matrix(damped)
     errors = {
         "field": _error(phi.T, field),
-        "central": _error(free, central),
-        "damping": _error(free - total, loss),
+        "central_rate": _error(free, central),
+        "damping_rate": _error(free - total, loss),
     }
-    return errors, b, polar, phi.T, total, central - loss
+    return errors, b, polar, phi.T, total
 
 
 def _trace(generator, initial, times):
@@ -72,7 +72,7 @@ def separation(operator, ns, k, me):
     """CB6. Differential damping of cancelling gyroaveraged ion and electron charges."""
     chain = operator.chain(ns)
     n, strength = chain.size, operator.strength
-    errors, b, polar, field, total, reference = _matrices(operator, chain, k, me, 1, 0)
+    errors, b, polar, field, total = _matrices(operator, chain, k, me, 1, 0)
     seed = carrier(chain)
     initial = (seed[:, None] * np.array([1, 1, -1, -1]) / (2 * b)).ravel()
     speed_ratio = 1 / np.sqrt(me)
@@ -83,13 +83,12 @@ def separation(operator, ns, k, me):
     times = np.linspace(0, duration, 65)
     path = _trace(total, initial, times)
     phi = path @ field.T
-    derived = {"trajectory": _error(path, _trace(reference, initial, times))}
     charge = (path.reshape(len(times), n, 4) * b).reshape(len(times), n, 2, 2).sum(-1)
     rates = operator.nyquist_rates
     if rates is not None and n % 2 == 0:
         exact = np.exp(-times[:, None] * rates(n, me, strength)) * [1, -1]
-        errors["species"] = _error(charge, exact[:, None, :] * seed[None, :, None])
-        errors["potential"] = _error(phi * polar, exact.sum(1)[:, None] * seed)
+        errors["species_decay"] = _error(charge, exact[:, None, :] * seed[None, :, None])
+        errors["potential_decay"] = _error(phi * polar, exact.sum(1)[:, None] * seed)
     power = (abs(path.reshape(len(times), n, 4)) ** 2).sum(-1) + polar * abs(phi) ** 2
     energy = power @ chain.norm
     amp = np.sqrt(abs(phi) ** 2 @ chain.norm)
@@ -102,7 +101,6 @@ def separation(operator, ns, k, me):
         "k": k,
         "me": me,
         "errors": errors,
-        "derived": derived,
         "energy_growth": _energy_growth(chain, b, polar, total),
         "duration": duration,
         "peak_time": times[peak],
@@ -153,12 +151,6 @@ def _continuum(point, kpar):
         "gamma": root.imag,
         "electron_charge": [electron.real, electron.imag],
     }
-
-
-def velocity_options(parser):
-    """Select the cell quadrature used for CB7 launches and measurements."""
-    parser.add_argument("--nvpar", type=int, default=32, help="CB7 parallel velocity cells")
-    parser.add_argument("--nmu", type=int, default=64, help="CB7 perpendicular velocity cells")
 
 
 def dispersion(operator, ns, me, nvpar, nmu):
@@ -290,17 +282,11 @@ def connection(operator, ns, k, me, shear):
     chain = operator.chain(ns)
     rows = []
     for q in (1, 4):
-        errors, b, polar, phi, stage, _ = _matrices(operator, chain, k, me, q, shear)
-        if q == 1:
-            baseline = stage
+        errors, b, polar, phi, stage = _matrices(operator, chain, k, me, q, shear)
         seed = carrier(chain)
         ion = np.zeros_like(b, dtype=complex)
         ion[:, :2] = seed[:, None] / (2 * b[:, :2])
         response = phi @ ion.ravel()
-        derived = {
-            "scaling": _error(q * stage, baseline),
-            "polarization": _error(response, seed / polar),
-        }
         rows.append(
             {
                 "case": "CB9",
@@ -309,7 +295,6 @@ def connection(operator, ns, k, me, shear):
                 "k": k,
                 "me": me,
                 "errors": errors,
-                "derived": derived,
                 "energy_growth": _energy_growth(chain, b, polar, stage),
                 "phi_peak": np.max(abs(response)),
                 "phi": chain.diagnostics(response),

@@ -2,33 +2,45 @@
 
 from argparse import Namespace
 
-from verification import cases, orbit_theory, wave_theory
+from verification import orbit_run, orbit_theory, theory, wave_run
+from verification.operators import Collocated
 from workflows import waves
 from workflows.core import Archive
 
 
 def produce(case):
-    data = cases.run(case)
-    if case.model in wave_theory.CASES:
-        meta = data["meta"]
-        meta["substeps"] = case.options["substeps"] or round(data["t"][1] / meta["dt"])
+    if case.model in orbit_theory.CASES:
+        return orbit_run.run(case.model, **case.options)
+    options = dict(case.options)
+    options.pop("case")
+    operator = Collocated(damping=options.pop("damping"), strength=options.pop("strength"))
+    grid = {key: options.pop(key) for key in ("ns", "nvpar", "nmu")} | {"vpmax": 4.0}
+    data = wave_run.experiment(operator, case.model, grid, **options)
+    data["meta"]["substeps"] = options["substeps"]
     return data
 
 
 def evaluate(case, data):
+    """Score a trace after checking that it follows the plan."""
     if case.model in orbit_theory.CASES:
-        from verification.orbit_run import configuration, sample_count
-
         options = case.options.copy()
         steps = options.pop("substeps")
         per_block = options.pop("samples_per_block", None)
-        expected = configuration(case.model, **options)
-        expected.update(substeps=steps, precision="fp64", samples=sample_count(expected, per_block))
+        expected = orbit_run.configuration(case.model, **options)
+        expected.update(
+            substeps=steps,
+            precision="fp64",
+            samples=orbit_run.sample_count(expected, per_block),
+        )
         if any(data["meta"].get(k) != v for k, v in expected.items()):
             raise ValueError(f"{case.name}: unexpected orbit inputs")
     else:
         waves.verify(data, Namespace(**case.options), case.options["substeps"])
-    return cases.evaluate(case, data)
+    rows = list(theory.score(case.model, data))
+    report = dict(meta=data["meta"], results=rows, status="diagnostic")
+    if any(r["observable"] == "return_peak_resolved" and not r["measured"] for r in rows):
+        report.update(status="missing", reason="Unresolved return peak")
+    return report
 
 
 def archive(root):

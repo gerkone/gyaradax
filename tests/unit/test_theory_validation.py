@@ -109,51 +109,16 @@ def test_invalid_reference_and_trace():
         scored("K1", t=np.arange(200), y=y, meta={"q": 1}, kx=[0.1])
 
 
-def test_registered_limits_and_decisions():
-    from verification.cases import decide, regressions
+def test_unresolved_return_peak(monkeypatch):
+    from verification import suite
 
-    CASES = {case.name: case for case in regressions()}
-
-    limits = {
-        "D1": 1e-8,
-        "D2": 1e-7,
-        "D3": 0.02,
-        "M1": 0.01,
-        "M2": 0.16,
-        "M4": 0.16,
-        "M3a": 0.06,
-        "M3b": 1.5,
-        "M3d": 0.8,
-        "T1": 0.68,
-    }
-    assert {k: v.limits["max_relative_l2"] for k, v in CASES.items()} == limits
-    assert CASES["M3d"].limits["refined_moment_error"] == 0.005
-    for case in CASES.values():
-        rows = [dict(observable=k, absolute_error=0.0) for k in case.limits]
-        if case.name == "M3b":
-            rows += [
-                dict(observable=k, absolute_error=0.2)
-                for k in ("first_sample_leakage", "separatrix_leakage")
-            ]
-            assert decide(case, rows)["status"] == "pass"
-            rows[-2]["absolute_error"] = 0.0
-            assert decide(case, rows)["status"] == "fail"
-            rows[-2]["absolute_error"] = 0.2
-        if case.name == "T1":
-            rows.append(dict(observable="return_peak_resolved", measured=0, absolute_error=1))
-            assert decide(case, rows)["status"] == "missing"
-            rows[-1].update(measured=1, absolute_error=0)
-        assert decide(case, rows)["status"] == "pass"
-        rows[0]["absolute_error"] = case.limits[rows[0]["observable"]]
-        assert decide(case, rows)["status"] == "fail"
-
-
-def test_passing_orbit_uses_transit_period():
-    from verification.cases import orbit_case
-
-    case = orbit_case("T1", {"geometry": "miller", "pitch": 1.05, "substeps": 54}, 0.68)
-    assert case.limits["transit_period"] > 0
-    assert "bounce_period" not in case.limits
+    rows = {"return_peak_resolved": 0.0, "bounce_period": 2.0, "return_error_1": 0.3}
+    rows["return_error_10"] = 0.4
+    score = [dict(observable=k, reference=0.0, measured=v) for k, v in rows.items()]
+    monkeypatch.setattr(suite.theory, "score", lambda model, data: score)
+    out = {r["observable"]: r for r in suite.orbit_rows("T1", {"meta": {"pitch": 0.5}})}
+    assert out.keys() == {"bounce_period", "return_error"}
+    assert "unresolved" in out["bounce_period"] and out["return_error"]["measured"] == 0.4
 
 
 def test_report_orders_and_status():
@@ -188,6 +153,9 @@ def test_report_orders_and_status():
     assert next(r["kind"] for r in coupled if r["observable"] == "wave") == ACCURACY
     broken = report(case, Collocated(), physics={"broken": 1e-6})
     assert broken["series"][0]["status"] == "broken identity" and "BROKEN" in render(broken)
+    lost = replace(case, score=lambda data: [dict(observable="error", unresolved="two roots")])
+    lost = report(lost, Collocated())
+    assert not passed(lost) and "error: two roots" in render(lost)
     partial = report(case, Collocated(), physics={"fail": 16})
     assert partial["series"][0]["status"] == "unresolved" and "n=16: no peak" in render(partial)
     ratios = {row[2]: row[-1] for row in compare([good], [good])}

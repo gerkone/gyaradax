@@ -477,48 +477,6 @@ def experiment_results(case, d):
         yield from mode_results(d)
 
 
-def slab_results(ns, strength):
-    from verification.sbp_slab import check, recurrence
-
-    if ns < 10 or strength < 0 or not np.isfinite(strength):
-        raise ValueError("The interior speed probe needs ns >= 10 and finite nonnegative strength")
-    for row in check(ns, strength):
-        yield result("slab", "A", "two_speed", "c", row["c"], row["measured_c"], ns=ns)
-        loss = 2 * strength * ns * np.sin(np.pi / ns) ** 6
-        yield result(
-            "slab",
-            "C",
-            "initial_rate",
-            "loss_per_transit",
-            loss,
-            row["initial_loss"],
-            ns=ns,
-            strength=strength,
-            c=row["c"],
-        )
-    (row,) = recurrence(ns, strengths=(strength,), steps=max(128, 2 * ns))
-    for key, target in (
-        ("half_carrier", 0),
-        ("half_error", 0),
-        ("returned", 1),
-        ("error", 0),
-        ("loss", 0),
-    ):
-        yield result(
-            "recurrence", "A", "ideal_return", key, target, row[key], ns=ns, strength=strength
-        )
-    yield result(
-        "recurrence",
-        "C",
-        "asymptotic_loss",
-        "loss",
-        row["leading_loss"],
-        row["loss"],
-        ns=ns,
-        strength=strength,
-    )
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -527,82 +485,12 @@ def main():
         "case", choices=[*wt.CASES, *ot.CASES, "Z1", "Z2", "Z3", "Z4", "C1", "S1", "S2"]
     )
     read.add_argument("trace", type=Path)
-    slab = sub.add_parser("slab")
-    slab.add_argument("--ns", type=int, default=36)
-    slab.add_argument("--strength", type=float, default=0.1)
-    orbit = sub.add_parser("orbit", argument_default=argparse.SUPPRESS)
-    orbit.add_argument("case", choices=ot.CASES)
-    orbit.add_argument("--closure", choices=["native", "sbp_4_2_linked"])
-    orbit.add_argument("--damping", choices=["curvature", "upwind"])
-    for key in ("ns", "nvpar", "nmu", "substeps", "blocks", "iy", "harmonic", "bounces"):
-        orbit.add_argument("--" + key, type=int)
-    for key in ("vpmax", "strength", "pitch"):
-        orbit.add_argument("--" + key, type=float)
-    for key in ("direction", "shear", "field-sign"):
-        orbit.add_argument("--" + key, type=int, choices=[-1, 1])
-    orbit.add_argument("--branch", choices=["slow", "fast"])
-    orbit.add_argument("--samples-per-block", type=int, help="P3/P4 flux sampling per block")
-    orbit.add_argument("--charge", type=int)
-    orbit.add_argument("--temperature", type=float)
-    orbit.add_argument("--drift", choices=ot.DRIFTS)
-    orbit.add_argument("--profile", choices=["maxwell", "temperature", "polynomial", "shell"])
-    orbit.add_argument("--variant", choices=ot.M3_VARIANTS)
-    orbit.add_argument("--geometry", choices=["circ", "miller"])
-    orbit.add_argument("--save", type=Path, default=None)
-    run = sub.add_parser("wave")
-    run.add_argument("case", choices=wt.CASES)
-    run.add_argument("--ns", type=int, default=32)
-    run.add_argument("--nvpar", type=int)
-    run.add_argument("--nmu", type=int, default=16)
-    run.add_argument("--kperp", type=float, help="k_perp rho_ref")
-    run.add_argument("--me", type=float, help="electron/reference mass ratio")
-    run.add_argument("--te", type=float, help="T_e / T_i")
-    run.add_argument("--beta", type=float)
-    run.add_argument("--drive", type=float, help="K4/K6 threshold multiple, K5 R/L_n, K7 R/L_T")
-    run.add_argument("--threshold", action="store_true", help="K4 marginal scan")
-    run.add_argument("--nu", type=float, help="C2 self pitch coefficient")
-    run.add_argument("--amplitude", type=float, help="N1 primary phi coefficient")
-    run.add_argument("--safety", type=float, default=0.75, help="fraction of RK4 stability limit")
-    run.add_argument("--strength", type=float, default=0.1)
-    run.add_argument("--damping", choices=["upwind", "curvature"], default="upwind")
-    run.add_argument("--save", type=Path)
     args = parser.parse_args()
-    if args.action != "score":
-        from gyaradax.core.jax_config import enable_x64
-
-        enable_x64()
-    if args.action == "slab":
-        rows = list(slab_results(args.ns, args.strength))
-        meta = dict(
-            code="gyaradax",
-            parallel_closure="sbp_4_2_linked",
-            sbp_damping="upwind",
-            disp_par=args.strength,
-            ns=args.ns,
-            nvpar=2,
-            nmu=4,
-            sidebands=10,
-            steps_per_half=max(128, 2 * args.ns),
-        )
-    elif args.action in ("wave", "orbit"):
-        if args.action == "orbit":
-            from verification.orbit_run import run as run_orbit
-
-            data = run_orbit(**{k: v for k, v in vars(args).items() if k not in ("action", "save")})
-        else:
-            from verification.wave_run import run_wave
-
-            data = run_wave(args)
-        if args.save:
-            cm.save_npz(args.save.resolve(), **data)
-    else:
-        data = cm.load_npz(args.trace)
-    if args.action != "slab":
-        rows = list(score(args.case, data))
-        meta = data["meta"]
+    data = cm.load_npz(args.trace)
+    rows = list(score(args.case, data))
     if not rows:
         raise ValueError("No scan points")
-    print(json.dumps(dict(meta=meta, results=rows), allow_nan=False, indent=2))
+    print(json.dumps(dict(meta=data["meta"], results=rows), allow_nan=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -3,15 +3,14 @@
 The live driver runs the production JAX field solve, SBP 4–2 parallel operator and RK4 stages in FP64. The references in `verification/wave_theory.py` use only the specified model and SciPy. All measurements are initial-value experiments. No theoretical frequency or eigenvector enters the linear launch.
 
 ```sh
-python -m verification.theory wave K4 --threshold --ns 16 --nvpar 64 --nmu 32 --save /tmp/itg.npz
-python -m verification.theory score K4 /tmp/itg.npz
-python -m verification.theory wave E2 --beta 10 --ns 16 --nvpar 96 --nmu 24 --strength 0.1
-python -m verification.theory wave N1 --ns 12 --nvpar 24 --nmu 8
+python -m verification run K4 K4-threshold
+python -m verification run E2-high --refine nmu --grids 8 16 32
+python -m verification run K2 --set te=5.0 --options damping=upwind strength=0.1
 ```
 
 ## Choosing a case
 
-The reference ion has unit charge, mass, temperature and density except in K3. Temperatures are equal except where specified. E1 and E4 use the deuterium electron mass ratio $m_e=0.0002724486$. Other kinetic-electron runs default to $m_e=0.04$ to delay velocity recurrence. Change these with `--me` and `--te` ($T_e/T_i$). The latter also sets the Boltzmann response in adiabatic cases. The default grid is $32\times128\times16$ in $s,v_\parallel,\mu$, with 144 parallel velocities for K3 and 32 for N1.
+The reference ion has unit charge, mass, temperature and density except in K3. Temperatures are equal except where specified. E1 and E4 use the deuterium electron mass ratio $m_e=0.0002724486$. Other kinetic-electron runs default to $m_e=0.04$ to delay velocity recurrence. Change these with `--set me=... te=...` ($T_e/T_i$). The latter also sets the Boltzmann response in adiabatic cases. `python -m verification list` prints the default grid and the refined axes of each case.
 
 | Case | Model and defaults | Initial perturbation of mixed $g/F$ |
 |---|---|---|
@@ -29,9 +28,9 @@ The reference ion has unit charge, mass, temperature and density except in K3. T
 | C2 | K1 with ion self pitch scattering, $\Gamma=0.1$ | Ion density |
 | N1 | Two counterpropagating shear waves, $k=0.1$, $\beta=0.25$ | Prescribed primary potentials and currents |
 
-Vary `--kperp` in reference gyroradius units for every case. In E1, $k_\perp d_e=k\sqrt{m_e/\beta}$. Use `--beta` for E1–E3 and N1. E2 deliberately selects two different compressive poles. Below unit beta, follow the propagating acoustic branch from low beta. At and above unity, target the nonpropagating Barnes pole. This switch is a benchmark choice. E3 follows the shear root from small perpendicular wavenumber. For the inertial transition vary beta relative to the **chosen** electron mass. Check branch continuity when extending scans away from these defaults.
+Vary `k` in reference gyroradius units for every case. In E1, $k_\perp d_e=k\sqrt{m_e/\beta}$. Use `beta` for E1–E3 and N1. E2 deliberately selects two different compressive poles. Below unit beta, follow the propagating acoustic branch from low beta. At and above unity, target the nonpropagating Barnes pole. This switch is a benchmark choice. E3 follows the shear root from small perpendicular wavenumber. For the inertial transition vary beta relative to the **chosen** electron mass. Check branch continuity when extending scans away from these defaults.
 
-Use `--ns`, `--nvpar`, `--nmu`, `--safety` (fraction of the RK4 stability limit), `--damping upwind|curvature` and `--strength` independently. The box extends to four thermal speeds in each velocity coordinate. Linear runs reject fit windows extending beyond 85% of the earliest parallel recurrence $2\pi/(v_{Ts}\Delta x)$. K7 has no parallel phase mixing. Increasing $T_e/m_e$ or the observation time can require thousands of velocity points. Upwind storage is quadratic in the reduced velocity dimension. Budget memory before a physical-mass scan. A reference alone is inexpensive, for example
+Set the resolution with `--grid` or `--refine`. An automatic run uses 75% of the RK4 stability limit. The box extends to four thermal speeds in each velocity coordinate. Linear runs reject fit windows extending beyond 85% of the earliest parallel recurrence $2\pi/(v_{Ts}\Delta x)$. K7 has no parallel phase mixing. Increasing $T_e/m_e$ or the observation time can require thousands of velocity points. Upwind storage is quadratic in the reduced velocity dimension. Budget memory before a physical-mass scan. A reference alone is inexpensive, for example
 
 ```python
 from verification.wave_theory import ME, frequency, model
@@ -72,9 +71,20 @@ $$
 \zeta_c=\sqrt{D H_0/(D-G)},\qquad a_c=D/(G\zeta_c).
 $$
 
-`--threshold` samples $a/a_c=0.90,0.97,1,1.03,1.10$, then interpolates the measured growth rates through zero. A missing or nonmonotone bracket fails. Report the marginal frequency, $a_c$ and signed fractional shift. To isolate stabilization bias repeat the scan at zero strength on the same grid. Velocity quadrature and spatial error also shift the crossing.
+`K4-threshold` samples $a/a_c=0.90,0.97,1,1.03,1.10$, then interpolates the measured growth rates through zero. A missing or nonmonotone bracket fails. Report the marginal frequency, $a_c$ and signed fractional shift. To isolate stabilization bias repeat the scan at zero strength on the same grid. Velocity quadrature and spatial error also shift the crossing.
 
-For single runs `--drive` is a multiple of $a_c$ in K4. For K6 it scales the analogous adiabatic-ion estimate in electron units (default 1.6). K6 keeps kinetic ions in the actual root and run. For K5 and K7 the argument sets $R/L_n$ and $R/L_{Ti}$ directly.
+For single runs `drive` is a multiple of $a_c$ in K4. For K6 it scales the analogous adiabatic-ion estimate in electron units (default 1.6). K6 keeps kinetic ions in the actual root and run. For K5 and K7 the argument sets $R/L_n$ and $R/L_{Ti}$ directly.
+
+## What limits the error
+
+SBP without damping, FP64 on CPU, varied one axis at a time around 24 parallel cells, 128 parallel velocities and 16 magnetic moments.
+
+| Cases | Behaviour of the frequency error |
+|---|---|
+| K1, K4 to K7, E1, E4, C2 | Second order in `nmu`, no change from 24 to 48 parallel cells |
+| E3 | Falls with `ns` until 24 cells, then limited near 2e-5 |
+| K2, K3, E2 | Changes little on every axis. The error is 9e-4, 6e-4 and 2e-2. The cause was not isolated. |
+| N1 | The reference is the long-wavelength fluid limit, so the difference is a diagnostic |
 
 ## Measurements and trace format
 
@@ -86,11 +96,11 @@ A joint matrix pencil fits all channels before matching the nearest resolved pol
 
 ## Collisional acoustic wave
 
-C2 uses only ion self pitch scattering with `--nu` setting $\Gamma$. There is no momentum restoration, friction or energy diffusion. At each speed the Legendre collision eigenvalue is $-\ell(\ell+1)D_{\theta\theta}(v)/v^2$ with the Maxwellian test-particle coefficient. Multiplication by pitch cosine is tridiagonal. Exponentiate the resulting streaming and scattering matrix, then solve the scalar causal integral for the potential by trapezoidal quadrature. Compare the maximum absolute complex error over each full trace. The reference resolves speed independently on $[0,8]$. Set `--nu 0` for the collisionless control.
+C2 uses only ion self pitch scattering with `nu` setting $\Gamma$. There is no momentum restoration, friction or energy diffusion. At each speed the Legendre collision eigenvalue is $-\ell(\ell+1)D_{\theta\theta}(v)/v^2$ with the Maxwellian test-particle coefficient. Multiplication by pitch cosine is tridiagonal. Exponentiate the resulting streaming and scattering matrix, then solve the scalar causal integral for the potential by trapezoidal quadrature. Compare the maximum absolute complex error over each full trace. The reference resolves speed independently on $[0,8]$. Set `nu=0` for the collisionless control.
 
 ## Nonlinear transfer
 
-N1 follows the weak collision in [Howes and Nielson](https://arxiv.org/abs/1306.1455) and its [gyrokinetic comparison](https://arxiv.org/abs/1306.1456). Use $\psi=2v_A A_\parallel$, $v_A=1/\sqrt\beta$, and equal primary potential Fourier coefficients $P$ (`--amplitude`, default 8). Launch $(1,0,-1)$ and $(0,1,1)$ with $\psi=\mp\phi$ respectively, in units $(k,k,1)$. A discrete density and current lift sets these fields. The secondary $(1,1,0)$ is purely magnetic to second order,
+N1 follows the weak collision in [Howes and Nielson](https://arxiv.org/abs/1306.1455) and its [gyrokinetic comparison](https://arxiv.org/abs/1306.1456). Use $\psi=2v_A A_\parallel$, $v_A=1/\sqrt\beta$, and equal primary potential Fourier coefficients $P$ (`amplitude`, default 8). Launch $(1,0,-1)$ and $(0,1,1)$ with $\psi=\mp\phi$ respectively, in units $(k,k,1)$. A discrete density and current lift sets these fields. The secondary $(1,1,0)$ is purely magnetic to second order,
 
 $$
 \psi_2=\frac{k^2P^2}{i v_A}(1-e^{-2i v_A t}).

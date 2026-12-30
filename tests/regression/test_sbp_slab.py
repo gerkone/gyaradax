@@ -1,18 +1,20 @@
 """Analytic discrete-velocity checks, independent of archived simulations."""
 
-import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.special import jn_zeros
 
 from gyaradax.core.params import SBP_DISP
 from verification import checkerboard as cb
-from verification import operators
-from verification.checkerboard_theory import VOLUME_FORMS, Chain, Polarizations, growing_roots
+from verification import kinetic_checkerboard as kinetic
+from verification import operators, report
+from verification.checkerboard_theory import VOLUME_FORMS, Chain, growing_roots
 from verification.operators import Collocated
-from verification.sbp_slab import check, recurrence
+from verification.sbp_slab import recurrence_launch, slab
+from verification.suite import ACCURACY, CASES, IDENTITY
 
 pytestmark = pytest.mark.verification
 
@@ -23,36 +25,33 @@ OPERATORS = [
 ]
 
 
-def _dispersion_failures(*modes):
-    return {
-        f"CB7 {comparison} {observable} {mode}"
-        for mode in modes
-        for comparison in ("spatial", "continuum_combined")
-        for observable in ("omega", "gamma", "electron_charge")
-    }
-
-
-def test_electromagnetic_characteristics():
-    rows = check(18)
-    # Equal cell-crossing times give the same scalar solution on all four branches.
-    for key in ("loss", "remaining"):
-        np.testing.assert_allclose([r[key] for r in rows], rows[0][key], atol=2e-12, rtol=0)
-    expected = 2 * 0.1 * 18 * np.sin(np.pi / 18) ** 6
-    np.testing.assert_allclose([r["initial_loss"] for r in rows], expected, atol=1e-13, rtol=0)
-    assert 0 < rows[0]["loss"] < 1 - rows[0]["remaining"] < 1
+def measure(name, operator, ns, **options):
+    """Return the measured values, the errors of the identities and the unresolved reason."""
+    case = CASES[name]
+    physics = {k: options.pop(k) for k in list(options) if k not in case.grid}
+    grid = {**case.grid, "ns": ns, **options}
+    point = report.measure(case, operator, grid, {**case.physics, **physics})
+    pairs = point.get("values", {})
+    errors = {k: abs(b - a) for k, (a, b) in pairs.items() if case.kind(k, operator) == IDENTITY}
+    return {k: b for k, (_, b) in pairs.items()}, errors, point.get("unresolved")
 
 
 @pytest.mark.slow
 def test_nonlinear_recurrence():
-    # The complex sideband profile checks propagation and bracket sign as well as work.
-    base, upwind = recurrence(36, strengths=(0.0, 0.1))
-    for row in (base, upwind):
-        assert row["half_error"] < 0.005
-        assert row["half_carrier"] < 1e-6
-        assert row["error"] < 0.004
-        assert row["returned"] > 0.9999
-    assert abs(base["loss"]) < 1e-8
-    np.testing.assert_allclose(upwind["loss"], upwind["leading_loss"], rtol=0.05)
+    # the complex sideband profile checks propagation and bracket sign as well as work
+    base, errors, _ = measure("recurrence", Collocated(), 36)
+    damped, _, _ = measure("recurrence", Collocated(damping="upwind", strength=0.1), 36)
+    assert errors["species_difference"] < 1e-11
+    for values in (base, damped):
+        assert values["half_error"] < 0.005 and values["return_error"] < 0.004
+    assert abs(base["energy_loss"]) < 1e-8
+    # sixth harmonic moment of the undamped trajectory, averaged in time
+    zero = jn_zeros(0, 1)[0]
+    moment = zero**2 / 4 + 45 * zero**4 / 64 + 25 * zero**6 / 256
+    geom, p = slab(36, kx=1.0, mass_ratio=1.0, sidebands=10)
+    period = recurrence_launch(geom, p)[1]
+    leading = 0.2 * abs(float(geom["vpgr"][0])) * period * np.pi**6 * moment / 36**5
+    assert damped["energy_loss"] == pytest.approx(leading, rel=0.05)
 
 
 @pytest.mark.parametrize("closure", ["sbp_4_2_linked", "native"])
@@ -90,147 +89,98 @@ def test_checkerboard_signed_fit():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "closure,method,strength", [(*x, 0.2) for x in OPERATORS if x[1] != "upwind"]
-)
-def test_driven_checkerboard(closure, method, strength):
-    control = cb.driven(Collocated(closure, method), 16)
+@pytest.mark.parametrize("closure", ["sbp_4_2_linked", "native"])
+def test_driven_checkerboard(closure):
+    runs = [cb.driven(Collocated(closure, strength=x), 16) for x in (0.0, 0.1, 0.2)]
+    control, weak, damped = runs
     assert control["trace_error"] < 1e-10
-    assert control["net_gamma"] > 0
     assert control["g"]["null"] == pytest.approx(1)
-    damped = cb.driven(Collocated(closure, method, strength), 16)
-    assert damped["net_gamma"] < 0 and damped["energy_gain"] < 1
-    assert all(cb.assess([damped], strength).values())
+    assert max(r["transfer_from_constant"] + r["transfer_to_constant"] for r in runs) < 1e-10
     # half the strength slows the growth on 16 cells but does not stop it
-    weak = cb.driven(Collocated(closure, method, strength / 2), 16)
-    assert damped["net_gamma"] < weak["net_gamma"] < control["net_gamma"]
-    checks = cb.assess([weak], strength / 2)
-    assert not checks.pop("absolute suppression")
-    assert all(checks.values())
+    assert damped["net_gamma"] < 0 < weak["net_gamma"] < control["net_gamma"]
+    assert damped["energy_gain"] < 1
     for key in ("gamma", "omega"):
         assert control["physical"][key] == pytest.approx(control[key + "_ref"], rel=0.01)
         assert damped["physical"][key] == pytest.approx(control["physical"][key], rel=1e-10)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "closure,method,packets", [("sbp_4_2_linked", "upwind", 4), ("native", "curvature", 0)]
-)
-def test_checkerboard_slab_refinement(closure, method, packets):
-    results = [cb.suite(Collocated(closure, method, 0.1), n) for n in (17, 33)]
-    for report in results:
-        failed = {k for k, passed in report["checks"].items() if not passed}
-        assert failed == _dispersion_failures("edge")
-        rows = report["rows"]
-        assert sum(r["case"] == "CB2" for r in rows) == 4
-        assert sum(r["case"] == "CB4" for r in rows) == 8
-        assert sum(r["case"] == "CB5" for r in rows) == packets
-    assert all(cb.refinement(*results).values())
+@pytest.mark.parametrize("name", ["CB4", "CB5"])
+def test_checkerboard_refinement(name):
+    result = report.report(CASES[name], Collocated(), axes=("ns",), values=(17, 33))
+    assert report.passed(result)
+    rows = result["series"][0]["observables"]
+    orders = [r["order"][0] for r in rows if r["kind"] == ACCURACY and r["order"][0] is not None]
+    assert orders and min(orders) > 2
 
 
 @pytest.mark.parametrize("closure,method", OPERATORS)
-def test_checkerboard_even_slab(closure, method):
-    rows = cb.slab_cases(Collocated(closure, method, 0.1), 16)
-    assert all(cb.assess(rows, 0.1).values())
-    assert rows[0]["balance"] < 1e-11
-    for row in rows:
-        if row["case"] == "CB2":
-            assert row["seed"]["null"] == pytest.approx(1)
-            assert 0 < row["energy"] < 1
-            if method == "upwind":
-                assert row["other_peak"] < 1e-20
-            else:
-                assert row["other_peak"] > 1e-10
+@pytest.mark.parametrize("name", ["CB2", "CB3", "CB4"])
+def test_checkerboard_slab(name, closure, method):
+    operator = Collocated(closure, method, 0.1)
+    values, errors, unresolved = measure(name, operator, 16)
+    assert unresolved is None and max(errors.values()) < report.ROUNDOFF, errors
+    if name == "CB2":
+        assert 0 < values["remaining_amplitude"] < 1
+        assert ("opposite_waves" in errors) == (method == "upwind")
+        assert (values["opposite_waves"] > 1e-5) == (method != "upwind")
 
 
 def test_checkerboard_detects_damping_error():
     operator = Collocated(damping="upwind", strength=SBP_DISP)
-    chain, waves = operator.chain(32), Polarizations()
-    central, total, _ = cb._probe(operator, chain, waves)
+    exact = cb.slab(operator, 32)
     for scale, passes in ((1.0, True), (1 + 1e-6, False)):
-        rate = central + scale * (total - central)
-        row = cb._spectrum(chain, waves, central, rate, operator.form, SBP_DISP)
-        checks = cb.assess([row], SBP_DISP)
-        assert all(checks[f"projected damping {c}"] == passes for c in waves.c)
+        rate = exact.central + scale * (exact.total - exact.central)
+        rows = cb.spectrum(replace(exact, total=rate), operator.form, SBP_DISP)
+        assert all((row["projected_damping"] < report.ROUNDOFF) == passes for row in rows)
 
 
-@pytest.mark.parametrize(
-    "closure,method,closed",
-    [(*x, closed) for x in OPERATORS for closed in (True, False) if closed or x[0] != "native"],
-)
-def test_checkerboard_linked_pair(closure, method, closed):
-    rows = cb.slab_cases(Collocated(closure, method, 0.1), 16, 2, closed)
-    checks = cb.assess(rows, 0.1)
-    assert all(checks.values()), checks
-    assert sum(r["case"] == ("CB4" if closed else "CB5") for r in rows) == 4
+def test_checkerboard_open_pair():
+    values, errors, _ = measure("CB5", Collocated(damping="upwind", strength=0.1), 16)
+    assert max(errors.values()) < report.ROUNDOFF and values["energy_budget"] < 1e-6
+    assert values["carrier_volume_loss"] > values["smooth_volume_loss"] > 0
+    assert "open ends" in measure("CB5", Collocated("native"), 16)[2]
 
 
 def test_checkerboard_reports_failures(monkeypatch, capsys):
-    def unresolved(*args, **kwargs):
-        raise FloatingPointError("nonfinite")
+    from verification.__main__ import main
 
-    monkeypatch.setattr(cb, "driven", unresolved)
-    monkeypatch.setattr("sys.argv", ["checkerboard", "--ns", "16", "17", "32", "--cases", "CB1"])
-    assert cb.main() == 1
-    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [r["ns"] for r in reports] == [16, 17, 32]
-    assert not any(r["checks"]["resolved driven"] for r in reports if r["ns"] % 2 == 0)
-    assert reports[1]["checks"] == {} and "CB1" in reports[1]["skipped"]
+    def unresolved(*args, **kwargs):
+        raise FloatingPointError("nonfinite evolution")
+
+    monkeypatch.setattr(cb, "_fit", unresolved)
+    assert main(["run", "CB1", "--refine", "ns", "--grids", "10", "11"]) == 1
+    out = capsys.readouterr().out
+    assert "ns=10: nonfinite evolution" in out and "ns=11: An odd grid" in out
 
 
 @pytest.mark.parametrize("closure,method", OPERATORS)
 def test_checkerboard_kinetic_cases(closure, method):
-    result = cb.suite(Collocated(closure, method, 0.1), 16, cases=("CB6", "CB7", "CB8", "CB9"))
-    failed = {k for k, passed in result["checks"].items() if not passed}
-    # raw damping of f can add energy when the species speeds differ
+    operator = Collocated(closure, method, 0.1)
+    results = {name: measure(name, operator, 16) for name in ("CB6", "CB7", "CB8", "CB9")}
+    for name, (_, errors, unresolved) in results.items():
+        assert unresolved is None and max(errors.values()) < report.ROUNDOFF, (name, errors)
+    separation, modes, triads, _ = (values for values, _, _ in results.values())
     if closure == "native":
-        assert "CB6 energy" in failed
-        failed = {k for k in failed if " energy" not in k}
-    assert failed == _dispersion_failures("null", "edge")
-    rows = result["rows"]
-    (separation,) = [r for r in rows if r["case"] == "CB6"]
-    if closure == "native":
+        # raw damping of f can add energy when the species speeds differ
+        assert "energy_growth" not in results["CB6"][1] and separation["energy_growth"] > 1e-10
         assert separation["peak_charge"] == pytest.approx(0.8 * 5 ** (-0.25))
         assert separation["peak_energy_gain"] > 1
     else:
         assert separation["peak_energy_gain"] <= 1 + 1e-10
-    modes = {r["mode"]: r for r in rows if r["case"] == "CB7"}
-    assert modes["null"]["kpar_effective"] == 0
-    assert modes["null"]["kpar_physical"] == pytest.approx(0.16)
-    assert modes["edge"]["harmonic"] == 7
-    assert modes["null"]["gamma"] == pytest.approx(modes["constant"]["gamma"])
-    assert modes["edge"]["high"] > 0.9 and modes["resolved"]["high"] < 0.01
-    triads = {r["parents"]: r["zonal"] for r in rows if r["case"] == "CB8"}
-    assert triads["mixed"]["null"] == pytest.approx(1)
-    assert triads["smooth"]["high"] < 1e-24
-    assert triads["pair"]["null"] < 1e-24
-    assert [r["q"] for r in rows if r["case"] == "CB9"] == [1, 4]
+    assert modes["null_growth"] == pytest.approx(modes["constant_growth"])
+    assert modes["resolved_combined"] < 0.01 < min(modes["null_combined"], modes["edge_combined"])
+    assert triads["smooth_upper_band"] < 1e-24 and triads["mixed_upper_band"] > 0.9
 
 
 def test_checkerboard_kinetic_odd_and_equal_masses():
-    control = cb.suite(
-        Collocated(), 17, cases=("CB6", "CB7", "CB8", "CB9"), me=1.0, kperp=0.2, shear=0.0
-    )
-    failed = {k for k, passed in control["checks"].items() if not passed}
-    assert failed == _dispersion_failures("edge")
-    edge = next(r for r in control["rows"] if r.get("mode") == "edge")
-    assert edge["harmonic"] == 8 and edge["kpar_physical"] == pytest.approx(0.8)
-    assert control["rows"][0]["peak_charge"] < 1e-10
-    assert not any(row.get("mode") == "null" for row in control["rows"])
-    pair = next(r for r in control["rows"] if r.get("parents") == "pair")
-    assert pair["zonal"]["high"] < 1e-24
-    assert pair["zonal"]["chi6"] == pytest.approx(np.sin(np.pi / 17) ** 6)
-
-
-def test_checkerboard_transit_roundoff():
-    def report(ns, error):
-        row = {"case": "CB4", "blocks": 1, "c": 1, "transit_error": error}
-        row.update({name: {"high": 0.0} for name in ("g", "phi", "apar")})
-        return {"ns": ns, "rows": [row]}
-
-    coarse = report(16, 1e-14)
-    assert all(cb.refinement(coarse, report(32, 1e-13)).values())
-    assert not all(cb.refinement(coarse, report(32, 1e-11)).values())
+    separation, errors, _ = measure("CB6", Collocated(strength=0.1), 17, me=1.0, k=0.2)
+    assert max(errors.values()) < report.ROUNDOFF and separation["peak_charge"] < 1e-10
+    modes, errors, _ = measure("CB7", Collocated(), 17, me=1.0)
+    assert max(errors.values()) < report.ROUNDOFF
+    assert "edge_growth" in modes and "null_growth" not in modes
+    assert measure("CB8", Collocated(), 17)[0]["pair_upper_band"] < 1e-24
+    assert max(measure("CB9", Collocated(), 17, shear=0.0)[1].values()) < report.ROUNDOFF
 
 
 def test_checkerboard_growing_edge():
@@ -247,7 +197,7 @@ def test_checkerboard_growing_edge():
     assert electron == pytest.approx(-0.33575871 - 0.40746531j)
 
 
-def test_checkerboard_contour_near_floor():
+def test_checkerboard_contour_near_floor(monkeypatch):
     from verification import kinetic_checkerboard as kc
     from verification import wave_theory
 
@@ -258,17 +208,24 @@ def test_checkerboard_contour_near_floor():
     assert edge["gamma"] == pytest.approx(0.04134376094)
     stable = kc._continuum(p, 0.4)
     assert stable == {"count": 0, "floor": 0.04}
-    row = {"case": "CB7", "mode": "edge", "high": 1, "errors": {}, "continuum_physical": stable}
-    for gamma in (0.03, 0.04, 0.05):
+    unresolved = {"unresolved": "several contours"}
+    for gamma in (0.03, 0.05):
         branch = {"gamma": gamma, "omega": 1.0, "electron_charge": [1.0, 0.0]}
-        row.update(
-            branch,
-            gaussian_effective={"unresolved": "no isolated root"},
-            physical=branch,
-            gaussian_physical={**branch, "gamma": 0.0907},
-            continuum_effective=stable,
-        )
-        assert all(cb.assess([row], 0).values()) == (gamma < 0.04)
+        row = {
+            **branch,
+            "mode": "edge",
+            "high": 1,
+            "errors": {},
+            "physical": branch,
+            "gaussian_physical": unresolved,
+            "continuum_effective": unresolved,
+            "continuum_physical": stable,
+        }
+        monkeypatch.setattr(cb.kinetic, "dispersion", lambda *args, row=row: [row])
+        rows = {r["observable"]: r for r in cb.kinetic_response(Collocated(), 16, 2, 1, 0.04)}
+        excess = rows["edge_combined_excess_growth"]["measured"]
+        assert excess == pytest.approx(max(0, gamma - 0.04))
+        assert rows["edge_spatial"]["measured"] == 0 and "unresolved" in rows["edge_velocity"]
 
 
 def test_checkerboard_competing_roots():
@@ -283,14 +240,9 @@ def test_checkerboard_competing_roots():
         growing_roots(poles, abs(residues))
 
 
-def test_checkerboard_physical_dispersion(monkeypatch, capsys):
-    args = ["checkerboard", "--ns", "32", "--cases", "CB7", "--me", "0.0002724486"]
-    monkeypatch.setattr("sys.argv", args)
-    assert cb.main() == 1
-    report = json.loads(capsys.readouterr().out)
-    failed = {k for k, passed in report["checks"].items() if not passed}
-    assert failed == _dispersion_failures("null", "edge")
-    modes = {r["mode"]: r for r in report["rows"]}
+def test_checkerboard_physical_dispersion():
+    rows = kinetic.dispersion(Collocated(), 32, 0.0002724486, 32, 64)
+    modes = {r["mode"]: r for r in rows}
     null = modes["null"]
     assert null["gamma"] == pytest.approx(modes["constant"]["gamma"])
     assert null["harmonic"] == 16
@@ -301,24 +253,20 @@ def test_checkerboard_physical_dispersion(monkeypatch, capsys):
     assert null["gaussian_physical"]["gamma"] == pytest.approx(0.42438, abs=1e-5)
 
 
-def test_checkerboard_velocity_grid(monkeypatch, capsys):
-    args = ["checkerboard", "--ns", "12", "--cases", "CB7", "--nvpar", "24", "--nmu", "16"]
-    monkeypatch.setattr("sys.argv", args)
-    assert cb.main() == 1
-    rows = json.loads(capsys.readouterr().out)["rows"]
-    assert rows and all((r["grid"]["nvpar"], r["grid"]["nmu"]) == (24, 16) for r in rows)
-    assert all(r["errors"]["eigenpair"] < 1e-10 for r in rows)
+def test_checkerboard_velocity_grid():
+    coarse, fine = (
+        measure("CB7", Collocated(), 12, nvpar=n, nmu=2 * n)[0]["resolved_velocity"]
+        for n in (16, 32)
+    )
+    assert 1.8 < np.log2(coarse / fine) < 2.2
 
 
 def test_checkerboard_kinetic_failure(monkeypatch):
-    def invalid(*args):
-        return {"case": "CB6", "peak_phi": np.nan}
-
-    monkeypatch.setattr(cb.kinetic, "separation", invalid)
-    result = cb.suite(Collocated(strength=0.1), 16, cases=("CB6",))
-    assert result["checks"] == {"resolved CB6": False}
-    for case in ("CB6", "CB8", "CB9"):
-        assert not all(cb.assess([{"case": case, "errors": {"field": 1e-5}}], 0.1).values())
+    row = {"errors": {"field": 1e-5}, "energy_growth": 0.0, "peak_charge": np.nan}
+    row.update(peak_phi=1.0, peak_energy_gain=1.0)
+    monkeypatch.setattr(cb.kinetic, "separation", lambda *args: row)
+    _, errors, unresolved = measure("CB6", Collocated(strength=0.1), 16)
+    assert unresolved == "peak_charge: nonfinite" and errors["field"] > report.ROUNDOFF
 
 
 def test_checkerboard_nonfinite_transfer(monkeypatch):
@@ -327,17 +275,15 @@ def test_checkerboard_nonfinite_transfer(monkeypatch):
         nonlinear_term_iii=lambda u, phi: u * np.nan,
     )
     monkeypatch.setattr(operators, "create_ops", lambda *args: ops)
-    result = cb.suite(Collocated(strength=0.1), 16, cases=("CB8",))
-    assert result["checks"] == {"resolved CB8": False}
+    assert measure("CB8", Collocated(strength=0.1), 16)[2] == "Nonfinite zonal transfer"
 
 
 def test_checkerboard_rejects_mismatched_volume(monkeypatch):
     form = VOLUME_FORMS["curvature"]
     wrong = replace(form, electrostatic=lambda *args: 1.01 * form.electrostatic(*args))
     monkeypatch.setitem(VOLUME_FORMS, "curvature", wrong)
-    checks = cb.suite(Collocated(strength=0.1), 12, cases=("CB6",))["checks"]
-    assert checks["CB6 central"] and checks["CB6 field"]
-    assert not checks["CB6 damping"]
+    errors = measure("CB6", Collocated(strength=0.1), 12)[1]
+    assert max(errors["central_rate"], errors["field"]) < report.ROUNDOFF < errors["damping_rate"]
 
 
 def test_mirror_band_power():

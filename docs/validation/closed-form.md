@@ -6,15 +6,11 @@ A reference belongs here if it can be obtained independently of a gyrokinetic si
 
 ## Running the suite
 
-Run these commands from the repository root with the project environment active. The CLI writes JSON to standard output. Each row identifies the case, section, reference method, observable, inputs, prediction, measurement and absolute error. Zero targets and weak damping remain visible. The reports have no universal pass threshold. The regression tests below enforce specific numerical identities.
+Run these commands from the repository root with the project environment active. `python -m verification` runs gyaradax on several grids and prints the error of every observable with its observed order. It fails on a broken exact identity or an unresolved measurement and never on an accuracy error. `score` reads a saved trace, also from another code, and writes JSON to standard output. Each row identifies the case, section, reference method, observable, inputs, prediction, measurement and absolute error.
 
 ```sh
-python -m verification.theory orbit P4 --ns 64 --substeps 32 --save /tmp/p4.npz
-python -m verification.theory score P4 /tmp/p4.npz
-python -m verification.theory slab --ns 36 --strength 0.1
-python -m verification.theory wave K1 --ns 32 --nvpar 128 --nmu 16 --save /tmp/k1.npz
-python -m verification.theory wave E1 --kperp 1 --strength 0.1 --save /tmp/e1.npz
-python -m verification.theory score E1 /tmp/e1.npz
+python -m verification run P4 K1 E1 recurrence --out report.json
+python -m verification.theory score K1 trace.npz
 ```
 
 See [collisionless orbit verification](orbits.md) for all 12 orbit cases, the independent references and trace definitions.
@@ -55,7 +51,7 @@ python -m pytest -q tests/unit/test_bessel.py tests/unit/test_em.py::TestAmpereC
 
 The [two slab tests](../numerics/sbp-upwind.md#two-analytic-slab-checks) use **two parallel velocities and four magnetic moments per species**. Their exact solutions have continuous space and time with that fixed velocity rule. The numerical speeds depend on its nodes, weights and field conventions. A code using a different velocity rule cannot use the quoted speeds or return time unchanged. The recurrence also assumes untruncated radial harmonics. Compare complex amplitudes as well as energies, since the latter discard phase.
 
-The slab driver is `verification/sbp_slab.py`, with regression tests in `tests/regression/test_sbp_slab.py`. S2 has a gyaradax driver in `verification/collisions.py`. The native pitch checks are in `tests/unit/test_collisions.py`. The separate Landau checks are in `tests/unit/test_landau_operator.py` (`test_landau_invariants` and `test_landau_drag_refinement`). These are existing gyaradax checks. Running them in other codes requires matching the initial states and operators.
+The recurrence driver is `shear` in `verification/wave_run.py`, with regression tests in `tests/regression/test_sbp_slab.py`. S2 has a gyaradax driver in `verification/collisions.py`. The native pitch checks are in `tests/unit/test_collisions.py`. The separate Landau checks are in `tests/unit/test_landau_operator.py` (`test_landau_invariants` and `test_landau_drag_refinement`). These are existing gyaradax checks. Running them in other codes requires matching the initial states and operators.
 
 ### Collisionless orbits
 

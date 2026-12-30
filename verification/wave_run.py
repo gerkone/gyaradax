@@ -1,6 +1,6 @@
 """Initial-value measurements of slab waves."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import jax.numpy as jnp
 import numpy as np
@@ -8,9 +8,11 @@ import numpy as np
 from gyaradax.core.params import GKParams
 from gyaradax.operators.fields import _compute_fields, g_to_f
 from gyaradax.operators.precompute import linear_precompute, stage_coefficients
-from verification.operators import Collocated
-from verification.sbp_slab import periodic_geometry
-from verification.wave_theory import COLLISION_MODES
+from verification.sbp_slab import periodic_geometry, recurrence_launch, slab
+from verification.wave_theory import COLLISION_MODES, model
+
+# drives of the marginal scan relative to the critical K4 gradient
+THRESHOLD_DRIVES = (0.9, 0.97, 1.0, 1.03, 1.1)
 
 
 def inputs(operator, point, grid, *, ffun=1 / (2 * np.pi), shear=0.0):
@@ -115,7 +117,7 @@ def window(point, grid):
         start, end = 0.0, 8.0
     if not point.drift and end > 0.85 * rec:
         raise ValueError(
-            f"Increase --nvpar to at least {int(np.ceil(grid['nvpar'] * end / (0.85 * rec)))} before velocity recurrence"
+            f"Increase nvpar to at least {int(np.ceil(grid['nvpar'] * end / (0.85 * rec)))} before velocity recurrence"
         )
     return start, end, None if point.drift else rec
 
@@ -248,49 +250,54 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
 
 
-def run_wave(args, *, substeps=None, operator=None):
-    """Run one registered wave. The production closure of ``args`` is used without an operator."""
-    from verification import wave_theory as wt
+def shear(operator, grid, safety=0.75, *, substeps=None, sidebands=10):
+    """Shear a charge-neutral perturbation by a travelling wave until it returns to its launch."""
+    g, p = slab(grid["ns"], kx=1.0, mass_ratio=1.0, sidebands=sidebands)
+    p = replace(p, **operator.parameters)
+    pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
+    initial, period, exact = recurrence_launch(g, p)
 
-    nvpar = args.nvpar if args.nvpar is not None else {"K3": 144, "N1": 32}.get(args.case, 128)
-    if args.nu is not None and args.case != "C2":
-        raise ValueError("--nu applies only to C2")
-    if args.amplitude is not None and args.case != "N1":
-        raise ValueError("--amplitude applies only to N1")
-    if (
-        args.ns < 8
-        or nvpar < 4
-        or args.nmu < 2
-        or not 0 < args.safety <= 1
-        or not np.isfinite(args.strength)
-        or args.strength < 0
-    ):
-        raise ValueError("Invalid grid, damping or timestep safety")
-    grid = dict(ns=args.ns, nvpar=nvpar, nmu=args.nmu, vpmax=4.0)
-    config = dict(
-        k=args.kperp, te=args.te, me=args.me, beta=args.beta, nu=0.1 if args.nu is None else args.nu
+    def observe(state):
+        return state[:, 0, 0, :, :, 1]
+
+    _, trace, dt = integrate(
+        operator, jnp.asarray(initial), g, p, pre, period, 2, safety, observe, substeps
     )
-    if operator is None:
-        operator = Collocated(damping=args.damping, strength=args.strength)
-    if args.threshold:
-        if args.case != "K4" or args.drive is not None:
-            raise ValueError("--threshold selects the K4 drives automatically")
-        traces = [
-            run(
-                operator,
-                wt.model("K4", drive=f, **config),
-                grid,
-                args.safety,
-                substeps=substeps,
-            )
-            for f in (0.9, 0.97, 1.0, 1.03, 1.1)
-        ]
-        data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
-        for key in ("signals", "final_f"):
-            data[key] = np.stack([d[key] for d in traces])
-        return data
-    point = wt.model(args.case, drive=args.drive, **config)
-    if args.case == "N1":
-        amplitude = 8.0 if args.amplitude is None else args.amplitude
-        return collide(operator, point, grid, args.safety, amplitude, substeps=substeps)
-    return run(operator, point, grid, args.safety, substeps=substeps)
+    meta = dict(
+        code="gyaradax",
+        grid=grid,
+        dt=dt,
+        sidebands=sidebands,
+        **operator.labels,
+        precision="fp64",
+    )
+    t = period * np.arange(3) / 2
+    return dict(
+        meta=meta,
+        t=t,
+        y=trace,
+        ref=np.stack([exact(x) for x in t]),
+        norm=operator.chain(grid["ns"]).norm,
+    )
+
+
+def experiment(operator, case, grid, *, substeps=None, threshold=False, amplitude=None, **physics):
+    """Run one registered wave, the N1 collision or the K4 scan across marginal stability."""
+    if amplitude is not None and case != "N1":
+        raise ValueError("The amplitude applies only to N1")
+    if not threshold:
+        point = model(case, **physics)
+        if case == "N1":
+            amplitude = 8.0 if amplitude is None else amplitude
+            return collide(operator, point, grid, 0.75, amplitude, substeps=substeps)
+        return run(operator, point, grid, substeps=substeps)
+    if case != "K4" or "drive" in physics:
+        raise ValueError("The threshold scan selects the K4 drives")
+    traces = [
+        run(operator, model("K4", drive=drive, **physics), grid, substeps=substeps)
+        for drive in THRESHOLD_DRIVES
+    ]
+    data = dict(traces[2], meta=dict(traces[2]["meta"], scan=[d["meta"] for d in traces]))
+    for key in ("signals", "final_f"):
+        data[key] = np.stack([d[key] for d in traces])
+    return data
