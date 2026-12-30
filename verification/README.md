@@ -20,11 +20,13 @@ From the checkout root, use the same Python environment as the solver.
 export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
 python -m verification.theory orbit D1 --drift gradB --charge -2 --temperature 1.5 --save /tmp/d1.npz
 python -m verification.theory score D1 /tmp/d1.npz
-python -m verification.theory wave K4 --ns 12 --nvpar 56 --nmu 16
+python -m verification run P4 K4
 python -m pytest -q tests/regression/test_orbit_wave.py
 ```
 
-[Theory scoring](theory.py) reports the reference, measurement and absolute error for each observable. The [registered regression cases](cases.py) apply strict error limits at specific grids and timesteps. An unresolved return peak counts as missing. Agreement with a limiting formula depends on the assumptions in the [case catalogue](../docs/validation/closed-form.md).
+`python -m verification` runs P1 to P4 and K4 on several grids. It prints the error of every observable with its observed order and fails only on a broken identity or an unresolved grid. See the [interface](INTERFACE.md) for the options and the meaning of the output. The other cases still use the commands below their own headings and will move to it.
+
+[Theory scoring](theory.py) reports the reference, measurement and absolute error for each observable. The [remaining regression cases](cases.py) apply strict error limits at specific grids and timesteps. An unresolved return peak counts as missing. Agreement with a limiting formula depends on the assumptions in the [case catalogue](../docs/validation/closed-form.md).
 
 Keep parameter tuning, comparisons against other solvers as the target, transport statistics and batch orchestration outside this package.
 
@@ -117,8 +119,8 @@ Every orbit, wave and checkerboard takes its discretization from one object. [op
 
 | Group | Members | Use |
 |---|---|---|
-| Solver | `parameters`, `evolve`, `stepper`, `probe`, `bracket`, `undamped`, `strength` | Run the code under test. States enter and leave as signed distributions at the cell centres. |
-| Reference | `chain`, `modes`, `electrostatic`, `nyquist_rates`, `labels` | State the norm, derivative and eigenvectors of the scheme, derived independently of the solver. |
+| Solver | `parameters`, `dt_limit`, `evolve`, `stepper`, `probe`, `bracket`, `undamped`, `strength` | Run the code under test. States enter and leave as signed distributions at the cell centres. |
+| Reference | `chain`, `modes`, `electrostatic`, `nyquist_rates`, `labels`, `claims` | State the norm, derivative, eigenvectors and exact properties of the scheme, derived independently of the solver. |
 
 For a new damping form of a production closure, register the difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. For a new closure, also add its norm and derivative to `Chain`. For another operator, write a class with the members above and pass it as `operator=` to `orbit_run.run`, `wave_run.run_wave` or the functions in [checkerboard.py](checkerboard.py) and [kinetic_checkerboard.py](kinetic_checkerboard.py). The launches, velocity quadrature and reference weights assume a state at the cell centres. A scheme that stores it elsewhere has to extend them. Keep the references independent of production coefficients.
 

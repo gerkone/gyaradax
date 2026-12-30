@@ -8,8 +8,8 @@ Use [verification](../verification/README.md) for a case with an independently d
 export JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
 out=$(mktemp -d)
 python -m workflows plan rk
-python -m workflows run rk "$out/rk" --case D1 --case K4
-python -m workflows summary rk "$out/rk" --case D1 --case K4
+python -m workflows run rk "$out/rk" --case D1 --case M1
+python -m workflows summary rk "$out/rk" --case D1 --case M1
 python -m workflows run linear "$out/linear" --case smoke
 ```
 
@@ -17,7 +17,7 @@ python -m workflows run linear "$out/linear" --case smoke
 
 | Plan | What it measures | Complete report |
 |---|---|---|
-| `rk` | Analytic regressions at declared limits | `summary` gives pass, fail or missing |
+| `rk` | Analytic regressions at declared limits, except P1 to P4 and K4, which moved to `python -m verification` | `summary` gives pass, fail or missing |
 | `linear` | Drift, TEM, CBC, Waltz and eigenmode scans | `summary` checks the traces and `re-score` writes the measurements to each case’s JSON file |
 | `wave` | Damping, drive, resolution and time-step sensitivity | `report` writes signed shifts in `scores.csv` and repeats fits in `fit_windows.csv` |
 | `suite`, `separatrix` | Native and linked SBP orbits at matched inputs | `report` writes `comparison.md` |

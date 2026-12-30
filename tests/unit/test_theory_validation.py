@@ -115,11 +115,6 @@ def test_registered_limits_and_decisions():
     CASES = {case.name: case for case in regressions()}
 
     limits = {
-        "P1": 0.015,
-        "P2": 0.07,
-        "P3": 0.12,
-        "P4": 0.06,
-        "P4-slow": 0.06,
         "D1": 1e-8,
         "D2": 1e-7,
         "D3": 0.02,
@@ -131,8 +126,7 @@ def test_registered_limits_and_decisions():
         "M3d": 0.8,
         "T1": 0.68,
     }
-    assert {k: v.limits["max_relative_l2"] for k, v in CASES.items() if k != "K4"} == limits
-    assert CASES["K4"].limits == dict(omega=0.02, gamma=0.01, relative_L2_0=0.2)
+    assert {k: v.limits["max_relative_l2"] for k, v in CASES.items()} == limits
     assert CASES["M3d"].limits["refined_moment_error"] == 0.005
     for case in CASES.values():
         rows = [dict(observable=k, absolute_error=0.0) for k in case.limits]
@@ -160,3 +154,45 @@ def test_passing_orbit_uses_transit_period():
     case = orbit_case("T1", {"geometry": "miller", "pitch": 1.05, "substeps": 54}, 0.68)
     assert case.limits["transit_period"] > 0
     assert "bounce_period" not in case.limits
+
+
+def test_report_orders_and_status():
+    from dataclasses import replace
+
+    from verification.operators import Collocated
+    from verification.report import compare, grids, passed, render, report
+    from verification.suite import ACCURACY, DIAGNOSTIC, IDENTITY, Case
+
+    def run(operator, grid, physics):
+        if grid["n"] == physics.get("fail"):
+            raise ValueError("no peak")
+        return dict(meta=dict(dt=0.1), n=grid["n"], broken=physics.get("broken", 0.0))
+
+    def score(data):
+        values = {"balance": data["broken"], "error": data["n"] ** -4.0, "content": 3.0, "wave": 0}
+        return [dict(observable=k, reference=0.0, measured=v) for k, v in values.items()]
+
+    kinds = dict(balance=IDENTITY, error=ACCURACY, content=DIAGNOSTIC, wave=IDENTITY)
+    case = Case(
+        "X", "?", run, score, {"n": 8, "m": 4}, (("n",),), kinds, claims={"wave": "decoupled waves"}
+    )
+    good = report(case, Collocated())
+    rows = {r["observable"]: r for r in good["series"][0]["observables"]}
+    assert passed(good) and rows["error"]["order"] == pytest.approx([4, 4])
+    assert rows["error"]["converging"] and "not converging" not in render(good)
+    flat = replace(case, score=lambda data: [dict(observable="error", reference=0, measured=0.8)])
+    flat = report(flat, Collocated())
+    assert passed(flat) and "1 of 1 accuracy errors not converging" in render(flat)
+    assert rows["wave"]["kind"] == IDENTITY and "error" not in rows["content"]
+    coupled = report(case, Collocated(strength=0.1))["series"][0]["observables"]
+    assert next(r["kind"] for r in coupled if r["observable"] == "wave") == ACCURACY
+    broken = report(case, Collocated(), physics={"broken": 1e-6})
+    assert broken["series"][0]["status"] == "broken identity" and "BROKEN" in render(broken)
+    partial = report(case, Collocated(), physics={"fail": 16})
+    assert partial["series"][0]["status"] == "unresolved" and "n=16: no peak" in render(partial)
+    ratios = {row[2]: row[-1] for row in compare([good], [good])}
+    assert ratios == {"error": 1.0, "balance": None, "wave": None}
+    assert grids(case, ("n", "m"), [8, 16]) == [{"n": 8, "m": 4}, {"n": 16, "m": 8}]
+    for axes, values in ((("x",), None), (("n",), [16, 8]), (("n", "m"), [9])):
+        with pytest.raises(ValueError):
+            grids(case, axes, values)

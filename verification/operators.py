@@ -47,6 +47,13 @@ class Collocated:
         }
 
     @property
+    def claims(self):
+        """Named exact properties of this operator, tested by the cases that refer to them."""
+        # curvature damping acts on f and couples the waves, the native ends do not separate them
+        coupled = self.closure == "native" or (self.damping == "curvature" and self.strength)
+        return frozenset() if coupled else frozenset({"decoupled waves"})
+
+    @property
     def labels(self):
         """Entries identifying the operator in a trace."""
         return {
@@ -54,6 +61,10 @@ class Collocated:
             "sbp_damping": self.damping,
             "disp_par": self.strength,
         }
+
+    def dt_limit(self, pre):
+        """Largest stable RK4 step, estimated from the production coefficients."""
+        return float(pre.linear_dt_limit)
 
     def evolve(self, initial, g, p, pre, duration, samples, observe, substeps):
         """Advance by RK4 and observe the state at every interval including both ends.
