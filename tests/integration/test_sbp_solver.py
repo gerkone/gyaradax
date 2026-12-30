@@ -47,7 +47,7 @@ from gyaradax.solver.krylov import slice_ky_stage
 from gyaradax.solver.prepare import gk_init, prepare_solver
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 from tests.support.cases import config_path
-from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
+from tests.support.sbp import _assert_close, _case, _grid_case, _mode_weights, _state, quadrature_id
 
 
 def _dense_correction(sbp, i, nvp):
@@ -714,9 +714,15 @@ def _check_stage_slices(geom, params, pre, g, full):
 
 
 @pytest.mark.parametrize(
-    "solver,mode,nky", [("arpack", "rhs", 2), ("jax", "exp", 2), ("arpack", "rhs", 1)]
+    "solver,mode,nky,projected",
+    [
+        ("arpack", "rhs", 2, False),
+        ("jax", "exp", 2, False),
+        ("arpack", "rhs", 1, False),
+        ("arpack", "rhs", 2, True),
+    ],
 )
-def test_eigensolve_supplied_operator(solver, mode, nky):
+def test_eigensolve_supplied_operator(solver, mode, nky, projected):
     """Check the selected eigenpair against a stage whose curvature differs from the default."""
     geom = compute_geometry(
         q=1.5, shat=0.35, eps=0.12, ns=8, nkx=1, nky=nky, nvpar=4, nmu=2, krhomax=1.0
@@ -729,8 +735,11 @@ def test_eigensolve_supplied_operator(solver, mode, nky):
         sbp_origin="frozen",
         dt=0.01,
     )
-    pre = stage_coefficients(geom, params)
-    pre = replace(pre, sbp=replace(pre.sbp, curvature_rows=3 * pre.sbp.curvature_rows))
+    if projected:
+        pre = stage_coefficients(geom, params, curvature_weight=_mode_weights((8, 1, nky)))
+    else:
+        pre = stage_coefficients(geom, params)
+        pre = replace(pre, sbp=replace(pre.sbp, curvature_rows=3 * pre.sbp.curvature_rows))
     options = {"which": "LM"} if solver == "arpack" else {"ncv": 64}
     values, vectors, residuals = eigensolve(
         geom,
@@ -1059,7 +1068,7 @@ def _dense_curvature(geom, params, pre, weight, g):
 def test_projected_curvature(model, nvpar, quadrature):
     geom, params, pre, ops = _grid_case(model, nvpar, quadrature)
     g = _state(pre)
-    weight = np.random.default_rng(413).uniform(0.1, 1, g.shape[-3:])
+    weight = _mode_weights(g.shape[-3:])
     projected = stage_coefficients(geom, params, curvature_weight=weight)
     factors = projected.sbp.projected
     expected, neutral, loss = _dense_curvature(geom, params, pre, weight, g)
@@ -1083,6 +1092,15 @@ def test_projected_curvature(model, nvpar, quadrature):
     ):
         if value is not None:
             assert np.max(abs(value)) < 3e-12 * np.max(abs(reference))
+
+
+def test_projected_curvature_zonal_weights():
+    geom, params, _, _ = _case("adiabatic", compute=stage_coefficients)
+    weight = _mode_weights((8, 5, 3))
+    weight[1, 0, 0] += 1
+    with pytest.raises(ValueError, match="even in kx"):
+        stage_coefficients(geom, params, curvature_weight=weight)
+    stage_coefficients(geom, replace(params, non_linear=False), curvature_weight=weight)
 
 
 def test_curvature_weights():
@@ -1149,7 +1167,7 @@ def test_projected_curvature_slab(ns):
 def test_projected_curvature_ky_slice(model):
     geom, params, _, _ = _case(model, compute=stage_coefficients)
     params = replace(params, idisp=1, drive_scale=1)
-    weight = np.random.default_rng(42).uniform(0.1, 1, (8, 5, 3))
+    weight = _mode_weights((8, 5, 3))
     pre = stage_coefficients(geom, params, curvature_weight=weight)
     assert pre.sbp.curvature_rows is pre.sbp.speed_v is None
     assert (pre.sbp.skin_damping is not None) == params.physics.nlapar

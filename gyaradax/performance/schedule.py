@@ -107,6 +107,7 @@ def sbp_manifest(
     face_paired,
     native,
     projected,
+    mode_taps,
 ):
     """Report one volume sweep and, for upwind, projection and pole solve."""
     arrays = [np.asarray(a).reshape(-1) for a in (links, face_slot, correction_row, active)]
@@ -139,6 +140,7 @@ def sbp_manifest(
         face_paired,
         native,
         projected,
+        mode_taps,
     )
     data = "\n".join(" ".join(str(int(x)) for x in row) for row in (values, *arrays))
     result = subprocess.run(

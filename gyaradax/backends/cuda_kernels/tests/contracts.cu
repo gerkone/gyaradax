@@ -1,4 +1,5 @@
 // Compile with just the numerical library on the include path. No XLA or GPU required.
+#include <algorithm>
 #include <gyaradax/execution/native/shard_halo.cuh>
 #include <gyaradax/execution/native/sweep.cuh>
 #include <gyaradax/execution/native/velocity.cuh>
@@ -172,7 +173,8 @@ constexpr bool valid_plans(SharedMemory shared) {
             bool valid = std::visit([&]<class S>(Plan<S> plan) {
                 if (!plan) return layout != TileLayout::automatic;
                 return plan.rows() * plan.strips() >= ns &&
-                       (plan.rows() - 1) * plan.strips() < ns && plan.threads() <= S::threads &&
+                       plan.rows() == std::max(S::min_rows, divide_up(ns, plan.strips())) &&
+                       ns / plan.strips() >= Tile::halo_rows && plan.threads() <= S::threads &&
                        plan.rows() >= S::min_rows &&
                        S::bytes(plan) <= shared.budget(1);
             }, Policies::Plans::select(ns, shared, layout));
@@ -185,19 +187,16 @@ using CollidingUpwind = sbp::VolumeFamily<VolumeTerms{2, true, true, true, true}
 static_assert(valid_plans<CollidingUpwind>(hopper) && valid_plans<CollidingUpwind>(ga10x));
 static_assert(valid_plans<Measuring>(hopper) && valid_plans<Measuring>(ga10x));
 
-// the small device has no plan for these field lines only
 template <VolumeTerms N>
-constexpr bool rejects(int first, int last) {
-    using Plans = sbp::VolumeFamily<N>::Plans;
-    for (int ns = sbp::min_cells; ns <= 256; ++ns) {
-        bool planned = strips(Plans::select(ns, ga10x)) > 0;
-        if (planned == (ns >= first && ns <= last)) return false;
-    }
-    return valid_plans<sbp::VolumeFamily<N>>(hopper);
+constexpr bool measured_plans() {
+    using Family = sbp::VolumeFamily<N>;
+    return valid_plans<Family>(hopper) && valid_plans<Family>(ga10x);
 }
-static_assert(rejects<VolumeTerms{0, true, true, true, true, true}>(14, 14));
-static_assert(rejects<VolumeTerms{2, true, true, true, false, true}>(14, 14));
-static_assert(rejects<VolumeTerms{2, true, true, true, true, true}>(13, 14));
+static_assert(measured_plans<VolumeTerms{0, true, true, true, true, true}>());
+static_assert(measured_plans<VolumeTerms{2, true, true, true, false, true}>());
+static_assert(measured_plans<VolumeTerms{2, true, true, true, true, true}>());
+static_assert(measured_plans<VolumeTerms{0, true, true, true, true, true, false, true}>());
+static_assert(measured_plans<VolumeTerms{0, true, true, true, true, true, false, true, true}>());
 // the native closure stores two halo rows a side and no face response
 constexpr VolumeTerms native{0, true, true, true, true, true, true, true};
 using Native = sbp::VolumeFamily<native>;

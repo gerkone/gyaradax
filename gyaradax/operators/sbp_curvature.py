@@ -98,6 +98,12 @@ def precompute_curvature(geometry, params, pre, weight):
     """
     sbp = pre.sbp
     weight = curvature_weights(weight, (len(sbp.norm), *sbp.active.shape))
+    if params.physics.non_linear:
+        iy = pre.grid.iyzero
+        if abs(np.ravel(geometry["krho"])[iy]) < 1e-10 and not np.array_equal(
+            weight[:, :, iy], weight[:, ::-1, iy]
+        ):
+            raise ValueError("Nonlinear curvature weights must be even in kx at ky=0")
     taps = _row_taps(weight, sbp)
     profile_rows = weight[:, :1, :1]
     shared_rows = None

@@ -4,7 +4,7 @@
 
 The origin is decoupled from every other mode. No linear row at $k \ne 0$ reads it, and the $E\times B$ bracket has zero coefficient for every triad that touches it. The design therefore changes the origin's own distribution, moments and fields, and nothing else.
 
-For the configured damping forms JAX and CUDA evaluate the same constrained rate on the origin plane. The explicit curvature weights described below are available through JAX preparation only. The fused CUDA volume kernel uses this rate in each Runge–Kutta stage and accumulates moments of the updated distribution. Rebuild the CUDA library when switching to this interface.
+JAX and CUDA evaluate the same constrained rate on the origin plane for both configured damping and explicit curvature weights. The fused CUDA volume kernel uses this rate in each Runge–Kutta stage and accumulates moments of the updated distribution. Rebuild the CUDA library when switching to this interface.
 
 ## Adiabatic electrons
 

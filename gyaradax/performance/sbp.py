@@ -308,7 +308,7 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         "parallel contribution": 2 * active,
         "outgoing moments": 4 * g.moments * n,
     }
-    if g.projected:
+    if g.native and g.projected:
         reads.update(damped=64 * reduced, damp=8 * g.na * g.nv, speed=8 * g.nv)
         flops["projected damping"] = 9 * n
         flops["speed moment weight"] = n
@@ -347,6 +347,13 @@ def _volume(g, data, rank, plan, stream_rows, stage):
             correction_vectors=32 * rank * corrections - 2 * reads["ol"],
             volume_basis=16 * rank * corrections - reads["volume_basis"],
         )
+    elif not g.native and g.projected:
+        reads.update(lift=16 * (1 + 2 * g.skin) * reduced, profiles=8 * (1 + g.skin) * g.nv)
+        flops["projected curvature"] = (4 + 9 * g.skin) * n
+        if plan["mode_taps"]:
+            reads["curvature"] = 5 * 8 * reduced
+            extra["curvature"] = 5 * 8 * (n - reduced)
+            flops["curvature taps"] = 20 * n
     elif not g.native:
         reads["curvature_lift"] = 16 * reduced
         flops["curvature lift"] = 5 * n
@@ -376,11 +383,14 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         repeated["collision zeros"] = 4 * (6 * n - live_taps)
         flops["collisions"] -= repeated["collision zeros"]
     if g.skin:
-        reads.update(ampere_v=8 * g.na * g.nv, ampere_gyro=8 * reduced)
+        reads["ampere_v"] = 8 * g.na * g.nv
+        if g.native or not g.projected:
+            reads["ampere_gyro"] = 8 * reduced
+            flops["ampere_scaling"] = 2 * reduced
         halo_rows = sum(halo.values()) // 16 // g.nv
         loads = reduced + halo_rows + neighbours // g.nv
         extra.update(apar=16 * (loads - spatial), bessel=8 * (loads - reduced))
-        flops.update(reconstruction=6 * n, apar_drive=6 * n, ampere_scaling=2 * reduced)
+        flops.update(reconstruction=6 * n, apar_drive=6 * n)
         repeated["halo and neighbour reconstruction"] = 6 * reloads
     if rank:
         repeated["halo synthesis"] = 8 * rank * (corrections - n)
@@ -400,6 +410,8 @@ def _volume(g, data, rank, plan, stream_rows, stage):
         extra["mixed half step"] = 16 * n
     # streaming, potential and damping fields, then the skin and the conserved rates
     held = 2 + 2 * g.projected if g.native else 3 + (not rank)
+    if g.projected and not g.native:
+        held += 2 * g.skin
     held += g.skin + 2 * g.conserve
     if g.collision is CollisionStrategy.FUSED:
         held += 4 + 2 * g.skin
@@ -457,7 +469,9 @@ def volume_plan(shape, params, pre, device):
     rank = data.volume_basis.shape[2] if upwind else 0
     collision = volume_collisions(params, pre)
     conserve = collision is CollisionStrategy.FUSED and pre.collisions.mom_weight is not None
-    projected = data is None and pre.native.streaming.projection is not None
+    curvature = data.projected if data is not None else None
+    projected = pre.native.streaming.projection is not None if data is None else curvature is not None
+    mode_taps = curvature is not None and curvature.shared_rows is None
     speed = projected if data is None else data.speed_v is not None
     moments = 1 + (data is not None) + skin + speed + 2 * conserve
     g = _Grid(
@@ -501,6 +515,7 @@ def volume_plan(shape, params, pre, device):
         reserved=device.reserved,
         native=g.native,
         projected=projected,
+        mode_taps=mode_taps,
         **topology,
         **factors,
     )
@@ -509,6 +524,7 @@ def volume_plan(shape, params, pre, device):
     plan.update(
         native=g.native,
         projected=projected,
+        mode_taps=mode_taps,
         dense_face_slots=bool(np.array_equal(np.sort(assigned), np.arange(topology["nf"]))),
         face_paired=topology["face_paired"],
         **factors,
@@ -554,7 +570,7 @@ def volume_plan(shape, params, pre, device):
         )
         common.extend((_projection(g, rank, plan), _pole(g, up, rank, plan)))
     if not g.native:
-        common.append(_fields(g, not upwind, stream_rows))
+        common.append(_fields(g, not upwind and not projected, stream_rows))
         common.extend(_faces(g, data, plan))
     stages = [[*common, _volume(g, data, rank, plan, stream_rows, i)] for i in range(1, 5)]
 

@@ -192,21 +192,25 @@ def test_sbp_communication_bound(axis):
         assert max(collective_sizes(hlo, op), default=0) <= limit, op
 
 
-@pytest.mark.parametrize("model", ["kinetic", "adiabatic"])
-def test_sharded_projected_curvature(model):
+@pytest.mark.parametrize(
+    "model,backend",
+    [("kinetic", "jax"), ("adiabatic", "jax"), pytest.param("kinetic", "cuda", marks=pytest.mark.cuda)],
+)
+def test_sharded_projected_curvature(model, backend):
     """Compare recomputed CFL, stage and carried RK4 steps across velocity shards."""
     kinetic = model == "kinetic"
     nsp = 2 if kinetic else 1
-    if jax.device_count() < 4 * nsp:
-        pytest.skip(f"needs {4 * nsp} devices")
+    vp = 2 if backend == "jax" else 1
+    if jax.device_count() < 2 * nsp * vp:
+        pytest.skip(f"needs {2 * nsp * vp} devices")
     geom = _geometry(4)
     params = _params("constrained", model, "b" if kinetic else "es", kinetic)
-    distributed = replace(params, n_gpus_sp=nsp, n_gpus_mu=2, n_gpus_vp=2)
+    distributed = replace(params, backend=backend, n_gpus_sp=nsp, n_gpus_mu=2, n_gpus_vp=vp)
     single = prepare_solver(geom, params, curvature_weight=0.2)
     sharded = prepare_solver(geom, distributed, curvature_weight=0.2)
     pre, coeff = single.pre, sharded.pre
     factors = coeff.sbp.projected
-    assert factors.profile.addressable_shards[0].data.shape[0] == 4
+    assert factors.profile.addressable_shards[0].data.shape[0] == 8 // vp
     profiles = 1 + int(params.nlapar)
     assert factors.basis.addressable_shards[0].data.shape[:3] == (1, profiles, 2)
     if not kinetic:

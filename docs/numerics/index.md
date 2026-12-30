@@ -168,7 +168,7 @@ The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive
 
 ### Projected curvature with explicit weights
 
-For operator studies use `prepare_solver(geometry, params, curvature_weight=weight)` with SBP curvature on JAX or CUDA. The weight is real, finite and nonnegative: a scalar, a parallel profile of shape `(ns,)` or an array of shape `(ns, nkx, nky)`. Each entry is the complete weight of a second-difference row for all species and velocities. Neither `sbp_disp` nor `idisp` scales it. Omitting the keyword selects the configured operator.
+For operator studies use `prepare_solver(geometry, params, curvature_weight=weight)` with SBP curvature on JAX or CUDA. The weight is real, finite and nonnegative: a scalar, a parallel profile of shape `(ns,)` or an array of shape `(ns, nkx, nky)`. In nonlinear runs the weights at $k_y=0$ must be equal for opposite $k_x$. Each entry is the complete weight of a second-difference row for all species and velocities. Neither `sbp_disp` nor `idisp` scales it. Omitting the keyword selects the configured operator.
 
 On regular modes let $x=M^{1/2}g$ and let $z=Sx$ satisfy $W=z^*Nz/2$ for the coupled field energy. The factor $S$ includes the adiabatic zonal surface response. Let $P$ project orthogonally onto the field response directions in these coordinates, $Q=I-P$ and $R=-N^{-1}\Delta^* C\Delta$, where $C$ contains the supplied weights. The dissipative rate is
 

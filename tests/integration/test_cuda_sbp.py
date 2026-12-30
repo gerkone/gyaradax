@@ -34,7 +34,7 @@ from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve
 from gyaradax.solver.stability import free_energy_metric
 from tests.support.cases import noisy_case
-from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
+from tests.support.sbp import _assert_close, _case, _grid_case, _mode_weights, _state, quadrature_id
 from tests.support.solver import run_stages
 
 pytestmark = pytest.mark.cuda
@@ -295,7 +295,7 @@ def test_cuda_projected_curvature(model, ns, box, quadrature, conserve, shared):
     if conserve:
         params = replace(params, fused_linear=True, **CONSERVING)
     shape = (ns, len(geom["kxrh"]), len(geom["krho"]))
-    weight = np.random.default_rng(413).uniform(0.1, 1, ns if shared else shape)
+    weight = np.linspace(0.1, 1, ns) if shared else _mode_weights(shape)
     _check_volume(geom, params, conserve, weight)
 
 
@@ -315,6 +315,9 @@ def _check_volume(geom, params, conserve, weight=None):
     rhs = ref.linear_stage(g, geom, params)[0]
     _assert_close(ops.linear_rhs(f, phi, params, apar, bpar), rhs, 5e-14)
     _assert_close(ops.linear_stage(g, geom, params)[0], rhs, 5e-14)
+    if weight is not None and apar is not None:
+        without_apar = ref.linear_rhs(f, phi, params, bpar=bpar)
+        _assert_close(ops.linear_rhs(f, phi, params, bpar=bpar), without_apar, 5e-14)
     if params.non_linear:
         rhs = rhs + ref.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
@@ -464,11 +467,18 @@ def test_cuda_sbp_periodic_volume(damping):
         ("upwind", 8),
         ("upwind", 17),  # wide strip above the compact register limit
         ("upwind", 47),  # short last strip and partial mode tile
+        ("projected", 13),
+        ("projected", 14),
     ],
 )
 def test_cuda_sbp_scan(nonlinear, damping, ns):
     """Exercise the one-ky CFL path, normalized restart and adaptive nonlinear scan."""
-    geom, params, _, _ = _case("em", ns=ns, compute=stage_coefficients, damping=damping)
+    weight = 0.2 if damping == "projected" else None
+    geom, params, _, _ = _case(
+        "em", ns=ns, compute=stage_coefficients, damping="curvature" if weight else damping
+    )
+    if weight is not None:
+        params = replace(params, fused_linear=True, **CONSERVING)
     params = replace(
         params,
         backend="cuda",
@@ -478,7 +488,7 @@ def test_cuda_sbp_scan(nonlinear, damping, ns):
         naverage=2,
     )
     _, geom, state = gk_init(geom, params)
-    pre = linear_precompute(geom, params)
+    pre = linear_precompute(geom, params, curvature_weight=weight)
     g = _state(pre)
     out, (phi, _), _, info = gksolve(g, geom, params, state, 3, pre, return_dt_info=True)
     ref_params = replace(params, backend="jax")

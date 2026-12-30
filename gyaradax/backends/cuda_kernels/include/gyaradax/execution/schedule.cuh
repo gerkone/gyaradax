@@ -108,7 +108,12 @@ protected:
         int rows = capacity(shared, threads, resident);
         if (ns < Tile::min_extent || rows < Tile::min_rows) return {};
         auto plan = StripPlan::balance(ns, rows);
-        if (plan.strips > max_strips || plan.rows < Tile::min_rows) return {};
+        if (plan.strips > max_strips) return {};
+        if (plan.rows < Tile::min_rows) {
+            // keep all halo loaders when even one resident block needs multiple strips
+            if (resident != 1) return {};
+            plan.rows = Tile::min_rows;
+        }
         return plan;
     }
 };
