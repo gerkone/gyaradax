@@ -28,6 +28,30 @@ def plasma_dispersion(x):
     return 1j * np.sqrt(np.pi) * wofz(x)
 
 
+def winding(sample, contour):
+    """Count zeros and estimate their first moment on a pole-free contour."""
+    values = np.asarray(sample(contour), dtype=complex)
+    for depth in range(13):
+        if not np.isfinite(values).all() or np.any(values == 0):
+            raise ValueError("Singular dispersion contour")
+        increments = np.log(np.roll(values, -1) / values)
+        if not np.isfinite(increments).all():
+            raise ValueError("Nonfinite dispersion increments")
+        edges = np.flatnonzero(abs(increments) >= np.pi / 4)
+        if not len(edges):
+            break
+        if depth == 12:
+            raise ValueError("Underresolved dispersion contour")
+        mid = (contour[edges] + contour[(edges + 1) % len(contour)]) / 2
+        contour = np.insert(contour, edges + 1, mid)
+        values = np.insert(values, edges + 1, sample(mid))
+    count = round(increments.imag.sum() / (2 * np.pi))
+    if count < 0:
+        raise ValueError("Negative winding in pole-free region")
+    moment = (contour + np.roll(contour, -1)) @ increments / (4j * np.pi)
+    return count, moment
+
+
 def dispersion_zero(equation, guess):
     """Check the final residual even when MINPACK stops on a small step."""
     from scipy.optimize import fsolve

@@ -2,10 +2,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
+from itertools import pairwise
 
 import numpy as np
 from scipy.linalg import block_diag, eigh, eigvalsh, null_space
+from scipy.special import i0e, j0, wofz
 
 from verification import orbit_theory as ot
 
@@ -174,22 +176,20 @@ def carrier(chain):
 
 
 def kinetic_modes(chain):
-    """Select the fundamental and highest non-null carrier by overlap in the block norm."""
+    """Pair each target harmonic with its derivative eigenvalue and normalized profile."""
 
-    yield "constant", 0.0, np.ones(chain.size)
+    yield "constant", 0, 0.0, np.ones(chain.size)
     if chain.spurious.shape[1]:
-        yield "null", 0.0, carrier(chain)
+        yield "null", chain.size // 2, 0.0, carrier(chain)
     k, basis = eigh(-1j * chain.q, np.diag(chain.norm))
     for label, harmonic in (("resolved", 1), ("edge", (chain.size - 1) // 2)):
         target = np.exp(2j * np.pi * harmonic * np.arange(chain.size) / chain.size)
         index = np.argmax(abs(basis.conj().T @ (chain.norm * target)) * (abs(k) > 1e-10))
-        yield label, k[index], basis[:, index]
+        yield label, harmonic, k[index], basis[:, index]
 
 
 def charge_response(k, me, nv, nm, vmax):
     """Independent velocity quadrature, polarization and charge in kinetic energy coordinates."""
-    from scipy.special import i0e, j0
-
     v = (2 * (np.arange(nv) + 0.5) / nv - 1) * vmax
     u = (np.arange(nm) + 0.5) * vmax / nm
     fm = np.exp(-(v[:, None] ** 2) - u**2) / np.pi**1.5
@@ -268,26 +268,173 @@ VOLUME_FORMS = {
 }
 
 
-def kinetic_root(point, grid, kpar, guess):
-    """CB7 discrete growing root and unit-potential distribution."""
+@lru_cache(maxsize=32)
+def drift_response(point, kpar, order):
+    """Integrate the CB7 Maxwellian analytically in v_parallel above the real axis."""
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    y = (np.arange(48)[:, None] + (nodes + 1) / 2).ravel()
+    weight = np.tile(weights / 2, 48) * np.exp(-y)
+    species = []
+    for mass, charge, temp, density, rn, rt in point.species:
+        a = point.k * temp / charge
+        b = kpar * np.sqrt(temp / mass)
+        gyro = j0(point.k * np.sqrt(mass * temp * y) / charge)
+        species.append((a, b, rn, rt, density * charge**2 / temp, weight * gyro**2))
+
+    def response(w):
+        w = np.asarray(w)[..., None]
+        terms = []
+        for a, b, rn, rt, scale, quadrature in species:
+            gap = np.sqrt(b**2 + 4 * a * (w - a * y / 2))
+            integral = rt
+            for pole in (-gap, gap):
+                v = (pole - b) / (2 * a)
+                side = np.sign(v.imag)
+                z = side * 1j * np.sqrt(np.pi) * wofz(side * v)
+                integral = integral - (w - a * (rn + rt * (v**2 + y - 1.5))) * z / pole
+            terms.append(scale * (integral @ quadrature - 1))
+        return np.array(terms)
+
+    return response
+
+
+CB7_FLOOR = 0.04
+
+
+@lru_cache(maxsize=128)
+def growing_drift(point, kpar):
+    """Count and locate the isolated growing CB7 branch by the argument principle."""
+    from verification.common import dispersion_zero, winding
+
+    low = 1j * CB7_FLOOR
+    corners = (-12 + low, 12 + low, 12 + 6j, -12 + 6j, -12 + low)
+
+    def integrate(order, spacing):
+        response = drift_response(point, kpar, order)
+        contour = np.concatenate(
+            [
+                np.linspace(a, b, int(np.ceil(abs(b - a) / spacing)), endpoint=False)
+                for a, b in pairwise(corners)
+            ]
+        )
+
+        def sample(w):
+            return np.concatenate(
+                [response(w[i : i + 64]).sum(axis=0) for i in range(0, len(w), 64)]
+            )
+
+        return winding(sample, contour)
+
+    coarse, guess = integrate(12, 0.04)
+    refined, _ = integrate(24, 0.04)
+    count, fine_guess = integrate(24, 0.02)
+    if not coarse == refined == count:
+        raise ValueError(f"Inconsistent CB7 counts {coarse}, {refined}, {count}")
+    if count != 1:
+        return count, None, None
+    roots = []
+    for order, initial in ((12, guess), (24, fine_guess)):
+        response = drift_response(point, kpar, order)
+
+        def residual(pair, response=response):
+            value = response(complex(*pair)).sum()
+            return value.real, value.imag
+
+        root = complex(*dispersion_zero(residual, [initial.real, initial.imag]))
+        if not (-12 < root.real < 12 and CB7_FLOOR < root.imag < 6):
+            raise ValueError("CB7 root outside the counted region")
+        roots.append(root)
+    if abs(roots[1] - roots[0]) > 1e-8:
+        raise ValueError("Unresolved CB7 Maxwellian quadrature")
+    # convert the electron field residual to the gyroaveraged physical charge
+    electron = response(root)[1] + 1 - i0e(point.species[1][0] * point.k**2 / 2)
+    return count, root, electron
+
+
+def growing_roots(poles, residues):
+    """Isolate competing roots of 1 - sum(residue / (w - pole)) with real poles.
+
+    Cover the upper half-plane in descending strips. The linear Taylor polynomial
+    on a disk enclosing each box either excludes zeros or isolates one by Rouché's
+    theorem. Subdivide inconclusive boxes. Keep all roots at least half as fast
+    as the fastest, independently of any initial guess.
+    """
     from verification.common import dispersion_zero
 
+    p, a = poles.ravel(), residues.ravel()
+    if not (a.min() < 0 < a.max()):
+        raise ValueError("No growing root for single-sign residues")
+    weights = abs(a)
+    bound = np.max(abs(p)) + weights.sum()
+    roots = []
+
+    def equation(pair):
+        residual = 1 - np.sum(a / (complex(*pair) - p))
+        return residual.real, residual.imag
+
+    def resolved(c, dx, dy):
+        """Exclude an empty box or record the sole zero of its enclosing disk."""
+        # inflate the disk so that roots on box corners lie strictly inside
+        radius = np.hypot(dx, dy) * 1.125
+        if radius >= c.imag:
+            distance = np.maximum(abs(c.real - p) - dx, c.imag - dy)
+            return np.sum(weights / distance) < 1
+
+        delta = c - p
+        term = a / delta
+        value = 1 - term.sum()
+        derivative = term / delta
+        slope = derivative.sum()
+        error = radius**2 * np.sum(abs(derivative)) / (c.imag - radius)
+        if abs(value) > radius * abs(slope) + error:
+            return True
+        if radius * abs(slope) <= abs(value) + error:
+            return False
+        if any(abs(w - c) <= radius for w in roots):
+            return True
+        guess = c - value / slope
+        w = complex(*dispersion_zero(equation, [guess.real, guess.imag]))
+        if abs(w - c) > radius:
+            return False
+        roots.append(w)
+        return True
+
+    upper = bound
+    remaining = 100_000
+    while True:
+        lower = upper / 2
+        boxes = [(0.75j * upper, bound, upper / 4)]
+        while boxes:
+            remaining -= 1
+            if remaining < 0:
+                raise ValueError("Kinetic root search exhausted its subdivision budget")
+            c, dx, dy = boxes.pop()
+            if resolved(c, dx, dy):
+                continue
+            if max(dx, dy) < 1e-12 * bound:
+                raise ValueError("Unresolved kinetic root cluster")
+            if dx >= dy:
+                dx /= 2
+                offset = dx
+            else:
+                dy /= 2
+                offset = 1j * dy
+            boxes.extend([(c - offset, dx, dy), (c + offset, dx, dy)])
+        roots.sort(key=lambda w: -w.imag)
+        if roots and lower <= roots[0].imag / 2:
+            return [w for w in roots if w.imag >= roots[0].imag / 2]
+        upper = lower
+
+
+def kinetic_roots(point, kpar, v, u, b, polar):
+    """CB7 growing frequencies and the fastest unit-potential distribution."""
     me = point.species[1][0]
-    v, u, lift, b, polar = charge_response(point.k, me, grid["nvpar"], grid["nmu"], grid["vpmax"])
     z = np.array([1, -1])[:, None, None]
     energy = v[:, None] ** 2 + u**2
     drift = point.k * point.drift * z * (v[:, None] ** 2 + u**2 / 2)
     resonance = drift + kpar * v[None, :, None] / np.sqrt(np.array([1, me]))[:, None, None]
     drive = point.k * z * np.array([s[5] for s in point.species])[:, None, None] * (energy - 1.5)
 
-    def state(w):
-        return b * (resonance - drive) / (w - resonance)
-
-    def equation(pair):
-        residual = np.sum(b * state(complex(*pair))) / polar - 1
-        return residual.real, residual.imag
-
-    w = complex(*dispersion_zero(equation, [guess.real, guess.imag]))
-    if w.imag <= 0:
-        raise FloatingPointError("Expected the growing kinetic drift branch")
-    return w, lift * state(w)
+    numerator = b * (resonance - drive)
+    roots = growing_roots(resonance, b * numerator / polar)
+    return roots, numerator / (roots[0] - resonance)

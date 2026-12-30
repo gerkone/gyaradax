@@ -9,7 +9,7 @@ import pytest
 
 from gyaradax.core.params import SBP_DISP
 from verification import checkerboard as cb
-from verification.checkerboard_theory import VOLUME_FORMS, Chain, Polarizations
+from verification.checkerboard_theory import VOLUME_FORMS, Chain, Polarizations, growing_roots
 from verification.sbp_slab import check, recurrence
 
 pytestmark = pytest.mark.verification
@@ -19,6 +19,15 @@ OPERATORS = [
     ("sbp_4_2_linked", "upwind"),
     ("native", "curvature"),
 ]
+
+
+def _dispersion_failures(*modes):
+    return {
+        f"CB7 {comparison} {observable} {mode}"
+        for mode in modes
+        for comparison in ("spatial", "continuum_combined")
+        for observable in ("omega", "gamma", "electron_charge")
+    }
 
 
 def test_electromagnetic_characteristics():
@@ -108,7 +117,8 @@ def test_driven_checkerboard(closure, method, strength):
 def test_checkerboard_slab_refinement(closure, method, packets):
     results = [cb.suite(n, method, 0.1, closure=closure) for n in (17, 33)]
     for report in results:
-        assert all(report["checks"].values()), report["checks"]
+        failed = {k for k, passed in report["checks"].items() if not passed}
+        assert failed == _dispersion_failures("edge")
         rows = report["rows"]
         assert sum(r["case"] == "CB2" for r in rows) == 4
         assert sum(r["case"] == "CB4" for r in rows) == 8
@@ -173,7 +183,7 @@ def test_checkerboard_kinetic_cases(closure, method):
     if closure == "native":
         assert "CB6 energy" in failed
         failed = {k for k in failed if " energy" not in k}
-    assert not failed
+    assert failed == _dispersion_failures("null", "edge")
     rows = result["rows"]
     (separation,) = [r for r in rows if r["case"] == "CB6"]
     if closure == "native":
@@ -182,6 +192,9 @@ def test_checkerboard_kinetic_cases(closure, method):
     else:
         assert separation["peak_energy_gain"] <= 1 + 1e-10
     modes = {r["mode"]: r for r in rows if r["case"] == "CB7"}
+    assert modes["null"]["kpar_effective"] == 0
+    assert modes["null"]["kpar_physical"] == pytest.approx(0.16)
+    assert modes["edge"]["harmonic"] == 7
     assert modes["null"]["gamma"] == pytest.approx(modes["constant"]["gamma"])
     assert modes["edge"]["high"] > 0.9 and modes["resolved"]["high"] < 0.01
     triads = {r["parents"]: r["zonal"] for r in rows if r["case"] == "CB8"}
@@ -195,12 +208,103 @@ def test_checkerboard_kinetic_odd_and_equal_masses():
     control = cb.suite(
         17, "curvature", 0.0, cases=("CB6", "CB7", "CB8", "CB9"), me=1.0, kperp=0.2, shear=0.0
     )
-    assert all(control["checks"].values()), control["checks"]
+    failed = {k for k, passed in control["checks"].items() if not passed}
+    assert failed == _dispersion_failures("edge")
+    edge = next(r for r in control["rows"] if r.get("mode") == "edge")
+    assert edge["harmonic"] == 8 and edge["kpar_physical"] == pytest.approx(0.8)
     assert control["rows"][0]["peak_charge"] < 1e-10
     assert not any(row.get("mode") == "null" for row in control["rows"])
     pair = next(r for r in control["rows"] if r.get("parents") == "pair")
     assert pair["zonal"]["high"] < 1e-24
     assert pair["zonal"]["chi6"] == pytest.approx(np.sin(np.pi / 17) ** 6)
+
+
+def test_checkerboard_transit_roundoff():
+    def report(ns, error):
+        row = {"case": "CB4", "blocks": 1, "c": 1, "transit_error": error}
+        row.update({name: {"high": 0.0} for name in ("g", "phi", "apar")})
+        return {"ns": ns, "rows": [row]}
+
+    coarse = report(16, 1e-14)
+    assert all(cb.refinement(coarse, report(32, 1e-13)).values())
+    assert not all(cb.refinement(coarse, report(32, 1e-11)).values())
+
+
+def test_checkerboard_growing_edge():
+    from verification import wave_theory
+    from verification.checkerboard_theory import growing_drift
+
+    me = 0.000272
+    point = wave_theory.model("K7", k=0.25)
+    point = replace(point, adiabatic=0.0, species=(*point.species, (me, -1, 1, 1, 0, 0)))
+    kpar = 0.1 * np.sqrt(me) * 18
+    count, root, electron = growing_drift(point, kpar)
+    assert count == 1
+    assert root == pytest.approx(0.978434577 + 0.475829749j)
+    assert electron == pytest.approx(-0.33575871 - 0.40746531j)
+
+
+def test_checkerboard_contour_near_floor():
+    from verification import kinetic_checkerboard as kc
+    from verification import wave_theory
+
+    p = wave_theory.model("K7", k=0.25)
+    p = replace(p, adiabatic=0.0, species=(*p.species, (0.04, -1, 1, 1, 0, 0)))
+    edge = kc._continuum(p, 0.32)
+    assert edge["count"] == 1
+    assert edge["gamma"] == pytest.approx(0.04134376094)
+    stable = kc._continuum(p, 0.4)
+    assert stable == {"count": 0, "floor": 0.04}
+    row = {"case": "CB7", "mode": "edge", "high": 1, "errors": {}, "continuum_physical": stable}
+    for gamma in (0.03, 0.04, 0.05):
+        branch = {"gamma": gamma, "omega": 1.0, "electron_charge": [1.0, 0.0]}
+        row.update(
+            branch,
+            gaussian_effective={"unresolved": "no isolated root"},
+            physical=branch,
+            gaussian_physical={**branch, "gamma": 0.0907},
+            continuum_effective=stable,
+        )
+        assert all(cb.assess([row], 0).values()) == (gamma < 0.04)
+
+
+def test_checkerboard_competing_roots():
+    # prescribe two unstable conjugate pairs through partial fractions
+    poles = np.array([-3.0, -1.0, 1.0, 3.0])
+    expected = np.array([1.0 + 0.5j, -1.0 + 0.4j])
+    residues = np.array(
+        [-np.prod(abs(p - expected) ** 2) / np.prod(p - poles[poles != p]) for p in poles]
+    )
+    np.testing.assert_allclose(growing_roots(poles, residues), expected, atol=1e-12, rtol=0)
+    with pytest.raises(ValueError, match="No growing root"):
+        growing_roots(poles, abs(residues))
+
+
+def test_checkerboard_physical_dispersion(monkeypatch, capsys):
+    args = ["checkerboard", "--ns", "32", "--cases", "CB7", "--me", "0.0002724486"]
+    monkeypatch.setattr("sys.argv", args)
+    assert cb.main() == 1
+    report = json.loads(capsys.readouterr().out)
+    failed = {k for k, passed in report["checks"].items() if not passed}
+    assert failed == _dispersion_failures("null", "edge")
+    modes = {r["mode"]: r for r in report["rows"]}
+    null = modes["null"]
+    assert null["gamma"] == pytest.approx(modes["constant"]["gamma"])
+    assert null["harmonic"] == 16
+    assert null["physical"]["gamma"] == pytest.approx(0.42367, abs=1e-5)
+    assert null["physical"]["omega"] == pytest.approx(1.07330, abs=1e-5)
+    assert abs(complex(*null["physical"]["electron_charge"])) == pytest.approx(0.4714, abs=1e-4)
+    assert null["continuum_physical"]["gamma"] == pytest.approx(0.424390573)
+    assert null["gaussian_physical"]["gamma"] == pytest.approx(0.42438, abs=1e-5)
+
+
+def test_checkerboard_velocity_grid(monkeypatch, capsys):
+    args = ["checkerboard", "--ns", "12", "--cases", "CB7", "--nvpar", "24", "--nmu", "16"]
+    monkeypatch.setattr("sys.argv", args)
+    assert cb.main() == 1
+    rows = json.loads(capsys.readouterr().out)["rows"]
+    assert rows and all((r["grid"]["nvpar"], r["grid"]["nmu"]) == (24, 16) for r in rows)
+    assert all(r["errors"]["eigenpair"] < 1e-10 for r in rows)
 
 
 def test_checkerboard_kinetic_failure(monkeypatch):
