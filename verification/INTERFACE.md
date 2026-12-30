@@ -80,4 +80,4 @@ The command exits with one if an identity is broken or a grid is unresolved, and
 
 ## Outside this interface
 
-The campaigns that run GENE, CGYRO and GKW (`kinetic`, `collisions`, `electromagnetic`, `zonal_gam` and `reports`) are still in this package. They belong in `workflows/`, and their analytic roots stay here. This is a separate change.
+`kinetic.py`, `electromagnetic.py`, `zonal_gam.py` and `collisions.py` produce the scans of the [validation notebooks](../notebooks/validation/README.md) and keep their own commands. They run gyaradax and GKW. `reports/` compares saved traces of these codes, GENE and CGYRO with theory. The suite uses their analytic formulas. Z1 to Z4, C1, S1 and S2 are not registered as suite cases.
