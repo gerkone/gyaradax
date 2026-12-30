@@ -21,6 +21,7 @@ from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.prepare import _initial_state, gk_init, prepare_solver
 from gyaradax.solver.rk4 import gksolve
 from tests.support.cases import rel_l2
+from tests.support.sbp import _state
 from tests.support.sharding import collective_sizes
 
 pytestmark = pytest.mark.multi_device
@@ -189,6 +190,43 @@ def test_sbp_communication_bound(axis):
     hlo = compiled.as_text()
     for op in ("collective-permute", "all-to-all", "all-gather", "all-reduce"):
         assert max(collective_sizes(hlo, op), default=0) <= limit, op
+
+
+@pytest.mark.parametrize("model", ["kinetic", "adiabatic"])
+def test_sharded_projected_curvature(model):
+    """Compare recomputed CFL, stage and carried RK4 steps across velocity shards."""
+    kinetic = model == "kinetic"
+    nsp = 2 if kinetic else 1
+    if jax.device_count() < 4 * nsp:
+        pytest.skip(f"needs {4 * nsp} devices")
+    geom = _geometry(4)
+    params = _params("frozen", model, "b" if kinetic else "es", kinetic)
+    distributed = replace(params, n_gpus_sp=nsp, n_gpus_mu=2, n_gpus_vp=2)
+    single = prepare_solver(geom, params, curvature_weight=0.2)
+    sharded = prepare_solver(geom, distributed, curvature_weight=0.2)
+    pre, coeff = single.pre, sharded.pre
+    factors = coeff.sbp.projected
+    assert factors.profile.addressable_shards[0].data.shape[0] == 4
+    profiles = 1 + int(params.nlapar)
+    assert factors.basis.addressable_shards[0].data.shape[:3] == (1, profiles, 2)
+    if not kinetic:
+        assert factors.surface.is_fully_replicated and factors.surface_root.is_fully_replicated
+    np.testing.assert_allclose(coeff.linear_dt_limit, pre.linear_dt_limit, rtol=1e-12)
+    df = 1e-4 * _state(pre)
+    expected = single.ops.linear_stage(df, single.geometry, params)[0]
+    local = sharding.shard_df(df, sharded.ops.mesh, sharded.grid)
+
+    def stage(x, tables):
+        return create_ops(tables, distributed).linear_stage(x, sharded.geometry, distributed)[0]
+
+    compiled = jax.jit(stage).lower(local, coeff).compile()
+    assert rel_l2(compiled(local, coeff), expected) < 1e-13
+    plane = df.nbytes // np.prod(df.shape[-2:])
+    assert max(collective_sizes(compiled.as_text(), "all-gather"), default=0) <= plane
+    ref = single.run(single.initialize()._replace(df=df), steps=2)
+    result = sharded.run(sharded.initialize()._replace(df=local), steps=2)
+    assert rel_l2(result.state.df, ref.state.df) < 1e-13
+    assert rel_l2(result.phi, ref.phi) < 1e-13
 
 
 def test_velocity_sharded_stage_gradient():

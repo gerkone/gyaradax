@@ -26,6 +26,7 @@ from gyaradax.core.params import GKParams
 from gyaradax.core.state import GridCoefficients, SpeciesCoefficients, StreamingTables
 from gyaradax.operators.collisions import collision_term, collisions_on
 from gyaradax.operators.fields import g_to_f, stage_fields, stage_moments
+from gyaradax.operators.sbp_curvature import curvature_rate
 from gyaradax.operators.sbp_origin import origin_rate
 from gyaradax.operators.sbp_parallel import sbp_parallel_rhs
 
@@ -42,6 +43,8 @@ class JAXOps(LinearStencils, SolverOps):
     def plan(self, dg, params: GKParams) -> ExecutionPlan:
         pre = self.pre
         diagnostics = []
+        if pre.sbp is not None and pre.sbp.projected is not None:
+            diagnostics.append("Projected curvature uses explicit row weights on regular modes.")
         if params.execution.linear_arith is LinearArithmetic.DS:
             diagnostics.append("Double-single arithmetic requires CUDA. JAX uses FP64.")
         if params.execution.fused_linear:
@@ -292,6 +295,9 @@ class JAXOps(LinearStencils, SolverOps):
         )
         if pre.sbp is not None:
             total += sbp_parallel_rhs(df, phi, bpar, params, pre, moments, mesh=self.mesh)
+            if pre.sbp.projected is not None:
+                dg = df if apar is None else df - pre.fields.g2f_factor * apar
+                total += curvature_rate(dg, pre.sbp, pre.sbp.projected)
             origin = 0
             if pre.origin is not None:
                 origin = origin_rate(df, params, pre.origin)[..., None, None]

@@ -142,7 +142,7 @@ def test_sbp_cuda_selection(monkeypatch, backend):
     monkeypatch.setattr(library, "register_ffi", lambda: None)
     from gyaradax.backends._cuda import CUDAOps
 
-    pre = SimpleNamespace(sbp=object(), native=None)
+    pre = SimpleNamespace(sbp=SimpleNamespace(projected=None), native=None)
     ops = backends.create_ops(pre, GKParams(backend=backend, parallel_closure="sbp_4_2_linked"))
     assert isinstance(ops, CUDAOps)
     assert ops.pre is pre

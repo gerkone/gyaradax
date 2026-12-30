@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from typing import assert_never
-from gyaradax.core.config import Native, SBP, SBPOrigin, LinearArithmetic, Backend
+from gyaradax.core.config import Native, SBP, SBPDamping, SBPOrigin, LinearArithmetic, Backend
 from typing import Dict, Tuple
 
 import jax
@@ -218,7 +218,7 @@ def _linear_coefficients(geometry: Dict[str, jnp.ndarray], params: GKParams) -> 
     return pre
 
 
-def stage_coefficients(geometry, params) -> GKPre:
+def stage_coefficients(geometry, params, *, curvature_weight=None) -> GKPre:
     """Prepare a stage on its velocity mesh, including concrete SBP factors."""
     from gyaradax.sharding import (
         build_mesh,
@@ -229,6 +229,16 @@ def stage_coefficients(geometry, params) -> GKPre:
 
     mesh = build_mesh(params.execution)
     scheme = params.numerics.parallel
+    if curvature_weight is not None and (
+        not isinstance(scheme, SBP)
+        or scheme.damping is not SBPDamping.CURVATURE
+        or scheme.origin is not SBPOrigin.FROZEN
+        or params.execution.backend is not Backend.JAX
+    ):
+        raise ValueError(
+            "curvature_weight requires backend='jax', sbp_damping='curvature' and "
+            "sbp_origin='frozen'"
+        )
     if not isinstance(scheme, SBP):
         if mesh is not None:
             return sharded_coefficients(geometry, params, mesh)
@@ -240,7 +250,7 @@ def stage_coefficients(geometry, params) -> GKPre:
             "Linked SBP requires concrete coefficients. Call linear_precompute outside jit or "
             "vmap and pass the result as pre, or set parallel_closure='native'."
         )
-    sbp = precompute_sbp_parallel(geometry, params, pre)
+    sbp = precompute_sbp_parallel(geometry, params, pre, curvature_weight=curvature_weight)
     if scheme.origin == SBPOrigin.CONSTRAINED:
         sbp = replace(sbp, origin=precompute_sbp_origin(geometry, params, pre))
     pre = replace(pre, sbp=sbp)
@@ -249,11 +259,13 @@ def stage_coefficients(geometry, params) -> GKPre:
     return shard_coefficients(pre, mesh, grid_shape_from(params, geometry))
 
 
-def linear_precompute(geometry: Dict[str, jnp.ndarray], params: GKParams) -> GKPre:
+def linear_precompute(
+    geometry: dict[str, jnp.ndarray], params: GKParams, *, curvature_weight=None
+) -> GKPre:
     """Build and cache stage coefficients and their RK4 limit for a run."""
     from gyaradax.solver.cfl import linear_stability_limit
 
-    pre = stage_coefficients(geometry, params)
+    pre = stage_coefficients(geometry, params, curvature_weight=curvature_weight)
     limit = linear_stability_limit(geometry, params, pre)
     return replace(pre, linear_dt_limit=limit)
 
