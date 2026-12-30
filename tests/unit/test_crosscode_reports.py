@@ -1,6 +1,7 @@
-"""Contract checks for the archived comparison estimators and trace readers."""
+"""Contract checks for the archived comparison estimators, trace readers and the STEP pilot."""
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -157,3 +158,108 @@ def test_checkpoint_row_requires_unique_matching_time(tmp_path):
     clock.write_text("0.02\n0.02\n")
     with pytest.raises(ValueError, match="found 2"):
         checkpoint_row(tmp_path, 0.02)
+
+
+def test_energy_residual_roundoff():
+    from gyaradax.diagnostics.diag import ModeData, mode_residuals
+
+    def observe(x, y):
+        return ModeData((x,), (x,), (y,), {})
+
+    x = np.ones(2)
+    state = observe(x, x)
+    for delta in (np.finfo(float).eps, 1e-4):
+        offset = delta * np.array([1.0, -1.0])
+        rate = observe(x + offset, x - offset)
+        _, errors = mode_residuals(state, rate, (1.0,))
+        assert float(errors["energy"]) == (0 if delta < 1e-10 else np.inf)
+
+
+@pytest.mark.parametrize("tolerance,passed", [(None, None), (0.01, False), (0.1, True)])
+def test_step_extended_mode(monkeypatch, tmp_path, tolerance, passed):
+    from workflows.comparisons import step_pilot as step
+
+    cfg = step.OmegaConf.create({"grid": {"nkx": 3}, "geometry": {}})
+    monkeypatch.setattr(step, "compute_geometry_from_config", lambda c: {"kxmax": 1})
+    monkeypatch.setattr(step, "gkparams_from_config", lambda c: None)
+    monkeypatch.setattr(step, "prepare_solver", lambda g, p: None)
+
+    def estimate(df):
+        assert df.shape == (5, 2)
+        return 1j, {"energy": 0.02, "phi": 0.0}
+
+    monkeypatch.setattr(step, "mode_estimator", lambda solver, rate: estimate)
+    units = SimpleNamespace(rate=1)
+    assert step.check_extended_mode(cfg, np.ones((3, 2)), 5, units, tmp_path, tolerance) is passed
+    assert json.loads((tmp_path / "extended-mode.json").read_text())["passed"] is passed
+
+
+def test_step_default_config_roundtrip(monkeypatch, tmp_path):
+    from workflows.comparisons import step_pilot as step
+
+    def save(args):
+        _, _, cfg = step.configuration(args)
+        step.OmegaConf.save(cfg, args.output / "config.yaml")
+        return False, None
+
+    monkeypatch.setattr(step, "run", save)
+    assert step.main(["hybrid", str(tmp_path), "--windows", "1"]) == 0
+    cfg = step.OmegaConf.load(tmp_path / "config.yaml")
+    assert step.gkparams_from_config(cfg).parallel_closure == "sbp_4_2_linked"
+
+
+@pytest.mark.parametrize("turns,grid", [(65, []), (4, ["--grid", "9", "3", "8", "4"])])
+def test_step_invalid_chain_before_setup(monkeypatch, tmp_path, turns, grid):
+    from workflows.comparisons import step_pilot as step
+
+    monkeypatch.setattr(step, "prepare_solver", lambda *args: pytest.fail("unexpected setup"))
+    path = tmp_path / "pilot"
+    with pytest.raises(ValueError, match="--check-turns"):
+        step.main(["mtm", str(path), "--windows", "1", "--check-turns", str(turns), *grid])
+    assert not path.exists()
+
+
+def test_step_exit_status(monkeypatch, tmp_path):
+    from workflows.comparisons import step_pilot as step
+
+    args = ["hybrid", str(tmp_path), "--windows", "5"]
+    required = [*args, "--mode-tolerance", "0.01"]
+    wide = [*required, "--check-turns", "5"]
+
+    def incomplete(args):
+        assert args.parallel_closure == "sbp_4_2_linked"
+        return False, None
+
+    monkeypatch.setattr(step, "run", incomplete)
+    assert step.main(args) == 0
+    assert step.main(required) == 1
+    monkeypatch.setattr(step, "run", lambda args: (True, None))
+    assert step.main(required) == 0
+    monkeypatch.setattr(step, "run", lambda args: (True, False))
+    assert step.main(wide) == 1
+    monkeypatch.setattr(step, "run", lambda args: (True, True))
+    assert step.main(wide) == 0
+
+
+def test_mode_residual_detects_magnetic_cancellation():
+    from gyaradax.diagnostics.diag import ModeData, mode_residuals
+    from workflows.comparisons.step import mode_window
+
+    def observe(x):
+        f = x * np.array([1e-10, 1.0])
+        return ModeData((x,), (f,), (f,), {"apar": x[:1], "phi": x[1:]})
+
+    state = observe(np.array([1.0, 0.0]))
+    rate = observe(np.array([1j, 1e-5]))
+    value, residuals = mode_residuals(state, rate, (1.0,))
+    assert complex(value) == pytest.approx(1j)
+    assert float(residuals["mixed"]) < 5e-4
+    assert float(residuals["energy"]) == pytest.approx(1 / np.sqrt(2))
+    assert float(residuals["physical"]) > 0.99
+    assert float(residuals["phi"]) == 1
+    assert float(residuals["apar"]) == 0
+    errors = list(map(float, residuals.values()))
+    assert mode_window("mtm", (0, 1), 1j, 1j, errors, 5e-4, 4) == (True, 0)
+    assert mode_window("mtm", (0, 1), 1j, 1j, [0], 5e-4, 4) == (True, 5)
+    assert mode_window("hybrid", (0, 1), 1j, 1j, [0], 5e-4, 4) == (False, 0)
+    assert mode_window("hybrid", (1, 0), 1j, 1.01j, [0], 5e-4, 4) == (True, 0)
