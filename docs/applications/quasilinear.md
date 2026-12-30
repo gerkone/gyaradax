@@ -86,7 +86,7 @@ A record holds the rule, its `options` and the fitted `parameters` per electron 
 
 ## In TORAX
 
-`ql-gyx` ({doc}`torax`) runs this model at a few radii of a TORAX simulation. The figure is [the iterhybrid example](torax.md#evolved-profiles): `sat2` with kinetic electrons at 8 radii on the `kinetic` grid, against QLKNN and TGLF, each restarted from the QLKNN solution at t = 20 s.
+`ql-gyx` ({doc}`torax`) runs this model at a few radii of a TORAX simulation. The figure is [the iterhybrid example](torax.md#evolved-profiles): `sat2` with kinetic electrons at 8 radii on the `kinetic_linear` grid, against QLKNN and TGLF, each restarted from the QLKNN solution at t = 20 s.
 
 ![iterhybrid with ql-gyx, QLKNN and TGLF](figures/torax_iterhybrid_sat2.png)
 

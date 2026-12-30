@@ -65,7 +65,7 @@ Any other TORAX config uses the models the same way, after `import gyaradax.tran
 
 The figure shows iterhybrid with three transport models. The top row has the profiles, the bottom row the turbulent coefficients TORAX received.
 
-- `ql-gyx` with `sat2`, kinetic electrons and the 8 radii above, on the `kinetic` grid (191 kx) with constants fitted on that grid.
+- `ql-gyx` with `sat2` and the settings above, except that the first call took 200 $R/v_{th}$ instead of 500 before measuring.
 - QLKNN as shipped by TORAX.
 - TORAX's `tglf` model with the TGLF settings of UKAEA's `MultiMachineHyper_1Aug25` surrogate ({doc}`Zanisi et al. 2025 <../references>`). TORAX's defaults are different (SAT0), so the settings go into the model's config:
 
@@ -78,9 +78,7 @@ The figure shows iterhybrid with three transport models. The top row has the pro
 
 ![iterhybrid with ql-gyx, QLKNN and TGLF](figures/torax_iterhybrid_sat2.png)
 
-Each run restarts from the QLKNN solution at t = 20 s, where the profiles are stationary, and is shown at its last time. Over the last 2 s of each run the temperatures and the density change by less than 1 %, and the fusion gain by 0.05 % (QLKNN), 0.2 % (TGLF) and 1.9 % (`ql-gyx`).
-
-The `ql-gyx` run differs from the example in two more ways. It used earlier versions of `sat2` up to t = 35.5 s and this one from there to t = 41 s. Its linear solves stopped once the growth rates had converged, tested for each ky separately, instead of running for a fixed time.
+Each run restarts from the QLKNN solution at t = 20 s, where the profiles are stationary, and is shown at its last time. Over the last 2 s the temperatures and the density change by less than 0.2 % with QLKNN and TGLF and by less than 2 % with `ql-gyx`, and the fusion gain by 0.05 % (QLKNN), 0.2 % (TGLF) and 2.5 % (`ql-gyx`). With `ql-gyx` the safety factor on axis is not stationary yet: it changes by 14 % over the same 2 s.
 
 To run the example from the same state, run QLKNN to t = 20 s first, then restart `ql-gyx` from its output. With fewer GPUs than radii the radii share them.
 
