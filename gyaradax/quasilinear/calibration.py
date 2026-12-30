@@ -1,9 +1,9 @@
 """The bundled weight sets in `weights/`, one per grid preset of the linear solve.
 
-A weight set is a JSON file keyed by rule. A record holds ``rule``, ``electrons`` ("kinetic"), ``weights`` ("kx_chain0",
-the QL weights on the kx = 0 chain) and ``parameters``: for ``sat2`` the keyword arguments of
-:func:`~gyaradax.quasilinear.gyx.ql_flux_gyx` (SAT2's constants ``b0``, ``b1``, ``b2``, ``b3``, ``cz2``, ``cky`` and
-``dky_fit``, the k_theta rho_ref spacing of the ky grid of the fit), for ``canonical`` the amplitude ``cn``.
+A weight set is a JSON file keyed by rule. A record holds ``rule``, ``electrons`` ("kinetic") and ``parameters``: for
+``sat2`` the keyword arguments of :func:`~gyaradax.quasilinear.gyx.ql_flux_gyx` (SAT2's constants ``b0``, ``b1``,
+``b2``, ``b3``, ``cz2``, ``cky`` and ``dky_fit``, the k_theta rho_ref spacing of the ky grid of the fit), for
+``canonical`` the amplitude ``cn``. Both are fitted with the QL weights on the kx = 0 chain.
 """
 
 import functools

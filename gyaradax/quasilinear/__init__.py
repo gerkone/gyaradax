@@ -14,8 +14,6 @@ from .linear_pipeline import linear_from_fds
 from .point_eval import nl_at_point, ql_at_point
 from .rules import (
     RULES,
-    RULES_WITH_DLNPDR,
-    RULES_WITH_KTHNORM,
     dlnpdr_tglf,
     geom_sat2_factors,
     k_perp_eff_squared,
@@ -23,7 +21,6 @@ from .rules import (
     ql_flux,
     ql_flux_per_species,
     ql_flux_sat0,
-    ql_flux_sat2,
 )
 
 __all__ = [
@@ -31,11 +28,8 @@ __all__ = [
     "ql_flux_gyx",
     "sat2_intensity",
     "RULES",
-    "RULES_WITH_DLNPDR",
-    "RULES_WITH_KTHNORM",
     "ql_flux",
     "ql_flux_sat0",
-    "ql_flux_sat2",
     "ql_flux_per_species",
     "dlnpdr_tglf",
     "geom_sat2_factors",

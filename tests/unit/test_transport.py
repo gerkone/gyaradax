@@ -113,7 +113,7 @@ def test_bundled_weight_sets(preset, nkx, tmp_path):
     model = build(kinetic=True, grid_preset=preset)
     args = model._rule_args()
     assert model.rule == "sat2" and model.calibration == str(path) and args["cn"] == 1.0 and model.nkx == nkx
-    assert args["rule_options"] == {**calibration.parameters(cal, "kinetic"), "weights": "kx_chain0", "dky": model.krhomax / (model.nky - 1)}
+    assert args["rule_options"] == {**calibration.parameters(cal, "kinetic"), "dky": model.krhomax / (model.nky - 1)}
     canonical = build(kinetic=True, grid_preset=preset, rule="canonical")
     assert canonical._rule_args() == dict(rule_options={}, cn=calibration.load("canonical", path)["parameters"]["cn"])
     assert build(kinetic=True, grid_preset=preset, rule="canonical", cn=2.0).cn == 2.0

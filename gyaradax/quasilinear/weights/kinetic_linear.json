@@ -2,7 +2,6 @@
  "sat2": {
   "rule": "sat2",
   "electrons": "kinetic",
-  "weights": "kx_chain0",
   "parameters": {
    "b0": 0.2693925007009575,
    "b1": 4.245968426595564,
@@ -16,7 +15,6 @@
  "canonical": {
   "rule": "canonical",
   "electrons": "kinetic",
-  "weights": "kx_chain0",
   "parameters": {
    "cn": 5.617703251487504
   }

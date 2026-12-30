@@ -88,7 +88,7 @@ cal = calibration.load("sat2", path)                    # or "canonical"
 calibration.parameters(cal, "kinetic")                  # {"b0": ..., "b1": ..., "b2": ..., "b3": ..., "cz2": ..., "cky": ..., "dky_fit": ...}
 ```
 
-A weight set is a JSON file keyed by rule. A record holds the rule, the electron model it was fitted for, the weights it was fitted with (the $\theta_0 = 0$ chain) and its `parameters`. Each set has a `sat2` and a `canonical` record. A record belongs to its rule, its weights and the resolution of the linear runs, so `ql-gyx` takes the set of its grid preset, and a grid without one needs its own set (`calibration`). There are no constants for adiabatic electrons: `calibration.parameters(cal, "adiabatic")` raises, and an adiabatic run takes `canonical` or `sat0` with an explicit `cn`, or its own weight set. A fit must call the rule itself: a separate implementation, such as a numpy copy with another gate, gives different constants.
+A weight set is a JSON file keyed by rule. A record holds the rule, the electron model it was fitted for and its `parameters`. Each set has a `sat2` and a `canonical` record, both fitted with the weights on the $\theta_0 = 0$ chain. A record belongs to its rule and the resolution of the linear runs, so `ql-gyx` takes the set of its grid preset, and a grid without one needs its own set (`calibration`). There are no constants for adiabatic electrons: `calibration.parameters(cal, "adiabatic")` raises, and an adiabatic run takes `canonical` or `sat0` with an explicit `cn`, or its own weight set. A fit must call the rule itself: a separate implementation, such as a numpy copy with another gate, gives different constants.
 
 ## In TORAX
 

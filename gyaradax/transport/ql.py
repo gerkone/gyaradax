@@ -61,7 +61,7 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
     def _rule_args(self):
         if self.rule in point_eval.RULES_GYX:
             cal = calibration.load(self.rule, self.calibration)
-            options = {**calibration.parameters(cal, "kinetic" if self.kinetic else "adiabatic"), "weights": cal["weights"],
+            options = {**calibration.parameters(cal, "kinetic" if self.kinetic else "adiabatic"),
                        "dky": self.krhomax / (self.nky - 1)}
             return dict(rule_options={**options, **dict(self.rule_options)}, cn=self.cn)
         return dict(rule_options=dict(self.rule_options), cn=self.cn)

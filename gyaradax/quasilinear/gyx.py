@@ -20,22 +20,18 @@ import jax.numpy as jnp
 
 from . import rules as R
 
-CHANNELS = ("Qi", "Qe", "Gamma")
 CONSTANTS = ("b0", "b1", "b2", "b3", "cz2", "cky")
 # TGLF's single-mode values (gyaradax keeps one mode per ky)
 TGLF = dict(b0=0.76, b1=1.22, b2=3.74, b3=1.0, cz2=1.05, cky=3.0)
-GEOMETRY = ("grad_r0", "gq", "sat_geo1", "sat_geo2", "bt0_bgeo0")
 
 
-def sat2_intensity(growth_rate, ky, dlnpdr, geo, b0, b1, b2, b3, cz2, cky, kymin=None, kycut=None, eps=1e-30):
-    """SAT2's intensity per ky on ``ky`` in k_theta rho_ref. ``geo`` holds :data:`GEOMETRY`; ``kymin`` and ``kycut`` are
-    the zonal-mixing window (gyaradax's, 0.346 and 1.131 times grad_r0, when None)."""
+def sat2_intensity(growth_rate, ky, dlnpdr, geo, b0, b1, b2, b3, cz2, cky, eps=1e-30):
+    """SAT2's intensity per ky on ``ky`` in k_theta rho_ref. ``geo`` holds the factors of
+    :func:`~gyaradax.quasilinear.rules.geom_sat2_factors`."""
     g0 = geo["grad_r0"]
     ghat = jnp.maximum(growth_rate, 0.0)
-    kymin = R._SAT2_KYMIN * g0 if kymin is None else kymin
-    kycut = R._SAT2_KYCUT * g0 if kycut is None else kycut
-    kymax, vzf, jmax = R._zonal_mixing(ky, ghat, eps, kycut=kycut, kymin=kymin)
-    ge = R._gamma_kymix(ky, ghat, kymax, vzf, jmax, 1.0, eps, cz2=cz2, cky=cky)
+    kymax, vzf, jmax = R._zonal_mixing(ky, ghat, eps, kycut=R._SAT2_KYCUT * g0, kymin=R._SAT2_KYMIN * g0)
+    ge = R._gamma_kymix(ky, ghat, kymax, vzf, jmax, eps, cz2=cz2, cky=cky)
     kc = b0 * kymax
     kxw = jnp.where(ky < kc, kc / g0, kc / g0 + b1 * (ky - kc) * geo["gq"])
     d1 = geo["bt0_bgeo0"] ** 4 / g0

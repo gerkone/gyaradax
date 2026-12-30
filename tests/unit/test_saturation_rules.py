@@ -208,79 +208,48 @@ class TestRuleZoo:
         assert np.any(np.asarray(grad) != 0.0)
 
 
+def gyx_flux(spec, dlnpdr=6.0, flux_sign=1.0):
+    """Qi of the sat2 rule on a synthetic spectrum, with TGLF's constants."""
+    from gyaradax.quasilinear.gyx import TGLF, ql_flux_gyx
+
+    w = flux_sign * jnp.sum(spec["flux_kxy"], axis=0) / jnp.maximum(jnp.sum(spec["phi2_kxy"], axis=0), 1e-30)
+    return ql_flux_gyx(spec["growth_rate"], jnp.stack([w, w, w]), spec["krho"], dlnpdr, 1.3, GEO, 0.2, **TGLF, dky_fit=0.2)[0]
+
+
 class TestRuleSpecifics:
-    def test_sat2_exb_shift_suppresses_and_is_off_by_default(self):
-        """The shift is TGLF's ExB kx0_e, zero without rotation (tglf_geometry.f90:59)."""
-        spec = synthetic_spectrum()
-        args = (spec["growth_rate"], spec["phi2"], spec["phi2_kxy"], spec["flux_kxy"],
-                spec["krho"], spec["kxrh"], spec["little_g"], spec["ds"])
-        q_default = float(call_rule(RULES["sat2"], spec))
-        assert float(RULES["sat2"](*args, kx0_e=0.0)) == pytest.approx(q_default)
-        # with ExB shear the 1/(1+ay*kx^2) factor bites
-        assert float(RULES["sat2"](*args, kx0_e=0.5)) < q_default
-
-    def test_sat2_ignores_the_eigenmode_kx_centroid(self):
-        """Shifting |phi|^2(kx) must not act as an ExB shift; it is not one."""
-        spec = synthetic_spectrum()
-        shifted = dict(spec)
-        shifted["phi2_kxy"] = jnp.roll(spec["phi2_kxy"], NKX // 4, axis=0)
-        # the centroid moves, but only through kperp2_eff, not the shift term
-        q0 = float(call_rule(RULES["sat2"], spec, kx0_e=0.0))
-        q1 = float(call_rule(RULES["sat2"], shifted, kx0_e=0.0))
-        assert np.isfinite(q0) and np.isfinite(q1)
-
     def test_sat2_is_quadratic_in_growth_rate(self):
-        """SAT2 intensity is the SQUARE of gamma/<kperp^2>; canonical is linear."""
+        """SAT2's intensity is quadratic in the growth rate; canonical is linear."""
         spec = synthetic_spectrum()
-        doubled = dict(spec)
-        doubled["growth_rate"] = spec["growth_rate"] * 2.0
-        r_sat2 = float(call_rule(RULES["sat2"], doubled)) / float(call_rule(RULES["sat2"], spec))
+        doubled = dict(spec, growth_rate=spec["growth_rate"] * 2.0)
+        assert float(gyx_flux(doubled)) == pytest.approx(4.0 * float(gyx_flux(spec)), rel=1e-10)
         r_can = float(call_rule(ql_flux, doubled)) / float(call_rule(ql_flux, spec))
         # the stability gate is not fully open at the smallest gamma
-        assert 3.9 < r_sat2 < 4.5
         assert 1.9 < r_can < 2.2
 
-    def test_rules_trace_under_vmap_with_rule_options(self):
-        """The TORAX plugin vmaps the rule over radii and passes rule_options
-        as ordinary kwargs, so no rule may branch on one of their VALUES.
-        Every tracer bug that reached the ITER run got through because the
-        tests only ever called the rules directly."""
-        import inspect
-
-        import jax
-        from gyaradax.quasilinear.rules import ql_flux_sat2
-
-        sig = set(inspect.signature(ql_flux_sat2).parameters)
-        spec = {k: v for k, v in synthetic_spectrum().items() if k in sig}
-        base = dict(cn=1.0, dlnpdr=8.0, kthnorm=3.8, grad_r0=1.0, gq=0.83)
+    def test_sat2_traces_under_vmap(self):
+        """The TORAX plugin vmaps the rule over radii, so it may not branch on a traced value."""
+        spec = synthetic_spectrum()
 
         def one(d):
-            return ql_flux_sat2(**{**base, "dlnpdr": d}, **spec)
+            return gyx_flux(spec, dlnpdr=d)
 
         out = np.asarray(jax.vmap(one)(jnp.array([6.0, 8.0, 12.0])))
-        assert out.shape == (3,) and np.all(np.isfinite(out))
+        assert out.shape == (3,) and np.all(np.isfinite(out)) and np.all(out > 0)
         assert np.isfinite(float(jax.grad(one)(8.0)))
+        grad = np.asarray(jax.grad(lambda g: gyx_flux(dict(spec, growth_rate=g)))(spec["growth_rate"]))
+        assert np.all(np.isfinite(grad)) and np.any(grad != 0.0)
 
     def test_sat2_zero_flux_stays_exactly_zero(self):
         """The eps floor must not turn a stable spectrum into a tiny flux."""
         spec = synthetic_spectrum()
         spec["growth_rate"] = jnp.full_like(spec["growth_rate"], -1.0)
-        q = float(call_rule(RULES["sat2"], spec))
-        assert q == 0.0, f"stable spectrum gave {q}"
+        assert float(gyx_flux(spec)) == 0.0
 
     def test_sat2_preserves_the_sign_of_the_flux(self):
-        """A per-species particle flux can be negative (inward pinch); the
-        rule must not clip it, or ql_flux_per_species stops summing."""
-        spec = dict(synthetic_spectrum())
-        spec["flux_kxy"] = -spec["flux_kxy"]
-        q = float(call_rule(RULES["sat2"], spec))
-        assert q < 0.0, f"gave {q}, sign lost"
-
-    def test_sat2_kperp_floor_no_blowup(self):
+        """A particle flux can be negative (inward pinch); the rule must not clip it."""
         spec = synthetic_spectrum()
-        spec["phi2"] = jnp.zeros_like(spec["phi2"])
-        q = float(call_rule(RULES["sat2"], spec))
-        assert np.isfinite(q)
+        assert float(gyx_flux(spec, flux_sign=-1.0)) == pytest.approx(-float(gyx_flux(spec)), rel=1e-12)
+        assert float(gyx_flux(spec)) > 0.0
 
 
 def synthetic_species_fluxes(spec, seed=1):
@@ -419,16 +388,9 @@ class TestDlnpdr:
         assert dlnpdr_tglf(100.0, 50.0, adiabatic=True) == pytest.approx(18.0)
 
     def test_sat2_scales_with_the_normalization(self):
-        """cnorm = 12/dlnpdr enters the intensity linearly, so the flux
-        scales with it."""
+        """cnorm = 12/dlnpdr enters the intensity linearly, so the flux scales with it."""
         spec = synthetic_spectrum()
-        q_off = float(call_rule(RULES["sat2"], spec))
-        q_on = float(RULES["sat2"](
-            spec["growth_rate"], spec["phi2"], spec["phi2_kxy"],
-            spec["flux_kxy"], spec["krho"], spec["kxrh"], spec["little_g"],
-            spec["ds"], dlnpdr=6.0,
-        ))
-        assert q_on == pytest.approx(q_off * (12.0 / 6.0), rel=1e-10)
+        assert float(gyx_flux(spec, dlnpdr=6.0)) == pytest.approx(2.0 * float(gyx_flux(spec, dlnpdr=12.0)), rel=1e-10)
 
 
 
@@ -454,7 +416,7 @@ def test_bundled_records_drive_their_rules(preset):
     path = calibration.bundled(preset)
     assert sorted(calibration.weight_set(str(path))) == ["canonical", "sat2"]
     cal = calibration.load("sat2", path)
-    assert cal["rule"] == "sat2" and cal["electrons"] == "kinetic" and cal["weights"] == "kx_chain0"
+    assert cal["rule"] == "sat2" and cal["electrons"] == "kinetic"
     assert sorted(cal["parameters"]) == sorted(CONSTANTS + ("dky_fit",))
     krho = jnp.linspace(0.0, 1.5, 32) / 1.3
     gamma = 0.3 * jnp.sin(jnp.pi * jnp.linspace(0.0, 1.0, 32))
@@ -503,7 +465,7 @@ def _rule_args(name, preset="kinetic_linear"):
     fitted = calibration.parameters(cal, "kinetic")
     if name == "canonical":
         return name, fitted["cn"], {}
-    return name, 1.0, {**fitted, "weights": cal["weights"], "dky": 1.5 / 31}
+    return name, 1.0, {**fitted, "dky": 1.5 / 31}
 
 
 @pytest.mark.parametrize("name", ["sat2", "canonical"])
@@ -531,33 +493,18 @@ def test_channels_share_one_intensity(name):
     np.testing.assert_allclose(fluxes(scaled), q * np.array([1.0, 2.0, -0.5]), rtol=1e-12)
 
 
-def test_generic_sat2_matches_the_gyx_rule():
-    from gyaradax.quasilinear.gyx import TGLF, ql_flux_gyx
-
-    spec = synthetic_spectrum()
-    kth, dl = 1.3, 6.0
-    w = jnp.sum(spec["flux_kxy"], axis=0) / jnp.maximum(jnp.sum(spec["phi2_kxy"], axis=0), 1e-30)
-    # unit geometry factor and level: the generic rule has neither
-    one = dict(grad_r0=1.0, gq=1.0, sat_geo1=1.0, sat_geo2=1.0, bt0_bgeo0=1.0)
-    gyx = ql_flux_gyx(spec["growth_rate"], jnp.stack([w, w, w]), spec["krho"], dl, kth, one, 1.0, **{**TGLF, "b2": 1.0}, dky_fit=1.0)
-    generic = call_rule(RULES["sat2"], spec, dlnpdr=dl, kthnorm=kth, gate_sharpness=None)
-    assert float(gyx[0]) > 0
-    np.testing.assert_allclose(float(gyx[0]), float(generic), rtol=1e-10)
-
-
 _KY = jnp.linspace(0.05, 2.0, 40)
 
 
 def _inferred_kymax(gamma, grad_r0):
     # below b0 kymax the intensity is (1 / kymax) (gamma grad_r0 / (b0 kymax ky))^2 at dlnpdr 12
     from gyaradax.quasilinear.gyx import TGLF, sat2_intensity
-    from gyaradax.quasilinear.rules import _SAT2_B0
 
     # geometry factor 1 below kycut (d1 sat_geo1 = 1) and level 1
     geo = dict(grad_r0=grad_r0, gq=1.0, sat_geo1=1.0, sat_geo2=1.0, bt0_bgeo0=grad_r0**0.25)
     i = np.asarray(sat2_intensity(gamma, _KY, 12.0, geo, **{**TGLF, "b2": 1.0}))
     g, k = float(gamma[0]), float(_KY[0])
-    return (grad_r0**2 * g**2 / (_SAT2_B0**2 * k**2 * i[0])) ** (1 / 3)
+    return (grad_r0**2 * g**2 / (TGLF["b0"] ** 2 * k**2 * i[0])) ** (1 / 3)
 
 
 @pytest.mark.parametrize("grad_r0", [1.0, 1.3])
@@ -578,7 +525,6 @@ def test_peak_search_reaches_tglf_kycut(grad_r0):
 def test_sat2_constants_are_tglf():
     from gyaradax.quasilinear import gyx, rules
 
-    assert (rules._SAT2_B0, rules._SAT2_B1, rules._SAT2_CZ2, rules._CKY) == (0.76, 1.22, 1.05, 3.0)
     assert gyx.TGLF == dict(b0=0.76, b1=1.22, b2=3.74, b3=1.0, cz2=1.05, cky=3.0)
     assert (rules._DLNPDR_FLOOR, rules._DLNPDR_CUTOFF) == (4.0, 18.0)
 
