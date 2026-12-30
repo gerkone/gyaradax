@@ -1325,6 +1325,8 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
 
 def slice_sbp_ky(sbp: SBPCoefficients[jax.Array], iky) -> SBPCoefficients[jax.Array]:
     """Restrict the precomputed operator and its physical face penalties to one ky."""
+    if sbp.active.shape[-1] == 1:
+        return sbp
 
     def plane(x):
         return None if x is None else jax.lax.dynamic_slice_in_dim(x, iky, 1, axis=-1)

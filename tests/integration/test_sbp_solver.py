@@ -17,7 +17,6 @@ from gyaradax.geometry import compute_geometry, geometry_from_geom_dat_and_input
 from gyaradax.operators.fields import g_to_f, stage_carry, projected_carry, stage_fields
 from gyaradax.operators.poisson import calculate_phi, parallel_moment, phi_from_moment
 from gyaradax.operators.precompute import (
-    _linear_coefficients,
     linear_precompute,
     stage_coefficients,
 )
@@ -42,7 +41,8 @@ from gyaradax.operators.sbp_parallel import (
     slice_sbp_ky,
 )
 from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
-from gyaradax.solver.krylov import slice_ky_geometry
+from gyaradax.solver.eigenvalue import eigensolve
+from gyaradax.solver.krylov import slice_ky_stage
 from gyaradax.solver.prepare import gk_init
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 from tests.support.cases import config_path
@@ -698,17 +698,50 @@ def test_em_ky_slice_stage(model, damping):
     g = _state(pre)
     full = ops.linear_stage(g, geom, params)[0]
     assert pre.sbp.damping is SBPDamping(damping)
-    sliced = jax.jit(slice_sbp_ky)
     for iky in range(g.shape[-1]):
-        block = slice_ky_geometry(geom, iky)
-        block.update(ixzero=pre.grid.ixzero, dvp=pre.grid.dvp, sgr_dist=pre.grid.sgr_dist)
-        coeff = _linear_coefficients(block, params)
-        coeff = replace(coeff, sbp=sliced(pre.sbp, iky))
+        block, coeff = slice_ky_stage(geom, params, pre, iky)
         assert coeff.sbp.damping is pre.sbp.damping
         assert coeff.sbp.skin_t.shape[-1] == 1
         col = slice(iky, iky + 1)
         part = create_ops(coeff, params).linear_stage(g[..., col], block, params)[0]
         _assert_close(part, full[..., col], 1e-13)
+
+
+@pytest.mark.parametrize(
+    "solver,mode,nky", [("arpack", "rhs", 2), ("jax", "exp", 2), ("arpack", "rhs", 1)]
+)
+def test_eigensolve_supplied_operator(solver, mode, nky):
+    """Check the selected eigenpair against a stage whose curvature differs from the default."""
+    geom = compute_geometry(
+        q=1.5, shat=0.35, eps=0.12, ns=8, nkx=1, nky=nky, nvpar=4, nmu=2, krhomax=1.0
+    )
+    params = GKParams(
+        backend="jax",
+        adiabatic_electrons=True,
+        non_linear=False,
+        mixed_precision=False,
+        sbp_origin="frozen",
+        dt=0.01,
+    )
+    pre = stage_coefficients(geom, params)
+    pre = replace(pre, sbp=replace(pre.sbp, curvature_rows=3 * pre.sbp.curvature_rows))
+    options = {"which": "LM"} if solver == "arpack" else {"ncv": 64}
+    values, vectors, residuals = eigensolve(
+        geom,
+        params,
+        pre=pre,
+        solver=solver,
+        mode=mode,
+        ky_select=nky - 1,
+        k=1,
+        tol=1e-10,
+        return_residuals=True,
+        **options,
+    )
+    g = jnp.asarray(vectors[0])
+    rate = create_ops(pre, params).linear_stage(g, geom, params)[0]
+    assert residuals[0] < 1e-8
+    _assert_close(rate, values[0] * g, 1e-8)
 
 
 @pytest.mark.parametrize(

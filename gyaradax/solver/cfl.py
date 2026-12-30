@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import jax
@@ -12,7 +11,7 @@ import jax.numpy as jnp
 from gyaradax.core.state import GKPre
 from gyaradax.operators.precompute import pack_half_spectrum
 from gyaradax.solver.filtered_probe import block_stability_limit
-from gyaradax.solver.krylov import slice_ky_geometry
+from gyaradax.solver.krylov import slice_ky_stage
 from gyaradax.solver.stability import TARGET
 
 if TYPE_CHECKING:
@@ -56,7 +55,6 @@ def advection_bound(phi, apar, bpar, pre):
 def linear_stability_limit(geometry, params, pre):
     """Estimate the RK4 modal cap of the coupled stage over all ky blocks."""
     from gyaradax.backends import create_ops
-    from gyaradax.operators.precompute import _linear_coefficients
 
     # Treat adaptive step selection as discrete control in differentiated runs.
     geometry, params, pre = jax.tree.map(jax.lax.stop_gradient, (geometry, params, pre))
@@ -67,14 +65,7 @@ def linear_stability_limit(geometry, params, pre):
         if nky == 1:
             block, coeff = geometry, pre
         else:
-            block = slice_ky_geometry(geometry, iky)
-            # Keep grid topology concrete while mapping over ky under jit.
-            block.update(ixzero=pre.grid.ixzero, dvp=pre.grid.dvp, sgr_dist=pre.grid.sgr_dist)
-            coeff = _linear_coefficients(block, params)
-            if pre.sbp is not None:
-                from gyaradax.operators.sbp_parallel import slice_sbp_ky
-
-                coeff = replace(coeff, sbp=slice_sbp_ky(pre.sbp, iky))
+            block, coeff = slice_ky_stage(geometry, params, pre, iky)
         ops = create_ops(coeff, params)
 
         def apply(x):
