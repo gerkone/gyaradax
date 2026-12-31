@@ -20,6 +20,7 @@ from gyaradax.operators.precompute import (
     linear_precompute,
     stage_coefficients,
 )
+from gyaradax.operators.sbp_curvature import curvature_rate, curvature_weights
 from gyaradax.operators.sbp_origin import project_origin
 from gyaradax.operators.sbp_parallel import (
     _characteristic_form,
@@ -43,7 +44,7 @@ from gyaradax.operators.sbp_parallel import (
 from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
 from gyaradax.solver.eigenvalue import eigensolve
 from gyaradax.solver.krylov import slice_ky_stage
-from gyaradax.solver.prepare import gk_init
+from gyaradax.solver.prepare import gk_init, prepare_solver
 from gyaradax.solver.rk4 import gksolve, gkstep_single
 from tests.support.cases import config_path
 from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
@@ -698,10 +699,15 @@ def test_em_ky_slice_stage(model, damping):
     g = _state(pre)
     full = ops.linear_stage(g, geom, params)[0]
     assert pre.sbp.damping is SBPDamping(damping)
+    _check_stage_slices(geom, params, pre, g, full)
+
+
+def _check_stage_slices(geom, params, pre, g, full):
     for iky in range(g.shape[-1]):
         block, coeff = slice_ky_stage(geom, params, pre, iky)
         assert coeff.sbp.damping is pre.sbp.damping
-        assert coeff.sbp.skin_t.shape[-1] == 1
+        if params.nlapar:
+            assert coeff.sbp.skin_t.shape[-1] == 1
         col = slice(iky, iky + 1)
         part = create_ops(coeff, params).linear_stage(g[..., col], block, params)[0]
         _assert_close(part, full[..., col], 1e-13)
@@ -952,3 +958,254 @@ def test_upwind_constrained_landau(model):
     assert np.any(ref[..., ix, iy])
     np.testing.assert_array_equal(rhs[..., ix, iy], ref[..., ix, iy])
     assert np.linalg.norm(rhs - ref) > 0
+
+
+def _dense_curvature(geom, params, pre, weight, g):
+    """Probe the stage on the whole line in sqrt(N M) coordinates and assemble L by rows."""
+    sbp = pre.sbp
+    ns, nx, ny = g.shape[-3:]
+    n = int(np.prod(g.shape[:-2]))
+    scale = np.sqrt(np.asarray(sbp.mass * sbp.norm))
+    probes = np.eye(n).reshape(n, *g.shape[:-2], 1, 1)
+    probes = jnp.broadcast_to(probes / scale, (n, *g.shape))
+
+    def probe(coefficients):
+        ops = create_ops(coefficients, params)
+
+        def response(dg):
+            _, h, fields = _stage(dg, geom, params, coefficients, ops)
+            return h * scale, jnp.stack([f for f in fields if f is not None])
+
+        energy, fields = jax.vmap(response)(probes)
+        return tuple(
+            np.asarray(a).reshape(n, -1, nx, ny).transpose(2, 3, 1, 0) for a in (energy, fields)
+        )
+
+    def root(a):
+        values, vectors = np.linalg.eigh(a)
+        assert np.min(values) > 0
+        return (vectors * np.sqrt(values)[None, :]) @ vectors.conj().T
+
+    metric, fields = probe(pre)
+    local = metric
+    if params.adiabatic_electrons:
+        no_surface = replace(pre.fields, phi_corr_weight=jnp.zeros_like(pre.fields.phi_corr_weight))
+        local, _ = probe(replace(pre, fields=no_surface))
+
+    def planes(a):
+        return a.reshape(-1, nx, ny).transpose(1, 2, 0)
+
+    def state(a):
+        return a.transpose(2, 0, 1).reshape(g.shape)
+
+    x = planes(np.asarray(g) * scale)
+    transform = np.zeros_like(metric)
+    projector = np.zeros_like(metric)
+    active = np.asarray(sbp.active)
+    for i, j in np.argwhere(active):
+        k = metric[i, j]
+        np.testing.assert_allclose(k, k.conj().T, atol=2e-13)
+        s = root(local[i, j])
+        if params.adiabatic_electrons and j == pre.grid.iyzero:
+            inv = np.linalg.inv(s)
+            s = root(inv @ k @ inv) @ s
+        transform[i, j] = s
+        f = fields[i, j] @ np.linalg.inv(s)
+        projector[i, j] = np.linalg.pinv(f) @ f
+
+    difference = np.zeros((ns, nx, ny, ns, nx, ny))
+    minus, plus = np.asarray(geom["ixminus"]), np.asarray(geom["ixplus"])
+    for k, i, j in np.ndindex(ns, nx, ny):
+        prev = i if k else minus[i, j]
+        nxt = i if k + 1 < ns else plus[i, j]
+        if prev < 0 or nxt < 0 or not active[i, j]:
+            continue
+        row = difference[k, i, j]
+        row[(k - 1) % ns, prev, j] = row[(k + 1) % ns, nxt, j] = 1
+        row[k, i, j] = -2
+    stencil = (difference / np.sqrt(np.asarray(sbp.norm))).reshape(ns * nx * ny, -1)
+
+    def stiffness(y):
+        rows = state(y).reshape(-1, len(stencil)) @ stencil.T
+        weighted = rows * weight.ravel()
+        return planes(weighted @ stencil), np.vdot(rows, weighted).real
+
+    z = np.matvec(transform, x)
+    field = np.matvec(projector, z)
+    a, work_a = stiffness(field)
+    b, work_b = stiffness(z - field)
+    rhs = b + np.matvec(projector, a - b)
+    rate = np.zeros_like(x)
+    neutral = np.zeros_like(x)
+    for i, j in np.argwhere(active):
+        rate[i, j] = np.linalg.solve(transform[i, j], -rhs[i, j])
+        neutral[i, j] = np.linalg.solve(transform[i, j], (z - field)[i, j])
+    return state(rate) / scale, state(neutral) / scale, work_a + work_b
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "model,nvpar,quadrature",
+    [
+        ("adiabatic", 4, None),
+        ("adiabatic_em", 4, None),
+        ("kinetic", 5, "one-sided"),
+        ("em", 5, "balanced"),
+        ("bpar_only", 4, None),
+        ("compressive", 4, None),
+    ],
+    ids=quadrature_id,
+)
+def test_projected_curvature(model, nvpar, quadrature):
+    geom, params, pre, ops = _grid_case(model, nvpar, quadrature)
+    g = _state(pre)
+    weight = np.random.default_rng(413).uniform(0.1, 1, g.shape[-3:])
+    projected = stage_coefficients(geom, params, curvature_weight=weight)
+    factors = projected.sbp.projected
+    expected, neutral, loss = _dense_curvature(geom, params, pre, weight, g)
+    apply = jax.jit(curvature_rate)
+    rate = apply(g, pre.sbp, factors)
+    _assert_close(rate, expected, 3e-12)
+    bound = create_ops(projected, params)
+    stage, *fields = bound.linear_stage(g, geom, params)
+    undamped = ops.linear_stage(g, geom, replace(params, sbp_disp=0))[0]
+    _assert_close(stage, undamped + expected, 3e-12)
+    f = g_to_f(g, fields[1], params, projected)
+    _assert_close(bound.linear_rhs(f, fields[0], params, *fields[1:]), stage, 3e-12)
+    np.testing.assert_array_equal(rate[..., ~pre.sbp.active], 0)
+    h = _stage(g, geom, params, pre, ops)[1]
+    work = np.vdot(h, pre.sbp.mass * pre.sbp.norm * rate)
+    assert loss > 0
+    np.testing.assert_allclose(work, -loss, rtol=2e-13)
+    neutral_rate = apply(jnp.asarray(neutral), pre.sbp, factors)
+    for value, reference in zip(
+        ops.compute_fields(neutral_rate, geom, params), ops.compute_fields(rate, geom, params)
+    ):
+        if value is not None:
+            assert np.max(abs(value)) < 3e-12 * np.max(abs(reference))
+
+
+def test_curvature_weights():
+    shape = (8, 8, 2)
+    profile = np.arange(8)
+    table = np.arange(np.prod(shape)).reshape(shape)
+    np.testing.assert_array_equal(curvature_weights(0.5, shape), 0.5)
+    np.testing.assert_array_equal(
+        curvature_weights(profile, shape), np.broadcast_to(profile[:, None, None], shape)
+    )
+    np.testing.assert_array_equal(curvature_weights(table, shape), table)
+    for invalid in (-1, np.inf, np.nan, 1j, profile + 1j, table.astype(complex)):
+        with pytest.raises(ValueError, match="Curvature row weights"):
+            curvature_weights(invalid, shape)
+    for invalid in (profile[:, None], table[0], table[:, :1], profile[:1]):
+        with pytest.raises(ValueError, match="shape"):
+            curvature_weights(invalid, shape)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("ky", [1e-5, 1e-6])
+def test_projected_curvature_long_wavelength(ky):
+    """Measure the energy root on the mass-scaled Ampère direction."""
+    geom, params, _, _ = _case("adiabatic_em", box=False, compute=stage_coefficients)
+    geom = dict(geom, krho=jnp.array([ky]))
+    pre = stage_coefficients(geom, params, curvature_weight=1)
+    factors = pre.sbp.projected
+    direction = np.sqrt(pre.sbp.mass) * pre.fields.g2f_factor
+    compact = np.einsum("vd,vmsxy->dmsxy", factors.profile, direction)
+    m = np.einsum("dmrsxy,dmsxy->rsxy", factors.basis[0], compact)
+    ratio = np.asarray(pre.fields.kperp_sq).reshape(m.shape[1:]) / pre.fields.apar_diag
+    assert 0 < ratio.min() <= ratio.max() < 1e-7
+    np.testing.assert_allclose(np.linalg.norm(m, axis=0), np.linalg.norm(direction, axis=(0, 1)))
+    for matrix, scale in ((factors.root, np.sqrt(ratio)), (factors.inverse, 1 / np.sqrt(ratio))):
+        mapped = np.einsum("ij...,j...->i...", matrix, m)
+        np.testing.assert_allclose(
+            np.linalg.norm(mapped, axis=0), scale * np.linalg.norm(m, axis=0), rtol=2e-13
+        )
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("ns", [8, 16])
+def test_projected_curvature_slab(ns):
+    from verification.orbit_theory import characteristics
+    from verification.sbp_slab import slab
+
+    geom, params = slab(ns, kx=0.3, mass_ratio=0.04)
+    params = replace(params, sbp_damping="curvature", drive_scale=1)
+    pre = stage_coefficients(geom, params)
+    factors = stage_coefficients(geom, params, curvature_weight=1.0).sbp.projected
+    profile = np.exp(2j * np.pi * np.arange(ns) / ns)
+    symbol = -((2 * np.sin(np.pi / ns)) ** 4)
+    for _, polarization, _, _ in characteristics(
+        0.3, 0.04, params.beta, np.asarray(geom["mugr"]), np.asarray(geom["intmu"])
+    ):
+        g = jnp.zeros_like(_state(pre)).at[..., 2, 0].set(polarization[..., None] * profile)
+        expected = symbol * g / pre.sbp.norm
+        rate, tangent = jax.jvp(lambda x: curvature_rate(x, pre.sbp, factors), (g,), (1j * g,))
+        _assert_close(rate, expected, 2e-12)
+        _assert_close(tangent, 1j * expected, 2e-12)
+
+
+@pytest.mark.parametrize("model", ["adiabatic", "compressive"])
+def test_projected_curvature_ky_slice(model):
+    geom, params, _, _ = _case(model, compute=stage_coefficients)
+    params = replace(params, idisp=1, drive_scale=1)
+    weight = np.random.default_rng(42).uniform(0.1, 1, (8, 5, 3))
+    pre = stage_coefficients(geom, params, curvature_weight=weight)
+    assert pre.sbp.curvature_rows is pre.sbp.speed_v is pre.sbp.skin_speed_q is None
+    g = _state(pre)
+    full = create_ops(pre, params).linear_stage(g, geom, params)[0]
+    _check_stage_slices(geom, params, pre, g, full)
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_projected_curvature_solver(adaptive):
+    """Compare two carried RK4 steps to physical stages plus standalone damping on g."""
+    geom, params, _, _ = _case("compressive", compute=stage_coefficients)
+    params = replace(params, idisp=1, drive_scale=1, adaptive_dt=adaptive, naverage=10)
+    weight = np.linspace(0.05, 0.4, len(geom["ints"]))
+    solver = prepare_solver(geom, params, curvature_weight=weight)
+    assert "Projected curvature" in str(solver.plan)
+    initial = solver.initialize()
+    g = _state(solver.pre)
+    result = solver.run(initial._replace(df=g), steps=2, return_dt_info=True)
+    assert 0 < solver.pre.linear_dt_limit < np.inf
+    ceiling = min(params.dt, estimate_linear_timestep(solver.pre, params))
+    steps = result.dt_info["dt_used"]
+    if adaptive:
+        assert np.all((steps > 0) & (steps <= ceiling))
+        assert np.all(result.dt_info["dt_edge"] > 0)
+    else:
+        np.testing.assert_array_equal(steps, [ceiling, ceiling])
+    base = replace(params, sbp_disp=0)
+    pre = stage_coefficients(solver.geometry, base)
+    ops = create_ops(pre, base)
+
+    @jax.jit
+    def slope(x):
+        physical = _direct_stage(x, solver.geometry, base, pre, ops)[0]
+        return physical + curvature_rate(x, pre.sbp, solver.pre.sbp.projected)
+
+    for dt in steps:
+        k1 = slope(g)
+        k2 = slope(g + 0.5 * dt * k1)
+        k3 = slope(g + 0.5 * dt * k2)
+        k4 = slope(g + dt * k3)
+        g = g + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    _assert_close(result.state.df, g, 2e-13)
+    _assert_close(result.phi, ops.compute_fields(g, solver.geometry, base)[0], 2e-12)
+
+
+def test_projected_curvature_selection():
+    geom, params, _, _ = _case("kinetic", compute=stage_coefficients)
+    pre = stage_coefficients(geom, params, curvature_weight=0.1)
+    with pytest.raises(ValueError, match="backend='jax'"):
+        create_ops(pre, replace(params, backend="cuda"))
+    for other in (
+        replace(params, backend="cuda"),
+        replace(params, backend="auto"),
+        replace(params, sbp_damping="upwind"),
+        replace(params, sbp_origin="constrained"),
+        replace(params, parallel_closure="native", sbp_disp=None),
+    ):
+        with pytest.raises(ValueError, match="curvature_weight"):
+            stage_coefficients(geom, other, curvature_weight=0.1)

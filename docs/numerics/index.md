@@ -166,6 +166,21 @@ The row sum restores the streaming diagonal when the amplitude varies. The dampi
 RK4 forms the velocity contractions of each updated stage and carries them across steps in the block. Normalization refreshes them from the rescaled distribution. Each solve starts from its supplied distribution, so checkpoints need no additional data. With $A_\parallel$ the carry holds the contractions of the evolved $g$ and its Ampère current, which the stage divides by the existing Ampère diagonal. Since $f=g+KA_\parallel$ with the signed skin factor $K$ and $A_\parallel$ constant in velocity, every SBP contraction obeys $M(f)=M(g)+M(K)A_\parallel$. Setup stores $M(K)$ for the charge, adjoint and speed contractions with the same quadrature, pairing and linked or open adjoint weights. The odd adjoint correction is generally nonzero even where the even charge correction cancels. The streaming and damping stencils act on $f$, the bracket on $g$. On JAX, XLA chooses fusion boundaries. On CUDA, the volume kernel updates each RK state and accumulates its contractions in one sweep.
 The constrained Fourier-origin velocity flux uses a skew pentadiagonal primitive on each active interval. Storing its two upper diagonals suffices because the lower diagonals are their negative transposes. Links crossing the interval boundaries have zero coefficients. Applying the four shifted products therefore gives the same flux up to floating-point summation order, with linear storage and work in the number of parallel velocities.
 
+### Projected curvature with explicit weights on JAX
+
+For operator studies use `prepare_solver(geometry, params, curvature_weight=weight)` with `backend="jax"`, SBP curvature and `sbp_origin="frozen"`. The weight is real, finite and nonnegative: a scalar, a parallel profile of shape `(ns,)` or an array of shape `(ns, nkx, nky)`. Each entry is the complete weight of a second-difference row for all species and velocities. Neither `sbp_disp` nor `idisp` scales it. Omitting the keyword selects the configured operator.
+
+Let $x=M^{1/2}g$ and let $z=Sx$ satisfy $W=z^*Nz/2$ for the coupled field energy. The factor $S$ includes the adiabatic zonal surface response. Let $P$ project orthogonally onto the field response directions in these coordinates, $Q=I-P$ and $R=-N^{-1}\Delta^* C\Delta$, where $C$ contains the supplied weights. The dissipative rate is
+
+$$
+\dot g_d=M^{-1/2}S^{-1}(PRP+QRQ)z,\qquad
+\dot W_d=-\|C^{1/2}\Delta Pz\|^2-\|C^{1/2}\Delta Qz\|^2.
+$$
+
+The discrete first velocity moment of the Maxwellian must vanish for the current direction to be orthogonal to charge and pressure. In this direction the energy eigenvalue is $k_\perp^2/\mathtt{apar\_diag}$ by the discrete Ampère equation. Evaluating this ratio directly avoids subtracting nearly equal terms at long wavelengths. Setup checks the identity to an absolute tolerance of $2\times10^{-13}$.
+
+Streaming, trapping and collisions still act on physical $f$. The weight is a Python argument outside the serialized configuration. Supply it again when rebuilding the solver for a continuation.
+
 ### SBP linked interfaces
 
 The `sbp_4_2_linked` derivative uses the same diagonal norm $N=\Delta s\,W$ on every Fourier plane. Each reciprocal periodic or twist-and-shift link joins the four nearest cells on each side in increasing field-line order. The common weights from the face inward are $(433,285,451,367)/384$. All other cells have unit weight. The interior stencil is centred FD4.
