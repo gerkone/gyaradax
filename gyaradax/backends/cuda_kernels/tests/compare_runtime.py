@@ -110,17 +110,19 @@ def compare(case, libraries, grid, args):
             raise RuntimeError("The candidate must fuse the collision stencil")
         baseline = replace(plan, collisions=CollisionStrategy.JAX)
 
-    def stage(x, acc, ops, *, plan):
+    def stage(ops, x, acc, *, plan):
         moments, fields = stage_fields(x, params, ops.pre)
         return ops.rk_stage(x, fields, params, x, acc, 0.01, 0.03, moments, plan=plan)
 
-    inputs = (g, 2 * g, ops)
+    inputs = (g, 2 * g)
+    candidate_ops = ops.for_block(params, plan)
+    baseline_ops = candidate_ops if baseline is plan else ops.for_block(params, baseline)
     label = case + " RK"
     timed = partial(measure, pairs=args.pairs, tolerance=args.tolerance)
-    functions = [
-        lib.compile(partial(stage, plan=p), inputs)
-        for lib, p in zip(libraries, (baseline, plan), strict=True)
-    ]
+    functions = []
+    for lib, p, bound in zip(libraries, (baseline, plan), (baseline_ops, candidate_ops), strict=True):
+        compiled = lib.compile(partial(stage, plan=p), (bound, *inputs))
+        functions.append(partial(compiled, bound))
     timed(label, functions, inputs)
     if args.isolated:
         # Capture actual operands and aliases at each eager FFI boundary.
@@ -137,7 +139,7 @@ def compare(case, libraries, grid, args):
             return run
 
         with patch.object(ffi, "ffi_call", capture):
-            stage(*inputs, plan=plan)
+            stage(candidate_ops, *inputs, plan=plan)
 
 
 def main():

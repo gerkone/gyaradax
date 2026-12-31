@@ -224,7 +224,8 @@ def test_cuda_stage_measurements(config, ns, nkx, nky, physics, mesh, mixed):
         @jax.jit
         def step(g):
             carry = stage_carry(g, p, coefficients)
-            result = run_stages(g, geom, p, ops, 0.001, carry, plan, metric)
+            bound = ops.for_block(p, plan)
+            result = run_stages(g, geom, p, bound, 0.001, carry, plan, metric)
             return result.df, result.sums
 
         output, sums = step(initial)
@@ -289,6 +290,7 @@ def test_cuda_sbp_volume(model, ns, nv, idisp, quadrature, conserve):
         rhs = rhs + ref.nonlinear_term_iii(g, phi, apar=apar, bpar=bpar)
     # Recover the first sum from mixed g2. Using the skin-corrected f2
     # instead would contaminate the second sum with an A_parallel term.
+    ops = ops.for_block(params, plan)
     empty, half, carry, _ = ops.rk_stage(g, fields, params, g, None, None, 0.03, moments, plan=plan)
     assert empty is None
     _assert_close(half, g + 0.03 * rhs, 5e-14)

@@ -2,7 +2,7 @@
 
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import jax
@@ -34,6 +34,7 @@ class CUDAOps(SolverOps):
     """
 
     fused_bracket: bool = field(kw_only=True, default=False, metadata={"static": True})
+    sbp_tables: _sbp.VolumeTables | None = field(kw_only=True, default=None)
 
     def __post_init__(self):
         if self.mesh is not None and self.pre.sbp is not None:
@@ -76,6 +77,12 @@ class CUDAOps(SolverOps):
             )
         return plan
 
+    def for_block(self, params, plan: ExecutionPlan) -> "CUDAOps":
+        if self.pre.sbp is None:
+            return self
+        tables = _sbp.prepare_volume(params, self.pre, plan.collisions)
+        return replace(self, sbp_tables=tables)
+
     def rk_stage(
         self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
     ):
@@ -95,6 +102,7 @@ class CUDAOps(SolverOps):
                     pre,
                     mixed=True,
                     collision=plan.collisions,
+                    sbp_tables=self.sbp_tables,
                     mesh=self.mesh,
                     rk=(prev, acc, bracket_rhs, c_acc, c_stage),
                     measure=measure,

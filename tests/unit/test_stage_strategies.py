@@ -286,7 +286,7 @@ def _mock_step(monkeypatch, body):
 
     def advance(df, dt, ceiling=1.0):
         carry = (df, rk4.default_state(), jnp.float64(dt), None, jnp.float64(0))
-        return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling, None)
+        return rk4._adaptive_rk_step(carry, {}, GKParams(), ops, None, None, ceiling, report=False)
 
     return advance
 

@@ -76,6 +76,7 @@ def volume(
     *,
     mixed,
     collision: CollisionStrategy,
+    sbp_tables: _sbp.VolumeTables | None = None,
     mesh=None,
     rk=None,
     measure=None,
@@ -93,6 +94,7 @@ def volume(
         pre: Precomputed coefficients.
         mixed: Whether ``g`` is the mixed variable.
         collision: How the collisions are evaluated.
+        sbp_tables: Coefficients shared by a solver block, built here for standalone sweeps.
         mesh: Device mesh, or None.
         rk: ``(prev, acc, bracket, c_acc, c_stage)`` of an RK stage, or None.
         measure: Quadrature of the mode rates, or None.
@@ -103,8 +105,16 @@ def volume(
     """
     phi, apar, bpar = fields
     conserved = moments[-1]
-    build = native.closure if pre.sbp is None else _sbp.closure
-    closure = build(g, fields, moments, params, pre, mixed=mixed, collision=collision, mesh=mesh)
+    if pre.sbp is None:
+        closure = native.closure(
+            g, fields, moments, params, pre, mixed=mixed, collision=collision, mesh=mesh
+        )
+    else:
+        if sbp_tables is None:
+            sbp_tables = _sbp.prepare_volume(params, pre, collision)
+        closure = _sbp.closure(
+            g, fields, moments, params, pre, mixed=mixed, tables=sbp_tables, mesh=mesh
+        )
     boundary, projection = closure.boundary, closure.projection
     nv, nmu, ns, nx, ny = g.shape[-5:]
     nsp = g.shape[0] if g.ndim == 6 else 1

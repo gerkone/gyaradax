@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from gyaradax.core.runtime_config import launched_processes, split_nodes
 from tests.support.process import run_fresh_python
 from workflows import runtime
 
@@ -122,3 +123,31 @@ def test_cli_config_mesh_sets_each_xla_flag_once(tmp_path, monkeypatch):
     flags = os.environ["XLA_FLAGS"].split()
     assert len(flags) == len({flag.split("=")[0] for flag in flags}) == 4
     assert "--xla_gpu_enable_pipelined_all_reduce=false" in flags
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({}, 1),
+        ({"SLURM_NTASKS": "4"}, 1),
+        ({"SLURM_NTASKS": "4", "SLURM_STEP_ID": "0"}, 4),
+        ({"SLURM_NTASKS": "4", "SLURM_STEP_ID": "0", "SLURM_STEP_NUM_TASKS": "1"}, 1),
+        ({"JAX_COORDINATOR_ADDRESS": "host:1", "JAX_NUM_PROCESSES": "2"}, 2),
+    ],
+    ids=["none", "batch-script", "step", "one-task-step", "coordinator"],
+)
+def test_launched_processes(monkeypatch, env, expected):
+    for name in [name for name in os.environ if name.startswith(("SLURM_", "JAX_"))]:
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert launched_processes() == expected
+
+
+def test_nodes_split_species_then_mu_and_never_vpar():
+    assert split_nodes((2, 1, 4), 2) == (2, 1, 1)
+    assert split_nodes((2, 2, 4), 4) == (2, 1, 2)
+    assert split_nodes((1, 2, 4), 4) == (1, 1, 4)
+    for mesh, nodes in (((1, 4, 1), 2), ((2, 1, 1), 4), ((1, 1, 1), 2)):
+        with pytest.raises(ValueError, match="must divide sp"):
+            split_nodes(mesh, nodes)

@@ -24,7 +24,6 @@ from gyaradax.backends.cuda.dispatch import velocity_axes
 from gyaradax.backends.cuda.tables import collision_centre
 from gyaradax.backends.planning import CollisionStrategy
 from gyaradax.core.config import SBPDamping
-from gyaradax.core.sbp import SBPCoefficients
 from gyaradax.operators import sbp_parallel as sbp
 from gyaradax.operators.sbp_landau import apply_landau
 from gyaradax.operators.sbp_origin import origin_rate
@@ -389,11 +388,12 @@ def _landau(h, blocks):
     return apply_landau(h, blocks, contract=contract)
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True, slots=True)
 class VolumeTables:
     """Stage-independent coefficients for a given SBP grid and damping scheme."""
 
-    data: SBPCoefficients[jax.Array]
+    trace: jax.Array
     damping: float
     volume_damping: float
     coeff: jax.Array
@@ -404,7 +404,7 @@ class VolumeTables:
     links: jax.Array
 
 
-def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> VolumeTables:
+def prepare_volume(params, pre, collision: CollisionStrategy) -> VolumeTables:
     data = pre.sbp
     # The open trace has three nonzero weights. CUDA shares its width with the linked halo.
     data = replace(data, trace=jnp.pad(data.trace, (0, CLOSURE_ROWS - len(data.trace))))
@@ -435,7 +435,7 @@ def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> Volum
     links = _links(data)
     spatial, curvature, peer = _spatial_weights(data, damping)
     return VolumeTables(
-        data=data,
+        trace=data.trace,
         damping=damping,
         volume_damping=volume_damping,
         coeff=coeff,
@@ -447,14 +447,14 @@ def prepare_volume(shape, params, pre, collision=CollisionStrategy.OFF) -> Volum
     )
 
 
-def closure(g, fields, moments, params, pre, *, mixed, collision, mesh=None) -> Closure:
-    """Form the tables, streaming fields and surface terms of the sweep.
+def closure(g, fields, moments, params, pre, *, mixed, tables: VolumeTables, mesh=None) -> Closure:
+    """Form the streaming fields and surface terms of the sweep.
 
     For mixed inputs the open-face solve converts only the rows in the trace.
     """
     phi, apar, bpar = fields
-    tables = prepare_volume(g.shape, params, pre, collision)
-    data, links = tables.data, tables.links
+    data = replace(pre.sbp, trace=tables.trace)
+    links = tables.links
     # mixed and physical inputs coincide at the origin
     rate = None
     if data.origin is not None:
