@@ -8,6 +8,7 @@ import numpy as np
 
 from gyaradax import sharding
 from gyaradax.core.sbp import OriginFactors
+from gyaradax.operators.sbp_curvature import curvature_weights
 from gyaradax.operators.sbp_landau import apply_landau, landau_blocks
 from gyaradax.operators.sbp_parallel import _derivative, _parallel_stencil, block_weights
 
@@ -70,7 +71,7 @@ def _plane(value, shape):
     return np.broadcast_to(np.asarray(value), shape + (1, 1))[..., 0, 0]
 
 
-def precompute_sbp_origin(geometry, params, coeff):
+def precompute_sbp_origin(geometry, params, coeff, *, curvature_weight=None):
     """Build the cut velocity box and periodic orbit on the concrete run grid.
 
     Args:
@@ -79,6 +80,8 @@ def precompute_sbp_origin(geometry, params, coeff):
         coeff: Linear stage coefficients (``fmaxwl``, ``upar``, ``abs_dum2_par``,
             ``abs_dum2_vp``), so the origin shares the stage's Maxwellian, streaming
             speed and dissipation speeds.
+        curvature_weight: Explicit scalar row weights for curvature of the energy variable.
+            Omit to use the configured parallel damping of f.
 
     Returns:
         Origin coefficients in (vpar, mu, s) order and two upper bands in
@@ -132,7 +135,6 @@ def precompute_sbp_origin(geometry, params, coeff):
     edge = np.clip(np.arange(nv)[:, None, None], lo, hi)
     first, second = _velocity_bands(current, lo, hi)
 
-    abs_par = _plane(coeff.species.abs_dum2_par, shape)
     abs_vp = _plane(coeff.species.abs_dum2_vp, shape)
     measure = norm / (bn * np.abs(ffun))
     ix, iy = xs[0], ys[0]
@@ -150,6 +152,21 @@ def precompute_sbp_origin(geometry, params, coeff):
         kappa = coupling / (1 + coupling * (pressure * zeta).sum(axis=cell_axes))
         field = dict(zeta=zeta, pressure=pressure, kappa=kappa, coupling=coupling)
         charge_direction = u + zeta * coupling * (pressure * u).sum(axis=cell_axes)
+    if curvature_weight is None:
+        abs_par = _plane(coeff.species.abs_dum2_par, shape)
+        parallel_weight = params.numerics.parallel_disp / 12 * kinetic_mass * abs_par * active
+    else:
+        weight = curvature_weights(curvature_weight, (ns, len(kx), len(ky)))[:, ix, iy]
+        shared = np.minimum(theta, np.minimum(np.roll(theta, 1, -1), np.roll(theta, -1, -1)))
+        parallel_weight = kinetic_mass * fm**2 * shared
+        field["curvature_weight"] = weight
+        row_direction = u
+        if params.physics.nlbpar:
+            row_coupling = norm * coupling
+            row_shift = row_coupling * (parallel_weight * zeta * u).sum(axis=cell_axes)
+            row_direction = u + zeta * row_shift
+            field.update(row_coupling=row_coupling, row_shift=row_shift)
+        field["row_charge_norm"] = (parallel_weight * u * row_direction).sum(axis=cell_axes)
     charge_norm = (mass * u * charge_direction).sum(axis=cell_axes)
     charge_gram = charge_norm.sum() if params.physics.adiabatic_electrons else charge_norm
     origin = {
@@ -167,7 +184,7 @@ def precompute_sbp_origin(geometry, params, coeff):
         "charge_direction": charge_direction,
         "charge_norm": charge_norm,
         "charge_inverse": 1 / charge_gram,
-        "parallel_weight": params.numerics.parallel_disp / 12 * kinetic_mass * abs_par * active,
+        "parallel_weight": parallel_weight,
         "velocity_weight": velocity_weight[..., 1:-1, :, :] * active[:-2] * active[2:],
         "ix": ix,
         "iy": iy,
@@ -296,6 +313,28 @@ def reported_origin_phi(phi, df, params, origin):
     return phi.at[:, ix, iy].set(jnp.where(origin.present, value, phi[:, ix, iy]))
 
 
+def _curvature(f):
+    return jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
+
+
+def _cut_curvature(z, origin):
+    """Project the curvature of h in the inverse field metric of each common row."""
+    axes = tuple(range(z.ndim - 1))
+    u = origin.u
+    direction = u
+    if origin.zeta is not None:
+        z = z + origin.zeta * origin_bpar(z, origin)
+        direction = u + origin.zeta * origin.row_shift
+    mass = origin.parallel_weight
+    rows = mass * _curvature(z)
+    if origin.zeta is not None:
+        pressure = (origin.zeta * rows).sum(axis=axes)
+        rows += mass * origin.zeta * (origin.row_coupling * pressure)
+    charge = (u * rows).sum(axis=axes)
+    rows -= mass * direction * (charge / origin.row_charge_norm)
+    return _curvature(origin.curvature_weight * rows)
+
+
 def _dissipation(z, origin):
     """Apply the projected parallel curvature form and interior velocity curvature form."""
     mass, fm = origin.mass, origin.fm
@@ -305,11 +344,10 @@ def _dissipation(z, origin):
     dual = mass * origin.u / origin.charge_norm
     projected = jnp.where(active, z - u * (dual * z).sum(axis=axes), 0)
 
-    def curvature(f):
-        return jnp.roll(f, 1, axis=-1) - 2 * f + jnp.roll(f, -1, axis=-1)
-
-    weighted_curvature = origin.parallel_weight * curvature(fm * projected)
-    raw = jnp.where(active, fm * curvature(weighted_curvature), 0)
+    raw = 0
+    if origin.curvature_weight is None:
+        rows = origin.parallel_weight * _curvature(fm * projected)
+        raw = jnp.where(active, fm * _curvature(rows), 0)
     weighted = origin.velocity_weight * jnp.diff(projected, n=2, axis=-3)
     prefix = ((0, 0),) * (z.ndim - 3)
     pads = ((0, 0), (0, 0))
@@ -322,6 +360,8 @@ def _dissipation(z, origin):
     result = raw - dual * (u * raw).sum(axis=axes)
     if origin.zeta is not None:
         result += origin.pressure * origin.coupling * (origin.zeta * result).sum(axis=axes)
+    if origin.curvature_weight is not None:
+        result += _cut_curvature(z, origin)
     return result
 
 

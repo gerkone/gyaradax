@@ -15,6 +15,7 @@ from gyaradax.core.params import (
 )
 from gyaradax.operators.precompute import (
     _linear_coefficients,
+    stage_coefficients,
 )
 from gyaradax.operators.sbp_origin import (
     _dissipation,
@@ -341,3 +342,120 @@ def test_kinetic_constraints(ns, nv, nmu, model, sign, ratio, te, disp, collisio
         undamped = replace(o, parallel_weight=jnp.zeros_like(o.parallel_weight))
         equilibrium_rate = origin_rate((fm * equilibrium)[..., None, None], p, undamped)
         _check("neutral_maxwellian", equilibrium_rate / fm, dx)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("model,ns", [("adiabatic", 16), ("es", 17), ("a", 16), ("b", 17)])
+def test_projected_origin_curvature(model, ns):
+    """Compare cut-row work and the constrained rate with independent periodic triples."""
+    geom, p = _case(ns, 16, 4, "circ", 1, 1.0, 0.6, nkx=3)
+    p = replace(p, disp_vp=0)
+    if model != "adiabatic":
+        p = replace(_kinetic(p, 0.04, 1.0), nlapar=model != "es", nlbpar=model == "b", beta=0.4)
+    weights = np.zeros((ns, 3, 2))
+    weights[:, 1, 0] = np.linspace(0, 0.4, ns)
+    pre = stage_coefficients(geom, p, curvature_weight=weights)
+    o = pre.origin
+    np.testing.assert_array_equal(o.curvature_weight, weights[:, 1, 0])
+    theta = _theta(geom)
+    assert np.any((theta == 0) & (np.roll(theta, 1, -1) > 0))
+    active = o.mass > 0
+    axes = tuple(range(o.mass.ndim - 1))
+    rng = np.random.default_rng(42)
+    z = rng.normal(size=o.mass.shape) + 1j * rng.normal(size=o.mass.shape)
+    df = jnp.zeros((*o.mass.shape, 3, 2), dtype=complex).at[..., 1, 0].set(o.fm * z)
+    df = project_origin(df, p, o)
+    x = df[..., 1, 0] / o.fm
+    h = x
+    if p.adiabatic_electrons:
+        h = x + o.u * _potential(o.fm * x, p, o)
+    if p.nlbpar:
+        h = x - o.zeta * o.kappa * (o.pressure * x).sum(axis=axes)
+    energy = np.asarray(h)
+    u = np.broadcast_to(np.asarray(o.u[..., 0]), energy.shape[:-1])
+    norm = np.asarray(pre.sbp.norm).ravel()
+    zeta = 2 * np.asarray(geom["mugr"])
+    loss = 0.0
+    for i, weight in enumerate(weights[:, 1, 0]):
+        cells = [(i - 1) % ns, i, (i + 1) % ns]
+        fraction = theta[..., cells].min(axis=-1)
+        scale = np.divide(fraction, theta[..., i], out=np.zeros_like(fraction), where=fraction > 0)
+        mass = np.asarray(o.mass[..., i]) * scale / norm[i]
+        diff = energy[..., cells] @ [1, -2, 1]
+        pair = np.stack((diff, u), axis=-1).reshape(-1, 2)
+        gram = pair.conj().T @ (mass.reshape(-1, 1) * pair)
+        if p.nlbpar:
+            coupling = p.beta * abs(float(geom["ffun"][i])) * float(geom["bn"][i]) / 2
+            pressure = (mass * zeta).ravel() @ pair
+            gram += coupling * np.outer(pressure.conj(), pressure)
+        loss += weight * (gram[0, 0].real - abs(gram[1, 0]) ** 2 / gram[1, 1].real)
+    assert loss > 0
+    zero = replace(o, curvature_weight=jnp.zeros(ns))
+    rate = jax.jit(lambda d: origin_rate(d, p, o) - origin_rate(d, p, zero))(df) / o.fm
+    _check("cut_row_work", jnp.vdot(h, o.mass * rate) + loss, loss)
+    _check("cell_charge", (o.mass * o.u * rate).sum(axes), abs(o.mass * o.u * rate).sum(axes))
+    if not p.adiabatic_electrons:
+        current = (o.current * o.u * rate).sum(axes)
+        change = current if p.nlapar else current - current.mean()
+        _check("current", change, abs(o.current * o.u * rate).sum(axes))
+    np.testing.assert_array_equal(rate[~active], 0)
+    _check("inactive", _dissipation(x + ~active, o) - _dissipation(x, o), o.mass * rate)
+    for profile in (1.0, geom["mugr"][:, None]):
+        equilibrium = active * profile
+        if p.nlbpar:
+            equilibrium += o.zeta * o.coupling * (o.pressure * equilibrium).sum(axes)
+        _check("equilibrium", _dissipation(equilibrium, o), o.mass * rate)
+
+
+@pytest.mark.verification
+def test_projected_uniform_origin():
+    """Recover scalar curvature on a neutral slab with magnetic compression."""
+    ns = 9
+    geom, p = _case(ns, 8, 2, "circ", 1, 1.0, 0)
+    geom = {**geom, "bn": jnp.ones(ns), "ffun": jnp.ones(ns)}
+    p = replace(_kinetic(p, 0.04, 1.0), nlapar=True, nlbpar=True, beta=0.4)
+    weights = np.linspace(0.1, 0.4, ns)
+    pre = stage_coefficients(geom, p, curvature_weight=weights)
+    o = pre.origin
+    sample = np.random.default_rng(42).normal(size=o.mass.shape)
+    df = project_origin((o.fm * sample)[..., None, None], p, o)
+    x = df[..., 0, 0] / o.fm
+    eye = np.eye(ns)
+    difference = np.roll(eye, 1, 0) + np.roll(eye, -1, 0) - 2 * eye
+    expected = x @ (difference.T @ np.diag(weights) @ difference) / pre.sbp.norm.ravel()
+    _check("uniform", _dissipation(x, o) / o.mass - expected, expected)
+
+
+@pytest.mark.verification
+def test_adiabatic_origin_equilibrium():
+    """Solve the Boltzmann equation for stationary h(mu) on the varying energy box."""
+    geom, p = _case(16, 16, 4, "circ", 1, 1.0, 0)
+    o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p), curvature_weight=1)
+    density = o.charge * o.fm
+    mu = geom["mugr"][:, None]
+
+    def potential(profile):
+        return (density * profile).sum((0, 1)) / (1 + (density * o.u).sum((0, 1)))
+
+    profile = mu - (o.surface @ potential(mu)) / (o.surface @ potential(1.0))
+    x = (o.mass > 0) * (profile - o.u * potential(profile))
+    f = o.fm * x
+    _check("gauge", o.surface @ potential(profile), potential(profile))
+    _check("potential", _potential(f, p, o) - potential(profile), potential(profile))
+    rate = origin_rate(f[..., None, None], p, o)
+    _check("stationary", rate, f)
+
+
+@pytest.mark.verification
+def test_projected_cut_refinement():
+    """A smooth odd distribution loses O(ds^3) energy despite moving cuts."""
+    for parity in (0, 1):
+        losses = []
+        for ns in (16 + parity, 32 + parity):
+            geom, p = _case(ns, 16, 4, "circ", 1, 1.0, 0)
+            o = precompute_sbp_origin(geom, p, _linear_coefficients(geom, p), curvature_weight=1)
+            assert np.any(o.mass == 0)
+            x = (o.mass > 0) * (geom["vpgr"][:, None, None] * jnp.sin(2 * jnp.pi * geom["sgrid"]))
+            losses.append(float(jnp.vdot(x, _dissipation(x, o))))
+        order = np.log(losses[0] / losses[1]) / np.log((32 + parity) / (16 + parity))
+        assert 2.8 < order < 3.2, (parity, losses, order)
