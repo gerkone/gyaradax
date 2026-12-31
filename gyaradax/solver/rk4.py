@@ -223,6 +223,7 @@ def gkstep_single(
     pre = ops.pre
     carry = stage_carry(prev_df, params, pre)
     plan = ops.plan(prev_df, params)
+    ops = ops.for_block(params, plan)
     metric = free_energy_metric(geometry, params, pre) if params.physics.non_linear else None
     start = first_stages(prev_df, geometry, params, ops, dt, carry, plan, metric)
     next_df, fields, next_state, _ = _finish_step(start, geometry, params, state, ops, dt, plan)
@@ -466,6 +467,7 @@ def _gksolve(
     tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState]
     | tuple[jnp.ndarray, tuple[jnp.ndarray, Any], GKState, dict[str, Any]]
 ):
+    ops = ops.for_block(params, plan)
     pre = ops.pre
 
     dt_input = jnp.array(params.integration.dt, dtype=jnp.float64)

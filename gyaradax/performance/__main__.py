@@ -42,7 +42,7 @@ def measure(geometry, params, pre, repeats, device, capture):
         geometry,
         params,
         state,
-        ops,
+        ops.for_block(params, plan),
         np.float64(params.integration.dt),
         stage_carry(df, params, pre),
     )

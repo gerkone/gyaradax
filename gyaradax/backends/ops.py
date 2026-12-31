@@ -50,6 +50,9 @@ class SolverOps(ABC):
     def plan(self, dg, params) -> ExecutionPlan:
         """Resolve static stage decisions for the supplied distribution layout."""
 
+    def for_block(self, params, plan: ExecutionPlan) -> "SolverOps":
+        return self
+
     def rk_stage(
         self, dg, fields, params, prev, acc, c_acc, c_stage, moments, *, plan, measure=None
     ):

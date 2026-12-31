@@ -2,12 +2,14 @@
 
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
 import pytest
 
 from gyaradax import backends
+from gyaradax.backends import _sbp
 from gyaradax.backends._cuda import CUDAOps
 from gyaradax.backends._jax import JAXOps
 from gyaradax.backends.cuda import bracket, library
@@ -393,7 +395,9 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
     def advance(g):
         carry = stage_carry(g, params, pre)
         metric = free_energy_metric(geometry, params, pre) if measured else None
-        return run_stages(g, geometry, params, ops, 0.01, carry, ops.plan(g, params), metric)
+        plan = ops.plan(g, params)
+        bound = ops.for_block(params, plan)
+        return run_stages(g, geometry, params, bound, 0.01, carry, plan, metric)
 
     graph = jax.make_jaxpr(advance)(df)
     calls = [
@@ -424,6 +428,35 @@ def test_sbp_stage_aliases(monkeypatch, caplog, damping, reuse, collisions, mixe
         {9: 0, 10: 1},
         {10: 0},
     ]
+
+
+@pytest.mark.parametrize("adaptive,damping", [(True, "curvature"), (False, "upwind")])
+def test_sbp_tables_built_once_per_block(monkeypatch, adaptive, damping):
+    from gyaradax.solver.rk4 import advance
+
+    monkeypatch.setattr(library, "upwind_in_place", lambda *args: True)
+    df, geometry, params, state = noisy_case(
+        "adiabatic/nonlinear/itg_high_shear.yaml",
+        {"nvpar": 8, "nmu": 4, "ns": 16, "nkx": 7, "nky": 4},
+        {
+            "backend": "cuda",
+            "adaptive_dt": adaptive,
+            "parallel_closure": "sbp_4_2_linked",
+            "sbp_damping": damping,
+            "collisions": True,
+            "coll_freq": 1e-3,
+            "fused_linear": True,
+        },
+    )
+    pre = replace(stage_coefficients(geometry, params), linear_dt_limit=jnp.float64(0.01))
+    ops = CUDAOps(pre)
+    plan = ops.plan(df, params)
+    assert plan.collisions is CollisionStrategy.FUSED
+    with patch.object(_sbp, "prepare_volume", wraps=_sbp.prepare_volume) as prepare:
+        jax.eval_shape(lambda g: advance(g, geometry, params, state, 3, ops, True, plan), df)
+    prepare.assert_called_once()
+    assert prepare.call_args.args[-1] is plan.collisions
+    assert ops.sbp_tables is None
 
 
 @pytest.mark.parametrize("case", pairwise_cases(), ids=lambda case: case.id)
