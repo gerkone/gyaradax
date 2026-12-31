@@ -15,10 +15,24 @@ from gyaradax.core.state import Precompute
 _BESSEL_SERIES_X = 2e-5
 
 
+@jax.custom_jvp
+def _bessel_j0(x):
+    return bessel_jn(x, v=0)[0]
+
+
+@jax.custom_jvp
+def _bessel_j1(x):
+    return bessel_jn(x, v=1)[1]
+
+
+_bessel_j0.defjvps(lambda dx, _, x: -_bessel_j1(x) * dx)
+_bessel_j1.defjvps(lambda dx, j1, x: (_bessel_j0(x) - j1 / x) * dx)
+
+
 def j0(x):
     small = jnp.abs(x) < _BESSEL_SERIES_X
     x2 = jnp.where(small, x, 0.0) ** 2
-    return jnp.where(small, 1.0 - x2 / 4.0 + x2 * x2 / 64.0, bessel_jn(jnp.where(small, 1.0, x), v=0)[0])
+    return jnp.where(small, 1.0 - x2 / 4.0 + x2 * x2 / 64.0, _bessel_j0(jnp.where(small, 1.0, x)))
 
 
 def j1_hat(x):
@@ -36,8 +50,7 @@ def j1_hat(x):
     small = jnp.abs(x) < _BESSEL_SERIES_X
     safe_x = jnp.where(small, 1.0, x)
     x2 = jnp.where(small, x, 0.0) ** 2
-    # bessel_jn(x, v=n) returns [J_0, J_1, ..., J_n]; index [1] for J_1
-    return jnp.where(small, 1.0 - x2 / 8.0 + x2 * x2 / 192.0, 2.0 * bessel_jn(safe_x, v=1)[1] / safe_x)
+    return jnp.where(small, 1.0 - x2 / 8.0 + x2 * x2 / 192.0, 2.0 * _bessel_j1(safe_x) / safe_x)
 
 
 def i1e(b):
