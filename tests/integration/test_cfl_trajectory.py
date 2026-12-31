@@ -128,7 +128,66 @@ def test_oversized_trial_restarts_from_incoming_state(oversized_case):
         np.testing.assert_allclose(actual, ref, rtol=2e-12, atol=1e-12)
 
 
-def test_retry_gradient_matches_the_accepted_rk_step(oversized_case):
+def test_empty_adaptive_block_has_no_report(oversized_case):
+    df, geometry, params, state, pre, _ = oversized_case
+    _, _, final, info = gksolve(df, geometry, params, state, 0, pre, True)
+    assert final.step == state.step and final.time == state.time
+    for name in ("dt_used", "dt_edge", "retries", "damping", "drive"):
+        assert info[name].shape == (0,)
+
+
+def test_reporting_step_uses_the_accepted_scan_state(oversized_case):
+    df, geometry, params, _, pre, oversized = oversized_case
+    whole, _, end, info = gksolve(df, geometry, params, oversized, 2, pre, True)
+    assert info["retries"][0] >= 1
+    first, _, state = gksolve(df, geometry, params, oversized, 1, pre)
+    last, _, final, report = gksolve(first, geometry, params, state, 1, pre, True)
+    np.testing.assert_allclose(whole, last, rtol=2e-10, atol=1e-10)
+    np.testing.assert_allclose(end.next_dt, final.next_dt, rtol=2e-12)
+    for name in ("damping", "drive"):
+        assert np.isnan(info[name][0]) and np.isfinite(info[name][1])
+        np.testing.assert_allclose(info[name][1], report[name][0], rtol=2e-10)
+
+
+def test_failed_scan_does_not_restart_on_reporting_step(oversized_case):
+    df, geometry, params, state, pre, _ = oversized_case
+    state = replace(state, time=jnp.float64(1e30))
+    out, _, final, info = gksolve(df, geometry, params, state, 2, pre, True)
+    assert final.step == state.step and final.time == state.time
+    assert np.isnan(out).all() and np.isnan(final.next_dt)
+    np.testing.assert_array_equal(info["retries"], [7, 0])
+    for name in ("dt_used", "damping", "drive"):
+        assert np.isnan(info[name]).all()
+
+
+def test_failed_reporting_step_keeps_last_accepted_time(oversized_case):
+    df, geometry, params, state, pre, _ = oversized_case
+    # the spacing doubles at one, so only the first step can advance time
+    time = jnp.nextafter(jnp.float64(1), 0)
+    state = replace(state, time=time, next_dt=0.75 * (1 - time))
+    out, _, final, info = gksolve(df, geometry, params, state, 2, pre, True)
+    assert final.step == state.step + 1 and final.time == 1
+    assert np.isnan(out).all() and np.isnan(final.next_dt)
+    np.testing.assert_array_equal(info["retries"], [0, 7])
+    assert info["dt_used"][0] == state.next_dt and np.isnan(info["dt_used"][1])
+
+
+def test_reporting_preserves_gradient_across_steps(oversized_case):
+    df, geometry, params, _, pre, oversized = oversized_case
+
+    def loss(x, report):
+        out = gksolve(x, geometry, params, oversized, 2, pre, return_dt_info=report)[0]
+        return jnp.vdot(out, out).real
+
+    gradient = jax.grad(loss)
+    expected = gradient(df, False)
+    actual = gradient(df, True)
+    assert np.isfinite(actual).all()
+    np.testing.assert_allclose(actual, expected, rtol=2e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("report", [False, True])
+def test_retry_gradient_matches_the_accepted_rk_step(oversized_case, report):
     df, geometry, params, state, pre, oversized = oversized_case
     _, _, _, info = gksolve(df, geometry, params, oversized, 1, pre, True)
     assert info["retries"][0] >= 1
@@ -136,7 +195,7 @@ def test_retry_gradient_matches_the_accepted_rk_step(oversized_case):
 
     def gradient(p, initial):
         def loss(x):
-            out, _, _ = gksolve(x, geometry, p, initial, 1, pre)
+            out = gksolve(x, geometry, p, initial, 1, pre, return_dt_info=report)[0]
             return jnp.vdot(out, out).real
 
         lowered = jax.jit(jax.grad(loss)).lower(df)
