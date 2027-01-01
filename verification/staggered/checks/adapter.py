@@ -13,11 +13,13 @@ from gyaradax.solver.filtered_probe import block_stability_limit
 from verification import orbit_theory as ot
 from verification.checkerboard_theory import Chain as DiagnosticChain
 from verification.checkerboard_theory import charge_response
+from verification.operators import Evolution, finish_trace
 
 from ..core.chain import Chain, dense
 from ..core.velocity import quadrature, split, unfold
 from ..initialization import Sampling, initialize
 from ..solver import Nodal
+from .packets import PacketBudget
 from .parallel.response import axis_factors
 
 
@@ -70,14 +72,12 @@ class Staggered:
         }
 
     def labels(self, ns, nmu):
-        chain = DiagnosticChain(ns)
         labels = {
             "parallel_closure": "staggered",
             "sbp_damping": None,
             "disp_par": 0.0,
             "closure": self.closure,
             "spatial": self.spatial,
-            "cell_weights": (chain.norm * ns).tolist(),
         }
         factors = self.mu_factors(nmu)
         return labels if factors is None else {**labels, "mu_factors": factors.tolist()}
@@ -122,13 +122,27 @@ class Staggered:
             raise ValueError(f"RK4 stability estimate failed (limit={cap})")
         return replace(pre, linear_dt_limit=cap)
 
-    def evolve(self, initial, g, p, pre, duration, samples, observe, substeps, *, sample=None):
+    def evolve(
+        self,
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        observe,
+        substeps,
+        *,
+        sample=None,
+        budget_direction=None,
+    ):
         """Advance both grids, launching the faces from ``sample`` where a case supplies it."""
         op = self.solver(g, p)
         dt = duration / (substeps * samples)
         maps = [Sampling(c) for c in op.chains]
         faces = None if sample is None else jnp.asarray(sample(np.arange(op.n + 1)))
         state = initialize(op, initial, faces=faces)
+        budget = None if budget_direction is None else PacketBudget(op, budget_direction)
 
         def centres(u):
             pieces = []
@@ -141,14 +155,26 @@ class Staggered:
             return unfold(u[0][cells], 1, op.nv) + unfold(op.scatter(pieces, 0)[cells], -1, op.nv)
 
         def advance(u, _):
-            return op.advance(u, dt, substeps)[0], observe(centres(u))
+            if budget is None:
+                v, history = op.advance(u, dt, substeps), None
+            else:
+                v, history = budget.advance(u, dt, substeps)
+            return v, (observe(centres(u)), history)
 
-        final, trace = jax.lax.scan(advance, state, None, length=samples)
-        final = centres(final)
-        trace = np.concatenate((np.asarray(trace), np.asarray(observe(final))[None]))
-        if not np.isfinite(trace).all() or not np.isfinite(final).all():
-            raise FloatingPointError("Nonfinite staggered trace")
-        return final, trace, dt
+        @jax.jit
+        def run(u):
+            final, (trace, history) = jax.lax.scan(advance, u, None, length=samples)
+            last = None
+            if history is not None:
+                last = budget.measure(final, op.stage(final))
+            return centres(final), trace, history, last
+
+        final, trace, history, last = run(state)
+        if history is not None:
+            history = finish_trace(history.reshape(samples * substeps, -1), last)
+        if not np.isfinite(final).all():
+            raise FloatingPointError("Nonfinite staggered state")
+        return Evolution(final, finish_trace(trace, observe(final)), dt, history)
 
     def stepper(self, g, p, dt, substeps):
         op = self.solver(g, p)
@@ -157,7 +183,7 @@ class Staggered:
             return op.fields(unpack(u))[0][:, 0, 0]
 
         def step(u):
-            return pack(op.advance(unpack(u), dt, substeps)[0], op.nv)
+            return pack(op.advance(unpack(u), dt, substeps), op.nv)
 
         return potential, step
 

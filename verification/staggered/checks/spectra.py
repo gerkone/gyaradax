@@ -24,7 +24,8 @@ def diagnostics(op, state, order):
         return float(sum(np.vdot(x, y).real for x, y in zip(dual, pair, strict=True)))
 
     norm = inner(state)
-    parts, loss = op.parts(state)
+    stage = op.stage(state)
+    parts, loss = stage.rates, stage.powers
     work = {key: inner(pair) / norm for key, pair in parts.items()}
     power = {key: float(v) / norm for key, v in loss.items()}
     fields = linear.profiles(op.fields(state), op.cells, order)
@@ -66,7 +67,7 @@ def solve(op, order, args):
     vector, unpack = ravel_pytree(start)
 
     def advance(x):
-        return ravel_pytree(op.advance(unpack(x), args.dt, args.steps)[0])[0]
+        return ravel_pytree(op.advance(unpack(x), args.dt, args.steps))[0]
 
     m, k = args.ncv, args.modes
     if m >= vector.size:

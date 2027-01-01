@@ -83,7 +83,19 @@ def stable_substeps(interval, safety, limit):
 
 
 def integrate(
-    operator, initial, g, p, pre, duration, samples, safety, observe, substeps, *, sample=None
+    operator,
+    initial,
+    g,
+    p,
+    pre,
+    duration,
+    samples,
+    safety,
+    observe,
+    substeps,
+    *,
+    sample=None,
+    budget_direction=None,
 ):
     """Advance with the given substeps, or the largest stable step if they are None."""
     dt_sample = duration / samples
@@ -92,7 +104,18 @@ def integrate(
         nsub = stable_substeps(dt_sample, safety, float(pre.linear_dt_limit))
     elif not isinstance(nsub, int) or nsub < 1:
         raise ValueError("Expected positive integer substeps")
-    return operator.evolve(initial, g, p, pre, duration, samples, observe, nsub, sample=sample)
+    return operator.evolve(
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        observe,
+        nsub,
+        sample=sample,
+        budget_direction=budget_direction,
+    )
 
 
 def window(point, grid):
@@ -170,7 +193,7 @@ def run(operator, point, grid, safety=0.75, *, substeps=None):
         return jnp.concatenate((amps, moments.ravel()))
 
     samples = sample_count(point, end)
-    final, trace, dt = integrate(
+    final, trace, dt, _ = integrate(
         operator, initial, g, p, pre, end, samples, safety, observe, substeps
     )
     meta = dict(
@@ -232,7 +255,7 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
 
     traces = []
     for scale in (amplitude, amplitude / 2):
-        _, signal, dt = integrate(
+        _, signal, dt, _ = integrate(
             operator, scale * u, g, p, pre, period, 32, safety, observe, substeps
         )
         traces.append(signal)
@@ -260,7 +283,7 @@ def shear(operator, grid, safety=0.75, *, substeps=None, sidebands=10):
     def observe(state):
         return state[:, 0, 0, :, :, 1]
 
-    _, trace, dt = integrate(
+    _, trace, dt, _ = integrate(
         operator, jnp.asarray(initial), g, p, pre, period, 2, safety, observe, substeps
     )
     meta = dict(

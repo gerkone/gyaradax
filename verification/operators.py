@@ -7,6 +7,7 @@ the cell centres, shaped (species, vpar, mu, s, kx, ky).
 """
 
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +22,23 @@ from verification.checkerboard_theory import (
     kinetic_modes,
 )
 from verification.sbp_slab import evolve
+
+
+class Evolution(NamedTuple):
+    """Sampled distribution observables with an optional energy budget at every RK4 step."""
+
+    final: jax.Array
+    trace: np.ndarray
+    dt: float
+    budget: np.ndarray | None
+
+
+def finish_trace(trace, final):
+    """Append the last observation to a sampled trace."""
+    result = np.concatenate((np.asarray(trace), np.asarray(final)[None]))
+    if not np.isfinite(result).all():
+        raise ValueError("Nonfinite RK4 trace, reduce the timestep")
+    return result
 
 
 @dataclass(frozen=True)
@@ -69,8 +87,7 @@ class Collocated:
         """Entries identifying the operator in a trace.
 
         An operator whose quadrature differs from the production rules adds ``mu_factors``,
-        its perpendicular weights relative to the midpoint rule, and ``cell_weights``, the
-        parallel weights of one block relative to a uniform cell.
+        its perpendicular weights relative to the midpoint rule.
         """
         return {
             "parallel_closure": self.closure,
@@ -92,7 +109,20 @@ class Collocated:
         """Production coefficients, with the largest stable RK4 step of this operator if requested."""
         return (linear_precompute if limit else stage_coefficients)(g, p)
 
-    def evolve(self, initial, g, p, pre, duration, samples, observe, substeps, *, sample=None):
+    def evolve(
+        self,
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        observe,
+        substeps,
+        *,
+        sample=None,
+        budget_direction=None,
+    ):
         """Advance by RK4 and observe the state at every interval including both ends.
 
         Args:
@@ -106,9 +136,11 @@ class Collocated:
             substeps: RK4 steps per interval.
             sample: Launch as a function of the positions in one block, in cells from its
                 lower end. Given where the case has a closed form.
+            budget_direction: Propagation sign for a packet with a separate discrete budget.
 
         Returns:
-            Final state at the cell centres, the observations and the timestep.
+            Final state at the cell centres, observations, timestep and optional step budget.
+            Collocated packet balances use the observed centre samples directly.
         """
         dt = duration / (samples * substeps)
 
@@ -116,10 +148,7 @@ class Collocated:
             return evolve(u, g, p, pre, dt, substeps), observe(u)
 
         final, trace = jax.lax.scan(step, initial, None, length=samples)
-        trace = np.concatenate((np.asarray(trace), np.asarray(observe(final))[None]))
-        if not np.isfinite(trace).all():
-            raise ValueError("Nonfinite RK4 trace, reduce the timestep")
-        return final, trace, dt
+        return Evolution(final, finish_trace(trace, observe(final)), dt, None)
 
     def stepper(self, g, p, dt, substeps):
         """Return the potential and the RK4 advance of a single-mode electrostatic state."""

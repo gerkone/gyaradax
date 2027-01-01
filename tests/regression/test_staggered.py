@@ -258,7 +258,7 @@ def test_staggered_axis_quadrature():
     state = op.project([rng.normal(size=s) * t.fm for s, t in zip(op.shapes, op.grids)])
     weight = np.outer(op.g["intvp"], g["intmu"])
     v = np.asarray(op.g["vpgr"])[:, None]
-    even, odd = (np.asarray(c)[..., 0, 0] for c in op.parts(state)[0]["collisions"])
+    even, odd = (np.asarray(c)[..., 0, 0] for c in op.stage(state).rates["collisions"])
     for rate, moment in ((even, 1.0), (even, v**2 + y), (odd, v)):
         terms = (weight * moment)[..., None] * rate
         assert abs(terms.sum(axis=(-3, -2))).max() < 1e-12 * abs(terms).sum()
@@ -444,7 +444,6 @@ def test_staggered_landau_work(monkeypatch):
 @pytest.mark.parametrize("ns", [8, 9, 17])
 def test_staggered_open_moments(ns):
     from verification.staggered.core.chain import Chain, dense
-    from verification.staggered.core.interpolation import centre_to_face
 
     a = Chain(ns, 1, False)
     result = a.check()
@@ -454,7 +453,8 @@ def test_staggered_open_moments(ns):
         assert np.all(mass > 0)
         for k in range(4):
             assert mass @ (nodes / ns) ** k == pytest.approx(ns / (k + 1), rel=1e-13)
-    matrix = dense(centre_to_face(a), len(a.x))
+    matrix = dense(a.shift, len(a.x))
+    np.testing.assert_allclose(dense(a.shift_t, len(a.y)), matrix.T, atol=1e-14)
     for k in (0, 1):
         np.testing.assert_allclose(matrix @ a.x**k, a.y**k, atol=1e-13, rtol=0)
         weak = matrix.T @ (a.wf * a.y**k)
@@ -601,8 +601,8 @@ def test_staggered_mixed_bracket(monkeypatch, ns, nx, ny, em):
     expected = jax.jit(ref.bracket)(state, field)
     if em:
         e, o = state
-        transpose = jax.linear_transpose(ref.bracket.faces, e)(o)[0]
-        np.testing.assert_allclose(ref.bracket.centres(o), transpose, rtol=1e-13, atol=1e-14)
+        transpose = jax.linear_transpose(ref.to_faces, e)(o)[0]
+        np.testing.assert_allclose(ref.faces_transpose(o), transpose, rtol=1e-13, atol=1e-14)
         monkeypatch.setattr(spectral, "_NL_CHUNK_BYTES", 1)
     op = build(True)
     assert op.bracket.blocks == (4 if em else 1)
@@ -642,7 +642,8 @@ def test_staggered_gx_linked_rates():
     state = op.project(
         tuple(rng.normal(size=s) * t.fm for s, t in zip(op.shapes, op.grids, strict=True))
     )
-    terms, powers = op.parts(state)
+    stage = op.stage(state)
+    terms, powers = stage.rates, stage.powers
     # gx twist and shift gives delta kx / delta ky = 2 pi |shear| for jtwist = 1
     k2 = (2 * np.pi * shear * np.arange(-2, 3)[:, None]) ** 2 + np.arange(3) ** 2
     rate = (0.05 * 3 / np.sqrt(2)) * (k2 / k2.max()) ** 2
@@ -673,10 +674,71 @@ def test_staggered_gx_periodic_decay():
     )
     rate = 0.1 * np.sqrt(2) * (0.3**2 / (0.6**2 + float(g["krho"][-1]) ** 2)) ** 2
     dt = 0.001
-    final, _ = op.advance(state, dt, 2)
+    final = op.advance(state, dt, 2)
     for x, y in zip(state, final, strict=True):
         assert np.linalg.norm(x) > 0
         np.testing.assert_allclose(y, np.exp(-2 * dt * rate) * x, rtol=1e-12, atol=1e-15)
+
+
+def test_staggered_rotation_return():
+    """A constant in kinetic coordinates must return unchanged through every join."""
+    from verification.staggered import Nodal
+    from verification.staggered.checks import linked
+
+    g = linked.geometry(10, 6, 3, "circ", 0.4)
+    p = linked.parameters("ES", 0.04, 0.1, collisions=False)
+    op = Nodal(g, replace(p, non_linear=False), closure=0, constrain_origin=False)
+    e, o = (np.zeros(shape, complex) for shape in op.shapes)
+    o += 1 / np.sqrt(op.f.mass)
+    parts = op.stage(op.project((e, o))).rates
+    expected = -1j * op.c.cross * op.present * op.active / np.sqrt(op.c.mass)
+    assert np.max(abs(expected)) > 0
+    np.testing.assert_allclose(parts["drift"][0], expected, atol=1e-13, rtol=1e-12)
+
+
+def test_staggered_shear_drive():
+    """Compare the precomputed shear factors with the mass-scaled field couplings."""
+    from verification.staggered import Nodal
+    from verification.staggered.checks import linked
+
+    g = linked.geometry(10, 6, 3, "circ", 0.4)
+    p = linked.parameters("AB", 0.04, 0.0, collisions=False)
+    op = Nodal(g, replace(p, non_linear=False, uprim=0.2), closure=0, constrain_origin=False)
+    x = linked.sample(op, np.random.default_rng(42))
+    _, (chi, flutter) = op.lift(x)
+    rc, rf = (np.sqrt(t.mass) for t in op.grids)
+    expected = (
+        1j * op.c.shear * op.to_centres(rf * op.f.fz * flutter) / (rc * op.c.fz),
+        1j * op.to_faces(rc * op.c.shear * chi) / rf,
+    )
+    for actual, target in zip(op.stage(x).rates["drive"], expected, strict=True):
+        assert np.max(abs(target)) > 0
+        np.testing.assert_allclose(actual, target, atol=1e-13, rtol=1e-12)
+
+
+def test_open_interpolation_refinement():
+    """Refine the two strong maps on smooth nonperiodic data including the endpoints."""
+    from verification.staggered.core.chain import Line
+    from verification.staggered.core.mesh import Mesh
+
+    errors = []
+    for ns in (16, 32, 64):
+        g = {
+            "bn": np.ones(ns),
+            "sgr_dist": 1 / ns,
+            "ixminus": np.array([[-1], [0]]),
+            "kxrh": np.arange(2),
+            "krho": np.ones(1),
+        }
+        line = Line([([0, 1], 0)], False, g)
+        line.shape = ()
+        mesh = Mesh(g, False, [line])
+        a = line.grid
+        x = mesh.scatter([np.exp(a.x / a.n)], 0)
+        y = mesh.scatter([np.exp(a.y / a.n)], 1)
+        errors.append([np.max(abs(mesh.to_faces(x) - y)), np.max(abs(mesh.to_centres(y) - x))])
+    assert np.all(np.diff(errors, axis=0) < 0)
+    assert np.all(np.log2(np.divide(errors[-2], errors[-1])) > 1.8)
 
 
 def test_staggered_rotating_identities():
@@ -811,8 +873,83 @@ def test_staggered_observed_launch(case):
         y[0] = (ref[0] + observed) / 2
         d["leakage"] = np.zeros((len(t), 3))
     d.update(y=y, first_sample=operator.first_sample(m, ref[0]))
+    if case in ("P3", "P4"):
+        with pytest.raises(ValueError, match="complete staggered packet budget"):
+            list(theory.score(case, d))
+        d["budget"] = np.zeros((len(t), 8))
+        d["budget"][:, 0] = ot.packet_energy(m["blocks"], abs(ot.mode(m)[0]) * t)
+        with pytest.raises(ValueError, match="complete staggered packet budget"):
+            list(theory.score(case, dict(d, budget=d["budget"][:-1])))
     errors = {row["observable"]: row["absolute_error"] for row in theory.score(case, d)}
     assert errors["max_relative_l2"] > 0
     y[0, ..., 0] += 1e-5
     with pytest.raises(ValueError, match="initial distribution"):
         list(theory.score(case, d))
+
+
+@pytest.mark.parametrize("case,ns,direction", [("P3", 8, -1), ("P4", 9, 1)])
+def test_staggered_packet_cut(case, ns, direction):
+    """Check the crossing blocks against dense Q even when the weak rates are wrong."""
+    from verification import orbit_run
+    from verification.staggered.checks import packets
+    from verification.staggered.checks.adapter import Staggered
+    from verification.staggered.core.chain import dense
+
+    operator = Staggered(spatial=0.01)
+    meta = orbit_run.configuration(case, ns=ns, direction=direction)
+    meta.update(operator.labels(meta["ns"], meta["nmu"]))
+    g, p, _ = orbit_run.setup(meta, operator)
+    op = operator.solver(g, p)
+    rng = np.random.default_rng(42)
+    state = op.project(tuple(rng.normal(size=s) + 1j * rng.normal(size=s) for s in op.shapes))
+    budget = packets.PacketBudget(op, direction)
+    final, history = budget.advance(state, 1e-4, 2)
+    plain = op.advance(state, 1e-4, 2)
+    for x, y in zip(final, plain, strict=True):
+        np.testing.assert_allclose(x, y, atol=1e-13, rtol=1e-13)
+
+    h, _ = op.lift(state)
+    inward = upstream = 0.0
+    for line in op.ends.lines:
+        for i, nodes in enumerate((line.grid.x, line.grid.y)):
+            x = line.gather(state[i], i)
+            z = line.gather(h[i] / op.grids[i].fm, i)
+            distance = line.grid.n - nodes if direction > 0 else nodes
+            density = (x.conj() * z * line.weak_mass[i]).real / 2
+            upstream += density[..., 2 * distance >= ns].sum()
+        e, o = (line.gather(x / t.fm, i) for i, (x, t) in enumerate(zip(h, op.grids, strict=True)))
+        q = dense(line.grid.q, e.shape[-1])
+        cut = np.zeros_like(q)
+        cut[:, 4:-4] += q[:, 4:-4]
+        cut[4:-4, :] -= q[4:-4, :]
+        inward += np.vdot(line.current * o, e @ cut.T).real
+    assert history[0, 3] == pytest.approx(inward, rel=1e-12, abs=1e-12)
+    assert history[0, 7] == pytest.approx(float(upstream), rel=1e-12, abs=1e-12)
+    first = op.stage(state)
+    wrong = first._replace(weak=[(-even, odd) for even, odd in first.weak])
+    changed = budget.measure(state, wrong)
+    assert changed[3] == pytest.approx(inward, rel=1e-12, abs=1e-12)
+    assert abs(changed[4]) > 1e-6
+
+
+@pytest.mark.parametrize("case,direction", [("P3", -1), ("P4", 1)])
+def test_staggered_packet_energy(case, direction):
+    """Use both parity norms, the characteristic flux and the enabled loss in the orbit score."""
+    from verification import orbit_run, suite, theory
+    from verification.staggered.checks.adapter import Staggered
+
+    d = orbit_run.run(
+        case,
+        ns=12,
+        direction=direction,
+        substeps=36,
+        operator=Staggered(spatial=0.01),
+    )
+    rows = {r["observable"]: r["measured"] for r in theory.score(case, d)}
+    assert len(d["budget"]) == 36 * (len(d["t"]) - 1) + 1
+    assert rows["numerical_loss_fraction"] > 0
+    assert suite.CASES[case].kinds["max_work_defect"] == suite.IDENTITY
+    assert rows["max_work_defect"] < 1e-10
+    assert abs(rows["energy_balance_defect"]) < 1e-5
+    assert abs(rows["interior_balance_defect"]) < 1e-5
+    assert rows["residual_energy_fraction"] == pytest.approx(d["budget"][-1, 0] / d["budget"][0, 0])

@@ -1,6 +1,7 @@
 """Nodal gyrokinetic solver on the staggered mesh."""
 
 from dataclasses import replace
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -20,6 +21,16 @@ from .operators.closure import Closure, GXHyperviscosity, Spatial
 from .operators.fields import Origin, response
 from .operators.grid import Grid
 from .operators.transport import transport_lines
+
+
+class Stage(NamedTuple):
+    """Unprojected rates and powers, with the energy variables and weak line terms."""
+
+    rates: dict
+    powers: dict
+    z: tuple
+    weak: list
+    outward: list
 
 
 class Nodal(Mesh):
@@ -61,7 +72,16 @@ class Nodal(Mesh):
         super().__init__(g, constrain_origin, transport_lines(g, self.c, self.f))
         self.p = p
         self.ds = float(g["sgr_dist"])
-        self.shift = self.rotation_shift() if np.any(p.vcor) or np.any(p.uprim) else None
+        self.coriolis = self.shear_drive = self.flutter_drive = None
+        if np.any(p.vcor) or np.any(p.uprim):
+            rc, rf = (jnp.sqrt(t.mass) for t in self.grids)
+            self.inv_rf = 1 / rf
+            if np.any(p.vcor):
+                self.coriolis = self.c.cross / rc, rf, self.c.cross * rc
+            if np.any(p.uprim):
+                self.shear_drive = rc * self.c.shear
+                if p.nlapar:
+                    self.flutter_drive = self.c.shear / (rc * self.c.fz), rf * self.f.fz
         self.origin = Origin(self) if self.ix is not None else None
         self.ends = energy.Ends(self)
         self.closure = Closure(self, closure) if closure else None
@@ -175,10 +195,10 @@ class Nodal(Mesh):
             )
         return parts, powers
 
-    def parts(self, state):
-        """Separate the physical and numerical rates and their independent power forms."""
+    def stage(self, state):
+        """Evaluate the terms of one stage before the constraint projection."""
         h, field = self.lift(state)
-        z = [v / t.fm for v, t in zip(h, self.grids, strict=True)]
+        z = tuple(v / t.fm for v, t in zip(h, self.grids, strict=True))
         weak, outward = self.stream(z)
         powers = {
             "stream": sum(
@@ -192,19 +212,15 @@ class Nodal(Mesh):
         powers.update(work)
         drift = [-1j * t.drift * x for t, x in zip(self.grids, h, strict=True)]
         drive = [1j * t.drive * x for t, x in zip(self.grids, field, strict=True)]
-        if self.shift is not None:
-            cross, shear = self.c.cross, self.c.shear
-            shift = self.shift
-            rc, rf = jnp.sqrt(self.c.mass), jnp.sqrt(self.f.mass)
-
-            def back(x):
-                return shift[1](self.weights[1] * x) / self.divisors[0]
-
-            drift[0] -= 1j * cross * back(rf * h[1]) / rc
-            drift[1] -= 1j * shift[0](cross * rc * h[0]) / rf
-            drive[1] += 1j * shift[0](rc * shear * field[0]) / rf
-            if self.p.nlapar:
-                drive[0] += 1j * shear * back(rf * self.f.fz * field[1]) / (rc * self.c.fz)
+        if self.coriolis is not None:
+            back, rf, forward = self.coriolis
+            drift[0] -= 1j * back * self.to_centres(rf * h[1])
+            drift[1] -= 1j * self.inv_rf * self.to_faces(forward * h[0])
+        if self.shear_drive is not None:
+            drive[1] += 1j * self.inv_rf * self.to_faces(self.shear_drive * field[0])
+        if self.flutter_drive is not None:
+            back, forward = self.flutter_drive
+            drive[0] += 1j * back * self.to_centres(forward * field[1])
         parts.update(drift=drift, drive=drive)
         if self.bracket is not None:
             parts["bracket"] = self.bracket(state, field)
@@ -218,39 +234,48 @@ class Nodal(Mesh):
         elif self.tables is not None:
             rate = []
             powers["collisions"] = 0.0
-            for t, x, w, table in zip(self.grids, h, self.weights, self.tables, strict=True):
-                u = (x / t.fm).reshape(-1, *x.shape[-3:])
-                weak = table.apply(u)
-                rate.append(-weak.reshape(x.shape) / (t.mass * t.fm))
-                powers["collisions"] += jnp.vdot(u, weak * w * self.ds * self.mult).real
+            for t, x, w, table in zip(self.grids, z, self.weights, self.tables, strict=True):
+                u = x.reshape(-1, *x.shape[-3:])
+                collision = table.apply(u)
+                rate.append(-collision.reshape(x.shape) / (t.mass * t.fm))
+                powers["collisions"] += jnp.vdot(u, collision * w * self.ds * self.mult).real
             parts["collisions"] = tuple(rate)
-        return parts, powers
+        return Stage(parts, powers, z, weak, outward)
 
     def rhs(self, state, *, dissipative=True):
         """Apply the coupled rate and enforce all constraints once per stage."""
-        parts, _ = self.parts(state)
+        parts = self.stage(state).rates
         if not dissipative:
             parts = {key: rate for key, rate in parts.items() if key not in self.losses}
+        return self._combine(parts)
+
+    def _combine(self, parts):
         return self.project(tuple(sum(x) for x in zip(*parts.values(), strict=True)))
 
-    def advance(self, state, dt, count, *, measure=None):
-        """Take fixed RK4 steps and optionally sample the state before each step."""
+    def step(self, state, dt, *, first=None):
+        """Take one RK4 step from a projected state.
+
+        If supplied, first must be stage(state) for this same projected state.
+        """
 
         def add(u, k, t):
             return tuple(x + t * y for x, y in zip(u, k, strict=True))
 
         def stage(carry, weights):
-            # the scan compiles the rate once for all four stages
-            start, slope, last = carry
+            slope, last = carry
             ahead, share = weights
-            rate = self.rhs(add(start, last, ahead * dt))
-            return (start, add(slope, rate, share), rate), None
+            rate = self.rhs(add(state, last, ahead * dt))
+            return (add(slope, rate, share), rate), None
 
         weights = jnp.array([0.0, 0.5, 0.5, 1.0]), jnp.array([1.0, 2.0, 2.0, 1.0])
+        if first is None:
+            start = tuple(map(jnp.zeros_like, state))
+        else:
+            start = self._combine(first.rates)
+            weights = tuple(w[1:] for w in weights)
+        (slope, _), _ = jax.lax.scan(stage, (start, start), weights)
+        return add(state, slope, dt / 6)
 
-        def step(u, _):
-            zero = tuple(map(jnp.zeros_like, u))
-            (_, slope, _), _ = jax.lax.scan(stage, (u, zero, zero), weights)
-            return add(u, slope, dt / 6), None if measure is None else measure(u)
-
-        return jax.lax.scan(step, self.project(state), None, length=count)
+    def advance(self, state, dt, count):
+        """Advance the projected state by a fixed number of RK4 steps."""
+        return jax.lax.fori_loop(0, count, lambda _, u: self.step(u, dt), self.project(state))

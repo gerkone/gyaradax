@@ -6,8 +6,6 @@ import numpy as np
 
 from gyaradax.backends.jax.spectral import _nl_v_chunks, _pack_full_z2z, _z2z_inputs
 
-from ..core.interpolation import centre_to_face
-
 
 class Products:
     """Weak perpendicular products on the planes of one grid.
@@ -148,7 +146,6 @@ class Bracket:
 
     def __init__(self, op):
         self.flutter = op.p.nlapar
-        self.maps = [(chain, centre_to_face(chain.grid)) for chain in op.chains]
         self.op = op
         inputs = _z2z_inputs(op.c.pre)
         self.products = [Products(op, i, inputs) for i in (0, 1)]
@@ -189,28 +186,13 @@ class Bracket:
             return x[:, None]
         return x.swapaxes(0, 1)
 
-    def faces(self, x):
-        """Interpolate along each connected chain and duplicate shared faces."""
-        values = [apply(chain.gather(x, 0)) for chain, apply in self.maps]
-        return self.op.scatter(values, 1, shape=x.shape[:-3])
-
-    def centres(self, x):
-        """Sum duplicate faces before applying each local interpolation transpose."""
-        x = self.op.join(x, average=False)
-        values = []
-        for chain, apply in self.maps:
-            y = chain.gather(x, 1)
-            source = jax.ShapeDtypeStruct((*y.shape[:-1], len(chain.grid.x)), y.dtype)
-            values.append(jax.linear_transpose(apply, source)(y)[0])
-        return self.op.scatter(values, 0, shape=x.shape[:-3])
-
     def __call__(self, state, field):
         """Evaluate independent velocity columns in blocks of bounded working memory."""
         centre, face = self.products
         even, odd = (lift * self.columns(u)[-1] for lift, u in zip(self.lifts, field, strict=True))
         fields = [
             centre.gradients(even, potential=True),
-            face.gradients(self.faces(even), potential=True),
+            face.gradients(self.op.to_faces(even), potential=True),
         ]
         if self.flutter:
             fields.append(face.gradients(odd, potential=True))
@@ -237,6 +219,6 @@ class Bracket:
         moving = face.gradients(o)
         terms = [(moving, fields[1], factors[0])]
         if self.flutter:
-            terms.append((face.gradients(self.faces(e)), fields[2], factors[1]))
-            even += self.centres(face((moving, fields[2], factors[1])))
+            terms.append((face.gradients(self.op.to_faces(e)), fields[2], factors[1]))
+            even += self.op.faces_transpose(face((moving, fields[2], factors[1])))
         return back[0] * even * self.op.present, back[1] * face(*terms)

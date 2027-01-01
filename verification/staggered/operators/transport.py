@@ -36,12 +36,12 @@ class Transport(Line):
     def __init__(self, lines, closed, c, f, g):
         super().__init__(lines, closed, g)
         self.shape = c.mass.shape[:-3]
-        self.scale = [self.local(t.mass * t.fm, i) for i, t in enumerate((c, f))]
+        self.weak_mass = [self.norm[i] * self.local(t.mass * t.fm, i) for i, t in enumerate((c, f))]
         self.current = self.local(f.current, 1)
         self.mirror = np.any(np.asarray(c.pre.species.utrap))
         if self.mirror:
             self.jc = self.local(np.sqrt(c.weight), 0)
-            self.jf = self.local(np.sqrt(f.weight), 1)
+            self.weighted_jf = self.norm[1] * self.local(np.sqrt(f.weight), 1)
             self.turn = self.local(c.pre.species.utrap, 0)
             nv = c.nv
             theta = np.fft.fftfreq(2 * nv) * 2 * np.pi
@@ -79,10 +79,11 @@ class Transport(Line):
         even = a.qt(self.current * o)
         odd = -self.current * a.q(e)
         if self.mirror:
-            m = self.norm[1] * self.jf
-            odd += m * a.shift(self.turn * self.velocity_map(self.dv, self.jc * e))
-            even -= self.jc * self.velocity_map(self.dv.T, self.turn * a.shift_t(m * o))
+            odd += self.weighted_jf * a.shift(self.turn * self.velocity_map(self.dv, self.jc * e))
+            even -= self.jc * self.velocity_map(
+                self.dv.T, self.turn * a.shift_t(self.weighted_jf * o)
+            )
         return even, odd
 
     def rates(self, weak):
-        return tuple(v / (h * s) for v, h, s in zip(weak, self.norm, self.scale, strict=True))
+        return tuple(v / m for v, m in zip(weak, self.weak_mass, strict=True))

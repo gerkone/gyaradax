@@ -6,7 +6,6 @@ import numpy as np
 from verification.checkerboard import observed
 from verification.staggered import GXHyperviscosity, Nodal
 
-from ..core.chain import dense
 from . import linked
 
 
@@ -53,8 +52,8 @@ def identities(operator, ns, me, shear, collisions, vcor):
 
             x, y = linked.sample(op, rng), linked.sample(op, rng)
             dual = op.dual(x)
-            h = op.lift(x)[0]
-            terms, powers = op.parts(x)
+            stage = op.stage(x)
+            terms, powers = stage.rates, stage.powers
             for key in op.losses:
                 record("inactive_" + key, not powers[key] > 0)
             if collisions:
@@ -78,14 +77,20 @@ def identities(operator, ns, me, shear, collisions, vcor):
                 / sum(map(abs, powers.values())),
             )
             record("projection", difference(rate, op.project(rate)))
-            for chain, apply in op.bracket.maps:
-                a = chain.grid
-                shift = dense(apply, len(a.x))
-                adjoint = (shift.T * a.wf) / a.wc[:, None]
-                for degree in range(1 if a.closed else 2):
-                    u, v = (a.x / a.n) ** degree, (a.y / a.n) ** degree
-                    record("bracket_moments", np.max(abs(shift @ u - v)))
-                    record("bracket_moments", np.max(abs(adjoint @ v - u)))
+            for degree in (0, 1):
+                centres, faces = [], []
+                for chain in op.chains:
+                    a = chain.grid
+                    power = 0 if a.closed else degree
+                    u, v = (a.x / a.n) ** power, (a.y / a.n) ** power
+                    record("mirror_moments", np.max(abs(a.shift(u) - v)))
+                    record("mirror_moments", np.max(abs(a.shift_t(a.wf * v) / a.wc - u)))
+                    centres.append(np.broadcast_to(u, chain.index[0][1].shape))
+                    faces.append(np.broadcast_to(v, chain.index[1][1].shape))
+                u = op.scatter(centres, 0, shape=())
+                v = op.scatter(faces, 1, shape=())
+                record("interpolation_moments", np.max(abs(op.to_faces(u) - v)))
+                record("interpolation_moments", np.max(abs(op.to_centres(v) - u)))
             for e, o in (x, rate):
                 record("face_continuity", linked.face_jump(op, o))
                 charge = np.asarray(op.c.mass * op.c.fz * e[op.ix])
@@ -100,7 +105,7 @@ def identities(operator, ns, me, shear, collisions, vcor):
                         j -= j.mean()
                     record("current", np.max(abs(j)) / abs(current).sum())
                 record("charge", np.max(abs(rho)) / abs(charge).sum())
-            weak, _ = op.stream((jnp.ones_like(x[0]), h[1] / op.f.fm))
+            weak, _ = op.stream((jnp.ones_like(x[0]), stage.z[1]))
             for chain, (even, odd) in zip(op.chains, weak, strict=True):
                 a = chain.grid
                 result = a.check()
@@ -111,7 +116,7 @@ def identities(operator, ns, me, shear, collisions, vcor):
                 record("summation_by_parts", result["moments"])
                 if not a.closed:
                     continue
-                o = chain.gather(h[1] / op.f.fm, 1)
+                o = chain.gather(stage.z[1], 1)
                 lines = (x.swapaxes(0, 1) for x in (o, even, odd))
                 for u, v, w in zip(*lines, strict=True):
                     record("equilibrium", np.max(abs(w)) / np.max(abs(chain.current)))

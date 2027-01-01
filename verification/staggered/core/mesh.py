@@ -1,10 +1,7 @@
 """Physical endpoints, shared faces and Fourier slots on a staggered mesh."""
 
-import jax
 import jax.numpy as jnp
 import numpy as np
-
-from .interpolation import interpolate
 
 
 class Mesh:
@@ -58,25 +55,20 @@ class Mesh:
             for (source, mask), here, other in zip(self.joins, (r, k), (k, r), strict=True):
                 source[here, y], mask[here, y] = other, True
 
-    def rotation_shift(self):
-        """Sample within each turn, using the physical endpoint values where present."""
-        n = self.n
-        matrix = interpolate(np.arange(n) + 0.5, np.arange(n + 1))
+    def to_faces(self, x):
+        """Interpolate along whole chains and copy the result to both sides of each join."""
+        values = [c.grid.cubic[0](c.gather(x, 0)) for c in self.chains]
+        return self.scatter(values, 1, shape=x.shape[:-3])
 
-        def forward(x):
-            y = jnp.einsum("ab,...bxy->...axy", matrix, x[..., self.cells, :, :])
-            if len(self.present) != n:
-                for k in (0, -1):
-                    y = y.at[..., k, :, :].set(
-                        jnp.where(self.present[k], x[..., k, :, :], y[..., k, :, :])
-                    )
-            return y
+    def faces_transpose(self, x):
+        """Sum duplicate face loads before returning them to the centres."""
+        x = self.join(x, average=False)
+        values = [c.grid.cubic[1](c.gather(x, 1)) for c in self.chains]
+        return self.scatter(values, 0, shape=x.shape[:-3])
 
-        def transpose(y):
-            shape = (*y.shape[:-3], *self.present.shape)
-            return jax.linear_transpose(forward, jax.ShapeDtypeStruct(shape, y.dtype))(y)[0]
-
-        return forward, transpose
+    def to_centres(self, x):
+        """Apply the spatial mass adjoint of the chain interpolation."""
+        return self.faces_transpose(self.weights[1] * x) / self.divisors[0]
 
     def join(self, o, *, average=True):
         if self.links:

@@ -53,7 +53,7 @@ def blocks(op, reference):
         centre = jnp.exp(1j * theta * jnp.arange(n))
         face = jnp.exp(1j * theta * (jnp.arange(n + 1) - 0.5))
         state = (even * centre[:, None, None], odd * face[:, None, None])
-        parts, _ = op.parts(state)
+        parts = op.stage(state).rates
         fields = op.fields(state)
         lost = [parts.pop(key) for key in op.losses if key in parts]
         free = op.project(tuple(sum(group) for group in zip(*parts.values(), strict=True)))

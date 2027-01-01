@@ -47,15 +47,15 @@ class Band:
         )
 
 
-def centre_to_face(a):
+def cubic_pair(a):
     """Match the constant and linear moments of the interpolation and its SBP adjoint."""
     if a.closed:
 
-        def periodic(x):
-            x = jnp.concatenate((x[..., -1:], x, x[..., :2]), axis=-1)
+        def periodic(x, left):
+            x = jnp.concatenate((x[..., -left:], x, x[..., : 3 - left]), axis=-1)
             return (9 * (x[..., 1:-2] + x[..., 2:-1]) - (x[..., :-3] + x[..., 3:])) / 16
 
-        return periodic
+        return (lambda x: periodic(x, 1)), (lambda x: periodic(x, 2))
 
     # include the extra endpoint column and the regular stencil tail
     x, y = a.x[:6], a.y[:7]
@@ -70,4 +70,4 @@ def centre_to_face(a):
     matrix = interpolate(a.x, a.y)
     matrix[:4, :6] += correction
     matrix[-4:, -6:] += correction[::-1, ::-1]
-    return Band(matrix)
+    return Band(matrix), Band(matrix.T)

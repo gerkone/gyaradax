@@ -4,7 +4,6 @@ Each case is a generator of rows with an observable, its reference and the measu
 """
 
 from dataclasses import replace
-from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -21,7 +20,7 @@ from verification.staggered import Nodal
 
 from ..core.velocity import quadrature, unfold
 from .adapter import PeriodicDiagnostics, pack, unpack
-from .packets import budgets, summary
+from .packets import PacketBudget
 from .parallel import response
 
 
@@ -159,12 +158,13 @@ def packets(operator, ns, steps):
     (chain,) = (c for c in op.chains if c.grid.blocks == meta["blocks"])
     a = chain.grid
     count = steps * a.n
-    measure = partial(budgets, op, [(chain, 0)])
+    budget = PacketBudget(op, direction=1)
 
     @jax.jit
     def run(state, dt):
-        final, trace = op.advance(state, dt, count, measure=measure)
-        return jnp.concatenate((trace[:, 0], measure(final)))
+        final, trace = budget.advance(state, dt, count)
+        last = budget.measure(final, op.stage(final))
+        return jnp.concatenate((trace, last[None]))
 
     rows = {False: [], True: []}
     for speed, polarization, _, _ in ot.packet_waves(meta)[::2]:
@@ -188,7 +188,7 @@ def packets(operator, ns, steps):
                 for c in op.chains
             ]
             log = np.asarray(run(op.project(op.assemble(pairs)), dt))
-            result = summary(chain, log, dt, duration)
+            result = ot.packet_balance(log, dt)
             exact = ot.packet_energy(a.blocks, np.linspace(0, a.blocks, len(log)))
             result["packet_energy"] = np.max(abs(log[:, 0] / log[0, 0] - exact))
             rows[seeded].append(result)

@@ -300,8 +300,19 @@ def run(case, *, substeps=None, samples_per_block=None, operator=None, **options
 
     initial = jnp.asarray(initial)
     initial_device = initial.device.device_kind
-    _, trace, dt = integrate(
-        operator, initial, g, p, pre, duration, samples, 0.65, observe, substeps, sample=sample
+    _, trace, dt, history = integrate(
+        operator,
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        0.65,
+        observe,
+        substeps,
+        sample=sample,
+        budget_direction=direction if case in ("P3", "P4") else None,
     )
     m.update(
         device=initial_device,
@@ -311,6 +322,8 @@ def run(case, *, substeps=None, samples_per_block=None, operator=None, **options
         precision="fp64",
     )
     data = {"meta": m, "t": np.linspace(0, duration, samples + 1)}
+    if history is not None:
+        data["budget"] = history
     if case == "P4":
         z = trace.reshape(samples + 1, -1, *ref.shape)
         data.update(y=z[:, :-2], phi=z[:, -2], apar=z[:, -1])

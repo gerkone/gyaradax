@@ -1,6 +1,7 @@
 """Parity grids on reciprocal chains, with boundary work only at physical ends."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import jax
 import jax.numpy as jnp
@@ -8,7 +9,7 @@ import numpy as np
 from scipy.fft import dst, next_fast_len
 from scipy.special import binom
 
-from .interpolation import Band, interpolate
+from .interpolation import Band, cubic_pair, interpolate
 
 
 def dense(apply, n):
@@ -122,10 +123,17 @@ class Chain:
             ends[0, 0] += 0.037
             ends[-1, -1] -= 0.037
             gradient += back @ ends @ third
-            cubic = interpolate(self.x, self.y)
-            self.local, self.third, self.back, self.half = (
-                (Band(m), Band(m.T)) for m in (gradient, third, back, cubic)
+            self.local, self.third, self.back = (
+                (Band(m), Band(m.T)) for m in (gradient, third, back)
             )
+
+    @cached_property
+    def cubic(self):
+        return cubic_pair(self)
+
+    @cached_property
+    def extension(self):
+        return Band(interpolate(self.x, self.y))
 
     def _nonlocal(self, x, transposed):
         """Convolve the third differences with zero padding."""
@@ -147,10 +155,10 @@ class Chain:
         return self.local[1](x) + self._nonlocal(x, True)
 
     def shift(self, x):
-        return _spectral(self.phase, x) if self.closed else self.half[0](x)
+        return _spectral(self.phase, x) if self.closed else self.cubic[0](x)
 
     def shift_t(self, x):
-        return _spectral(self.phase.conj(), x) if self.closed else self.half[1](x)
+        return _spectral(self.phase.conj(), x) if self.closed else self.cubic[1](x)
 
     def traces(self, e, o):
         if self.closed:
@@ -219,7 +227,7 @@ class Line:
         def half(y):
             if not self.grid.closed:
                 if interleave:
-                    faces = self.grid.shift(y)
+                    faces = self.grid.extension(y)
                     pairs = jnp.stack((faces[..., :-1], y[..., 1:-1]), axis=-1)
                     y = jnp.concatenate((pairs.reshape(*y.shape[:-1], -1), faces[..., -1:]), -1)
                 y = jnp.concatenate((y, y[..., -2:0:-1]), axis=-1)

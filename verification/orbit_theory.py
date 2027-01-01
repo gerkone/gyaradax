@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid, quad, solve_ivp
+from scipy.integrate import cumulative_trapezoid, quad, simpson, solve_ivp
 from scipy.interpolate import CubicSpline
 from scipy.optimize import brentq
 from scipy.special import ellipk, erf, i0e, j0
@@ -251,12 +251,12 @@ def perpendicular_weights(meta, mu):
 
 def cell_weights(meta):
     """Parallel weights of one block relative to a uniform cell."""
-    if "cell_weights" in meta:
-        return np.asarray(meta["cell_weights"])
     weights = np.ones(meta["ns"])
     if meta["parallel_closure"] == "sbp_4_2_linked":
         weights[:4] = np.array([433, 285, 451, 367]) / 384
         weights[-4:] = weights[:4][::-1]
+    elif meta["parallel_closure"] != "native":
+        raise ValueError(f"Unknown collocated closure {meta['parallel_closure']}")
     return weights
 
 
@@ -346,10 +346,31 @@ def _interior_flux(h, mv, cut):
     return (8 * pair(cut - 1, cut) - pair(cut - 2, cut) - pair(cut - 1, cut + 1)) / 6
 
 
+def packet_balance(history, dt):
+    """Integrate the discrete end power, internal transfer and numerical work."""
+    total, core, outward, inward, defect, loss, core_loss, upstream = history.T
+    if total[0] <= 0:
+        raise ValueError("Expected positive initial packet energy")
+    duration = dt * (len(total) - 1)
+    numerical = simpson(loss, dx=dt) / total[0]
+    outflow = simpson(outward, dx=dt) / total[0]
+    return {
+        "upstream_residual_fraction": upstream[-1] / total[0],
+        "residual_energy_fraction": total[-1] / total[0],
+        "net_outflow_fraction": outflow,
+        "numerical_loss_fraction": numerical,
+        "energy_balance_defect": 1 - total[-1] / total[0] - outflow - numerical,
+        "interior_balance_defect": (core[-1] - core[0] - simpson(inward - core_loss, dx=dt))
+        / total[0],
+        "max_work_defect": np.max(abs(defect)) * duration / total[0],
+    }
+
+
 def packet_results(d, ref):
     m, t, y = d["meta"], d["t"], d["y"]
     c, _, phi, apar = mode(m)
     ns, length = m["ns"], m["blocks"]
+    staggered = m["parallel_closure"] == "staggered"
     if m["case"] == "P4":
         for name, scale in (("phi", phi), ("apar", apar)):
             yield name + "_relative_error", 0.0, np.max(abs(d[name] / scale - ref))
@@ -364,21 +385,22 @@ def packet_results(d, ref):
             0.0,
             np.linalg.norm(backward.reshape(len(t), -1), axis=1).max() / np.linalg.norm(y[0]),
         )
-        # g* M h includes the polarisation and Ampere work, even for reflected modes.
-        mass = np.array([1.0, 0.04])[:, None, None]
-        speed = np.array([-1.0, 1.0])[None, :, None] / np.sqrt(mass)
-        fm = np.exp(-1 - 2 * mu) / np.pi**1.5
-        gyro = np.array([1.0, -1.0])[:, None, None] * fm * j0(0.3 * np.sqrt(2 * mass * mu))
-        g = y.reshape(len(t), 2, 2, 4, -1)
-        h = g + gyro[..., None] * (
-            d["phi"][:, None, None, None, :]
-            - 2 * speed[..., None] * d["apar"][:, None, None, None, :]
-        )
-        weight = perpendicular_weights(m, mu) / fm
-        energy = np.einsum("tavmx,tavmx,m->tx", g.conj(), h, weight).real
-        # The spatial axis follows the packet, while V keeps its physical sign.
-        mv = (m["direction"] * weight * speed).ravel()
-        h = h.reshape(y.shape)
+        if not staggered:
+            # g* M h includes the polarisation and Ampere work, even for reflected modes.
+            mass = np.array([1.0, 0.04])[:, None, None]
+            speed = np.array([-1.0, 1.0])[None, :, None] / np.sqrt(mass)
+            fm = np.exp(-1 - 2 * mu) / np.pi**1.5
+            gyro = np.array([1.0, -1.0])[:, None, None] * fm * j0(0.3 * np.sqrt(2 * mass * mu))
+            g = y.reshape(len(t), 2, 2, 4, -1)
+            h = g + gyro[..., None] * (
+                d["phi"][:, None, None, None, :]
+                - 2 * speed[..., None] * d["apar"][:, None, None, None, :]
+            )
+            weight = perpendicular_weights(m, mu) / fm
+            energy = np.einsum("tavmx,tavmx,m->tx", g.conj(), h, weight).real
+            # The spatial axis follows the packet, while V keeps its physical sign.
+            mv = (m["direction"] * weight * speed).ravel()
+            h = h.reshape(y.shape)
         y = coeff[:, next(i for i, w in enumerate(waves) if w[0] == c)]
     distance = abs(c) * t
     j = np.argmin(abs(distance - (length - 1)))
@@ -387,36 +409,54 @@ def packet_results(d, ref):
     yield "phase_radians", 0.0, np.angle(transfer)
     if m["case"] == "P2":
         return
+    if staggered:
+        history = d.get("budget")
+        if history is None or history.shape != (m["samples"] * m["substeps"] + 1, 8):
+            raise ValueError("Expected a complete staggered packet budget at the RK4 timestep")
+        power = history[:: m["substeps"], 0]
+        balance = packet_balance(history, m["dt"])
+        for name in (
+            "residual_energy_fraction",
+            "upstream_residual_fraction",
+            "energy_balance_defect",
+            "interior_balance_defect",
+            "max_work_defect",
+        ):
+            yield name, 0.0, balance[name]
+        yield "net_outflow_fraction", 1.0, balance["net_outflow_fraction"]
+        yield "numerical_loss_fraction", 0.0, balance["numerical_loss_fraction"]
+    else:
+        if m["case"] == "P3":
+            energy = abs(y) ** 2
+            h, mv = y[:, None, :], np.array([abs(c)])
+        weighted = energy * np.tile(cell_weights(m), length) / ns
+        power = weighted.sum(axis=1)
+        yield "residual_energy_fraction", 0.0, power[-1] / power[0]
+        yield "upstream_residual_fraction", 0.0, weighted[-1, : -(ns // 2)].sum() / power[0]
+        # g_t + V h_s = 0 gives physical flux h* M V h at each end.
+        inlet, outlet = _end_traces(h)
+        net_flux = (abs(outlet) ** 2 - abs(inlet) ** 2) @ mv
+        outflow = np.trapezoid(net_flux, t) / power[0]
+        yield "net_outflow_fraction", 1.0, outflow
+        yield "energy_balance_defect", 0.0, 1 - power[-1] / power[0] - outflow
+        if m["disp_par"] == 0:
+            # Exclude the four closure rows at each outer end, retaining the internal links.
+            core = weighted[:, 4:-4].sum(axis=1)
+            flux = _interior_flux(h, mv, -4) - _interior_flux(h, mv, 4)
+            defect = (core[0] - core[-1] - np.trapezoid(flux, t)) / power[0]
+            yield "interior_balance_defect", 0.0, defect
     if m["case"] == "P3":
-        energy = abs(y) ** 2
-        h, mv = y[:, None, :], np.array([abs(c)])
-    weighted = energy * np.tile(cell_weights(m), length) / ns
-    power = weighted.sum(axis=1)
+        # compare the same high-frequency band across operators
+        theta = 2 * np.pi * np.fft.fftfreq(len(y[-1]))
+        back = 4 * np.cos(theta) < np.cos(2 * theta)
+        spectrum = np.fft.fft(y[-1] - ref[-1], norm="ortho")
+        norm = np.sum(abs(y[0]) ** 2) if staggered else ns * power[0]
+        yield "backward_band_fraction", 0.0, np.sum(abs(spectrum[back]) ** 2) / norm
     yield (
         "remaining_energy_max_error",
         0.0,
         np.max(abs(power / power[0] - packet_energy(length, distance))),
     )
-    yield "residual_energy_fraction", 0.0, power[-1] / power[0]
-    yield "upstream_residual_fraction", 0.0, weighted[-1, : -(ns // 2)].sum() / power[0]
-    if m["case"] == "P3":
-        # Negative group velocity of the interior fourth-order centred derivative.
-        theta = 2 * np.pi * np.fft.fftfreq(len(y[-1]))
-        back = 4 * np.cos(theta) < np.cos(2 * theta)
-        spectrum = np.fft.fft(y[-1] - ref[-1], norm="ortho")
-        yield "backward_band_fraction", 0.0, np.sum(abs(spectrum[back]) ** 2) / (ns * power[0])
-    # g_t + V h_s = 0 gives physical flux h* M V h at each end.
-    inlet, outlet = _end_traces(h)
-    net_flux = (abs(outlet) ** 2 - abs(inlet) ** 2) @ mv
-    outflow = np.trapezoid(net_flux, t) / power[0]
-    yield "net_outflow_fraction", 1.0, outflow
-    yield "energy_balance_defect", 0.0, 1 - power[-1] / power[0] - outflow
-    if m["disp_par"] == 0:
-        # Exclude the four closure rows at each outer end, retaining the internal links.
-        core = weighted[:, 4:-4].sum(axis=1)
-        flux = _interior_flux(h, mv, -4) - _interior_flux(h, mv, 4)
-        defect = (core[0] - core[-1] - np.trapezoid(flux, t)) / power[0]
-        yield "interior_balance_defect", 0.0, defect
     _, face = _end_traces(y)
     flux = abs(c) * abs(face) ** 2
     ideal = abs(c) * abs(packet(length - 0.5 - distance)) ** 2

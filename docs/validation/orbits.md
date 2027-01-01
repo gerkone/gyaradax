@@ -71,7 +71,7 @@ P1 compares the ungyroaveraged Fourier moment with $\exp[-(\pi jt)^2]$ through h
 
 In P2 and P3, set `blocks`, `iy`, `shear`, `field_sign` and `direction`. The expected radial indices follow from the prescribed Fourier stride and orientation. They are constructed without reading the solver links. In the direction of propagation the unfolded packet is $\exp[-x^2/(2\sigma^2)+8ix]$ with $x=S-1/2-|c|t$, $\sigma=0.11$ and $0<S<L$. Set it to zero where the backtracked point lies outside. Integrating its square gives the remaining energy by a difference of error functions. Transfer is the complex least-squares coefficient against the exact packet at the last block centre.
 
-The open-face flux uses a quadratic extrapolation from the final three cell centres. Its integral uses trapezoidal time quadrature. The P3 backward band uses the negative group velocity region $4\cos\theta-\cos(2\theta)<0$ of the interior fourth-order centred derivative. It estimates grid-scale contamination after exit. The scalar continuum equation has no independent reflected characteristic. The upstream residual counts energy at least half a block from the exit.
+The waveform estimate of the open-face flux uses a quadratic extrapolation from the final three cell centres. Its integral uses trapezoidal time quadrature. The P3 backward band uses the negative group velocity region $4\cos\theta-\cos(2\theta)<0$ of the interior fourth-order centred derivative. It estimates grid-scale contamination after exit. The scalar continuum equation has no independent reflected characteristic. The upstream residual includes every centre and, for staggered runs, every face at least half a block from the exit. A node exactly on the cut contributes its full quadrature weight.
 
 P4 uses the [two-speed slab dispersion relation](../numerics/sbp-upwind.md#two-analytic-slab-checks) with $\beta=0.01$, mass ratio $0.04$ and $(k_x,k_y)=(\pm0.18,0.24)$. Connecting the outer modes at stride two preserves $k_\perp=0.3$. Use `branch=slow` or `fast` and either direction. A least-squares decomposition of the mixed distribution $g$ on the four analytic polarizations estimates the backward component. Its norm is divided by the initial distribution norm. SBP imposes the coupled characteristic condition. The native open stencil treats velocity directions separately, so a discrepancy with this outgoing solution can persist under refinement.
 
@@ -83,15 +83,17 @@ $$
 w=\operatorname{Re}(g^*Mh),\qquad J=h^*MVh.
 $$
 
-`net_outflow_fraction` integrates $J_{\rm exit}-J_{\rm inlet}$ over time and divides by initial energy. `energy_balance_defect` subtracts this fraction and the remaining energy fraction from one. The undamped continuum target is zero. Volume damping, boundary penalties, time integration and trace reconstruction can all contribute to this difference. In particular, extrapolation at a native open end need not reproduce the energy change of that stencil. A negative defect alone does not demonstrate energy creation.
+For collocated operators, `net_outflow_fraction` integrates $J_{\rm exit}-J_{\rm inlet}$ over time and divides by initial energy. `energy_balance_defect` subtracts this fraction and the remaining energy fraction from one. The undamped continuum target is zero. Volume damping, boundary penalties, time integration and trace reconstruction can all contribute to this difference. In particular, extrapolation at a native open end need not reproduce the energy change of that stencil. A negative defect alone does not demonstrate energy creation.
 
-For undamped runs, `interior_balance_defect` repeats the balance after excluding four cells at each outer end, keeping all internal links. The flux across a cut just before cell $i$ follows by cancelling the skew pairs of the centred stencil. With $P_{ab}=\operatorname{Re}(h_a^*MVh_b)$ it is
+For undamped collocated runs, `interior_balance_defect` repeats the balance after excluding four cells at each outer end, keeping all internal links. The flux across a cut just before cell $i$ follows by cancelling the skew pairs of the centred stencil. With $P_{ab}=\operatorname{Re}(h_a^*MVh_b)$ it is
 
 $$
 J_{i-1/2}=(8P_{i-1,i}-P_{i-2,i}-P_{i-1,i+1})/6.
 $$
 
 Normalize this defect by the same full initial energy. Refine the time quadrature using `samples_per_block` (default 16 for P3 and P4). Hold its product with `substeps` fixed to preserve the RK4 timestep.
+
+The [staggered scheme](../../verification/staggered/formulation.md#sampling-and-diagnostics) gives P3 and P4 a separate energy budget. It sums the even and odd energies in their own spatial norms and uses the characteristic end loss for `net_outflow_fraction`. The two grids supply the work of the numerical terms for `numerical_loss_fraction`. The reported `energy_balance_defect` subtracts both fractions and the remaining energy fraction from one. The interior balance uses the precomputed crossing entries of the weak gradient and includes the numerical work in the interior. The `max_work_defect` identity compares streaming work with characteristic end loss at each step. A missing or incomplete staggered budget invalidates the trace. Both powers are integrated by Simpson quadrature at every RK4 step, independently of the waveform sampling interval.
 
 ## Magnetic drift
 

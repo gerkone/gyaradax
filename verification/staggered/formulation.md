@@ -68,9 +68,17 @@ A fourth-order staggered stencil has $hG=i\kappa_0 e^{i\theta/2}$ with $\kappa_0
 
 Chains with the same length, topology and binormal multiplicity form one group and are advanced by one vectorized call. The constrained origin is a group of its own. A group shares the masses, currents, mirror coefficients and stencils. Only mode indices and end responses are stored per chain, so the compiled program grows with the number of groups and not with the number of chains.
 
-Mirror interpolation uses local stencils on open chains and Fourier multipliers on closed chains. The gradient uses Fourier transforms on both, as a multiplier on closed chains and as a padded convolution on open chains. The nonlinear bracket uses local cubic interpolation, with the SBP endpoint corrections on open chains. The return maps apply the corresponding transposes. For each velocity column the chain maps need $O(N)$ storage, and $O(N\log N)$ work.
+Mirror interpolation uses a Fourier half-step on closed chains. Rotation and the nonlinear bracket use the symmetric cubic half-step with periodic indices there. All three use the same local cubic with SBP moment corrections on open chains. A stencil crosses turn joins in chain order. The gradient uses Fourier transforms on both, as a multiplier on closed chains and as a padded convolution on open chains. For each velocity column the chain maps need $O(N)$ storage, and $O(N\log N)$ work.
 
 Sample the face geometry with local cubic interpolation within a turn. Interpolate the logarithm of the positive diagonal and Schur complement of the perpendicular metric. At the two supplied equilibrium endpoints average the field and the streaming factor. For the metric use $S(k_y,k_x)=(k_y,k_x+\Delta k_x)$ with the shear jump taken from the links. Set $M_R=(M_R^{raw}+S^T M_L^{raw} S)/2$ and $M_L=S^{-T}M_R S^{-1}$. This reconciles small quadrature differences at a shared magnetic surface. The construction assumes a common linear shear jump across turns and equivalent equilibrium traces. The kinetic mass and streaming current must agree at identified faces. Face gyroaverages must also agree when the vector potential or collisions use them.
+
+### Interpolation between parity grids
+
+On an open chain start with cubic interpolation $J$ across all linked turns. Correct its first and last four rows so $P$ and $w_C^{-1}P^\top w_F$ both reproduce constants and linear functions. In cell units let $X,Y$ contain those two polynomials on centres and faces. At each end the defect $D=w_C X-J^\top w_F Y$ has support on the endpoint and five midpoints and satisfies $X^\top D=0$ there. With $U_e$ the first four rows of $Y$ in local coordinates and $W_e$ their face weights, the correction is $U_e(U_e^\top W_e U_e)^{-1}D^\top$. Use the reflected correction on the right.
+
+In fact, for $P=J+E$ the two requirements are $EX=0$ and $E^\top w_F Y=D$. The first follows from $D^\top X=0$ and the second from the two by two Gram inverse. The strong return $w_C^{-1}P^\top w_F$ therefore reproduces both moments. The adjoint relation alone guarantees work cancellation even for an inconsistent return. Smooth data have second-order local interpolation error at open ends and fourth-order error in the cubic interior. On a closed line the corresponding moment is the constant.
+
+For a face stored twice, sum the two half-weighted loads before transposition. Divide by the centre norm only for a strong return. The bracket returns a weak load. Open-line velocity damping samples the uncorrected cubic through the physical endpoints for its reflected extension, with its own transpose.
 
 ### Open SBP pair
 
@@ -235,7 +243,7 @@ $$
 R_C=B_C(E,U)+P^\top B_F(O,V),\qquad R_F=B_F(O,PU)+B_F(PE,V).
 $$
 
-The even-even term is pointwise in the interior. Only the even leg of a mixed interaction crosses grids. The transpose sums contributions from both copies of a shared face. In electrostatics $V=0$. On a closed line $P$ uses the symmetric cubic half-step with periodic indices. On an open chain start with cubic interpolation $J$ across all linked turns. Correct its first and last four rows so $P$ and $w_C^{-1}P^\top w_F$ both reproduce constants and linear functions. In cell units let $X,Y$ contain those two polynomials on centres and faces. At each end the defect $D=w_C X-J^\top w_F Y$ has support on the endpoint and five midpoints and satisfies $X^\top D=0$ there. With $U_e$ the first four rows of $Y$ in local coordinates and $W_e$ their face weights, the correction is $U_e(U_e^\top W_e U_e)^{-1}D^\top$. Use the reflected correction on the right.
+The even-even term is pointwise in the interior. Only the even leg of a mixed interaction crosses grids. The transpose sums contributions from both copies of a shared face. In electrostatics $V=0$.
 
 At either end each Fourier mode is open or linked. For the even product a linked mode has no endpoint unknown. Average the two adjacent midpoints across the join for that leg and return its weak contribution by the transpose. Its extra slot has zero quadrature weight. When all three modes of a triad have the same weight, multiply the pointwise product by that weight. Otherwise label the two legs of the same type $X,Y$ and the remaining leg $Z$. On the four affected planes use the symmetric weak form
 
@@ -251,7 +259,24 @@ The grouping is independent of which leg is the output. For $Z=1$ the form reduc
 
 For the open centre-to-face map $L$ the first two rows on the first four centres are $(35,-35,21,-5)/16$ and $(5,15,-5,1)/16$. The interior row is $(-1,9,9,-1)/16$ and the other end uses the reflected rows. Thus $\|L\|_\infty=6$, $\|L\|_1=15/4$ and $\|L\|_2\le\sqrt{45/2}$ independently of the chain length. This bound is in unweighted coordinates. The alternating input vanishes on the interior faces and has gain six at the outermost faces. Observation uses a separate cubic from faces to centres. Requiring an exact round trip would amplify short waves because the interior observation symbol vanishes at Nyquist.
 
-P2, P3 and P4 supply analytic samples at both centres and faces. The even part uses the centre values and the two physical endpoint values. The odd part uses the face values directly. The [orbit scorer](../orbit_theory.py) checks the first observation against the predicted cubic sampling of the analytic launch. All error metrics, including the first time sample, retain the continuum target. The `packets` case seeds the staggered arrays directly and advances the same electromagnetic system as P4. Its budget uses both parity norms, characteristic end loss and all entries of $Q$ across the interior cuts.
+P2, P3 and P4 supply analytic samples at both centres and faces. The even part uses the centre values and the two physical endpoint values. The odd part uses the face values directly. The [orbit scorer](../orbit_theory.py) checks the first observation against the predicted cubic sampling of the analytic launch. All error metrics, including the first time sample, retain the continuum target. P3 and P4 sample the full two-grid energy budget at every RK4 step and integrate its powers by Simpson quadrature. The centre samples still determine transmission, field errors and the incident waveform. The P3 backward band uses the same fixed frequency interval as the collocated comparison. The `packets` case seeds the staggered arrays directly and advances the same electromagnetic system as P4. Its budget uses both parity norms, characteristic end loss and all entries of $Q$ across the interior cuts.
+
+Let $P_C,P_F$ retain all but the four outer rows at each end of each grid. The slab packets have no mirror force and the masks remove the physical boundary terms. Transposing the centre contribution gives the inward power
+
+$$
+\operatorname{Re}\left[z_C^* P_C R_C + z_F^* P_F R_F\right]
+= \operatorname{Re}\left[(a_F z_F)^* (Q P_C - P_F Q) z_C\right].
+$$
+
+Write $B_C=I-P_C$ and $B_F=I-P_F$. The cut operator factors as
+
+$$
+Q P_C - P_F Q = B_F Q P_C - P_F Q B_C .
+$$
+
+Only eight rows and eight columns of $Q$ enter. Packet setup applies $Q$ to the outer centre basis vectors and obtains the outer face rows by automatic transposition of $Q$. This includes the nonlocal terms and keeps the measurement independent of the implemented divergence. Each sample contracts the two stored blocks with the lifted state in linear time. The [cut regression](../../tests/regression/test_staggered.py) compares with the dense operator and perturbs the weak rates to check independence.
+
+The first RK4 stage supplies the field lift, weak rates, end powers and numerical rates. Only the final sample needs a separate evaluation. The streaming identity `max_work_defect` measures the largest absolute sum of weak streaming work and outward power over these samples, multiplied by the duration and divided by initial energy.
 
 ## Fully discrete energy
 

@@ -37,7 +37,7 @@ def checkpoint(directory, state, order, dt, count, fields, name):
 
 def evolve(op, order, args, divisor, stopped):
     """Renormalize after every RK4 window and compare field growth with the generator."""
-    advance = jax.jit(lambda u: op.advance(u, args.dt, args.steps)[0])
+    advance = jax.jit(lambda u: op.advance(u, args.dt, args.steps))
     estimate = jax.jit(lambda u: op.mode_estimate(u, 0))
     fields = jax.jit(op.fields)
 
