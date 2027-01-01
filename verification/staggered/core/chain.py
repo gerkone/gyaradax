@@ -33,7 +33,7 @@ def dispersion_weights(n):
     return dst(excess / (2 * s) ** 6, type=4)[:n] / (2 * m)
 
 
-def _spectral(symbol, x):
+def spectral(symbol, x):
     result = jnp.fft.ifft(symbol * jnp.fft.fft(x))
     return result if jnp.iscomplexobj(x) else result.real
 
@@ -93,11 +93,13 @@ class Chain:
             self.wc = np.ones(n)
             self.wf = np.ones(n)
             theta = 2 * np.pi * np.fft.fftfreq(n)
-            self.phase = np.exp(0.5j * theta)
-            self.symbol = 1j * theta * self.phase
+            self.sample_phase = np.exp(0.5j * theta)
+            self.mirror_phase = self.sample_phase.copy()
+            self.symbol = 1j * theta * self.sample_phase
             if n % 2 == 0:
                 self.symbol[n // 2] = -np.pi
-                self.phase[n // 2] = 1
+                self.sample_phase[n // 2] = 1
+                self.mirror_phase[n // 2] = 0
         else:
             self.x = np.r_[0, self.x, n]
             edge = np.array([136, 785, 1010, 949]) / 960
@@ -141,24 +143,24 @@ class Chain:
         symbol = self.symbol.conj() if transposed else self.symbol
         u = first[transposed](x)
         u = jnp.pad(u, [(0, 0)] * (u.ndim - 1) + [(0, self.length - u.shape[-1])])
-        return last[transposed](_spectral(symbol, u)[..., : self.n - 2 - transposed])
+        return last[transposed](spectral(symbol, u)[..., : self.n - 2 - transposed])
 
     def q(self, x):
         """Apply the weak centre derivative at distinct faces."""
         if self.closed:
-            return _spectral(self.symbol, x)
+            return spectral(self.symbol, x)
         return self.local[0](x) + self._nonlocal(x, False)
 
     def qt(self, x):
         if self.closed:
-            return _spectral(self.symbol.conj(), x)
+            return spectral(self.symbol.conj(), x)
         return self.local[1](x) + self._nonlocal(x, True)
 
-    def shift(self, x):
-        return _spectral(self.phase, x) if self.closed else self.cubic[0](x)
+    def mirror(self, x):
+        return spectral(self.mirror_phase, x) if self.closed else self.cubic[0](x)
 
-    def shift_t(self, x):
-        return _spectral(self.phase.conj(), x) if self.closed else self.cubic[1](x)
+    def mirror_t(self, x):
+        return spectral(self.mirror_phase.conj(), x) if self.closed else self.cubic[1](x)
 
     def traces(self, e, o):
         if self.closed:
@@ -231,7 +233,7 @@ class Line:
                     pairs = jnp.stack((faces[..., :-1], y[..., 1:-1]), axis=-1)
                     y = jnp.concatenate((pairs.reshape(*y.shape[:-1], -1), faces[..., -1:]), -1)
                 y = jnp.concatenate((y, y[..., -2:0:-1]), axis=-1)
-            result = _spectral(symbol, y)
+            result = spectral(symbol, y)
             if interleave:
                 return result[..., np.r_[0, 1 : 2 * self.grid.n : 2, 2 * self.grid.n]]
             return result[..., : len(norm)]

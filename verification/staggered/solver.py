@@ -83,6 +83,7 @@ class Nodal(Mesh):
                 if p.nlapar:
                     self.flutter_drive = self.c.shear / (rc * self.c.fz), rf * self.f.fz
         self.origin = Origin(self) if self.ix is not None else None
+        energy.check_metric(self)
         self.ends = energy.Ends(self)
         self.closure = Closure(self, closure) if closure else None
         fields = [self.f.mass, self.f.current]
@@ -126,7 +127,10 @@ class Nodal(Mesh):
         )
 
     def fields(self, state):
-        return response(self, *state)[0]
+        phi, apar, bpar = response(self, *state)[0]
+        if self.origin is not None and bpar is not None:
+            bpar = bpar.at[self.ix].set(self.origin.compression(state[0][self.ix]))
+        return phi, apar, bpar
 
     def lift(self, state):
         """Return h and the gyroaveraged potentials, which may have one parallel velocity."""

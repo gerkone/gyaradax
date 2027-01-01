@@ -17,6 +17,32 @@ def minimum_work(table):
     return float(np.min(spectrum[..., 0] / np.maximum(scale, np.finfo(float).tiny)))
 
 
+def _mesh_identities(op, record):
+    """Check the shared stencils and joins once per geometry."""
+    for chain in op.chains:
+        a = chain.grid
+        result = a.check()
+        record("rank", result["rank"] - (len(a.x) - 1))
+        record("rank", result["divergence_rank"] - (a.n - int(a.closed)))
+        record("rank", len(a.y) - (a.n + int(not a.closed)))
+        record("summation_by_parts", result["balance"])
+        record("summation_by_parts", result["moments"])
+    for degree in (0, 1):
+        centres, faces = [], []
+        for chain in op.chains:
+            a = chain.grid
+            power = 0 if a.closed else degree
+            u, v = (a.x / a.n) ** power, (a.y / a.n) ** power
+            record("mirror_moments", np.max(abs(a.mirror(u) - v)))
+            record("mirror_moments", np.max(abs(a.mirror_t(a.wf * v) / a.wc - u)))
+            centres.append(np.broadcast_to(u, chain.index[0][1].shape))
+            faces.append(np.broadcast_to(v, chain.index[1][1].shape))
+        u = op.scatter(centres, 0, shape=())
+        v = op.scatter(faces, 1, shape=())
+        record("interpolation_moments", np.max(abs(op.to_faces(u) - v)))
+        record("interpolation_moments", np.max(abs(op.to_centres(v) - u)))
+
+
 def identities(operator, ns, me, shear, collisions, vcor):
     """Yield the largest error of each identity over both geometries and all field models.
 
@@ -39,7 +65,7 @@ def identities(operator, ns, me, shear, collisions, vcor):
 
     for model in ("circ", "miller"):
         g = linked.geometry(ns, 10, 6, model, shear)
-        for fields in ("adiabatic", "ES", "A", "B", "AB"):
+        for i, fields in enumerate(("adiabatic", "ES", "A", "B", "AB")):
             p = linked.parameters(fields, me, vcor, collisions=collisions)
             op = Nodal(
                 g,
@@ -50,8 +76,10 @@ def identities(operator, ns, me, shear, collisions, vcor):
                 constrain_origin=True,
             )
 
+            if i == 0:
+                _mesh_identities(op, record)
             x, y = linked.sample(op, rng), linked.sample(op, rng)
-            dual = op.dual(x)
+            dual, dual_y = op.dual(x), op.dual(y)
             stage = op.stage(x)
             terms, powers = stage.rates, stage.powers
             for key in op.losses:
@@ -67,8 +95,8 @@ def identities(operator, ns, me, shear, collisions, vcor):
                     record("collision_gain", np.minimum(0.0, powers[key] / norm))
             record(
                 "reciprocity",
-                abs(linked.inner(dual, y) - linked.inner(x, op.dual(y)))
-                / np.sqrt(abs(linked.inner(dual, x) * linked.inner(op.dual(y), y))),
+                abs(linked.inner(dual, y) - linked.inner(x, dual_y))
+                / np.sqrt(abs(linked.inner(dual, x) * linked.inner(dual_y, y))),
             )
             rate = op.rhs(x)
             record(
@@ -77,20 +105,6 @@ def identities(operator, ns, me, shear, collisions, vcor):
                 / sum(map(abs, powers.values())),
             )
             record("projection", difference(rate, op.project(rate)))
-            for degree in (0, 1):
-                centres, faces = [], []
-                for chain in op.chains:
-                    a = chain.grid
-                    power = 0 if a.closed else degree
-                    u, v = (a.x / a.n) ** power, (a.y / a.n) ** power
-                    record("mirror_moments", np.max(abs(a.shift(u) - v)))
-                    record("mirror_moments", np.max(abs(a.shift_t(a.wf * v) / a.wc - u)))
-                    centres.append(np.broadcast_to(u, chain.index[0][1].shape))
-                    faces.append(np.broadcast_to(v, chain.index[1][1].shape))
-                u = op.scatter(centres, 0, shape=())
-                v = op.scatter(faces, 1, shape=())
-                record("interpolation_moments", np.max(abs(op.to_faces(u) - v)))
-                record("interpolation_moments", np.max(abs(op.to_centres(v) - u)))
             for e, o in (x, rate):
                 record("face_continuity", linked.face_jump(op, o))
                 charge = np.asarray(op.c.mass * op.c.fz * e[op.ix])
@@ -105,15 +119,21 @@ def identities(operator, ns, me, shear, collisions, vcor):
                         j -= j.mean()
                     record("current", np.max(abs(j)) / abs(current).sum())
                 record("charge", np.max(abs(rho)) / abs(charge).sum())
+                if p.nlbpar:
+                    b = op.fields((e, o))[2][op.ix]
+                    h = op.lift((e, o))[0][0][op.ix]
+                    pressure = np.einsum(
+                        "a,v,m,avmsij->sij",
+                        p.de * p.tmp,
+                        op.g["intvp"],
+                        op.g["mugr"] * op.g["intmu"],
+                        h,
+                    )
+                    residual = b + p.beta * op.g["bn"][:, None, None] * pressure
+                    record("pressure_balance", np.linalg.norm(residual) / np.linalg.norm(b))
             weak, _ = op.stream((jnp.ones_like(x[0]), stage.z[1]))
             for chain, (even, odd) in zip(op.chains, weak, strict=True):
                 a = chain.grid
-                result = a.check()
-                record("rank", result["rank"] - (len(a.x) - 1))
-                record("rank", result["divergence_rank"] - (a.n - int(a.closed)))
-                record("rank", len(a.y) - (a.n + int(not a.closed)))
-                record("summation_by_parts", result["balance"])
-                record("summation_by_parts", result["moments"])
                 if not a.closed:
                     continue
                 o = chain.gather(stage.z[1], 1)

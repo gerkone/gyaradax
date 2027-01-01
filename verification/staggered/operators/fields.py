@@ -10,6 +10,15 @@ class Origin:
 
     def __init__(self, op):
         self.op = op
+        self.volume = 1 / (op.g["bn"] * abs(op.g["ffun"]))[:, None, None]
+        if op.p.nlbpar:
+            self.r = op.c.fm * 2 * op.g["mugr"][:, None, None, None]
+            self.b = op.p.beta / (2 * self.volume)
+            self.pressure = op.c.mass * self.r
+            self.factor = -self.b / (1 + self.b * jnp.sum(self.pressure * self.r, axis=(0, 1, 2)))
+
+    def compression(self, x):
+        return self.factor * jnp.sum(self.pressure * x, axis=(0, 1, 2))
 
     def apply(self, state, *, project):
         """Apply the physical zero-plane response or its metric projection."""
@@ -21,7 +30,7 @@ class Origin:
         def total(v):
             return jnp.sum(v, axis=tuple(range(v.ndim - 3)))
 
-        volume = 1 / (op.g["bn"] * abs(op.g["ffun"]))[:, None, None]
+        volume = self.volume
         present = op.present[op.ix]
         q = c.mass * c.fz * present
         rho = total(q * x)
@@ -37,19 +46,18 @@ class Origin:
                     * (te / ne)
                     * (rho / volume - jnp.sum(rho) / jnp.sum(present * volume))
                 )
-        else:
-            r = c.fm * 2 * op.g["mugr"][:, None, None, None]
-            b = p.beta / (2 * volume) if p.nlbpar else 0.0
-            if project:
-                lift = c.fz + b * r * total(q * r)
-                x -= lift * rho / jnp.where(present, total(q * lift), 1)
-                j = -f.mass * f.fz * f.pre.species.upar
-                current = total(j * y)
-                sigma = total(j * j / f.mass)
-                mean = 0 if p.nlapar else jnp.sum((current / sigma)[1:]) / jnp.sum((1 / sigma)[1:])
-                y -= j / f.mass * (current - mean) / sigma
-            else:
-                x -= r * b * total(c.mass * r * x) / (1 + b * total(c.mass * r * r))
+        elif project:
+            lift = c.fz
+            if p.nlbpar:
+                lift = lift + self.b * self.r * total(q * self.r)
+            x -= lift * rho / jnp.where(present, total(q * lift), 1)
+            j = -f.mass * f.fz * f.pre.species.upar
+            current = total(j * y)
+            sigma = total(j * j / f.mass)
+            mean = 0 if p.nlapar else jnp.sum((current / sigma)[1:]) / jnp.sum((1 / sigma)[1:])
+            y -= j / f.mass * (current - mean) / sigma
+        elif p.nlbpar:
+            x += self.r * self.compression(x)
         return e.at[op.ix].set(x), o.at[op.ix].set(y)
 
 

@@ -30,6 +30,7 @@ STAGGERED = (
                 "mirror_moments",
                 "face_continuity",
                 "charge",
+                "pressure_balance",
                 "current",
                 "rank",
                 "summation_by_parts",
@@ -93,14 +94,17 @@ STAGGERED = (
     ),
     slab_case(
         "transfer",
-        checkerboards.constant_transfer,
-        "Does the bracket of parallel constants equal the local slab bracket?",
+        checkerboards.transfer,
+        "Does the bracket preserve constants and resolve a smooth mixed endpoint?",
         {"ns": 16},
         (("ns",),),
         kinds(
-            f"{name}_{grid}"
-            for name in ("electrostatic", "electromagnetic")
-            for grid in ("centre", "face")
+            (
+                f"{name}_{grid}"
+                for name in ("electrostatic", "electromagnetic")
+                for grid in ("centre", "face")
+            ),
+            accuracy=("electrostatic_mixed_endpoint",),
         ),
         factors=(1,),
     ),

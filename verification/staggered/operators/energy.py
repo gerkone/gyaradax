@@ -29,18 +29,28 @@ class Response:
         return x + self.columns @ ((self.values**power - 1)[..., None] * (adj(self.columns) @ x))
 
 
+def _even_metric(columns, rows, *, centres=None):
+    """Restrict the whitened field metric to the charge and pressure span."""
+    q, z = np.linalg.qr(columns, mode="reduced")
+    k = np.eye(q.shape[-1]) + z @ (adj(rows) @ q)
+    defect = np.linalg.norm(k - adj(k), axis=(-1, -2))
+    bad = defect > 2.0e-12 * np.linalg.norm(k, axis=(-1, -2))
+    if np.any(bad):
+        message = "nonreciprocal even response"
+        if centres is not None:
+            ix, iy, cells = centres
+            s = np.flatnonzero(cells)[np.argmax(bad)]
+            message += f" at ix={ix}, iy={iy}, s={s}"
+        raise ValueError(message)
+    return q, sym(k)
+
+
 def decompose(c, r, ampere):
     """Factor the density and pressure response apart from the parallel current."""
     count = c.shape[-1] - int(ampere is not None)
-    a, current = c[..., :count], c[..., count:]
-    b, x = r[..., :count], r[..., count:]
-    q, z = np.linalg.qr(a, mode="reduced")
-    k = np.eye(count) + z @ (adj(b) @ q)
-    if np.any(
-        np.linalg.norm(k - adj(k), axis=(-1, -2)) > 2.0e-12 * np.linalg.norm(k, axis=(-1, -2))
-    ):
-        raise ValueError("nonreciprocal even response")
-    eig, u = np.linalg.eigh(sym(k))
+    current, x = c[..., count:], r[..., count:]
+    q, k = _even_metric(c[..., :count], r[..., :count])
+    eig, u = np.linalg.eigh(k)
     e = Response(q @ u, eig)
     if ampere is None:
         return e, Response(current, eig[..., :0])
@@ -50,18 +60,50 @@ def decompose(c, r, ampere):
     return e, Response(current / np.linalg.norm(current, axis=-2, keepdims=True), d)
 
 
+def _even_maps(grid, p):
+    # half of the velocities cannot cancel products of opposite parity
+    return _mode_response(
+        grid.pre, replace(p, nlapar=False), np.asarray(grid.mass), np.asarray(grid.fz)
+    )
+
+
+def check_metric(op):
+    """Check the physical centre and face responses independently of numerical loss."""
+
+    def check(values, mask, grid):
+        bad = mask & (~np.isfinite(values) | (values <= 0))
+        if bad.any():
+            s, ix, iy = np.argwhere(bad)[0]
+            raise ValueError(
+                f"Invalid {grid} field metric at ix={ix}, iy={iy}, s={s}, "
+                f"minimum eigenvalue={values[s, ix, iy]:.8g}"
+            )
+
+    if op.p.nlapar:
+        f = op.f.pre.fields
+        diag = np.asarray(f.apar_diag)
+        check(np.asarray(f.kperp_sq).reshape(diag.shape) / diag, op.active, "face")
+    if op.p.nlbpar:
+        even = _even_maps(op.c, op.p)
+        minimum = np.ones(op.present.shape)
+        for ix, iy in np.argwhere(op.active):
+            cells = op.present[:, ix, iy]
+            c, r = even(ix, iy)[-2:]
+            _, k = _even_metric(c[cells], r[cells], centres=(ix, iy, cells))
+            minimum[cells, ix, iy] = np.linalg.eigvalsh(k)[:, 0]
+        check(minimum, op.present & op.active, "centre")
+
+
 class FieldMaps:
     """Mass-weighted field columns and rows of one grid, with the odd current last."""
 
     def __init__(self, grid, p):
-        mass = np.asarray(grid.mass)
-        # half of the velocities cannot cancel products of opposite parity
-        self.even = _mode_response(grid.pre, replace(p, nlapar=False), mass, np.asarray(grid.fz))
+        self.even = _even_maps(grid, p)
         self.odd = None
         if p.nlapar:
             f = grid.pre.fields
             diag = np.asarray(f.apar_diag)
-            root = np.sqrt(mass)
+            root = np.sqrt(np.asarray(grid.mass))
             row = np.asarray(f.apar_v_weight) * np.asarray(f.apar_gyro_weight) / diag / root
             ratio = np.asarray(f.kperp_sq).reshape(diag.shape) / diag
             self.odd = [

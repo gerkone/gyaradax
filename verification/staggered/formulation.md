@@ -39,7 +39,7 @@ $$
 \binom{\phi}{B_\parallel}=\binom{q}{p}.
 $$
 
-With compression disabled use only $P\phi=q$. Multiplication by $L_C$ converts the two lifts into the transpose of the deposited rows times $1/(B|F|)$. The symmetric inverse therefore gives reciprocity. The negative pressure term requires a separate positivity check. Equivalently, test the small response on the span of the mass-whitened charge and pressure vectors. The orthogonal complement is the identity. For adiabatic electrons the Boltzmann term adds $(n_e/T_e)(\phi-\mathbf1_{k_y=0}\langle\phi\rangle)$ to the scalar left side. The surface average is the orthogonal constant projection in $N_C/(B|F|)$. The reference rebuilds those average weights for the periodic norm.
+With compression disabled use only $P\phi=q$. Multiplication by $L_C$ converts the two lifts into the transpose of the deposited rows times $1/(B|F|)$. The symmetric inverse therefore gives reciprocity. With compression enabled the negative pressure term requires a separate positivity check at each present centre at nonzero perpendicular wavenumber. The orthogonal complement of the mass-whitened charge and pressure span has unit response. Write the whitened map as $I+UV^\dagger$, take the thin QR factorization $U=QR$ and require the smallest eigenvalue of $I+RV^\dagger Q$ to be strictly positive. This matrix has at most two rows. A failed check identifies the spatial indices and eigenvalue. The test uses the actual velocity weights and needs no damping or open ends. For adiabatic electrons the Boltzmann term adds $(n_e/T_e)(\phi-\mathbf1_{k_y=0}\langle\phi\rangle)$ to the scalar left side. The surface average is the orthogonal constant projection in $N_C/(B|F|)$. The reference rebuilds those average weights for the periodic norm.
 
 On faces take $d=v_R v J$, $\chi_o=-2d A_\parallel$. The mixed variable gives the solve
 
@@ -48,7 +48,7 @@ $$
 =\beta\sum n_a Z_a B w_vw_\mu d\,o.
 $$
 
-The rank-one subtraction in $h_o$ has a whitened nontrivial eigenvalue equal to $k_\perp^2$ divided by this diagonal. This uses exactly the deposited quadrature for the skin term. The singular Fourier origin is handled separately. Field reciprocity assumes positive resolved quadrature weights, identical masks for deposition and response, and the same equilibrium samples within each sector.
+The rank-one subtraction in $h_o$ has a whitened nontrivial eigenvalue equal to $k_\perp^2$ divided by this diagonal. This uses exactly the deposited quadrature for the skin term. Setup checks this ratio at every active face. The singular Fourier origin is handled separately. Field reciprocity assumes positive resolved quadrature weights, identical masks for deposition and response, and the same equilibrium samples within each sector.
 
 ## Gradient, divergence and dispersion
 
@@ -73,6 +73,10 @@ Mirror interpolation uses a Fourier half-step on closed chains. Rotation and the
 Sample the face geometry with local cubic interpolation within a turn. Interpolate the logarithm of the positive diagonal and Schur complement of the perpendicular metric. At the two supplied equilibrium endpoints average the field and the streaming factor. For the metric use $S(k_y,k_x)=(k_y,k_x+\Delta k_x)$ with the shear jump taken from the links. Set $M_R=(M_R^{raw}+S^T M_L^{raw} S)/2$ and $M_L=S^{-T}M_R S^{-1}$. This reconciles small quadrature differences at a shared magnetic surface. The construction assumes a common linear shear jump across turns and equivalent equilibrium traces. The kinetic mass and streaming current must agree at identified faces. Face gyroaverages must also agree when the vector potential or collisions use them.
 
 ### Interpolation between parity grids
+
+On a closed chain the mirror multiplier is $\exp(i\theta/2)$ on conjugate pairs. For $N$ even the unpaired alternating mode changes sign under centre reflection $j\mapsto N-1-j$ and retains its sign under right-face reflection $j\mapsto N-2-j\bmod N$. Thus $R_F P=P R_C$ forces $P(\pi)=0$. This also follows by averaging the two signed half-step phases at the cutoff. The mirror return uses the conjugate multiplier. The gradient reverses reflection parity and keeps $hG(\pi)=-\pi$. The sampling map retains unit gain for inversion. Each map still takes one forward and one inverse transform.
+
+For an even number of signed velocities in a reflection-symmetric periodic well, the weak even-to-odd transport block reverses spatial parity. Per positive speed, the symmetric centre space has one more dimension than the antisymmetric face space for both odd and even $N$. Thus there is at least one stationary direction per positive speed, species and magnetic moment in this block. The adjoint block has the same nullity. The symmetric-well regression checks saturation of this bound on small grids. The dimension argument alone does not establish accuracy of the discrete stationary states.
 
 On an open chain start with cubic interpolation $J$ across all linked turns. Correct its first and last four rows so $P$ and $w_C^{-1}P^\top w_F$ both reproduce constants and linear functions. In cell units let $X,Y$ contain those two polynomials on centres and faces. At each end the defect $D=w_C X-J^\top w_F Y$ has support on the endpoint and five midpoints and satisfies $X^\top D=0$ there. With $U_e$ the first four rows of $Y$ in local coordinates and $W_e$ their face weights, the correction is $U_e(U_e^\top W_e U_e)^{-1}D^\top$. Use the reflected correction on the right.
 
@@ -225,6 +229,8 @@ These are separate acceptance cases. Strength changes with resolution, so the ta
 
 For the origin derivation let $x=f/M$ in both sectors. Define the charge and face-current rows $Q=m_C u$ and $J=a_F u$ with species and velocity sums implied. The response to pressure is $H_e=I-\zeta\lambda(1+\lambda\zeta^\top m_C\zeta)^{-1}\zeta^\top m_C$, $\zeta=2\mu$, $\lambda=\beta B|F|/2$. With compression off use $H_e=I$. For kinetic electrons project out charge along $H_e^{-1}u$ divided by $QH_e^{-1}u$. Set $b=m_F^{-1}J^\top$ and $\sigma=Jb$. For current $r=Jx_o$ subtract $b(r-c)/\sigma$, where $c=\sum(r/\sigma)/\sum(1/\sigma)$ in electrostatics and $c=0$ in electromagnetics. Apply the same current correction to the unconstrained rate.
 
+The diagnostic and energy lift share the constrained pressure response $B_\parallel=-\lambda\zeta^\top m_C x/(1+\lambda\zeta^\top m_C\zeta)$. Consequently $B_\parallel+\lambda\zeta^\top m_C H_e x=0$. The ordinary finite-mode solve has a singular matrix at the origin and cannot supply this diagnostic.
+
 In electrostatics $D Jx_o=0$ requires constant current. The multiplier $(r-c)/\sigma$ has zero mean, hence lies in the range of $G$ at every periodic resolution. Its power against constant current vanishes. Recover $\phi$ by dividing each nonconstant Fourier coefficient by the symbol of $G$ and fixing the surface mean. The reference projects the state and rate without reporting this potential. In electromagnetics the inductive multiplier has no mean constraint and acts against zero current. Adiabatic electrons instead require only total neutrality and the Boltzmann surface subtraction.
 
 ## Coupled terms and limits
@@ -252,6 +258,10 @@ G(X,Y,Z)=\sum_i w_{Z,i}X_iY_iZ_i+\left(\frac14\sum_i Z_i\right)\sum_j(w_{X,j}-w_
 $$
 
 The grouping is independent of which leg is the output. For $Z=1$ the form reduces to the $w_X$ inner product. The two sets of four endpoint weights have equal sums on each grid, so any two constant inputs return the correct weak weight on the third leg. Applying this same form in all permutations preserves the cancellation of nonlinear work against the energy variables. Cross-group corrections can still change smooth profiles near physical ends. The pointwise product uses the sampled parallel grid, so frequencies beyond its cutoff can alias. On an even periodic grid the symmetric half-step annihilates the alternating centre profile at faces. CB8 tests the sampled even-even product and constant slab rates on both grids.
+
+For a mixed even product on a single left end, take two open legs and one linked profile $Z$. With one open input constant, the open endpoint samples the four-plane mean of $Z$. The midpoint average across the join gives $Z(0)+O(h^2)$, followed by samples at $h/2,3h/2,5h/2$. Thus the result is $Z(0)+(9/8)hZ'(0)+O(h^2)$. The local error is first order for a nonzero slope. The transfer check uses $Z(s)=\sin(2\pi s)/(2\pi)$ on a unit turn, with the endpoint rate normalized by the rate for $Z=1$.
+
+The order is sharp for a symmetric correction confined to these four planes with the current weights. In cell units let $t=(0,1/2,3/2,5/2)$ and $w_L=(0,1,1,1)$ for the linked leg. Testing two constant open legs against a linear linked leg gives $w_L^\top t$ if the linked return preserves constants. The same trilinear form gives $w_C^\top t$ if an open return reproduces the linear profile. Their difference $(w_C-w_L)^\top t=-1/24$ rules out both conditions together. This argument concerns a single end with fixed weights and pointwise interior products. It gives no global convergence order for the solution.
 
 ## Sampling and diagnostics
 

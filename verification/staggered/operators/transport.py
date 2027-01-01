@@ -79,9 +79,9 @@ class Transport(Line):
         even = a.qt(self.current * o)
         odd = -self.current * a.q(e)
         if self.mirror:
-            odd += self.weighted_jf * a.shift(self.turn * self.velocity_map(self.dv, self.jc * e))
+            odd += self.weighted_jf * a.mirror(self.turn * self.velocity_map(self.dv, self.jc * e))
             even -= self.jc * self.velocity_map(
-                self.dv.T, self.turn * a.shift_t(self.weighted_jf * o)
+                self.dv.T, self.turn * a.mirror_t(self.weighted_jf * o)
             )
         return even, odd
 

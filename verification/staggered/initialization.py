@@ -1,10 +1,11 @@
 """Nodal distribution import and point sampling on connected chains."""
 
-from functools import cached_property
+from functools import cached_property, partial
 
 import jax.numpy as jnp
 import numpy as np
 
+from .core.chain import spectral
 from .core.interpolation import Band, interpolate
 from .core.velocity import split
 
@@ -18,12 +19,16 @@ class Sampling:
     @cached_property
     def lift(self):
         a = self.chain.grid
-        return a.shift if a.closed else Band(interpolate(a.x[1:-1], a.y))
+        return partial(spectral, a.sample_phase) if a.closed else Band(interpolate(a.x[1:-1], a.y))
 
     @cached_property
     def observe(self):
         a = self.chain.grid
-        return a.shift_t if a.closed else Band(interpolate(a.y, a.x[1:-1]))
+        return (
+            partial(spectral, a.sample_phase.conj())
+            if a.closed
+            else Band(interpolate(a.y, a.x[1:-1]))
+        )
 
 
 def initialize(op, initial, *, faces=None):

@@ -247,9 +247,19 @@ def _transfer(n, electromagnetic):
     for label, a, b in zip(("centre", "face"), rate, expected, strict=True):
         yield label, np.max(abs(a - b)) / np.max(abs(b))
 
+    if not electromagnetic:
+        # only zonal and nonzonal pairs contribute to ky index one
+        def endpoint(e):
+            pair = e, jnp.zeros_like(state[1])
+            return op.bracket(pair, op.lift(pair)[1])[0][..., 0, :, 1]
 
-def constant_transfer(operator, ns):
-    """Compare the bracket of parallel constants with the local slab bracket."""
+        z = jnp.sin(2 * jnp.pi * (jnp.arange(n) + 0.5) / n) / (2 * jnp.pi)
+        e = state[0].at[..., op.cells, :, 0].multiply(z[:, None])
+        yield "mixed_endpoint", np.linalg.norm(endpoint(e)) / np.linalg.norm(endpoint(state[0]))
+
+
+def transfer(operator, ns):
+    """Compare constant slab products and a smooth zonal leg at a mixed end."""
     for name, electromagnetic in (("electrostatic", False), ("electromagnetic", True)):
         for grid, error in _transfer(ns, electromagnetic):
             yield observed(f"{name}_{grid}", error)
