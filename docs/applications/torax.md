@@ -43,23 +43,56 @@ QL = {
 }
 ```
 
-Each radius is its own solve on one device (radius k on GPU k mod the GPU count), the GPUs in parallel and independent of each other, so the eight radii run one per GPU on an 8-GPU node. TORAX itself runs on the CPU: importing `gyaradax.transport` makes the CPU JAX's default device. Every call runs for 30 $R/v_{th}$ and measures the growth rates and weights over all of it ({doc}`quasilinear`). The first call is cold and takes 500 $R/v_{th}$ before that; every later call continues that radius's previous distribution, kept on its GPU. On the `kinetic` grid, a radius whose ikxspace changes (shat crossing a choice) starts cold again, since its kx connectivity changed.
+Each radius is its own solve on one device (radius k on GPU k mod the GPU count), the GPUs in parallel and independent of each other, so the eight radii run one per GPU on an 8-GPU node. With the default `dispatch="host"`, TORAX itself must run on the CPU so its host callback can submit work to the GPUs without deadlocking; wrap the TORAX call in `with jax.default_device(jax.devices("cpu")[0]):`. Importing `gyaradax.transport` does not change JAX's global default device. Every call runs for 30 $R/v_{th}$ and measures the growth rates and weights over all of it ({doc}`quasilinear`). The first call is cold and takes 500 $R/v_{th}$ before that; every later call continues that radius's previous distribution, kept on its GPU. On the `kinetic` grid, a radius whose ikxspace changes (shat crossing a choice) starts cold again, since its kx connectivity changed.
 
-Run it as a TORAX config file, or from Python:
-
-```bash
-run_torax --config=gyaradax/transport/cases/iterhybrid.py
-```
+Run it from Python (wrapping `torax.run_simulation` in a CPU default-device context on GPU machines):
 
 ```python
+import jax
 import torax
 from gyaradax.transport.cases import iterhybrid
 
-history = torax.run_simulation(torax.ToraxConfig.from_dict(iterhybrid.CONFIG))
+with jax.default_device(jax.devices("cpu")[0]):
+    history = torax.run_simulation(torax.ToraxConfig.from_dict(iterhybrid.CONFIG))
 output = history.simulation_output_to_xr()
 ```
 
 Any other TORAX config uses the models the same way, after `import gyaradax.transport`.
+
+## Differentiable transport (`dispatch="jax"`)
+
+By default (`dispatch="host"`), `ql-gyx` and `nl-gyx` dispatch each radius from a host callback (`jax.experimental.io_callback`) so CUDA kernels and multi-GPU fan-out work. That callback blocks automatic differentiation through TORAX time steps.
+
+Setting `dispatch="jax"` keeps the transport evaluation inside JAX's computation graph (`jax.vmap` over `rho_match`), carrying warm-start distributions in `GyaradaxTransportState` instead of the module-level host dict. The entire coupled TORAX simulation runs on the active device (GPU or CPU) with no CPU context wrapper and differentiates end-to-end under `jax.jvp`:
+
+```python
+import jax
+import jax.numpy as jnp
+import torax
+from torax._src.orchestration import run_simulation as torax_run
+from torax.experimental import TimeVaryingScalarUpdate
+import gyaradax.transport  # noqa: F401
+
+# cfg uses {"model_name": "ql-gyx", "dispatch": "jax", "backend": "jax",
+#           "kinetic": True, "rule": "sat2", "linear_time": 2.0, "spinup_time": 60.0,
+#           "early_stop": False, "ikxspace_choices": ()}
+init_state, init_ppo, step_fn = torax_run.prepare_simulation(torax.ToraxConfig.from_dict(cfg))
+base_provider = step_fn.runtime_params_provider
+
+def final_q(p_total_mw):
+    provider = base_provider.update_provider_from_mapping({
+        "sources.generic_heat.P_total": TimeVaryingScalarUpdate(value=jnp.atleast_1d(p_total_mw * 1e6)),
+    })
+    def body(carry, _):
+        st, ppo = carry
+        return step_fn(st, ppo, runtime_params_overrides=provider), None
+    (_, ppo_f), _ = jax.lax.scan(body, (init_state, init_ppo), None, length=3)
+    return ppo_f.Q_fusion
+
+q_val, dq_dp = jax.jvp(final_q, (jnp.asarray(51.0),), (jnp.asarray(1.0),))
+```
+
+`dispatch="jax"` requires `backend="jax"`, fixed `ikxspace` (`ikxspace_choices=()`), no `diagnostics_path`, and either `linear_time` / `spinup_time` set or `early_stop=False` (`jax.jvp` cannot differentiate through `while_loop`).
 
 ### Evolved profiles
 
@@ -85,6 +118,7 @@ To run the example from the same state, run QLKNN to t = 20 s first, then restar
 ```python
 import copy
 
+import jax
 import torax
 from torax.examples import iterhybrid_predictor_corrector
 
@@ -98,7 +132,8 @@ cfg = copy.deepcopy(iterhybrid.CONFIG)
 cfg["time_step_calculator"]["t_final"] = 25.0
 cfg["restart"] = {"filename": "iterhybrid_qlknn.nc", "time": 20.0, "do_restart": True, "stitch": False}
 cfg["transport"]["core_transport_models"]["turbulent"]["diagnostics_path"] = "calls.jsonl"
-history = torax.run_simulation(torax.ToraxConfig.from_dict(cfg))
+with jax.default_device(jax.devices("cpu")[0]):
+    history = torax.run_simulation(torax.ToraxConfig.from_dict(cfg))
 history.simulation_output_to_xr().to_netcdf("iterhybrid_ql_gyx.nc")
 ```
 
@@ -109,9 +144,10 @@ TORAX writes nothing until the run ends; `calls.jsonl` has one row per call and 
 | field | models | default | meaning |
 |---|---|---|---|
 | `rho_match` | both | 0.35, 0.55, 0.75, 0.875 | the radii that run gyaradax |
+| `dispatch` | both | `host` | `host`: multi-GPU `io_callback` fan-out (supports `cuda`, `ikxspace_choices`, `diagnostics_path`; run TORAX under `with jax.default_device(jax.devices("cpu")[0]):` on GPU nodes). `jax`: pure-JAX `vmap` over `rho_match` with `GyaradaxTransportState` warm starts; runs on GPU and differentiates end-to-end through TORAX |
 | `grid_preset` | both | from `kinetic` | `adiabatic` (32x8x16x85x32), `kinetic` (32x12x18x191x32, two species) or `kinetic_linear` (32x12x18x31x32, two species, `ikxspace` 1). With kinetic electrons `nl-gyx` takes `kinetic` and `ql-gyx` takes `kinetic_linear` |
 | `nvpar`, `nmu`, `ns`, `nkx`, `nky`, `ikxspace`, `krhomax` | both | from the preset | flux-tube grid; `adiabatic` and `kinetic` are the validated nonlinear grids |
-| `backend`, `mixed_precision`, `fused_linear` | both | `jax`, true, true | `jax` keeps the call differentiable; `cuda` + `fused_linear` is the fastest |
+| `backend`, `mixed_precision`, `fused_linear` | both | `jax`, true, true | `jax` is required for `dispatch="jax"` and AD; `cuda` + `fused_linear` (with `dispatch="host"`) is the fastest |
 | `linear_arith` | both | `fp64` | CUDA: `ds` runs the linear RHS in double-single arithmetic, faster on weak-FP64 GPUs such as B300 |
 | `kinetic`, `em` | both | false | kinetic electrons, A_par (experimental) |
 | `collisions` | both | true | linearised Fokker-Planck collisions, with frequencies from the local n_e and T_i (as `coll_nref`, `coll_tref`) and R_major (`coll_rref`) |
@@ -127,4 +163,4 @@ TORAX writes nothing until the run ends; `calls.jsonl` has one row per call and 
 The local inputs at each radius are R/L_Ti, R/L_Te, R/L_n, q, s_hat, eps, T_e/T_i, n_e and T_i from
 the TORAX profiles, clipped into a fixed box (`_*_MIN`, `_*_MAX` in `gyaradax/transport/base.py`). The flux tube is circular with a pure deuterium plasma: shaping, impurities, Z_eff and a DT main ion are not modelled yet. The remaining fields (`vpar_max`, `gkparams_dt`, and TORAX's particle-transport options `DV_effective`, `An_min`) are in `GyaradaxConfig` in the same file.
 
-A solve that does not stay finite hands TORAX NaN fluxes, which stops the run; its diagnostics row keeps the raw values. The warm-start distributions stay in a module-level dict on the GPUs rather than in TORAX's per-model `component_state`, which lives in TORAX's CPU loop and is written to its output.
+A solve that does not stay finite hands TORAX NaN fluxes, which stops the run; its diagnostics row keeps the raw values. With `dispatch="host"`, warm-start distributions stay in a module-level dict on the GPUs; with `dispatch="jax"`, they are carried inside TORAX's `GyaradaxTransportState` (which is omitted from xarray outputs).

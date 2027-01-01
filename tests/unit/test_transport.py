@@ -14,7 +14,7 @@ import torax
 from torax._src.test_utils import core_profile_helpers, default_configs
 
 from gyaradax.quasilinear import calibration, point_eval
-from gyaradax.transport import GyaradaxNLConfig, GyaradaxQLConfig, GyaradaxQLTransportModel
+from gyaradax.transport import GyaradaxNLConfig, GyaradaxQLConfig, GyaradaxQLTransportModel, GyaradaxTransportState
 from gyaradax.geometry import build_topology
 from gyaradax.transport import base
 from gyaradax.transport.base import ikxspace_for_shat, local_inputs, quasilinear_inputs
@@ -289,3 +289,120 @@ def test_iterhybrid_case_builds_its_model():
     config = torax.ToraxConfig.from_dict(iterhybrid.CONFIG)
     model = config.transport.core_transport_models["turbulent"].build_transport_model()
     assert (model.rule, model.kinetic, model.nkx, model.linear_time, model.spinup_time) == ("sat2", True, 31, 30.0, 500.0)
+
+
+def test_import_does_not_mutate_default_device():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import jax; before = jax.config.jax_default_device; "
+            "import gyaradax.transport; "
+            "assert jax.config.jax_default_device == before",
+        ],
+        check=True,
+    )
+
+
+def test_host_dispatch_device_guard(monkeypatch):
+    fake_gpu = object()
+    cpu = jax.devices("cpu")[0]
+    monkeypatch.setattr(jax, "devices", lambda backend=None: [fake_gpu] if backend == "cuda" else [fake_gpu])
+    assert jax.config.jax_default_device is None
+    with pytest.raises(RuntimeError, match="dispatch='host'"):
+        base._check_host_dispatch_device()
+    with jax.default_device(cpu):
+        base._check_host_dispatch_device()
+
+
+def test_jax_dispatch_validation():
+    tiny = dict(nvpar=4, nmu=2, ns=4, nkx=3, nky=4, ikxspace=1, rule="sat0", cn=1.0, early_stop=False)
+    m = build(dispatch="jax", **tiny)
+    assert m.dispatch == "jax"
+    with pytest.raises(ValueError, match="backend='jax'"):
+        build(dispatch="jax", backend="cuda", **tiny)
+    with pytest.raises(ValueError, match="fixed ikxspace"):
+        build(dispatch="jax", ikxspace_choices=(1, 2), **tiny)
+    with pytest.raises(ValueError, match="diagnostics_path"):
+        build(dispatch="jax", diagnostics_path="out.jsonl", **tiny)
+    with pytest.raises(ValueError, match="early_stop=False"):
+        build(dispatch="jax", **{**tiny, "early_stop": True})
+    # linear_time bypasses early_stop so dispatch="jax" accepts it
+    assert build(dispatch="jax", linear_time=1.0, spinup_time=0.0, **{**tiny, "early_stop": True}).dispatch == "jax"
+
+
+def test_jax_dispatch_warm_state_and_jvp_through_torax():
+    from torax._src.orchestration import run_simulation as torax_run
+    from torax.experimental import TimeVaryingScalarUpdate
+
+    config = default_configs.get_default_config_dict()
+    config["numerics"] = {"evolve_ion_heat": True, "evolve_electron_heat": True, "evolve_current": False, "evolve_density": False}
+    config["sources"] = {
+        "generic_heat": {"P_total": 50.0e6, "electron_heat_fraction": 0.5, "gaussian_location": 0.0, "gaussian_width": 0.25}
+    }
+    config["solver"] = {"solver_type": "linear", "use_fixed_point": False}
+    config["time_step_calculator"] = {"calculator_type": "fixed", "dt": 0.05, "t_final": 0.10}
+    config["transport"] = {
+        "core_transport_models": {
+            "gyaradax": {
+                "model_name": "ql-gyx",
+                "dispatch": "jax",
+                "rho_match": (0.4, 0.7),
+                "kinetic": True,
+                "collisions": True,
+                "rule": "sat2",
+                "nvpar": 6,
+                "nmu": 3,
+                "ns": 6,
+                "nkx": 3,
+                "nky": 4,
+                "ikxspace": 1,
+                "ikxspace_choices": (),
+                "linear_time": 0.05,
+                "spinup_time": 0.05,
+                "gkparams_dt": 0.005,
+                "warm_start": True,
+                "early_stop": False,
+            }
+        }
+    }
+    tc = torax.ToraxConfig.from_dict(config)
+    model = tc.transport.core_transport_models["gyaradax"].build_transport_model()
+    cold = model.initial_state(None)
+    assert isinstance(cold, GyaradaxTransportState)
+    assert cold.df.shape == (2, 2, 6, 3, 6, 3, 4) and not np.any(np.asarray(cold.warm))
+
+    init_state, init_ppo, step_fn = torax_run.prepare_simulation(tc)
+    st0 = init_state.model_state.transport.core_transport_states["gyaradax"]
+    assert isinstance(st0, GyaradaxTransportState)
+    # prepare_simulation evaluates t=0 once, warming the state before time stepping begins
+    assert st0.df.shape == (2, 2, 6, 3, 6, 3, 4) and np.all(np.asarray(st0.warm))
+
+    base_provider = step_fn.runtime_params_provider
+
+    def rollout(p_mw):
+        prov = base_provider.update_provider_from_mapping(
+            {"sources.generic_heat.P_total": TimeVaryingScalarUpdate(value=jnp.atleast_1d(p_mw * 1e6))}
+        )
+
+        def one_step(carry, _):
+            st, ppo = carry
+            return step_fn(st, ppo, runtime_params_overrides=prov), None
+
+        (st_f, _), _ = jax.lax.scan(one_step, (init_state, init_ppo), None, length=2)
+        return st_f.core_profiles.kinetic.T_i.value[0], st_f.model_state.transport.core_transport_states["gyaradax"]
+
+    p0 = jnp.asarray(50.0, dtype=jnp.float64)
+    (ti_val, st_f), (dti_dp, _) = jax.jvp(rollout, (p0,), (jnp.asarray(1.0, dtype=jnp.float64),))
+    assert np.all(np.asarray(st_f.warm)) and np.all(np.isfinite(np.asarray(st_f.df)))
+    h = 1e-3
+    fd = (float(rollout(p0 + h)[0]) - float(rollout(p0 - h)[0])) / (2.0 * h)
+    assert np.isfinite(float(dti_dp)) and abs(float(dti_dp)) > 0
+    np.testing.assert_allclose(float(dti_dp), fd, rtol=1e-5)
+
+    # xarray serialization ignores the non-serialized transport state cleanly
+    history = torax.run_simulation(tc, progress_bar=False, max_steps=1)
+    assert np.all(np.isfinite(np.asarray(history.simulation_output_to_xr().profiles.T_i)))

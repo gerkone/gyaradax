@@ -1,7 +1,8 @@
 """TORAX's iterhybrid_predictor_corrector example with ql-gyx in place of QLKNN.
 
-Use it as a TORAX config file (`run_torax --config=<this file>`), or
-`torax.ToraxConfig.from_dict(gyaradax.transport.cases.iterhybrid.CONFIG)`.
+Load `CONFIG` with `torax.ToraxConfig.from_dict(gyaradax.transport.cases.iterhybrid.CONFIG)`.
+Because the shipped config uses `dispatch="host"` (multi-GPU CUDA fan-out), wrap
+`torax.run_simulation` in `with jax.default_device(jax.devices("cpu")[0]):` on GPU nodes.
 """
 
 import copy

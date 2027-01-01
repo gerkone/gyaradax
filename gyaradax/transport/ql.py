@@ -41,6 +41,11 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
     def from_config(cls, cfg) -> "GyaradaxQLTransportModel":
         if (cfg.linear_time is None) != (cfg.spinup_time is None):
             raise ValueError("Set `linear_time` and `spinup_time` together.")
+        if cfg.dispatch == "jax" and cfg.linear_time is None and cfg.early_stop:
+            raise ValueError(
+                "dispatch='jax' requires early_stop=False or linear_time set "
+                "(forward-mode AD cannot differentiate through while_loop)."
+            )
         options = tuple(sorted((cfg.rule_options or {}).items()))
         electrons = "kinetic" if cfg.kinetic else "adiabatic"
         if cfg.rule not in point_eval.RULES_GYX and cfg.cn is not None:
