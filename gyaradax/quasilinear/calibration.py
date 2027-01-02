@@ -1,9 +1,9 @@
-"""Saturation-rule calibrations: the bundled JSON records in `weights/`.
+"""The bundled weight sets in `weights/`, one per grid preset of the linear solve.
 
-A record names its `rule`, the rule `options`, and the fitted `parameters` per electron model (`adiabatic`,
-`kinetic`): always `cn`, plus e.g. sat2's `flux_exponent`. They set one saturated intensity shared by every flux channel
-(`Qi`, `Qe`, `Gamma`), which differ only in their QL weights. The QL weights are taken on the kx = 0 chain
-(`weights: kx_chain0`), as `point_eval.ql_at_point` evaluates them.
+A weight set is a JSON file keyed by rule. A record holds ``rule``, ``electrons`` ("kinetic") and ``parameters``: for
+``sat2`` the keyword arguments of :func:`~gyaradax.quasilinear.gyx.ql_flux_gyx` (SAT2's constants ``b0``, ``b1``,
+``b2``, ``b3``, ``cz2``, ``cky`` and ``dky_fit``, the k_theta rho_ref spacing of the ky grid of the fit), for
+``canonical`` the amplitude ``cn``. Both are fitted with the QL weights on the kx = 0 chain.
 """
 
 import functools
@@ -12,50 +12,39 @@ import pathlib
 
 _DIR = pathlib.Path(__file__).parent / "weights"
 
-# the calibration `auto` resolves to, per rule
-DEFAULTS = {"canonical": "canonical_v4", "sat2": "sat2_v4"}
+# bundled weight set per grid preset
+WEIGHTS = {"kinetic": _DIR / "kinetic.json", "kinetic_linear": _DIR / "kinetic_linear.json"}
 
 
-def names():
-    return sorted(p.stem for p in _DIR.glob("*.json"))
+def bundled(preset):
+    """Path of the bundled weight set of a grid preset."""
+    if preset not in WEIGHTS:
+        raise ValueError(f"no bundled weight set for the grid preset {preset!r} (has {sorted(WEIGHTS)})")
+    return WEIGHTS[preset]
 
 
-@functools.lru_cache(maxsize=16)
-def load(spec, rule=None):
-    """A calibration record: a bundled name, a JSON path, or ``"auto"`` for the rule's default.
+@functools.lru_cache(maxsize=8)
+def weight_set(path):
+    with open(path) as f:
+        return json.load(f)
 
-    Args:
-        spec: Name, path or ``"auto"``.
-        rule: Rule whose default ``"auto"`` picks.
 
-    Returns:
-        The record dict, or None when ``spec`` is empty.
-    """
-    if not spec:
-        return None
-    if spec == "auto":
-        spec = DEFAULTS.get(rule)
-        if spec is None:
-            return None
-    path = _DIR / f"{spec}.json"
-    with open(path if path.exists() else spec) as f:
-        cal = json.load(f)
-    if rule is not None and cal["rule"] != rule:
-        raise ValueError(f"calibration {spec!r} is for rule {cal['rule']!r}, not {rule!r}")
-    return cal
+def load(rule, path):
+    """The record of ``rule`` (``"sat2"`` or ``"canonical"``) from the weight set at ``path``."""
+    ws = weight_set(str(path))
+    if rule not in ws:
+        raise ValueError(f"no {rule!r} in the weight set {path} (has {sorted(ws)})")
+    return ws[rule]
 
 
 def parameters(cal, electrons):
-    """Fitted rule keyword arguments of one electron model (``"adiabatic"`` or ``"kinetic"``), shared by all channels."""
-    if electrons not in cal["parameters"]:
-        raise ValueError(f"calibration of {cal['rule']!r} has no {electrons} fit")
-    kw = cal["parameters"][electrons]
-    if any(isinstance(v, dict) for v in kw.values()):
-        raise ValueError(f"calibration of {cal['rule']!r} has parameters per flux channel; refit it with one set per electron model")
-    return dict(kw)
+    """Fitted keyword arguments of the record's rule for one electron model (``"kinetic"`` or ``"adiabatic"``)."""
+    if cal["electrons"] != electrons:
+        raise ValueError(f"the {cal['rule']!r} record is fitted on {cal['electrons']} electrons, not {electrons}")
+    return dict(cal["parameters"])
 
 
-def save(cal, path):
+def save(records, path):
     with open(path, "w") as f:
-        json.dump(cal, f, indent=1)
+        json.dump(records, f, indent=1)
         f.write("\n")

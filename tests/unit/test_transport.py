@@ -13,13 +13,15 @@ import jax.numpy as jnp
 import torax
 from torax._src.test_utils import core_profile_helpers, default_configs
 
-from gyaradax.quasilinear import calibration
-from gyaradax.transport import GyaradaxNLConfig, GyaradaxQLConfig, GyaradaxQLTransportModel
+from gyaradax.quasilinear import calibration, point_eval
+from gyaradax.transport import GyaradaxNLConfig, GyaradaxQLConfig, GyaradaxQLTransportModel, GyaradaxTransportState
 from gyaradax.geometry import build_topology
 from gyaradax.transport import base
 from gyaradax.transport.base import ikxspace_for_shat, local_inputs, quasilinear_inputs
 
 GRID = dict(nvpar=32, nmu=8, ns=16, nkx=85, nky=32, ikxspace=5, krhomax=1.4)
+# ql-gyx with sat0 and an explicit amplitude: the bundled records are kinetic only
+QLG = dict(GRID, rule="sat0", cn=1.0)
 
 
 def torax_config(transport):
@@ -62,7 +64,7 @@ def build(**fields):
 
 def test_fluxes_reach_torax_in_its_units(monkeypatch):
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", constant_flux)
-    _, coeffs, geo, cp = transport_call({"model_name": "ql-gyx", **GRID})
+    _, coeffs, geo, cp = transport_call({"model_name": "ql-gyx", **QLG})
     qli = quasilinear_inputs(cp, geo)
     # 1 GKW gyroBohm -> chi = 2 sqrt(2) chiGB(L_ref = R) / (R/L_T); the axis has R/L_T -> 0
     gkw = 2.0 * math.sqrt(2.0) * np.asarray(qli.chiGB) * float(geo.a_minor / geo.R_major)
@@ -84,7 +86,7 @@ def test_transport_run_with_cheap_flux(monkeypatch):
     stiff_flux = stub(stiff)
 
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", stiff_flux)
-    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.6, 0.85), **GRID})
+    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.6, 0.85), **QLG})
     history = torax.run_simulation(tc, progress_bar=False, max_steps=3)
     t_i = np.asarray(history.simulation_output_to_xr().profiles.T_i)
     assert history.times.shape[0] == 4 and np.all(np.isfinite(t_i)) and np.all(t_i > 0)
@@ -97,44 +99,49 @@ def test_config_and_grid():
     ).__name__ == ("GyaradaxNLTransportModel")
     model = build(grid_preset="kinetic", nky=48, vpar_max=3.5, rule="sat0", cn=2.0)
     assert (model.nkx, model.nmu, model.nky, model.vpar_max) == (191, 12, 48, 3.5)
-    assert model.cn == 2.0 and dict(model.rule_options) == {}
-    for rule in ("sat2", "canonical"):
-        cal = calibration.load("auto", rule)
-        model = build(rule=rule, kinetic=True)
-        want = calibration.parameters(cal, "kinetic")
-        assert model.cn == want.pop("cn") and dict(model.rule_options) == {**cal["options"], **want}
-        assert model.nkx == 191
-    with pytest.raises(ValueError, match="no calibration"):
-        build(rule="sat0")
+    assert model.cn == 2.0 and model._rule_args() == dict(rule_options={}, cn=2.0)
     with pytest.raises(ValueError, match="must be odd"):
-        build(nkx=192)
-    assert GyaradaxNLConfig.from_dict({"model_name": "nl-gyx", "kinetic": True}).build_transport_model().kinetic
+        build(nkx=192, rule="sat0", cn=1.0)
+    nonlinear = GyaradaxNLConfig.from_dict({"model_name": "nl-gyx", "kinetic": True}).build_transport_model()
+    assert nonlinear.kinetic and nonlinear.nkx == 191 and nonlinear.ikxspace_choices
 
 
-def test_calibration_from_a_json_file(tmp_path):
-    path = tmp_path / "mine.json"
-    cal = {
-        "rule": "sat2",
-        "options": {"kx_width_model": "tglf"},
-        "parameters": {"adiabatic": {"cn": 2.0, "flux_exponent": 0.7}},
-    }
-    calibration.save(cal, path)
-    model = build(rule="sat2", calibration=str(path), rule_options={"gate_sharpness": 50.0})
-    assert model.cn == 2.0
-    assert dict(model.rule_options) == {"kx_width_model": "tglf", "flux_exponent": 0.7, "gate_sharpness": 50.0}
-    with pytest.raises(ValueError, match="no kinetic fit"):
-        build(rule="sat2", calibration=str(path), kinetic=True)
-    old = tmp_path / "per_channel.json"
-    calibration.save({**cal, "parameters": {"adiabatic": {"Qi": {"cn": 2.0}}}}, old)
-    with pytest.raises(ValueError, match="per flux channel"):
-        build(rule="sat2", calibration=str(old))
+@pytest.mark.parametrize("preset, nkx", [("kinetic_linear", 31), ("kinetic", 191)])
+def test_bundled_weight_sets(preset, nkx, tmp_path):
+    path = calibration.bundled(preset)
+    cal = calibration.load("sat2", path)
+    model = build(kinetic=True, grid_preset=preset)
+    args = model._rule_args()
+    assert model.rule == "sat2" and model.calibration == str(path) and args["cn"] == 1.0 and model.nkx == nkx
+    assert args["rule_options"] == {**calibration.parameters(cal, "kinetic"), "dky": model.krhomax / (model.nky - 1)}
+    canonical = build(kinetic=True, grid_preset=preset, rule="canonical")
+    assert canonical._rule_args() == dict(rule_options={}, cn=calibration.load("canonical", path)["parameters"]["cn"])
+    assert build(kinetic=True, grid_preset=preset, rule="canonical", cn=2.0).cn == 2.0
+    mine = tmp_path / "mine.json"
+    calibration.save({"sat2": {**cal, "parameters": {**cal["parameters"], "b0": 0.5}}}, mine)
+    assert build(kinetic=True, grid_preset=preset, calibration=str(mine))._rule_args()["rule_options"]["b0"] == 0.5
+    with pytest.raises(ValueError, match="no 'canonical'"):
+        build(kinetic=True, grid_preset=preset, rule="canonical", calibration=str(mine))
+
+
+def test_adiabatic_has_no_bundled_weights():
+    # the default kinetic grid is the low-resolution one
+    assert build(kinetic=True).nkx == 31
+    for rule in ("sat2", "canonical", "sat0"):
+        with pytest.raises(ValueError, match="no bundled weight set for the grid preset 'adiabatic'"):
+            build(rule=rule)
+    with pytest.raises(ValueError, match="fitted on kinetic"):
+        build(grid_preset="kinetic_linear")
+    with pytest.raises(ValueError, match="no 'sat0'"):
+        build(kinetic=True, rule="sat0")
+    assert build(rule="canonical", cn=3.0).cn == 3.0
 
 
 def test_diagnostics_rows(monkeypatch, tmp_path):
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", constant_flux)
     path = str(tmp_path / "diag.jsonl")
     transport_call(
-        {"model_name": "ql-gyx", "rho_match": (0.3, 0.6), "diagnostics_path": path, **GRID}
+        {"model_name": "ql-gyx", "rho_match": (0.3, 0.6), "diagnostics_path": path, **QLG}
     )
     rows = [json.loads(line) for line in open(path)]
     assert {r["radius"] for r in rows if r["call"] == rows[-1]["call"]} == {0, 1}
@@ -154,7 +161,7 @@ def test_nl_solve(kinetic):
 @pytest.mark.slow
 def test_ql_linear_solve():
     _, coeffs, _, _ = transport_call(
-        {"model_name": "ql-gyx", "rho_match": (0.5, 0.7), "n_steps_linear": 300, **GRID}
+        {"model_name": "ql-gyx", "rho_match": (0.5, 0.7), "n_steps_linear": 300, **QLG}
     )
     chi = np.asarray(coeffs.chi_face_ion)
     assert np.all(np.isfinite(chi)) and np.all(chi >= 0.0) and chi.max() > 0.0
@@ -175,7 +182,7 @@ def test_radius_params_carry_collisions_and_shat_ikxspace(monkeypatch):
         return out if df_prev is None else (*out, df_prev)
 
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", record)
-    fields = {"model_name": "ql-gyx", "rho_match": (0.3, 0.7), **GRID, "ikxspace_choices": (1, 2, 4, 8)}
+    fields = {"model_name": "ql-gyx", "rho_match": (0.3, 0.7), **QLG, "ikxspace_choices": (1, 2, 4, 8)}
     model, _, geo, cp = transport_call(fields)
     loc = local_inputs(cp, geo, quasilinear_inputs(cp, geo), (0.5,))
     loc = {k: v[0] for k, v in loc.items()}
@@ -201,7 +208,7 @@ def test_runs_a_simulation(monkeypatch):
     stiff_flux = stub(stiff)
 
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", stiff_flux)
-    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.6, 0.85), **GRID})
+    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.6, 0.85), **QLG})
     history = torax.run_simulation(tc, progress_bar=False, max_steps=2)
     assert np.all(np.isfinite(np.asarray(history.simulation_output_to_xr().profiles.T_i)))
 
@@ -219,7 +226,7 @@ def test_warm_start_carries_the_distribution(monkeypatch, caplog):
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", per_radius)
     base._WARM.clear()
     # 0.75 and 0.875 share a face on the 4-cell grid; each tube still keeps its own state
-    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.75, 0.875), **GRID})
+    tc = torax_config({"model_name": "ql-gyx", "rho_match": (0.3, 0.75, 0.875), **QLG})
     history = torax.run_simulation(tc, progress_bar=False, max_steps=3)
     assert np.all(np.isfinite(np.asarray(history.simulation_output_to_xr().profiles.T_i)))
     # every call inside TORAX's loop added one to the stored distribution of each radius
@@ -227,7 +234,7 @@ def test_warm_start_carries_the_distribution(monkeypatch, caplog):
     counts = {float(np.asarray(df).real.flat[0]) for df, _ in base._WARM.values()}
     assert len(counts) == 1 and counts.pop() >= 3
     assert all(i == GRID["ikxspace"] for _, i in base._WARM.values())
-    assert not build(warm_start=False, **GRID)._warm_df_shape()
+    assert not build(warm_start=False, **QLG)._warm_df_shape()
 
     monkeypatch.setattr(
         GyaradaxQLTransportModel, "_per_radius",
@@ -246,12 +253,156 @@ def test_warm_start_carries_the_distribution(monkeypatch, caplog):
     base._WARM.clear()
 
 
+def test_only_cold_calls_spin_up(monkeypatch):
+    seen = []
+
+    def solve(params, geom, grid, **kw):
+        seen.append((kw["linear_time"], kw["spinup_time"]))
+        return jnp.asarray(1.0), jnp.asarray(1.0), jnp.asarray(0.0), {}, kw["df0"]
+
+    monkeypatch.setattr(point_eval, "ql_at_point", solve)
+    df = jnp.zeros((4, 2, 4, 3, 2), jnp.complex64)
+    grid = dict(nvpar=4, nmu=2, ns=4, nkx=3, nky=2, ikxspace=1)
+    grid.update(rule="sat0", cn=1.0)
+    for model in (build(**grid), build(linear_time=30.0, spinup_time=200.0, **grid)):
+        for warm in (False, True):
+            model._per_radius(None, None, df, jnp.asarray(warm))
+    assert seen == [(None, None), (None, None), (30.0, 200.0), (30.0, 0.0)]
+    with pytest.raises(ValueError, match="spinup_time"):
+        build(linear_time=30.0, **grid)
+
+
 def test_diverged_solve_hands_torax_nan(monkeypatch):
     def per_radius(self, params, geom, df_prev=None, warm=None):
         return jnp.asarray(1.0), jnp.asarray(0.5), jnp.asarray(0.0), {}, df_prev * jnp.nan
 
     monkeypatch.setattr(GyaradaxQLTransportModel, "_per_radius", per_radius)
     base._WARM.clear()
-    _, coeffs, _, _ = transport_call({"model_name": "ql-gyx", "rho_match": (0.5,), **GRID})
+    _, coeffs, _, _ = transport_call({"model_name": "ql-gyx", "rho_match": (0.5,), **QLG})
     base._WARM.clear()
     assert np.isnan(np.asarray(coeffs.chi_face_ion)).any()
+
+
+def test_iterhybrid_case_builds_its_model():
+    from gyaradax.transport.cases import iterhybrid
+
+    config = torax.ToraxConfig.from_dict(iterhybrid.CONFIG)
+    model = config.transport.core_transport_models["turbulent"].build_transport_model()
+    assert (model.rule, model.kinetic, model.nkx, model.linear_time, model.spinup_time) == ("sat2", True, 31, 30.0, 500.0)
+
+
+def test_import_does_not_mutate_default_device():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import jax; before = jax.config.jax_default_device; "
+            "import gyaradax.transport; "
+            "assert jax.config.jax_default_device == before",
+        ],
+        check=True,
+    )
+
+
+def test_host_dispatch_device_guard(monkeypatch):
+    fake_gpu = object()
+    cpu = jax.devices("cpu")[0]
+    monkeypatch.setattr(jax, "devices", lambda backend=None: [fake_gpu] if backend == "cuda" else [fake_gpu])
+    assert jax.config.jax_default_device is None
+    with pytest.raises(RuntimeError, match="dispatch='host'"):
+        base._check_host_dispatch_device()
+    with jax.default_device(cpu):
+        base._check_host_dispatch_device()
+
+
+def test_jax_dispatch_validation():
+    tiny = dict(nvpar=4, nmu=2, ns=4, nkx=3, nky=4, ikxspace=1, rule="sat0", cn=1.0, early_stop=False)
+    m = build(dispatch="jax", **tiny)
+    assert m.dispatch == "jax"
+    with pytest.raises(ValueError, match="backend='jax'"):
+        build(dispatch="jax", backend="cuda", **tiny)
+    with pytest.raises(ValueError, match="fixed ikxspace"):
+        build(dispatch="jax", ikxspace_choices=(1, 2), **tiny)
+    with pytest.raises(ValueError, match="diagnostics_path"):
+        build(dispatch="jax", diagnostics_path="out.jsonl", **tiny)
+    with pytest.raises(ValueError, match="early_stop=False"):
+        build(dispatch="jax", **{**tiny, "early_stop": True})
+    # linear_time bypasses early_stop so dispatch="jax" accepts it
+    assert build(dispatch="jax", linear_time=1.0, spinup_time=0.0, **{**tiny, "early_stop": True}).dispatch == "jax"
+
+
+def test_jax_dispatch_warm_state_and_jvp_through_torax():
+    from torax._src.orchestration import run_simulation as torax_run
+    from torax.experimental import TimeVaryingScalarUpdate
+
+    config = default_configs.get_default_config_dict()
+    config["numerics"] = {"evolve_ion_heat": True, "evolve_electron_heat": True, "evolve_current": False, "evolve_density": False}
+    config["sources"] = {
+        "generic_heat": {"P_total": 50.0e6, "electron_heat_fraction": 0.5, "gaussian_location": 0.0, "gaussian_width": 0.25}
+    }
+    config["solver"] = {"solver_type": "linear", "use_fixed_point": False}
+    config["time_step_calculator"] = {"calculator_type": "fixed", "dt": 0.05, "t_final": 0.10}
+    config["transport"] = {
+        "core_transport_models": {
+            "gyaradax": {
+                "model_name": "ql-gyx",
+                "dispatch": "jax",
+                "rho_match": (0.4, 0.7),
+                "kinetic": True,
+                "collisions": True,
+                "rule": "sat2",
+                "nvpar": 6,
+                "nmu": 3,
+                "ns": 6,
+                "nkx": 3,
+                "nky": 4,
+                "ikxspace": 1,
+                "ikxspace_choices": (),
+                "linear_time": 0.05,
+                "spinup_time": 0.05,
+                "gkparams_dt": 0.005,
+                "warm_start": True,
+                "early_stop": False,
+            }
+        }
+    }
+    tc = torax.ToraxConfig.from_dict(config)
+    model = tc.transport.core_transport_models["gyaradax"].build_transport_model()
+    cold = model.initial_state(None)
+    assert isinstance(cold, GyaradaxTransportState)
+    assert cold.df.shape == (2, 2, 6, 3, 6, 3, 4) and not np.any(np.asarray(cold.warm))
+
+    init_state, init_ppo, step_fn = torax_run.prepare_simulation(tc)
+    st0 = init_state.model_state.transport.core_transport_states["gyaradax"]
+    assert isinstance(st0, GyaradaxTransportState)
+    # prepare_simulation evaluates t=0 once, warming the state before time stepping begins
+    assert st0.df.shape == (2, 2, 6, 3, 6, 3, 4) and np.all(np.asarray(st0.warm))
+
+    base_provider = step_fn.runtime_params_provider
+
+    def rollout(p_mw):
+        prov = base_provider.update_provider_from_mapping(
+            {"sources.generic_heat.P_total": TimeVaryingScalarUpdate(value=jnp.atleast_1d(p_mw * 1e6))}
+        )
+
+        def one_step(carry, _):
+            st, ppo = carry
+            return step_fn(st, ppo, runtime_params_overrides=prov), None
+
+        (st_f, _), _ = jax.lax.scan(one_step, (init_state, init_ppo), None, length=2)
+        return st_f.core_profiles.kinetic.T_i.value[0], st_f.model_state.transport.core_transport_states["gyaradax"]
+
+    p0 = jnp.asarray(50.0, dtype=jnp.float64)
+    (ti_val, st_f), (dti_dp, _) = jax.jvp(rollout, (p0,), (jnp.asarray(1.0, dtype=jnp.float64),))
+    assert np.all(np.asarray(st_f.warm)) and np.all(np.isfinite(np.asarray(st_f.df)))
+    h = 1e-3
+    fd = (float(rollout(p0 + h)[0]) - float(rollout(p0 - h)[0])) / (2.0 * h)
+    assert np.isfinite(float(dti_dp)) and abs(float(dti_dp)) > 0
+    np.testing.assert_allclose(float(dti_dp), fd, rtol=1e-5)
+
+    # xarray serialization ignores the non-serialized transport state cleanly
+    history = torax.run_simulation(tc, progress_bar=False, max_steps=1)
+    assert np.all(np.isfinite(np.asarray(history.simulation_output_to_xr().profiles.T_i)))

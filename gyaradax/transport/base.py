@@ -27,6 +27,7 @@ from torax import constants, torax_pydantic, transport
 from torax._src.physics import psi_calculations
 from torax._src.transport_model import qualikiz_based_transport_model as qualikiz
 from torax._src.transport_model import quasilinear_utils
+from torax._src.transport_model import transport_state as transport_state_lib
 
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import build_topology, compute_continuous_geometry
@@ -51,19 +52,47 @@ _GRID_KEYS = ("nvpar", "nmu", "ns", "nkx", "nky", "ikxspace", "krhomax")
 _GRID_PRESETS = {
     "adiabatic": dict(nvpar=32, nmu=8, ns=16, nkx=85, nky=32, ikxspace=5, krhomax=1.4),
     "kinetic": dict(nvpar=32, nmu=12, ns=18, nkx=191, nky=32, ikxspace=16, krhomax=1.5),
+    "kinetic_linear": dict(nvpar=32, nmu=12, ns=18, nkx=31, nky=32, ikxspace=1, krhomax=1.5),
 }
 # ikxspace = floor(slope |shat|) per radius
 _IKXSPACE_PER_SHAT = 6.53
 # (sqrt 2)^3 from gyaradax's v_th = sqrt(2T/m) against sqrt(T/m)
 _VTH_SQRT2_FLUX_FACTOR = 2.0 * math.sqrt(2.0)
 # ikxspace values the shat rule snaps to
-_IKXSPACE_CHOICES = {"adiabatic": (), "kinetic": (1, 2, 3, 4, 6, 8, 12, 16)}
+_IKXSPACE_CHOICES = {"adiabatic": (), "kinetic": (1, 2, 3, 4, 6, 8, 12, 16), "kinetic_linear": ()}
 
 
 def ikxspace_for_shat(shat: float, choices: Tuple[int, ...], slope: float = _IKXSPACE_PER_SHAT) -> int:
     """The largest of ``choices`` (ascending) <= floor(slope |shat|), else the smallest."""
     target = math.floor(slope * abs(float(shat)))
     return max((k for k in choices if k <= target), default=choices[0])
+
+
+@jax.tree_util.register_dataclass
+@dataclasses.dataclass(frozen=True)
+class GyaradaxTransportState(transport_state_lib.ComponentTransportState):
+    """Per-radius warm-start distribution and warm flag carried inside TORAX for ``dispatch='jax'``."""
+
+    df: jax.Array
+    warm: jax.Array
+
+
+def _check_host_dispatch_device() -> None:
+    """Fail fast when host-callback dispatch is traced on a GPU that it would also submit work to."""
+    try:
+        gpus = jax.devices("cuda")
+    except RuntimeError:
+        return
+    if not gpus:
+        return
+    default = jax.config.jax_default_device or jax.devices()[0]
+    if default in gpus:
+        raise RuntimeError(
+            "dispatch='host' submits flux-tube solves to GPUs from a host callback and deadlocks if "
+            "TORAX itself runs on GPU. Run TORAX on CPU with "
+            "`with jax.default_device(jax.devices('cpu')[0]):`, or set `dispatch='jax'` to run the "
+            "full coupled graph on GPU."
+        )
 
 
 @jax.tree_util.register_dataclass
@@ -110,8 +139,8 @@ def gkw_to_qualikiz_flux(geo: torax.Geometry) -> jax.Array:
 
 
 def resolve_grid(cfg: "GyaradaxConfig") -> Dict[str, Any]:
-    """Grid from the explicit config, then `grid_preset` (default: kinetic or adiabatic)."""
-    preset = cfg.grid_preset or ("kinetic" if cfg.kinetic else "adiabatic")
+    """Grid from the explicit config, then from its preset."""
+    preset = cfg.preset()
     grid = {
         key: getattr(cfg, key) if getattr(cfg, key) is not None else _GRID_PRESETS[preset][key]
         for key in _GRID_KEYS
@@ -189,6 +218,7 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
     """Grid, geometry and TORAX wiring shared by the gyaradax transport models."""
 
     rho_match: Tuple[float, ...]
+    dispatch: str
     backend: str
     mixed_precision: bool
     fused_linear: bool
@@ -215,17 +245,41 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
         if float(cfg.fast_ion_stabilization.get_value(0.0)) != 0.0:
             raise NotImplementedError(f"{cls.__name__} does not implement fast_ion_stabilization.")
         grid = resolve_grid(cfg)
-        preset = cfg.grid_preset or ("kinetic" if cfg.kinetic else "adiabatic")
-        choices = cfg.ikxspace_choices if cfg.ikxspace_choices is not None else _IKXSPACE_CHOICES[preset]
+        choices = cfg.ikxspace_choices if cfg.ikxspace_choices is not None else _IKXSPACE_CHOICES[cfg.preset()]
         choices = tuple(sorted(int(k) for k in choices))
         fields = {f.name: getattr(cfg, f.name) for f in dataclasses.fields(cls) if hasattr(cfg, f.name)}
         fields.update(grid, ikxspace_choices=choices, diagnostics_path=cfg.diagnostics_path or "")
         fields["gkparams_dt"] = cfg.gkparams_dt or _GKPARAMS_DT["kinetic" if cfg.kinetic else "adiabatic"]
+        if fields["dispatch"] == "jax":
+            if fields["backend"] != "jax":
+                raise ValueError("dispatch='jax' requires backend='jax'.")
+            if fields["ikxspace_choices"]:
+                raise ValueError("dispatch='jax' requires a fixed ikxspace (set ikxspace_choices=()).")
+            if fields["diagnostics_path"]:
+                raise ValueError("dispatch='jax' does not support diagnostics_path (no host I/O in traced solves).")
         return cls(**{**fields, **overrides})
 
     def _warm_df_shape(self) -> Optional[Tuple[int, ...]]:
         """Shape of the distribution carried between transport steps, or None for a stateless model."""
         return None
+
+    def _cold_state(self) -> GyaradaxTransportState:
+        shape = self._warm_df_shape()
+        n = len(self.rho_match)
+        return GyaradaxTransportState(
+            df=jnp.zeros((n, *shape), dtype=jnp.complex128),
+            warm=jnp.zeros((n,), dtype=jnp.bool_),
+        )
+
+    def initial_state(self, runtime_params: Any) -> Any:
+        if self.dispatch == "jax" and self._warm_df_shape() is not None:
+            return self._cold_state()
+        return super().initial_state(runtime_params)
+
+    def initial_state_from_datatree(self, datatree: Any, runtime_params: Any) -> Any:
+        if self.dispatch == "jax" and self._warm_df_shape() is not None:
+            return self._cold_state()
+        return super().initial_state_from_datatree(datatree, runtime_params)
 
     def gkparams(self, loc: Dict[str, Any]) -> GKParams:
         """GKParams of one flux tube from its entries of :func:`local_inputs`."""
@@ -360,6 +414,34 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
             np.asarray([parts[j][0][c] if rows[j]["finite"] else np.nan for j in range(n)], dtype) for c in range(3)
         )
 
+    def _call_jax(self, loc: Dict[str, jax.Array], component_state: Any) -> Tuple[Tuple[jax.Array, ...], Any]:
+        """Pure-JAX vmapped evaluation across ``rho_match``, preserving AD through TORAX steps."""
+        with jax.ensure_compile_time_eval():
+            topo = {
+                k: np.asarray(v)
+                for k, v in build_topology(
+                    nkx=self.nkx, nky=self.nky, ikxspace=self.ikxspace, ns=self.ns
+                ).items()
+            }
+        if self._warm_df_shape() is not None:
+            st = component_state if isinstance(component_state, GyaradaxTransportState) else self._cold_state()
+
+            def solve_one(lj, df_prev, warm):
+                params = self.gkparams(lj)
+                out = self._per_radius(params, self.geometry(params, self.ikxspace, topo), df_prev, warm)
+                return out[0], out[1], out[2], out[4]
+
+            qi, qe, pfe, df_next = jax.vmap(solve_one)(loc, st.df, st.warm)
+            next_state = GyaradaxTransportState(df=df_next, warm=jnp.ones_like(st.warm))
+            return (qi, qe, pfe), next_state
+
+        def solve_one(lj):
+            params = self.gkparams(lj)
+            out = self._per_radius(params, self.geometry(params, self.ikxspace, topo))
+            return out[0], out[1], out[2]
+
+        return jax.vmap(solve_one)(loc), component_state
+
     def call_implementation(
         self,
         transport_runtime_params: RuntimeParams,
@@ -371,20 +453,26 @@ class GyaradaxTransportModel(qualikiz.QualikizBasedTransportModel):
     ) -> Tuple[transport.TransportCoeffs, Any]:
         ql_inputs = quasilinear_inputs(core_profiles, geo, two_point_mask)
         loc = local_inputs(core_profiles, geo, ql_inputs, self.rho_match)
-        # the solves leave this computation: each radius runs on its own device, driven from the host
-        spec = (jax.ShapeDtypeStruct(loc["q"].shape, loc["q"].dtype),) * 3
-        fluxes = jax.experimental.io_callback(self._dispatch, spec, loc, runtime_params.t, ordered=False)
+        if self.dispatch == "jax":
+            fluxes, next_state = self._call_jax(loc, component_state)
+        else:
+            _check_host_dispatch_device()
+            # the solves leave this computation: each radius runs on its own device, driven from the host
+            spec = (jax.ShapeDtypeStruct(loc["q"].shape, loc["q"].dtype),) * 3
+            fluxes = jax.experimental.io_callback(self._dispatch, spec, loc, runtime_params.t, ordered=False)
+            next_state = component_state
         qi, qe, pfe = (jnp.interp(geo.rho_face_norm, loc["rho_face"], f) * gkw_to_qualikiz_flux(geo) for f in fluxes)
         coeffs = self._make_transport_coeffs(
             qi, qe, pfe, ql_inputs, transport_runtime_params, geo, core_profiles, two_point_mask
         )
-        return coeffs, component_state
+        return coeffs, next_state
 
 
 class GyaradaxConfig(transport.ComponentTransportConfigBase):
     """Config fields shared by every gyaradax transport model (see docs/applications/torax.md)."""
 
     rho_match: Annotated[Tuple[float, ...], STATIC] = (0.35, 0.55, 0.75, 0.875)
+    dispatch: Annotated[Literal["host", "jax"], STATIC] = "host"
     DV_effective: Annotated[bool, STATIC] = True
     An_min: pydantic.PositiveFloat = 0.05
     DV_effective_smooth_width: pydantic.NonNegativeFloat = 0.01
@@ -409,6 +497,9 @@ class GyaradaxConfig(transport.ComponentTransportConfigBase):
     vpar_max: Annotated[float, STATIC] = 3.0
     gkparams_dt: Annotated[Optional[float], STATIC] = None
     kinetic: Annotated[bool, STATIC] = False
+
+    def preset(self) -> str:
+        return self.grid_preset or ("kinetic" if self.kinetic else "adiabatic")
 
     def build_runtime_params(self, t: chex.Numeric) -> RuntimeParams:
         return RuntimeParams(

@@ -1,7 +1,7 @@
 """Evaluate the QL model at one operating point (params + geometry).
 
-jit/vmap-safe, the path the TORAX ql-gyx model takes: `initial_df`, `linear_early_stop`,
-`ql_at_point`; `nl_at_point` for the nonlinear ground truth.
+jit/vmap-safe, the path the TORAX ql-gyx model takes: `initial_df`, `linear_early_stop` or
+`linear_fixed_time`, `ql_at_point`; `nl_at_point` for the nonlinear ground truth.
 """
 
 import dataclasses
@@ -14,12 +14,11 @@ from gyaradax.diagnostics.fluxes import calculate_fluxes
 from gyaradax.operators.poisson import geom_tensors
 from gyaradax.operators.precompute import linear_precompute
 from gyaradax.solver.cfl import estimate_linear_timestep
-from gyaradax.solver.rk4 import default_state, gksolve
+from gyaradax.solver.rk4 import default_state, gkstep_single, gksolve, mode_amplitude
 
+from .gyx import ql_flux_gyx
 from .rules import (
     RULES,
-    RULES_WITH_DLNPDR,
-    RULES_WITH_KTHNORM,
     RULES_WITH_KX_CHAIN,
     geom_sat2_factors,
     dlnpdr_tglf,
@@ -27,6 +26,9 @@ from .rules import (
 )
 
 DF_SEED_AMPLITUDE = 1e-3
+
+# rules evaluated by gyx.ql_flux_gyx, with the constants of a weight-set record
+RULES_GYX = ("sat2",)
 
 
 def initial_df(
@@ -125,6 +127,71 @@ def linear_early_stop(
     return df_f, phi_f, sim_f
 
 
+def fit_growth(t, ln_amp):
+    """Straight-line fit to the log amplitudes ``ln_amp`` (n, nky) at the times ``t`` (n,).
+
+    Returns:
+        ``(gamma, residual)``: the slopes, (nky,), and ``ln_amp`` minus the lines, (n, nky).
+    """
+    t = t - jnp.mean(t)
+    y = ln_amp - jnp.mean(ln_amp, axis=0)
+    gamma = t @ y / jnp.sum(t**2)
+    return gamma, y - t[:, None] * gamma
+
+
+def linear_fixed_time(df, geom, params, sim_state, pre, *, time, spinup=0.0, samples=32):
+    """Linear run of a fixed length, measured over all of it.
+
+    The growth rate of each ky is the slope of a straight-line fit to ``ln|phi|`` over the run, and the
+    spectra are averages over it with that growth taken out. Safe under ``jit`` and ``vmap``.
+
+    Args:
+        df: Initial distribution.
+        geom: Geometry dict.
+        params: Run parameters.
+        sim_state: Initial GKState.
+        pre: Precomputed coefficients.
+        time: Measured length of the run in R/v_th; may be traced.
+        spinup: Time in R/v_th run before that, not measured; may be traced.
+        samples: Samples of the measured part.
+
+    Returns:
+        ``(df, gamma, spectra, n_steps)``: the final distribution, the growth rates, the averaged
+        :func:`_spectra` and the number of steps.
+    """
+    params = dataclasses.replace(params, dt=jnp.minimum(params.dt, estimate_linear_timestep(pre, params)))
+    steps = jnp.ceil(time / (samples * params.dt)).astype(jnp.int32)
+    n_spinup = jnp.ceil(spinup / params.dt).astype(jnp.int32)
+
+    def run(carry, n):
+        def step(_, c):
+            df, (phi, _flx), state = gkstep_single(c[0], geom, params, c[2], pre)
+            return df, phi, state
+
+        return jax.lax.fori_loop(0, n, step, carry)
+
+    def sample(carry, _):
+        df, phi, state, grown = carry
+        state = dataclasses.replace(state, accumulated_norm_factor=jnp.ones_like(grown))
+        df, phi, state = run((df, phi, state), steps)
+        amp = mode_amplitude(phi, geom, params.norm_eps)
+        grown = grown - jnp.log(state.accumulated_norm_factor)
+        out = (state.time, grown + jnp.log(amp), amp, _spectra(params, geom, df, phi, pre))
+        return (df, phi, state, grown), out
+
+    phi = jnp.zeros(df.shape[-3:], dtype=jnp.complex128)
+    df, phi, state = run((df, phi, sim_state), n_spinup)
+    carry = (df, phi, state, jnp.zeros(df.shape[-1], dtype=jnp.float64))
+    (df, *_), (t, ln_amp, amp, spectra) = jax.lax.scan(sample, carry, None, length=samples)
+    gamma, residual = fit_growth(t, ln_amp)
+    weight = jnp.exp(2.0 * residual) / amp**2
+
+    def average(x):
+        return jnp.mean(x * weight.reshape(samples, *(1,) * (x.ndim - 2), -1), axis=0)
+
+    return df, gamma, jax.tree_util.tree_map(average, spectra), n_spinup + samples * steps
+
+
 def ql_at_point(
     params,
     geom,
@@ -136,6 +203,8 @@ def ql_at_point(
     n_steps_linear=2000,
     early_stop=True,
     early_stop_opts: Dict[str, Any] | None = None,
+    linear_time=None,
+    spinup_time=0.0,
     qi_clip=1e3,
     qi_tiny=1e-8,
     return_diagnostics=False,
@@ -155,13 +224,19 @@ def ql_at_point(
         params: Run parameters.
         geom: Geometry dict.
         grid_shape: ``(nvpar, nmu, ns, nkx, nky)``.
-        cn: Amplitude of the saturated intensity.
-        rule: Name of an entry of ``quasilinear.rules.RULES``.
-        rule_options: Keyword arguments passed to the rule, the same for every channel, e.g. ``flux_exponent``
-            from :func:`~gyaradax.quasilinear.calibration.parameters`.
+        cn: Amplitude of the saturated intensity. Must be 1 for ``sat2``, which has none.
+        rule: ``"sat2"`` (:func:`~gyaradax.quasilinear.gyx.ql_flux_gyx`) or an entry of ``quasilinear.rules.RULES``.
+        rule_options: Keyword arguments passed to the rule, the same for every channel. For ``sat2`` the parameters
+            of a weight-set record (:func:`~gyaradax.quasilinear.calibration.parameters`) and ``dky`` (the k_theta
+            rho_ref spacing of the ky grid).
         n_steps_linear: Most linear steps.
         early_stop: Stop when the growth rates have converged (:func:`linear_early_stop`).
         early_stop_opts: Options of :func:`linear_early_stop`.
+        linear_time: Length of the linear run in R/v_th. When set, the run has this length instead of
+            ``n_steps_linear`` or the early stop and is measured over all of it
+            (:func:`linear_fixed_time`). May be traced.
+        spinup_time: Time in R/v_th that a run with ``linear_time`` takes before it is measured. A run
+            from the small perturbation needs one. May be traced.
         qi_clip: Upper clip of the fluxes.
         qi_tiny: Fluxes below this are set to zero.
         return_diagnostics: Also return a dict of solver diagnostics (blocks and
@@ -173,44 +248,66 @@ def ql_at_point(
     Returns:
         ``(qi, qe, pfe)``, then the diagnostics dict and the final distribution when requested.
     """
-    spec, n_blocks, n_steps, gamma, flux_kxy_sp, final = _linear_harvest(
+    spec, n_blocks, n_steps, gamma, flux_kxy_sp, df_final = _linear_harvest(
         params, geom, grid_shape, n_steps_linear=n_steps_linear,
-        early_stop=early_stop, early_stop_opts=early_stop_opts, df0=df0,
+        early_stop=early_stop, early_stop_opts=early_stop_opts,
+        linear_time=linear_time, spinup_time=spinup_time, df0=df0,
     )
-    extra = ({"dlnpdr": _dlnpdr_from_params(params)}
-             if rule in RULES_WITH_DLNPDR else {})
-    if rule in RULES_WITH_KTHNORM:
-        extra["kthnorm"] = jnp.asarray(geom.get("kthnorm", 1.0), dtype=jnp.float64)
-        extra["grad_r0"], extra["gq"] = geom_sat2_factors(geom)
+    out = _rule_fluxes(params, geom, spec, gamma, flux_kxy_sp, rule=rule, cn=cn, rule_options=rule_options,
+                       qi_clip=qi_clip, qi_tiny=qi_tiny)
+    if return_diagnostics:
+        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(gamma), "gamma_ky": gamma},)
+    if return_df:
+        out += (df_final,)
+    return out
+
+
+def _rule_fluxes(params, geom, spec, gamma, flux_kxy_sp, *, rule, cn, rule_options, qi_clip, qi_tiny):
     chain = kx_chain0(jnp.asarray(geom["mode_label"]), spec["kxrh"])
-    if rule in RULES_WITH_KX_CHAIN:
-        extra["kx_chain"] = chain
-    # caller-supplied knobs win, so a rule's own options need no plumbing here
-    extra.update(dict(rule_options or {}))
-    rest = {k: v for k, v in spec.items() if k not in ("flux_kxy", "phi2_kxy")}
-    phi2_chain = spec["phi2_kxy"] * chain
+    options = dict(rule_options or {})
 
     def _clean(q, lo=0.0):
         q = jnp.clip(q, lo, qi_clip)
         # zero below noise floor so linear transients don't feed TORAX gradients
         return jnp.where(jnp.abs(q) < qi_tiny, 0.0, q)
 
-    def channel(flux_kxy):
-        # one shared saturated intensity; channels differ only in their weights (on the theta0 = 0 chain)
-        return RULES[rule](flux_kxy=flux_kxy * chain, phi2_kxy=phi2_chain, **rest, cn=cn, **extra)
-
-    if flux_kxy_sp is not None:
-        q_i, q_e = _clean(channel(flux_kxy_sp[0, 1])), _clean(channel(flux_kxy_sp[1, 1]))
-        pfe = _clean(channel(flux_kxy_sp[1, 0]), lo=-qi_clip)
+    if rule in RULES_GYX:
+        if not (isinstance(cn, (int, float)) and cn == 1.0):
+            raise ValueError(f"{rule} has no extra amplitude; cn must be 1, got {cn}")
+        q_i, q_e, pfe = ql_flux_gyx(
+            gamma, ql_weights(spec, flux_kxy_sp, chain), spec["krho"], _dlnpdr_from_params(params),
+            jnp.asarray(geom.get("kthnorm", 1.0), dtype=jnp.float64), geom_sat2_factors(geom), **options,
+        )
     else:
-        q_i = _clean(channel(spec["flux_kxy"]))
-        q_e, pfe = q_i, jnp.asarray(0.0)
-    out = (q_i, q_e, pfe)
-    if return_diagnostics:
-        out += ({"n_blocks": n_blocks, "n_steps": n_steps, "gamma_max": jnp.max(gamma)},)
-    if return_df:
-        out += (final[0],)
-    return out
+        if rule in RULES_WITH_KX_CHAIN:
+            # a caller-supplied kx_chain wins
+            options = {"kx_chain": chain, **options}
+        rest = {k: v for k, v in spec.items() if k not in ("flux_kxy", "phi2_kxy")}
+        phi2_chain = spec["phi2_kxy"] * chain
+
+        def channel(flux_kxy):
+            # one shared saturated intensity; channels differ only in their weights (on the theta0 = 0 chain)
+            return RULES[rule](flux_kxy=flux_kxy * chain, phi2_kxy=phi2_chain, **rest, cn=cn, **options)
+
+        if flux_kxy_sp is None:
+            q_i = channel(spec["flux_kxy"])
+        else:
+            q_i, q_e, pfe = channel(flux_kxy_sp[0, 1]), channel(flux_kxy_sp[1, 1]), channel(flux_kxy_sp[1, 0])
+    if flux_kxy_sp is None:
+        return (_clean(q_i), _clean(q_i), jnp.asarray(0.0))
+    return (_clean(q_i), _clean(q_e), _clean(pfe, lo=-qi_clip))
+
+
+def ql_weights(spec, flux_kxy_sp, chain):
+    """QL weights ``W_c(ky)`` of Qi, Qe and Gamma, (3, nky): ``sum flux_c / sum |phi|^2`` over the kx = 0 chain ``chain``.
+
+    Adiabatic runs (``flux_kxy_sp`` None) have zero Qe and Gamma weights.
+    """
+    den = jnp.maximum(jnp.sum(spec["phi2_kxy"] * chain, axis=0), 1e-30)
+    if flux_kxy_sp is not None:
+        return jnp.stack([jnp.sum(flux_kxy_sp[sp, c] * chain, axis=0) / den for sp, c in ((0, 1), (1, 1), (1, 0))])
+    wi = jnp.sum(spec["flux_kxy"] * chain, axis=0) / den
+    return jnp.stack([wi, jnp.zeros_like(wi), jnp.zeros_like(wi)])
 
 
 def _species_geom(geom, params):
@@ -224,6 +321,31 @@ def _species_geom(geom, params):
     return out
 
 
+def _spectra(params, geom, df, phi, pre):
+    """``|phi|^2`` (ns, nkx, nky) and the linear fluxes of a state.
+
+    The fluxes are per species and channel, (nsp, 3, nkx, nky), with kinetic electrons and the ion heat
+    flux, (nkx, nky), with adiabatic ones.
+    """
+    kinetic = not bool(getattr(params, "adiabatic_electrons", True))
+    if params.nlapar:
+        from gyaradax.operators.fields import _compute_fields, g_to_f
+        from gyaradax.diagnostics.fluxes import calculate_em_fluxes
+
+        _phi2, apar, _bpar = _compute_fields(df, geom, params, pre)
+        df = g_to_f(df, apar, params, pre)
+    if kinetic:
+        from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
+
+        flux = calculate_fluxes_kinetic(_species_geom(geom, params), df, phi, reduce=False)
+    else:
+        _p, flux, _v = calculate_fluxes(geom_tensors(geom), df, phi, reduce=False)
+    if params.nlapar:
+        _ep, em_flux, _ev = calculate_em_fluxes(geom, df, apar, params=params, bpar=None, pre=pre, reduce=False)
+        flux = flux.at[0, 1].add(em_flux) if kinetic else flux + em_flux
+    return jnp.abs(phi) ** 2, flux
+
+
 def _linear_harvest(
     params,
     geom,
@@ -232,6 +354,8 @@ def _linear_harvest(
     n_steps_linear,
     early_stop,
     early_stop_opts,
+    linear_time=None,
+    spinup_time=0.0,
     df0=None,
 ):
     """Linear solve -> the (gamma, spectra, geometry) kwargs every rule consumes."""
@@ -245,58 +369,36 @@ def _linear_harvest(
         # electron streaming sets the limit: the input dt is a cap, as in the stored linear runs
         params = dataclasses.replace(params, dt=jnp.minimum(params.dt, estimate_linear_timestep(pre, params)))
     opts = dict(early_stop_opts or {})
-    if early_stop:
-        df_final, phi, sim_final, n_blocks = linear_early_stop(
-            df, geom, params, sim_state, pre,
-            max_steps=n_steps_linear, return_blocks=True, **opts,
+    if linear_time is not None:
+        df, gamma, (phi2, flux), n_steps = linear_fixed_time(
+            df, geom, params, sim_state, pre, time=linear_time, spinup=spinup_time
         )
-        n_steps = n_blocks * int(opts.get("block", 100))
+        n_blocks = jnp.asarray(1)
     else:
-        df_final, (phi, _fluxes), sim_final = gksolve(
-            df, geom, params, sim_state, n_steps=n_steps_linear, pre=pre
-        )
-        n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
-
-    gt = geom_tensors(geom)
-    diag_df = df_final
-    if params.nlapar:
-        from gyaradax.operators.fields import _compute_fields, g_to_f
-        from gyaradax.diagnostics.fluxes import calculate_em_fluxes
-
-        _phi2, apar, _bpar = _compute_fields(df_final, geom, params, pre)
-        diag_df = g_to_f(df_final, apar, params, pre)
-    flux_kxy_sp = None
-    if kinetic:
-        from gyaradax.diagnostics.fluxes import calculate_fluxes_kinetic
-
-        flux_kxy_sp = calculate_fluxes_kinetic(
-            _species_geom(geom, params), diag_df, phi, reduce=False
-        )
-        eflux_kxy = flux_kxy_sp[0, 1]
-    else:
-        _p, eflux_kxy, _v = calculate_fluxes(gt, diag_df, phi, reduce=False)
-    if params.nlapar:
-        _ep, em_eflux_kxy, _ev = calculate_em_fluxes(
-            geom, diag_df, apar, params=params, bpar=None, pre=pre, reduce=False
-        )
-        eflux_kxy = eflux_kxy + em_eflux_kxy
-        if kinetic:
-            flux_kxy_sp = flux_kxy_sp.at[0, 1].set(eflux_kxy)
+        if early_stop:
+            df, phi, state, n_blocks = linear_early_stop(
+                df, geom, params, sim_state, pre,
+                max_steps=n_steps_linear, return_blocks=True, **opts,
+            )
+            n_steps = n_blocks * int(opts.get("block", 100))
+        else:
+            df, (phi, _fluxes), state = gksolve(df, geom, params, sim_state, n_steps=n_steps_linear, pre=pre)
+            n_blocks, n_steps = jnp.asarray(1), jnp.asarray(n_steps_linear)
+        gamma, (phi2, flux) = state.last_growth_rate, _spectra(params, geom, df, phi, pre)
 
     ints = jnp.asarray(geom["ints"])
-    phi2 = jnp.abs(phi) ** 2
     lg = jnp.asarray(geom["little_g"])
     spec = dict(
-        growth_rate=sim_final.last_growth_rate,
+        growth_rate=gamma,
         phi2=phi2,
         phi2_kxy=jnp.sum(phi2 * ints[:, None, None], axis=0),
-        flux_kxy=eflux_kxy,
+        flux_kxy=flux[0, 1] if kinetic else flux,
         krho=jnp.asarray(geom["krho"], dtype=jnp.float64),
         kxrh=jnp.asarray(geom["kxrh"], dtype=jnp.float64),
         little_g=lg.T if lg.shape[0] != 3 else lg,
         ds=jnp.mean(ints),
     )
-    return spec, n_blocks, n_steps, sim_final.last_growth_rate, flux_kxy_sp, (df_final, phi, sim_final, pre, params)
+    return spec, n_blocks, n_steps, gamma, flux if kinetic else None, df
 
 
 def _dlnpdr_from_params(params):

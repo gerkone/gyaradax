@@ -1,7 +1,8 @@
 """TORAX's iterhybrid_predictor_corrector example with ql-gyx in place of QLKNN.
 
-Use it as a TORAX config file (`run_torax --config=<this file>`), or
-`torax.ToraxConfig.from_dict(gyaradax.transport.cases.iterhybrid.CONFIG)`.
+Load `CONFIG` with `torax.ToraxConfig.from_dict(gyaradax.transport.cases.iterhybrid.CONFIG)`.
+Because the shipped config uses `dispatch="host"` (multi-GPU CUDA fan-out), wrap
+`torax.run_simulation` in `with jax.default_device(jax.devices("cpu")[0]):` on GPU nodes.
 """
 
 import copy
@@ -19,15 +20,9 @@ QL = {
     "rule": "sat2",
     "backend": "cuda",
     "fused_linear": True,
-    # cold first call: t = 300 at the smallest linear CFL step of the initial profiles (7.4e-4 at rho 0.3)
-    "n_steps_linear": 404250,
+    "linear_time": 30.0,
+    "spinup_time": 500.0,
     "warm_start": True,
-    "warm_start_steps": 10000,
-    "early_stop_block": 250,
-    "early_stop_atol": 1e-5,
-    "early_stop_rtol": 1e-5,
-    "early_stop_min_steps": 2000,
-    "early_stop_patience": 24,
     "DV_effective": True,
     "An_min": 0.05,
 }

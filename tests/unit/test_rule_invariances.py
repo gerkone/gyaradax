@@ -40,9 +40,7 @@ def spectrum(seed=0):
 def call(name, spec, **kw):
     fn = RULES[name]
     ok = set(inspect.signature(fn).parameters)
-    extra = {k: v for k, v in dict(
-        dlnpdr=8.0, kthnorm=4.0, grad_r0=1.0, gq=0.83).items() if k in ok}
-    return float(fn(cn=1.0, **{k: v for k, v in spec.items() if k in ok}, **extra, **kw))
+    return float(fn(cn=1.0, **{k: v for k, v in spec.items() if k in ok}, **kw))
 
 
 @pytest.mark.parametrize("name", sorted(RULES))
@@ -64,9 +62,7 @@ def test_invariant_to_overall_eigenmode_amplitude(name):
 @pytest.mark.parametrize("name", sorted(RULES))
 def test_linear_in_the_flux(name):
     """The QL weight enters linearly, so doubling the linear flux doubles Q.
-    This is what lets ql_flux_per_species decompose by species and channel,
-    and it must hold at the CALIBRATED exponent, not just at 1 -- which is
-    why sat2 applies its exponent per mode rather than to the summed flux."""
+    This is what lets ql_flux_per_species decompose by species and channel."""
     s = spectrum()
     t = dict(s)
     t["flux_kxy"] = s["flux_kxy"] * 2.0
@@ -100,13 +96,10 @@ def test_finite_and_traceable_under_vmap(name):
     traced value, and the result must stay finite."""
     s = spectrum()
     ok = set(inspect.signature(RULES[name]).parameters)
-    extra = {k: v for k, v in dict(
-        dlnpdr=8.0, kthnorm=4.0, grad_r0=1.0, gq=0.83).items() if k in ok}
     kw = {k: v for k, v in s.items() if k in ok}
 
     def one(scale):
-        return RULES[name](cn=1.0, **{**kw, "growth_rate": s["growth_rate"] * scale},
-                           **extra)
+        return RULES[name](cn=1.0, **{**kw, "growth_rate": s["growth_rate"] * scale})
 
     out = np.asarray(jax.vmap(one)(jnp.array([0.5, 1.0, 2.0])))
     assert out.shape == (3,) and np.all(np.isfinite(out)) and np.all(out >= 0)
@@ -115,7 +108,7 @@ def test_finite_and_traceable_under_vmap(name):
 @pytest.mark.parametrize("name", sorted(RULES))
 def test_monotone_in_growth_rate(name):
     """More unstable must mean more flux. Not guaranteed by construction once
-    the zonal-mixing clamp and the gate are involved, so worth pinning."""
+    the gate is involved, so worth pinning."""
     s = spectrum()
     q = [call(name, {**s, "growth_rate": s["growth_rate"] * f})
          for f in (0.5, 1.0, 2.0, 4.0)]
@@ -131,12 +124,9 @@ def test_per_species_decomposition_sums(name):
 
     s = spectrum()
     ok = set(inspect.signature(RULES[name]).parameters)
-    extra = {k: v for k, v in dict(
-        dlnpdr=8.0, kthnorm=4.0, grad_r0=1.0, gq=0.83).items() if k in ok}
     shared = {k: v for k, v in s.items() if k in ok and k != "flux_kxy"}
     sp = jnp.stack([jnp.stack([s["flux_kxy"] * f for f in (0.3, 1.0, 0.1)]),
                     jnp.stack([s["flux_kxy"] * f for f in (0.2, 0.6, 0.05)])])
-    per = np.asarray(ql_flux_per_species(name, flux_kxy_sp=sp, cn=1.0,
-                                         **shared, **extra))
-    whole = float(RULES[name](cn=1.0, flux_kxy=sp.sum(axis=(0, 1)), **shared, **extra))
+    per = np.asarray(ql_flux_per_species(name, flux_kxy_sp=sp, cn=1.0, **shared))
+    whole = float(RULES[name](cn=1.0, flux_kxy=sp.sum(axis=(0, 1)), **shared))
     assert np.isclose(per.sum(), whole, rtol=1e-6), f"{name}: {per.sum()} vs {whole}"
