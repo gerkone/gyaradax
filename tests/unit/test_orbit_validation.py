@@ -89,8 +89,11 @@ def test_exact_trace(case):
 
 @pytest.mark.parametrize("branch", ["fast", "slow"])
 @pytest.mark.parametrize("direction", [-1, 1])
-def test_signed_packet_flux(branch, direction):
+@pytest.mark.parametrize("factors", [None, (0.9, 1.1, 1.0, 0.95)])
+def test_signed_packet_flux(branch, direction, factors):
     m = configuration("P4", ns=128, branch=branch, direction=direction)
+    if factors is not None:
+        m["mu_factors"] = factors
     t = np.linspace(0, ot.duration(m), 129)
     m.update(samples=128, dt=t[1], substeps=1)
     ref = ot.exact(m, t)

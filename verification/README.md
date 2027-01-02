@@ -108,10 +108,12 @@ Every orbit, wave and checkerboard takes its discretization from one object. [op
 
 | Group | Members | Use |
 |---|---|---|
-| Solver | `parameters`, `dt_limit`, `evolve`, `stepper`, `probe`, `bracket`, `undamped`, `strength` | Run the code under test. States enter and leave as signed distributions at the cell centres. |
-| Reference | `chain`, `modes`, `electrostatic`, `nyquist_rates`, `labels`, `claims` | State the norm, derivative, eigenvectors and exact properties of the scheme, derived independently of the solver. |
+| Solver | `parameters`, `geometry`, `coefficients`, `evolve`, `stepper`, `probe`, `bracket`, `undamped`, `strength` | Run the code under test. States enter and leave as signed distributions at the cell centres. |
+| Reference | `chain`, `modes`, `lift`, `electrostatic`, `nyquist_rates`, `mu_factors`, `first_sample`, `labels`, `claims` | State the norm, derivative, eigenvectors, quadrature and exact properties of the scheme, derived independently of the solver. |
 
-For a new damping form of a production closure, register the difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. For a new closure, also add its norm and derivative to `Chain`. For another operator, write a class with the members above and pass it to the command as `--operator package.module:Class`. The launches, velocity quadrature and reference weights assume a state at the cell centres. A scheme that stores it elsewhere has to extend them. Keep the references independent of production coefficients.
+The operator's `evolve` method returns `Evolution(final, trace, dt, budget)`. For P3 and P4, `budget_direction` gives the sign of propagation. An operator with a separate packet budget supplies one row per RK4 step including the final state. The columns are total energy, interior energy, outward power, inward power through the interior cuts, streaming work plus outward power, numerical loss rate, interior numerical loss rate and upstream energy. Other calls return `None` for the budget. The waveform trace keeps its own sampling interval.
+
+For a new damping form of a production closure, register the difference order, electromagnetic wave power matrix and electrostatic weak damping matrix in `VOLUME_FORMS`. The electrostatic callback receives the difference rows, local energy Hessians and signed velocities. It returns the loss before multiplication by $adN^{-1}$. For a new closure, also add its norm and derivative to `Chain`. For another operator, write a class with the members above and pass it to the command as `--operator package.module:Class`. An operator that stores part of its state elsewhere supplies its quadrature in `geometry` and `mu_factors`, its launch in `lift` and `first_sample`, and its RK4 limit in `coefficients`. CB2 to CB5 probe a collocated mixed distribution directly and need separate cases for such a scheme. Keep the references independent of production coefficients.
 
 ### Diagnostics
 

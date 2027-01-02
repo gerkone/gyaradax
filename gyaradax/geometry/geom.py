@@ -195,7 +195,7 @@ def create_geometry(
         ss, ks, vs = _build_parallel_shift_maps(ixp, ixm, iyz_bc, ns, max_shift=4)
     else:
         # prebuilt topology (jit/AD-safe path; see build_topology)
-        periodic = _zero_shear(shat) if nky > 1 else abs(krho[0]) < 1e-10
+        periodic = _zero_shear(shat) if nky > 1 else krho[0] == 0
         topo = _oriented_topology(topology, q, shat, eps, signB, signJ, periodic)
         ml_kxky = topo["mode_label"]
         ixp, ixm = topo["ixplus"], topo["ixminus"]
@@ -585,7 +585,7 @@ def geometry_from_geom_dat_and_input(input_dat_path: str) -> Dict[str, Any]:
         "eps": _f64(eps),
         "kxrh": _f64(kxrh),
         "krho": _f64(krho),
-        "parseval": _f64(jnp.where(jnp.abs(krho) < 1e-12, 1.0, 2.0)),
+        "parseval": _f64(jnp.where(krho == 0, 1.0, 2.0)),
         "intvp": _f64(intvp),
         "vpgr": _f64(vpgr),
         "vpgr_rms": _f64(jnp.sqrt(jnp.mean(vpgr**2))),

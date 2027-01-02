@@ -155,6 +155,7 @@ OUTFLOW = (
     "residual_energy_fraction",
     "upstream_residual_fraction",
     "net_outflow_fraction",
+    "numerical_loss_fraction",
     "energy_balance_defect",
     "interior_balance_defect",
     "peak_normalized_flux_error",
@@ -193,7 +194,7 @@ def electromagnetic_packet(name, question, physics):
         name,
         question,
         kinds(
-            ("opposite_wave_norm",),
+            ("opposite_wave_norm", "max_work_defect"),
             (*TRANSFER, *OUTFLOW, "phi_relative_error", "apar_relative_error"),
         ),
         physics,
@@ -278,7 +279,7 @@ ORBITS = (
     packet(
         "P3",
         "Does a passive packet leave an open end without reflection?",
-        kinds(PASSIVE, (*TRANSFER, *OUTFLOW, "backward_band_fraction")),
+        kinds((*PASSIVE, "max_work_defect"), (*TRANSFER, *OUTFLOW, "backward_band_fraction")),
         {"field_sign": -1},
     ),
     electromagnetic_packet(

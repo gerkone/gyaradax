@@ -126,7 +126,7 @@ def normalize_per_ky(
     active_xy = chain_amp > jnp.sqrt(params.integration.norm_eps)
     inv_xy = jnp.where(active_xy, 1.0 / chain_amp, 1.0)  # (nkx, nky), per-chain factor
     if params.constrained_origin:
-        zonal = jnp.abs(geometry["krho"]) < 1e-10
+        zonal = geometry["krho"] == 0
         origin = (geometry["kxrh"][:, None] == 0) & zonal
         inv_xy = jnp.where(origin, 1, inv_xy)
         inv = jnp.where(jnp.any(origin, axis=0), 1, inv)

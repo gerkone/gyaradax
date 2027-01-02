@@ -95,7 +95,7 @@ def assemble_geometry_dict(
         "eps": _f64(spec.eps),
         "kxrh": _f64(kxrh),
         "krho": _f64(krho),
-        "parseval": _f64(jnp.where(jnp.abs(krho) < 1e-12, 1.0, 2.0)),
+        "parseval": _f64(jnp.where(krho == 0, 1.0, 2.0)),
         "intvp": _f64(intvp),
         "vpgr": _f64(vpgr),
         "vpgr_rms": _f64(jnp.sqrt(jnp.mean(vpgr**2))),

@@ -44,7 +44,7 @@ from gyaradax.operators.sbp_parallel import (
 from gyaradax.solver.cfl import advection_bound, estimate_linear_timestep, initial_timestep
 from gyaradax.solver.krylov import slice_ky_geometry
 from gyaradax.solver.prepare import gk_init
-from gyaradax.solver.rk4 import gksolve, gkstep_single
+from gyaradax.solver.rk4 import gksolve, gkstep_single, normalize_per_ky
 from tests.support.cases import config_path
 from tests.support.sbp import _assert_close, _case, _grid_case, _state, quadrature_id
 
@@ -325,10 +325,11 @@ def test_sbp_identity_and_cycle_skewness():
 
 
 @pytest.mark.verification
-def test_adiabatic_electron_temperature_work():
-    """Exact K^-1 and free-energy balance hold when adiabatic electrons have tmp_e != tmp."""
+@pytest.mark.parametrize("density", [1.0, 0.8])
+def test_adiabatic_electron_temperature_work(density):
+    """Check the inverse and free-energy balance with independent electron parameters."""
     geom, params, _, _ = _case("adiabatic")
-    params = replace(params, tmp_e=2.5, de_e=1.0)
+    params = replace(params, tmp_e=2.5, de_e=density)
     pre = linear_precompute(geom, params)
     ops = create_ops(pre, params)
     g = _state(pre)
@@ -458,16 +459,42 @@ def test_geom_dat_slab_open_faces():
     assert int(state.step) == 4 and np.isfinite(out).all() and np.isfinite(phi).all()
 
 
-def test_zonal_inverse_with_guarded_surface_diagonal():
-    geom, params, _, _ = _case("adiabatic")
-    # a huge density engages the stage's absolute surface floor on an
-    # otherwise well-conditioned active radial harmonic
+def test_tiny_finite_ky():
+    """Keep the finite harmonic active through setup, diagnostics and normalization."""
+    from gyaradax.solver.stability import free_energy_metric
+
+    geom, params, _, _ = _case("adiabatic", box=False, compute=stage_coefficients)
+    geom = dict(geom, krho=jnp.array([1e-13]))
+    params = replace(params, sbp_origin="constrained")
+    pre = stage_coefficients(geom, params)
+    assert pre.sbp.origin is None and pre.sbp.active[0, 0]
+    assert np.all(free_energy_metric(geom, params, pre).parseval == 2)
+    g = _state(pre)
+    _, inv, amplitude = normalize_per_ky(g, geom, params, pre)
+    np.testing.assert_allclose(inv * amplitude, 1.0, rtol=2e-14)
+
+
+def test_zonal_inverse_large_electron_response():
+    """Resolve the ion update when its ratio to the electron susceptibility rounds away."""
+    geom, params, _, _ = _case("adiabatic", compute=stage_coefficients)
+    params = replace(params, de_e=1e17)
+    pre = stage_coefficients(geom, params)
+    g = _state(pre)
+    phi = calculate_phi(geom, g, params, pre)
+    h = g + pre.sbp.maxwell * pre.species.bessel * phi
+    recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
+    np.testing.assert_allclose(recovered, g, rtol=2e-13, atol=1e-14)
+
+
+def test_zonal_inverse_density_scaling():
+    geom, params, reference, _ = _case("adiabatic")
     params = replace(params, de=1e16)
     pre = linear_precompute(geom, params)
     ops = create_ops(pre, params)
     g = _state(pre)
     f, h, (phi, _, _) = _stage(g, geom, params, pre, ops)
     np.testing.assert_allclose(calculate_phi(geom, f, params, pre), phi, atol=1e-14)
+    np.testing.assert_allclose(calculate_phi(geom, f, params, reference), phi, rtol=2e-13, atol=1e-14)
     recovered = h - pre.sbp.maxwell * _project(parallel_moment(h, pre.fields.field_vp), pre)
     np.testing.assert_allclose(recovered, f, rtol=2e-13, atol=1e-14)
 

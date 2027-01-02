@@ -9,7 +9,6 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax.scipy.special import i0e
 from jax.sharding import NamedSharding, PartitionSpec
 
 from gyaradax import sharding
@@ -19,8 +18,7 @@ from gyaradax.core.state import FieldCoefficients, GKPre
 from gyaradax.operators.ampere import apar_response, maxwellian, precompute_bpar
 from gyaradax.operators.collisions import conserved_moments
 from gyaradax.operators.poisson import (
-    ADIABATIC_SURFACE_FLOOR,
-    _adiabatic_charge_weight,
+    _gamma0_minus_one,
     _kinetic_phi_weights,
     _species_bessel_and_b,
     even_moment,
@@ -494,7 +492,7 @@ def _upwind_factors(geometry, pre, params, sbp, paired):
 
     bessel = np.asarray(pre.species.bessel).reshape(nsp, nmu, ns, nx, ny)
     phi_w = np.asarray(pre.fields.phi_mu_weight).reshape(nsp, nmu, ns, nx, ny)
-    ell = np.asarray(_field_diagonal(pre, params)).reshape(1, 1, ns, nx, ny)
+    ell = np.asarray(-pre.fields.phi_diag).reshape(1, 1, ns, nx, ny)
 
     x_list = [root_mu * fz0 * bessel]
     y_list = [(phi_w / ell) / root_mu]
@@ -1056,16 +1054,6 @@ def _kinetic_metric(geometry, params, fmax):
     return mass, species(params.physics.signz) * fmax / species(params.physics.tmp)
 
 
-def _field_diagonal(pre, params):
-    fields = pre.fields
-    if params.physics.adiabatic_electrons:
-        return (
-            fields.phi_de_e / fields.phi_tmp_e
-            + fields.phi_signz**2 * fields.phi_de * (1 - fields.phi_gamma) / fields.phi_tmp
-        )
-    return -fields.phi_diag
-
-
 def _mode_response(pre, params, mass, fz):
     """Prepare local field maps on arbitrary s samples, accessed one Fourier mode at a time."""
     shape = np.broadcast_shapes(mass.shape, pre.species.bessel.shape)
@@ -1076,7 +1064,7 @@ def _mode_response(pre, params, mass, fz):
     vp = np.asarray(pre.fields.field_vp)[..., 0, 0]
     gyro = [np.asarray(pre.species.bessel)]
     weights = [np.asarray(pre.fields.phi_mu_weight)]
-    ell = np.asarray(_field_diagonal(pre, params)).reshape(ns, nx, ny)
+    ell = np.asarray(-pre.fields.phi_diag).reshape(ns, nx, ny)
     if params.physics.nlbpar:
         gyro.append(np.asarray(pre.fields.bpar_chi_factor))
         weights.append(np.asarray(pre.fields.bpar_mu_weight))
@@ -1154,27 +1142,18 @@ def _endpoint_response(geometry, params, cell_pre: GKPre, trace):
     mu = face["mugr"].reshape(-1, 1, 1, 1)
     bn = face["bn"].reshape(-1, 1, 1)
     fmax = maxwellian(vp**2, bn, mu)
-    # The parallel quadrature (including its field mask) is identical on faces.
+    # the parallel quadrature is identical on faces
     even_face = {**face, "intvp": jnp.ones(1)}
     if params.physics.adiabatic_electrons:
         bessel = bessel[0]
-        fields = cell_pre.fields
-        kwargs = dict(
-            phi_tmp=fields.phi_tmp,
-            phi_de=fields.phi_de,
-            phi_tmp_e=fields.phi_tmp_e,
-            phi_de_e=fields.phi_de_e,
-            phi_signz=fields.phi_signz,
-            phi_gamma=i0e(b[0]),
-        )
-        kwargs["phi_mu_weight"] = _adiabatic_charge_weight(
-            params.physics.signz,
-            params.physics.de,
-            face["intmu"].reshape(-1, 1, 1, 1),
-            even_face["intvp"].reshape(-1, 1, 1, 1, 1),
-            bessel,
-            bn,
-        )
+        gt = cell_pre.geom_tensors
+        eta = (gt.de_e / gt.tmp_e).reshape(())
+        z, de, tmp = params.physics.signz, params.physics.de, params.physics.tmp
+        diag = z**2 * de * _gamma0_minus_one(b[0]) / tmp - eta
+        kwargs = {
+            "phi_diag": diag.reshape(diag.shape[-3:]),
+            "phi_mu_weight": z * de * face["intmu"].reshape(-1, 1, 1, 1) * bessel * bn,
+        }
     elif params.physics.nlbpar:
         kwargs = precompute_bpar(even_face, params, bessel)
         kwargs["phi_mu_weight"] = kwargs.pop("phi_weight")
@@ -1202,11 +1181,12 @@ def _field_data(geometry, pre, params, sbp, paired):
     cells = _mode_response(pre, params, mass, fz)
     average = zonal_lift = surface_diag = inv_ell = None
     if params.physics.adiabatic_electrons:
-        inv_ell = np.asarray(1 / _field_diagonal(pre, params)).reshape(ns, nx, ny)
-        surface_diag = np.asarray(
-            pre.fields.phi_tmp_e / pre.fields.phi_de_e - jnp.sum(pre.fields.phi_corr_weight, axis=2)
-        ).reshape(nx, ny)
-        average = np.asarray(pre.geom_tensors.zonal_weights).reshape(ns)
+        gt = pre.geom_tensors
+        inv_ell = np.asarray(-1 / pre.fields.phi_diag).reshape(ns, nx, ny)
+        average = np.asarray(gt.zonal_weights).reshape(ns)
+        polarization = np.asarray(gt.polarization).reshape(ns, nx, ny)
+        surface_diag = np.einsum("s,sxy->xy", average, polarization * inv_ell)
+        surface_diag *= float((gt.tmp_e / gt.de_e).reshape(()))
         zonal_lift = np.zeros((ns, nx, ny))
 
     rows = np.zeros((1 + int(params.physics.nlbpar), velocity.shape[0] * nmu, ns, nx, ny))
@@ -1217,20 +1197,18 @@ def _field_data(geometry, pre, params, sbp, paired):
         matrix, mu_rows, c, r = cells(ix, iy)
         _validate_cells(c, r)
         rows[..., ix, iy] = np.moveaxis(np.linalg.solve(matrix, mu_rows), 0, -1)
-        if surface_diag is not None and abs(geometry_ky[iy]) < 1e-10:
+        if surface_diag is not None and geometry_ky[iy] == 0:
             assert inv_ell is not None and average is not None and zonal_lift is not None
             # (ell + RX) phi - eta <phi> = R d. The local rows give
             # phi_0 = R d/(ell + RX). Restore the eliminated surface average.
             surface = surface_diag[ix, iy]
             if surface <= 0:
                 raise ValueError("Active zonal polarization must be positive definite")
-            # Invert the actual stage field map, including its small-diagonal
-            # branch. With L = 1/ell, its field on f is L Rf + L <L Rf>/surface.
-            if surface < ADIABATIC_SURFACE_FLOOR:
-                surface = 1.0
             local = inv_ell[:, ix, iy]
             b = local / matrix[:, 0, 0]
-            zonal_lift[:, ix, iy] = b / (surface + average @ (local - b))
+            # evaluate local minus b before rounding the unit update in the woodbury matrix
+            difference = b * np.sum(c[..., 0] * r[..., 0], axis=-1)
+            zonal_lift[:, ix, iy] = b / (surface + average @ difference)
     volume_basis = volume_upwind = None
     if sbp.damping is SBPDamping.UPWIND:
         volume_basis, volume_upwind = _upwind_factors(geometry, pre, params, sbp, paired)
@@ -1276,7 +1254,7 @@ def precompute_sbp_parallel(geometry, params, pre: GKPre) -> SBPCoefficients[jax
         valid = link >= 0
         if np.any(link[valid] >= len(link)) or np.any(reverse[link[valid], iy[valid]] != ix[valid]):
             raise ValueError("SBP requires reciprocal parallel links")
-    active = (pre.grid.kx_b.reshape(-1, 1) != 0) | (np.abs(pre.grid.ky_b.reshape(-1)) >= 1e-10)
+    active = (pre.grid.kx_b.reshape(-1, 1) != 0) | (pre.grid.ky_b.reshape(-1) != 0)
     mass, fz = _kinetic_metric(geometry, params, pre.species.fmaxwl)
     if not np.isfinite(ds) or ds <= 0:
         raise ValueError("SBP requires positive finite parallel spacing")

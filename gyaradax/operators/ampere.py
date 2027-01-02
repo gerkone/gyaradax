@@ -104,10 +104,9 @@ def precompute_apar(geometry: Dict[str, jnp.ndarray], params: GKParams, *, besse
     # Ampere numerator (GKW ampere_int, linear_terms.f90:3246).
     # vthrat converts vpgr (v_ths units) to physical velocity in v_thi units.
     v_weight = beta * (signz * de * vthrat).reshape(nsp, 1, 1, 1, 1, 1) * vpgr * intvp
-    v_weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, v_weight)
     gyro_weight = bn * intmu * bessel
     if params.constrained_origin:
-        gyro_weight = jnp.where((kxrh == 0) & (jnp.abs(krho) < 1e-10), 0.0, gyro_weight)
+        gyro_weight = jnp.where((kxrh == 0) & (krho == 0), 0.0, gyro_weight)
 
     # Ampere denominator (GKW ampere_dia, linear_terms.f90:3760-3785): numerical
     # gamma_num from the actual velocity grid, NOT the analytic Gamma_0, so the

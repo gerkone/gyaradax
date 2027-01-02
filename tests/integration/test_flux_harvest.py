@@ -6,6 +6,32 @@ from gyaradax.operators.poisson import calculate_phi
 from tests.support.cases import noisy_case
 
 
+@pytest.mark.parametrize("closure", ["native", "sbp_4_2_linked"])
+def test_adiabatic_integrals_reuse_poisson(closure, monkeypatch):
+    from dataclasses import replace
+
+    import jax
+
+    from gyaradax.operators import poisson
+    from gyaradax.operators.precompute import stage_coefficients
+    from tests.support.sbp import _case, _state
+
+    geom, p, _, _ = _case("adiabatic", compute=stage_coefficients)
+    if closure == "native":
+        p = replace(p, parallel_closure=closure, sbp_disp=None, sbp_origin=None)
+    pre = stage_coefficients(geom, p)
+    df = _state(pre)
+    reference = calculate_phi(geom, df, p)
+
+    def unexpected(*args):
+        pytest.fail("diagnostics rebuilt the adiabatic field weights")
+
+    monkeypatch.setattr(poisson, "precompute_phi_adiabatic", unexpected)
+    with jax.disable_jit():
+        phi, _ = get_integrals(df, geom, p, pre)
+    np.testing.assert_allclose(phi, reference, rtol=2e-13, atol=1e-14)
+
+
 def test_kinetic_fluxes_reuse_gyroaverages(monkeypatch):
     from gyaradax.diagnostics.fluxes import calculate_em_fluxes
     from gyaradax.operators import poisson

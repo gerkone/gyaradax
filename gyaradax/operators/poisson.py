@@ -12,10 +12,6 @@ from gyaradax.core.constants import EPS
 from gyaradax.core.state import GKPre, GeometryTensors
 from gyaradax.operators.bessel import j0
 
-# The precomputed adiabatic surface solve replaces smaller diagonals by one.
-ADIABATIC_SURFACE_FLOOR = 1e-15
-ADIABATIC_VP_FLOOR = 1e-9
-
 
 def _gamma0_minus_one(b):
     """Polarization exp(-b) I0(b) - 1 without small-b cancellation."""
@@ -27,7 +23,7 @@ def _gamma0_minus_one(b):
 def geom_tensors(
     geometry: Dict[str, jnp.ndarray], params: Any = None, *, bessel=None
 ) -> GeometryTensors:
-    """Geometry arrays broadcast to 6D, with the single-species J0 and Gamma_0.
+    """Geometry arrays broadcast to 6D, with the single-species J0 and polarization.
 
     Species scalars are reshaped to (1, 1, 1, 1, 1, 1); the leading axis is the
     species axis of length one.
@@ -39,7 +35,7 @@ def geom_tensors(
 
     Returns:
         Broadcast arrays (``krho``, ``ints``, ``bn``, ...) plus ``bessel``,
-        ``gamma``, ``has_zonal``, ``ixzero`` and ``iyzero``.
+        ``polarization`` and ``kxrh``.
     """
     zonal_weights = None
     krho = rearrange(geometry["krho"], "y -> 1 1 1 1 1 y")
@@ -94,16 +90,8 @@ def geom_tensors(
         bessel_arg = mas * vthrat * krloc * (jnp.sqrt(mugr_bn) / sz)
         bessel = j0(jnp.where(jnp.isnan(bessel_arg), 0.0, bessel_arg))
 
-    gamma_arg = mas * vthrat * krloc
-    gamma_arg = 0.5 * (gamma_arg / (sz * bn)) ** 2
-    gamma_arg = jnp.clip(gamma_arg, 0.0, 500.0)
-    gamma = i0e(gamma_arg)
-
-    krho_flat = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    kxrh_flat = jnp.asarray(geometry["kxrh"], dtype=jnp.float64)
-    iyzero = jnp.argmin(jnp.abs(krho_flat))
-    ixzero = jnp.argmin(jnp.abs(kxrh_flat))
-    has_zonal = jnp.where(jnp.abs(krho_flat[iyzero]) < 1e-10, 1.0, 0.0)
+    b = 0.5 * (mas * vthrat / (sz * bn)) ** 2 * jnp.maximum(krloc_sq, 0.0)
+    polarization = -signz**2 * de * _gamma0_minus_one(b) / tmp
 
     return GeometryTensors(
         krho=krho,
@@ -125,169 +113,37 @@ def geom_tensors(
         tmp_e=tmp_e,
         de_e=de_e,
         bessel=bessel,
-        gamma=gamma,
-        has_zonal=has_zonal,
-        ixzero=ixzero,
-        iyzero=iyzero,
+        polarization=polarization,
+        kxrh=kxrh,
         zonal_weights=zonal_weights,
     )
 
 
-@jax.jit
-def _phi_adiabatic(geom: GeometryTensors, df: jnp.ndarray) -> jnp.ndarray:
-    """Adiabatic electron phi from single-species quasineutrality.
-
-    df: (nvpar, nmu, ns, nkx, nky).
-    Internal: use calculate_phi() as the public interface.
-    """
-    if geom.zonal_weights is not None:
-        # Use the same field equation in initialization, diagnostics and RK stages.
-        return calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geom))
-    de = geom.de
-    signz, tmp, bn = geom.signz, geom.tmp, geom.bn
-    tmp_e, de_e = geom.tmp_e, geom.de_e
-    ints, intvp, intmu = geom.ints, geom.intvp, geom.intmu
-    bessel, gamma = geom.bessel, geom.gamma
-
-    poisson_int = signz * de * intmu * intvp * bessel * bn
-    poisson_int = jnp.where(jnp.abs(intvp) < EPS, 0.0, poisson_int)
-
-    diagz = signz * (gamma - 1.0) / tmp
-    denom = diagz - 1.0 / tmp_e
-    denom = jnp.where(jnp.abs(denom) < EPS, 1.0, denom)
-    matz = -ints / (signz * de * denom)
-    has_zonal = geom.has_zonal
-    ixzero, iyzero = geom.ixzero, geom.iyzero
-
-    # zero matz for all ky except the zonal mode
-    ky_is_zonal = jnp.arange(matz.shape[-1]) == iyzero
-    matz = matz * ky_is_zonal * has_zonal
-
-    phi = poisson_int * df
-    phi = jnp.sum(phi, axis=(1, 2), keepdims=True)
-
-    y_mask = jnp.zeros_like(phi)
-    y_mask = y_mask.at[..., iyzero].set(has_zonal)
-
-    bufphi = matz * phi
-    bufphi = jnp.sum(bufphi, axis=3, keepdims=True)
-
-    maty_sum = jnp.sum(-matz, axis=3, keepdims=True)
-    maty = tmp_e / de_e + maty_sum
-
-    # at kx=0 (ixzero), set maty=1 to skip the correction
-    x_is_zero = jnp.arange(phi.shape[-2]) == ixzero
-    x_mask = jnp.broadcast_to(x_is_zero[None, None, None, None, :, None], phi.shape)
-    maty_val = jnp.where(x_mask, 1.0 + 0j, maty)
-    maty_val = jnp.where(jnp.abs(maty_val) < EPS, 1.0, maty_val)
-    maty_val = 1.0 / maty_val
-    phi = phi + maty_val * bufphi * y_mask
-
-    poisson_diag = (signz**2) * de * (gamma - 1.0) / tmp
-    norm_mask = jnp.ones_like(phi)
-    norm_mask = norm_mask.at[..., ixzero, iyzero].set(1.0 - has_zonal)
-
-    pdiag = poisson_diag * norm_mask - de_e / tmp_e
-    pdiag = jnp.where(jnp.abs(pdiag) < EPS, -1.0, pdiag)
-
-    phi = phi * (-1.0 / pdiag)
-    return jnp.squeeze(phi, axis=(0, 1, 2))
-
-
-def _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn):
-    weight = signz * de * intmu * intvp * bessel * bn
-    return jnp.where(jnp.abs(intvp) < ADIABATIC_VP_FLOOR, 0.0, weight)
+def adiabatic_surface(geom: GeometryTensors):
+    """Return the signed local diagonal and the zonal charge correction."""
+    weight = geom.zonal_weights if geom.zonal_weights is not None else geom.ints
+    weight = weight / jnp.sum(weight)
+    eta = geom.de_e / geom.tmp_e
+    ell = geom.polarization + eta
+    zonal = geom.krho == 0
+    finite = zonal & (geom.kxrh != 0)
+    # sum positive polarization fractions to avoid subtracting nearly equal averages
+    surface = jnp.sum(weight * (geom.polarization / ell), axis=3, keepdims=True)
+    correction = weight * (eta / ell) / jnp.where(finite, surface, 1.0)
+    correction = jnp.where(finite, correction, jnp.where(zonal, -weight, 0.0))
+    return -ell[0, 0, 0], correction[0, 0, 0]
 
 
 def precompute_phi_adiabatic(geom: GeometryTensors):
-    """Build the arguments after ``df`` in :func:`calculate_phi_adiabatic`."""
-    # Remove the singleton species axis for the 5D field solve.
-    geom = jax.tree.map(lambda v: v[0] if v.ndim else v, geom)
-    de = geom.de
-    signz, tmp, bn = geom.signz, geom.tmp, geom.bn
-    tmp_e, de_e = geom.tmp_e, geom.de_e
-    ints = geom.zonal_weights if geom.zonal_weights is not None else geom.ints
-    intvp, intmu = geom.intvp, geom.intmu
-    bessel, gamma = geom.bessel, geom.gamma
-
-    # weights for the first reduction: (nv, nmu, ns, nkx, nky)
-    phi_weight = _adiabatic_charge_weight(signz, de, intmu, intvp, bessel, bn)
-
-    diagz = signz * (gamma - 1.0) / tmp
-    denom = diagz - 1.0 / tmp_e
-    denom = jnp.where(jnp.abs(denom) < 1e-15, 1.0, denom)
-    matz = -ints / (signz * de * denom)
-
-    has_zonal, ixzero, iyzero = geom.has_zonal, geom.ixzero, geom.iyzero
-
-    # zonal mode correction (sum over ns); zero matz for non-zonal ky
-    ky_is_zonal = jnp.arange(matz.shape[-1]) == iyzero
-    matz = matz * ky_is_zonal[None, None, None, None, :] * has_zonal
-    phi_corr_weight = matz
-
-    return phi_weight, phi_corr_weight, tmp, de, tmp_e, de_e, signz, gamma, has_zonal, ixzero, iyzero
+    charge = geom.signz * geom.de * geom.intmu * geom.intvp * geom.bessel * geom.bn
+    return charge[0], *adiabatic_surface(geom)
 
 
-def calculate_phi_adiabatic(
-    df: jnp.ndarray,
-    phi_weight: jnp.ndarray,
-    phi_corr_weight: jnp.ndarray,
-    tmp: jnp.ndarray,
-    de: jnp.ndarray,
-    tmp_e: jnp.ndarray,
-    de_e: jnp.ndarray,
-    signz: jnp.ndarray,
-    gamma: jnp.ndarray,
-    has_zonal: jax.Array | float,
-    ixzero: jax.Array | int,
-    iyzero: jax.Array | int,
-) -> jnp.ndarray:
-    """Potential from quasineutrality with adiabatic electrons, from precomputed weights.
-
-    The zonal mode gets the flux-surface-average correction of the adiabatic
-    electron response (GKW ``poisson_zf``).
-
-    Args:
-        df: Ion distribution, (nvpar, nmu, ns, nkx, nky).
-        phi_weight: Velocity-space weight ``Z n J0 B intvp intmu``.
-        phi_corr_weight: Zonal correction weight.
-        tmp: Ion temperature.
-        de: Ion density.
-        tmp_e: Electron temperature.
-        de_e: Electron density.
-        signz: Ion charge.
-        gamma: Gamma_0 of the ions.
-        has_zonal: 1 when the grid holds ky = 0.
-        ixzero: Index of kx = 0.
-        iyzero: Index of ky = 0.
-
-    Returns:
-        Potential, (ns, nkx, nky).
-    """
-    phi_raw = jnp.sum(phi_weight * df, axis=(0, 1), keepdims=True)
-    bufphi = jnp.sum(phi_corr_weight * phi_raw, axis=2, keepdims=True)
-
-    # maty_val correction (ky=0 only)
-    maty_sum = jnp.sum(-phi_corr_weight, axis=2, keepdims=True)
-    maty = tmp_e / de_e + maty_sum
-
-    nkx, nky = phi_raw.shape[3], phi_raw.shape[4]
-    y_mask = jnp.zeros((1, 1, 1, 1, nky), dtype=phi_raw.dtype).at[..., iyzero].set(has_zonal)
-    x_mask = jnp.zeros((1, 1, 1, nkx, 1), dtype=phi_raw.dtype).at[..., ixzero, :].set(1.0)
-
-    maty_val = jnp.where(x_mask > 0, 1.0 + 0j, maty)
-    maty_val = jnp.where(jnp.abs(maty_val) < ADIABATIC_SURFACE_FLOOR, 1.0, maty_val)
-    phi_corr = phi_raw + (1.0 / maty_val) * bufphi * y_mask
-
-    poisson_diag = (signz**2) * de * (gamma - 1.0) / tmp
-    zonal_mask = x_mask * y_mask
-    norm_mask = jnp.ones_like(zonal_mask) - zonal_mask
-
-    pdiag = poisson_diag * norm_mask - de_e / tmp_e
-    pdiag = jnp.where(jnp.abs(pdiag) < 1e-15, -1.0, pdiag)
-
-    phi = phi_corr * (-1.0 / pdiag)
-    return phi.reshape(phi.shape[2], phi.shape[3], phi.shape[4])
+def calculate_phi_adiabatic(df, phi_weight, phi_diag, phi_corr_weight):
+    """Solve quasineutrality with a zero surface mean at the Fourier origin."""
+    charge = jnp.sum(phi_weight * df, axis=(0, 1))
+    correction = jnp.sum(phi_corr_weight * charge, axis=0, keepdims=True)
+    return -(charge + correction) / phi_diag
 
 
 def _gyroarguments(geometry, species):
@@ -355,7 +211,6 @@ def _kinetic_phi_weights(geometry, bessel, b):
     bn = jnp.asarray(geometry["bn"], dtype=jnp.float64).reshape(1, 1, 1, -1, 1, 1)
 
     weight = signz_6d * de_6d * intmu * intvp * bessel * bn
-    weight = jnp.where(jnp.abs(intvp) < EPS, 0.0, weight)
 
     # Poisson diagonal: sum_sp Z^2*n*(Gamma_0 - 1)/T
     diag_per_sp = signz_6d**2 * de_6d * _gamma0_minus_one(b) / tmp_6d
@@ -414,7 +269,7 @@ def velocity_pairs(df):
 
 
 def even_moment(df, pre, speed=None):
-    """Integrate the masked field quadrature, optionally weighted by absolute speed."""
+    """Integrate the field quadrature, optionally weighted by absolute speed."""
     paired = pre.sbp.paired_vp if pre.sbp is not None else None
     if paired is None:
         weight = pre.fields.field_vp
@@ -433,20 +288,8 @@ def even_moment(df, pre, speed=None):
 def phi_from_moment(q, df, params, pre):
     """Solve from the even moment, using the full distribution at a constrained origin."""
     if pre.fields.phi_corr_weight is not None:
-        phi = calculate_phi_adiabatic(
-            q,
-            pre.fields.phi_mu_weight,
-            pre.fields.phi_corr_weight,
-            pre.fields.phi_tmp,
-            pre.fields.phi_de,
-            pre.fields.phi_tmp_e,
-            pre.fields.phi_de_e,
-            pre.fields.phi_signz,
-            pre.fields.phi_gamma,
-            pre.fields.phi_has_zonal,
-            pre.fields.phi_ixzero,
-            pre.fields.phi_iyzero,
-        )
+        fields = pre.fields
+        phi = calculate_phi_adiabatic(q, fields.phi_mu_weight, fields.phi_diag, fields.phi_corr_weight)
     else:
         phi = -_velocity_moment(pre.fields.phi_mu_weight, q) / pre.fields.phi_diag
     origin = pre.origin
@@ -492,10 +335,14 @@ def calculate_phi(
     if pre is not None:
         return phi_from_moment(even_moment(df, pre), df, params, pre)
 
-    if isinstance(geometry, GeometryTensors):
-        return _phi_adiabatic(geometry, df)
+    if not isinstance(geometry, GeometryTensors):
+        adiabatic = params.physics.adiabatic_electrons if params is not None else df.ndim == 5
+        if not adiabatic:
+            return calculate_phi_kinetic(geometry, df)
+        geometry = geom_tensors(geometry, params=params)
+    return _solve_adiabatic(geometry, df)
 
-    adiabatic = params.physics.adiabatic_electrons if params is not None else (df.ndim == 5)
-    if adiabatic:
-        return _phi_adiabatic(geom_tensors(geometry, params=params), df)
-    return calculate_phi_kinetic(geometry, df)
+
+@jax.jit
+def _solve_adiabatic(geometry, df):
+    return calculate_phi_adiabatic(df, *precompute_phi_adiabatic(geometry))

@@ -68,7 +68,7 @@ def _build_mode_connectivity(mode_label, kxrh, krho, flip=False, *, periodic=Fal
 
     ixzero = int(np.argmin(np.abs(kxrh_np)))
     iyzero = int(np.argmin(np.abs(krho_np)))
-    ky_is_truly_zonal = np.abs(krho_np[iyzero]) < 1e-10
+    ky_is_truly_zonal = krho_np[iyzero] == 0
 
     ixplus = -np.ones((nkx, nky), dtype=np.int32)
     ixminus = -np.ones((nkx, nky), dtype=np.int32)

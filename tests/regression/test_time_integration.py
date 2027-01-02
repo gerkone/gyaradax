@@ -81,7 +81,7 @@ def test_discrete_signed_spectrum_and_rk4():
             start = jnp.broadcast_to(jnp.asarray(mode)[..., None, None, None], (2, 3, 8, 1, 1))
             errors = []
             for substeps in (1, 2, 4):
-                final, trace, dt = Collocated().evolve(
+                final, trace, dt, _ = Collocated().evolve(
                     start, g, p, pre, 2.0, 32, lambda u: u[0, 0, 0, 0, 0], substeps
                 )
                 ratio = np.vdot(start, final) / np.vdot(start, start) / np.exp(2 * exact)

@@ -7,7 +7,6 @@ import numpy as np
 
 from gyaradax.core.params import GKParams
 from gyaradax.operators.fields import _compute_fields, g_to_f
-from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification.sbp_slab import periodic_geometry, recurrence_launch, slab
 from verification.wave_theory import COLLISION_MODES, model
 
@@ -69,13 +68,12 @@ def inputs(operator, point, grid, *, ffun=1 / (2 * np.pi), shear=0.0):
         coll_en_scatter=False,
         coll_friction=False,
     )
-    return g, p
+    return operator.geometry(g), p
 
 
 def setup(operator, point, grid, substeps):
     g, p = inputs(operator, point, grid)
-    build = linear_precompute if substeps is None else stage_coefficients
-    return g, p, build(g, p)
+    return g, p, operator.coefficients(g, p, limit=substeps is None)
 
 
 def stable_substeps(interval, safety, limit):
@@ -84,15 +82,40 @@ def stable_substeps(interval, safety, limit):
     return max(1, int(np.ceil(interval / (safety * limit))))
 
 
-def integrate(operator, initial, g, p, pre, duration, samples, safety, observe, substeps):
+def integrate(
+    operator,
+    initial,
+    g,
+    p,
+    pre,
+    duration,
+    samples,
+    safety,
+    observe,
+    substeps,
+    *,
+    sample=None,
+    budget_direction=None,
+):
     """Advance with the given substeps, or the largest stable step if they are None."""
     dt_sample = duration / samples
     nsub = substeps
     if nsub is None:
-        nsub = stable_substeps(dt_sample, safety, operator.dt_limit(pre))
+        nsub = stable_substeps(dt_sample, safety, float(pre.linear_dt_limit))
     elif not isinstance(nsub, int) or nsub < 1:
         raise ValueError("Expected positive integer substeps")
-    return operator.evolve(initial, g, p, pre, duration, samples, observe, nsub)
+    return operator.evolve(
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        observe,
+        nsub,
+        sample=sample,
+        budget_direction=budget_direction,
+    )
 
 
 def window(point, grid):
@@ -170,7 +193,7 @@ def run(operator, point, grid, safety=0.75, *, substeps=None):
         return jnp.concatenate((amps, moments.ravel()))
 
     samples = sample_count(point, end)
-    final, trace, dt = integrate(
+    final, trace, dt, _ = integrate(
         operator, initial, g, p, pre, end, samples, safety, observe, substeps
     )
     meta = dict(
@@ -178,10 +201,10 @@ def run(operator, point, grid, safety=0.75, *, substeps=None):
         model=asdict(point),
         grid=grid,
         dt=dt,
-        linear_dt_limit=operator.dt_limit(pre) if substeps is None else None,
+        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         fit_start=float(start),
         t_rec=rec,
-        **operator.labels,
+        **operator.labels(grid["ns"], grid["nmu"]),
         channels=point.channels,
         precision="fp64",
     )
@@ -232,7 +255,7 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
 
     traces = []
     for scale in (amplitude, amplitude / 2):
-        _, signal, dt = integrate(
+        _, signal, dt, _ = integrate(
             operator, scale * u, g, p, pre, period, 32, safety, observe, substeps
         )
         traces.append(signal)
@@ -241,10 +264,10 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
         model=asdict(point),
         grid=grid,
         dt=dt,
-        linear_dt_limit=operator.dt_limit(pre) if substeps is None else None,
+        linear_dt_limit=float(pre.linear_dt_limit) if substeps is None else None,
         modes=COLLISION_MODES,
         amplitude=amplitude,
-        **operator.labels,
+        **operator.labels(grid["ns"], grid["nmu"]),
         precision="fp64",
     )
     return dict(meta=meta, t=np.linspace(0, period, 33), signals=np.stack(traces))
@@ -253,14 +276,14 @@ def collide(operator, point, grid, safety, amplitude, *, substeps=None):
 def shear(operator, grid, safety=0.75, *, substeps=None, sidebands=10):
     """Shear a charge-neutral perturbation by a travelling wave until it returns to its launch."""
     g, p = slab(grid["ns"], kx=1.0, mass_ratio=1.0, sidebands=sidebands)
-    p = replace(p, **operator.parameters)
-    pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
+    g, p = operator.geometry(g), replace(p, **operator.parameters)
+    pre = operator.coefficients(g, p, limit=substeps is None)
     initial, period, exact = recurrence_launch(g, p)
 
     def observe(state):
         return state[:, 0, 0, :, :, 1]
 
-    _, trace, dt = integrate(
+    _, trace, dt, _ = integrate(
         operator, jnp.asarray(initial), g, p, pre, period, 2, safety, observe, substeps
     )
     meta = dict(
@@ -268,7 +291,7 @@ def shear(operator, grid, safety=0.75, *, substeps=None, sidebands=10):
         grid=grid,
         dt=dt,
         sidebands=sidebands,
-        **operator.labels,
+        **operator.labels(grid["ns"], len(g["mugr"])),
         precision="fp64",
     )
     t = period * np.arange(3) / 2

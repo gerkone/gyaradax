@@ -129,15 +129,17 @@ class Chain:
 class Polarizations:
     """P4 waves normalized to unit g*Mh with both field responses included."""
 
-    def __init__(self):
+    def __init__(self, mu_factors=None):
         meta = {"case": "P4", "ns": 16, "nvpar": 2, "nmu": 4, "vpmax": 2.0}
+        if mu_factors is not None:
+            meta["mu_factors"] = mu_factors
         waves = ot.packet_waves(meta)
         self.c = np.array([w[0] for w in waves])
         g = np.column_stack([w[1].ravel() for w in waves])
         fields = np.array([w[2:] for w in waves]).T
         mu = ot.grid(meta)[2]
         fm = np.exp(-1 - 2 * mu) / np.pi**1.5
-        root = np.tile(np.sqrt(np.sqrt(2 * mu) / fm), 4)[:, None]
+        root = np.tile(np.sqrt(ot.perpendicular_weights(meta, mu) / fm), 4)[:, None]
         v = np.repeat([-1.0, 1.0, -5.0, 5.0], 4)[:, None]
         # v h = c g on a travelling characteristic
         h = g * self.c / v
@@ -185,12 +187,14 @@ def kinetic_modes(chain):
         yield label, harmonic, k[index], basis[:, index]
 
 
-def charge_response(k, me, nv, nm, vmax):
+def charge_response(k, me, nv, nm, vmax, mu_factors=None):
     """Independent velocity quadrature, polarization and charge in kinetic energy coordinates."""
     v = (2 * (np.arange(nv) + 0.5) / nv - 1) * vmax
     u = (np.arange(nm) + 0.5) * vmax / nm
     fm = np.exp(-(v[:, None] ** 2) - u**2) / np.pi**1.5
     weight = 4 * np.pi * u * vmax**2 / (nv * nm)
+    if mu_factors is not None:
+        weight *= mu_factors
     mass = np.array([1.0, me])
     b = 0.5 * np.asarray(k)[..., None] ** 2 * mass
     polar = (1 - i0e(b)).sum(axis=-1)

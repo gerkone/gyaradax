@@ -7,13 +7,14 @@ the cell centres, shaped (species, vpar, mu, s, kx, ky).
 """
 
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.backends import create_ops
-from gyaradax.operators.precompute import stage_coefficients
+from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification.checkerboard_theory import (
     VOLUME_FORMS,
     Chain,
@@ -21,6 +22,23 @@ from verification.checkerboard_theory import (
     kinetic_modes,
 )
 from verification.sbp_slab import evolve
+
+
+class Evolution(NamedTuple):
+    """Sampled distribution observables with an optional energy budget at every RK4 step."""
+
+    final: jax.Array
+    trace: np.ndarray
+    dt: float
+    budget: np.ndarray | None
+
+
+def finish_trace(trace, final):
+    """Append the last observation to a sampled trace."""
+    result = np.concatenate((np.asarray(trace), np.asarray(final)[None]))
+    if not np.isfinite(result).all():
+        raise ValueError("Nonfinite RK4 trace, reduce the timestep")
+    return result
 
 
 @dataclass(frozen=True)
@@ -65,34 +83,64 @@ class Collocated:
             claims.add("no energy growth")
         return frozenset(claims)
 
-    @property
-    def labels(self):
-        """Entries identifying the operator in a trace."""
+    def labels(self, ns, nmu):
+        """Entries identifying the operator in a trace.
+
+        An operator whose quadrature differs from the production rules adds ``mu_factors``,
+        its perpendicular weights relative to the midpoint rule.
+        """
         return {
             "parallel_closure": self.closure,
             "sbp_damping": self.damping,
             "disp_par": self.strength,
         }
 
-    def dt_limit(self, pre):
-        """Largest stable RK4 step, estimated from the production coefficients."""
-        return float(pre.linear_dt_limit)
+    def mu_factors(self, nmu):
+        """Perpendicular weights relative to the midpoint rule, None if they are equal."""
 
-    def evolve(self, initial, g, p, pre, duration, samples, observe, substeps):
+    def geometry(self, g):
+        """Replace the velocity quadrature of a case geometry where the operator needs it."""
+        return g
+
+    def first_sample(self, meta, centres):
+        """Predict the first observation of a packet, None if it is the sampled launch."""
+
+    def coefficients(self, g, p, *, limit):
+        """Production coefficients, with the largest stable RK4 step of this operator if requested."""
+        return (linear_precompute if limit else stage_coefficients)(g, p)
+
+    def evolve(
+        self,
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        observe,
+        substeps,
+        *,
+        sample=None,
+        budget_direction=None,
+    ):
         """Advance by RK4 and observe the state at every interval including both ends.
 
         Args:
             initial: Launch at the cell centres.
-            g: Geometry.
+            g: Geometry returned by ``geometry``.
             p: Run parameters including ``parameters``.
-            pre: Production coefficients, also used by the observation.
+            pre: Result of ``coefficients``, also used by the observation.
             duration: Time span of the trace.
             samples: Number of observation intervals.
             observe: Function of a state at the cell centres.
             substeps: RK4 steps per interval.
+            sample: Launch as a function of the positions in one block, in cells from its
+                lower end. Given where the case has a closed form.
+            budget_direction: Propagation sign for a packet with a separate discrete budget.
 
         Returns:
-            Final state at the cell centres, the observations and the timestep.
+            Final state at the cell centres, observations, timestep and optional step budget.
+            Collocated packet balances use the observed centre samples directly.
         """
         dt = duration / (samples * substeps)
 
@@ -100,10 +148,7 @@ class Collocated:
             return evolve(u, g, p, pre, dt, substeps), observe(u)
 
         final, trace = jax.lax.scan(step, initial, None, length=samples)
-        trace = np.concatenate((np.asarray(trace), np.asarray(observe(final))[None]))
-        if not np.isfinite(trace).all():
-            raise ValueError("Nonfinite RK4 trace, reduce the timestep")
-        return final, trace, dt
+        return Evolution(final, finish_trace(trace, observe(final)), dt, None)
 
     def stepper(self, g, p, dt, substeps):
         """Return the potential and the RK4 advance of a single-mode electrostatic state."""
@@ -169,6 +214,10 @@ class Collocated:
     def modes(self, ns):
         """Yield label, target harmonic, derivative eigenvalue and profile."""
         return kinetic_modes(self.chain(ns))
+
+    def lift(self, velocity, profile):
+        """Shift a velocity eigenfunction onto the points where the operator stores it."""
+        return velocity
 
     def electrostatic(self, chain, k, me, scale):
         """Charge row, polarization, field matrix, central rate and loss of CB6 and CB9."""

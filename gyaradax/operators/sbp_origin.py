@@ -85,7 +85,7 @@ def precompute_sbp_origin(geometry, params, coeff):
         (mu, s, vpar) order. Kinetic runs have a leading species axis.
     """
     kx, ky = np.ravel(geometry["kxrh"]), np.ravel(geometry["krho"])
-    xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(abs(ky) < 1e-10)
+    xs, ys = np.flatnonzero(kx == 0), np.flatnonzero(ky == 0)
     if not len(xs) or not len(ys):
         return None
     v, mu, bn, ffun, intvp, intmu = (

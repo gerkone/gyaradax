@@ -128,7 +128,7 @@ def free_energy_metric(geometry, params, pre) -> Metric:
             signz * fmax / tmp,
             pre.grid.sgr_dist,
         )
-    parseval = jnp.where(jnp.abs(pre.grid.ky_b) < 1e-10, 1.0, 2.0)
+    parseval = jnp.where(pre.grid.ky_b == 0, 1.0, 2.0)
     mass = mass * norm
     return Metric(mass, maxwell, mass / pre.species.fmaxwl, parseval)
 

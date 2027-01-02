@@ -41,15 +41,15 @@ def provenance():
     }
 
 
-def show():
-    for case in CASES.values():
+def show(cases):
+    for case in cases.values():
         print(f"{case.name:<8} {case.question}")
         grid = " ".join(f"{k}={v}" for k, v in case.grid.items() if v is not None)
         axes = ", ".join("+".join(group) for group in case.refine)
         print(f"         grid {grid}, refine {axes}")
 
 
-def run(args, parser):
+def run(args, parser, registry):
     from gyaradax.core.jax_config import enable_x64
 
     enable_x64()
@@ -57,7 +57,7 @@ def run(args, parser):
         operator = load_operator(args.operator, dict(args.options))
     except (ImportError, AttributeError, TypeError, ValueError) as exc:
         parser.error(f"Cannot construct {args.operator}: {exc}")
-    cases = [CASES[name] for name in args.cases]
+    cases = [registry[name] for name in args.cases]
     if args.grids and not args.refine:
         parser.error("--grids needs --refine")
     try:
@@ -98,19 +98,32 @@ def compare(args, parser):
     return 0
 
 
-def main(argv=None):
-    """Return one if an identity is broken or a case is unresolved."""
-    parser = argparse.ArgumentParser(prog="python -m verification", description=__doc__)
+def main(
+    argv=None,
+    *,
+    cases=CASES,
+    operator="verification.operators:Collocated",
+    prog="python -m verification",
+):
+    """Return one if an identity is broken or a case is unresolved.
+
+    Args:
+        argv: Command line arguments.
+        cases: Registered cases by name.
+        operator: Default of ``--operator``.
+        prog: Name of the command in its help.
+    """
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="show the cases, their grids and refinements")
     sub = commands.add_parser("run", help="measure cases on several grids")
-    sub.add_argument("cases", nargs="+", choices=CASES, metavar="case")
+    sub.add_argument("cases", nargs="+", choices=cases, metavar="case")
     sub.add_argument("--refine", nargs="+", metavar="AXIS", help="axes refined together")
     sub.add_argument("--grids", nargs="+", type=int, help="values of the first refined axis")
     pairs = {"nargs": "+", "type": setting, "default": [], "metavar": "KEY=VALUE"}
     sub.add_argument("--grid", **pairs, help="replace default resolutions")
     sub.add_argument("--set", **pairs, help="replace default physics")
-    sub.add_argument("--operator", default="verification.operators:Collocated")
+    sub.add_argument("--operator", default=operator, help="package.module:Class")
     sub.add_argument("--options", **pairs, help="operator arguments, such as strength=0.1")
     sub.add_argument("--out", type=Path, help="write the report as JSON")
     diff = commands.add_parser("compare", help="print the error ratios of two saved reports")
@@ -118,9 +131,9 @@ def main(argv=None):
     diff.add_argument("new", type=Path)
     args = parser.parse_args(argv)
     if args.command == "list":
-        show()
+        show(cases)
         return 0
-    return run(args, sub) if args.command == "run" else compare(args, diff)
+    return run(args, sub, cases) if args.command == "run" else compare(args, diff)
 
 
 if __name__ == "__main__":

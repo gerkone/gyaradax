@@ -109,15 +109,6 @@ class FieldCoefficients:
     phi_mu_weight: Array | None = None
     phi_diag: Array | None = None
     phi_corr_weight: Array | None = None
-    phi_tmp: Array | None = None
-    phi_de: Array | None = None
-    phi_tmp_e: Array | None = None
-    phi_de_e: Array | None = None
-    phi_signz: Array | None = None
-    phi_gamma: Array | None = None
-    phi_has_zonal: Array | None = None
-    phi_ixzero: Array | None = None
-    phi_iyzero: Array | None = None
     bpar_mu_weight: Array | None = None
     bpar_chi_factor: Array | None = None
     apar_v_weight: Array | None = None
@@ -152,10 +143,8 @@ class GeometryTensors:
     tmp_e: Array
     de_e: Array
     bessel: Array
-    gamma: Array
-    has_zonal: Array
-    ixzero: Array
-    iyzero: Array
+    polarization: Array
+    kxrh: Array
     zonal_weights: Array | None = None
 
 

@@ -6,7 +6,6 @@ import numpy as np
 from gyaradax.core.params import GKParams
 from gyaradax.geometry import compute_geometry
 from gyaradax.operators.fields import _compute_fields
-from gyaradax.operators.precompute import linear_precompute, stage_coefficients
 from verification import orbit_theory as ot
 from verification.operators import Collocated
 from verification.wave_run import integrate
@@ -118,6 +117,15 @@ def configuration(
     return meta
 
 
+def packet_indices(m):
+    """Order the prescribed Fourier indices along the direction of propagation."""
+    stride = 2 if m["case"] == "P4" else 1
+    ix = np.arange(m.get("blocks", 1)) * stride * m.get("iy", 1)
+    if "blocks" in m and m["shear"] * m["field_sign"] * m["direction"] < 0:
+        ix = ix[::-1]
+    return ix
+
+
 def production(m):
     """Return the production closure recorded in the configuration."""
     return Collocated(m["parallel_closure"], m["sbp_damping"], m["disp_par"])
@@ -126,9 +134,9 @@ def production(m):
 def setup(m, operator=None):
     operator = production(m) if operator is None else operator
     case, ns = m["case"], m["ns"]
-    linked = "blocks" in m
     stride = 2 if case == "P4" else 1
-    span = stride * m.get("iy", 1) * (m.get("blocks", 1) - 1)
+    ix = packet_indices(m)
+    span = int(ix.max())
     nx = span + 1 + span % 2
     ny = m.get("iy", 1) + 1
     shape = {"kappa": ot.KAPPA} if m.get("geometry") == "miller" else {}
@@ -213,11 +221,22 @@ def setup(m, operator=None):
         mixed_precision=False,
         **species,
     )
-    # Construct the expected chain directly from the prescribed shear and Fourier indices.
-    ix = np.arange(0, span + 1, stride * (ny - 1))
-    if linked and m["shear"] * m["field_sign"] * m["direction"] < 0:
-        ix = ix[::-1]
-    return g, p, ix
+    return operator.geometry(g), p, ix
+
+
+def packet_initial(m, shape, nodes):
+    """Sample the signed packet of each turn at positions in cells from its lower end."""
+    ix = packet_indices(m)
+    direction = m["direction"]
+    position = direction * (np.asarray(nodes) / m["ns"] - 0.5)
+    xy = ot.packet(position[:, None] + np.arange(len(ix)))
+    initial = np.zeros((*shape[:-3], len(nodes), *shape[-2:]), complex)
+    if m["case"] == "P4":
+        initial[..., -1][..., ix] = ot.mode(m)[1][..., None, None] * xy
+    else:
+        initial[0, int(direction > 0), 0, :, :, -1][:, ix] = xy
+        initial[1] = -initial[0]
+    return initial
 
 
 def sample_count(m, samples_per_block=None):
@@ -240,23 +259,24 @@ def run(case, *, substeps=None, samples_per_block=None, operator=None, **options
     if operator is None:
         operator = production(m)
     else:
-        m.update(operator.labels)
+        m.update(operator.labels(m["ns"], m["nmu"]))
     samples = sample_count(m, samples_per_block)
     g, p, ix = setup(m, operator)
-    pre = (linear_precompute if substeps is None else stage_coefficients)(g, p)
+    pre = operator.coefficients(g, p, limit=substeps is None)
     duration = ot.duration(m)
-    ref = ot.exact(m, np.array([0.0]))[0]
-    initial = np.zeros(np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape), complex)
+    shape = np.broadcast_shapes(pre.species.fmaxwl.shape, pre.species.bessel.shape)
     direction = m.get("direction", 1)
+    ref = ot.exact(m, np.array([0.0]))[0]
+    sample = None
     if "blocks" in m:
-        xy = ref.reshape(len(ix), -1)[:, ::direction].T
-        if case == "P4":
-            initial[..., -1][..., ix] = ot.mode(m)[1][..., None, None] * xy
-        else:
-            initial[0, int(direction > 0), 0, :, :, -1][:, ix] = xy
+
+        def sample(nodes):
+            return packet_initial(m, shape, nodes)
+
+        initial = sample(np.arange(m["ns"]) + 0.5)
     else:
+        initial = np.zeros(shape, complex)
         initial[0, ..., 0, -1] = ref[:, None] if ref.ndim == 2 else ref
-    if case != "P4":
         initial[1] = -initial[0]
     if np.max(abs(initial)) < 1e-10:
         raise ValueError("Initial state unresolved, refine the grid")
@@ -280,7 +300,20 @@ def run(case, *, substeps=None, samples_per_block=None, operator=None, **options
 
     initial = jnp.asarray(initial)
     initial_device = initial.device.device_kind
-    _, trace, dt = integrate(operator, initial, g, p, pre, duration, samples, 0.65, observe, substeps)
+    _, trace, dt, history = integrate(
+        operator,
+        initial,
+        g,
+        p,
+        pre,
+        duration,
+        samples,
+        0.65,
+        observe,
+        substeps,
+        sample=sample,
+        budget_direction=direction if case in ("P3", "P4") else None,
+    )
     m.update(
         device=initial_device,
         dt=float(dt),
@@ -289,11 +322,17 @@ def run(case, *, substeps=None, samples_per_block=None, operator=None, **options
         precision="fp64",
     )
     data = {"meta": m, "t": np.linspace(0, duration, samples + 1)}
+    if history is not None:
+        data["budget"] = history
     if case == "P4":
-        z = trace.reshape(samples + 1, -1, ref.size)
+        z = trace.reshape(samples + 1, -1, *ref.shape)
         data.update(y=z[:, :-2], phi=z[:, -2], apar=z[:, -1])
     else:
         data.update(y=trace[:, :-3].reshape(samples + 1, *ref.shape), leakage=trace[:, -3:].real)
+    if sample is not None:
+        first = operator.first_sample(m, ref)
+        if first is not None:
+            data["first_sample"] = first
     if case in ("D2", "P1"):
         data["weights"] = np.asarray(g["intvp"][:, None] * g["intmu"])
     return data
