@@ -5,11 +5,9 @@ from dataclasses import dataclass, replace
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax.flatten_util import ravel_pytree
 from scipy.linalg import block_diag
 
 from gyaradax.operators.precompute import stage_coefficients
-from gyaradax.solver.filtered_probe import block_stability_limit
 from verification import orbit_theory as ot
 from verification.checkerboard_theory import Chain as DiagnosticChain
 from verification.checkerboard_theory import charge_response
@@ -19,6 +17,7 @@ from ..core.chain import Chain, dense
 from ..core.velocity import quadrature, split, unfold
 from ..initialization import Sampling, initialize
 from ..solver import Nodal
+from ..timestep import stability_limit
 from .packets import PacketBudget
 from .parallel.response import axis_factors
 
@@ -112,15 +111,7 @@ class Staggered:
         if not limit:
             return pre
         op = self.solver(g, replace(p, non_linear=False))
-        start, unravel = ravel_pytree(tuple(jnp.zeros(x, complex) for x in op.shapes))
-
-        def rate(x):
-            return ravel_pytree(op.rhs(unravel(x)))[0]
-
-        cap = float(block_stability_limit(rate, start.shape, jax.random.key(0)))
-        if not 0 < cap < np.inf:
-            raise ValueError(f"RK4 stability estimate failed (limit={cap})")
-        return replace(pre, linear_dt_limit=cap)
+        return replace(pre, linear_dt_limit=stability_limit(op))
 
     def evolve(
         self,

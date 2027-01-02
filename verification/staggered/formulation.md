@@ -41,6 +41,14 @@ $$
 
 With compression disabled use only $P\phi=q$. Multiplication by $L_C$ converts the two lifts into the transpose of the deposited rows times $1/(B|F|)$. The symmetric inverse therefore gives reciprocity. With compression enabled the negative pressure term requires a separate positivity check at each present centre at nonzero perpendicular wavenumber. The orthogonal complement of the mass-whitened charge and pressure span has unit response. Write the whitened map as $I+UV^\dagger$, take the thin QR factorization $U=QR$ and require the smallest eigenvalue of $I+RV^\dagger Q$ to be strictly positive. This matrix has at most two rows. A failed check identifies the spatial indices and eigenvalue. The test uses the actual velocity weights and needs no damping or open ends. For adiabatic electrons the Boltzmann term adds $(n_e/T_e)(\phi-\mathbf1_{k_y=0}\langle\phi\rangle)$ to the scalar left side. The surface average is the orthogonal constant projection in $N_C/(B|F|)$. The reference rebuilds those average weights for the periodic norm.
 
+For $k_y=0$ and $k_x\ne0$, let $\eta=n_e/T_e$, $\ell_i=P_i+\eta$ and $w_i$ be the normalized surface weights. Solving $\ell_i\phi_i=q_i+\eta\langle\phi\rangle$ gives
+
+$$
+\eta\langle\phi\rangle=\frac{\sum_i w_i(\eta/\ell_i) q_i}{\sum_i w_i P_i/\ell_i}.
+$$
+
+Both the local diagonal and the surface correction use the configured electron density, which defaults to $Z_i n_i$. Setup sums the nonnegative polarization fractions directly and includes the denominator in the correction weights. This avoids cancellation at small radial wavenumber and preserves the solution under common density scaling. Only the exact Fourier origin uses the zero surface mean gauge $\phi_i=(q_i-\langle q\rangle)/\eta$. The constrained solver enforces charge neutrality separately.
+
 On faces take $d=v_R v J$, $\chi_o=-2d A_\parallel$. The mixed variable gives the solve
 
 $$
@@ -132,6 +140,10 @@ R_F=-a_F Q z_C+L_{FC}z_C,\qquad R_C=Q^T a_F z_F-L_{FC}^T z_F.
 $$
 
 For the mirror map use the reflected velocity derivative plus the velocity diagonal, projected on the right to annihilate $\exp(-v^2/2)$. Apply it to $\sqrt{m_C}z_C$, multiply by the mirror coefficient, interpolate to faces and multiply by $\Delta s H_F\sqrt{m_F}$. The return uses the full transpose, including interpolation. These terms have zero real combined work. The projected derivative assumes an increasing uniform velocity grid with reflection-paired nodes and weights.
+
+Let $D$ be the projected mirror map from even to odd samples and $W_v$ the diagonal of the summed parallel quadrature weights for each reflection pair, counting a zero node once. In kinetic coordinates $W_v^{1/2}D W_v^{-1/2}$ annihilates $W_v^{1/2}\exp(-v^2/2)$ even when the weights differ between pairs.
+
+In sample coordinates the return contains $W_v^{-1} D^T W_v$. Oscillatory interior weights can shift a smooth odd input to frequencies of order $1/\Delta v$. The mirror stencil therefore requires midpoint weights in the interior. The two outermost weights may use the same positive multiple of $\Delta v$. Keep this ratio fixed under refinement. For smooth odd data vanishing at the reflecting velocity boundaries, the change to the weighted samples there is $O(\Delta v)$ in units of the midpoint weight. Its discrete $L^2$ norm is $O(\Delta v^{3/2})$. The derivative costs one inverse spacing, so the endpoint modification can give only $O(\sqrt{\Delta v})$ convergence in that norm. Use the uniform rule for higher accuracy. The return test uses an odd sine on a fixed interval. The projection of its analytic return onto the sampled Maxwellian has a second-order midpoint quadrature error.
 
 For each physical end take $E=T_C z_C$, $O=T_F z_F$ at that end and $\sigma$ equal to minus the outward sign. The [energy factors](operators/energy.py) use the local parity restrictions of the actual field response. Let $C_e,C_o$ be the even and odd field metrics, $V$ the streaming speeds at $v\ge0$, $J$ the square root of the kinetic weight and $A=C_e^{1/2}VC_o^{1/2}$. Then $B_eB_e^T=JC_e^{-1/2}(AA^T)^{1/2}C_e^{-1/2}J$, and exchanging the parities gives $B_oB_o^T$. Add
 
@@ -297,3 +309,20 @@ $$
 $$
 
 For an isolated undamped characteristic this gives $\Delta t\,\pi|c|/h\le 2\sqrt2$ on even grids. Under the closed-sector RK bound the energy of every state is nonincreasing. This bound applies to the closed lossless sector. A nonpositive work rate alone gives no such RK guarantee for a nonnormal operator.
+
+## Linear time integration
+
+For one finite $k_y$, let $P$ impose the shared faces, velocity parity and active slots, and let $A$ be the time-independent linear generator including the field response, open ends, drive, collisions and enabled losses. The [filtered probe](../../gyaradax/solver/filtered_probe.py) acts on the flattened pair through $PAP$. It estimates a lower bound on the first RK4 stability crossing for modes with nonpositive real part. Its two Gaussian probes use 256 powers each, with one and five generator applications per power respectively. The [production derivation](../../docs/numerics/index.md#time-integration) gives the probabilistic assumptions. The ceiling is the smaller of the limit times the safety factor (default 0.95) and any user bound. It does not bound transient amplification or the error of a growing mode. Arnoldi uses this ceiling throughout to keep its map linear.
+
+For time evolution let $x$ be the projected incoming state, $k_1,\ldots,k_4$ the classical RK4 slopes without the timestep factor, $z=\Delta t A$, and $k_e=A R(z)x$ the slope at the proposed endpoint. Substituting the four stage polynomials gives
+
+$$
+d=\frac{\Delta t}{15}(k_1-2k_3-2k_4+3k_e)=\frac{z^5}{120}x,\qquad
+\exp(z)x-R(z)x=d+O(\Delta t^6).
+$$
+
+This identity requires a constant linear generator. The leading term estimates local error as the timestep tends to zero. It gives no general global error bound. The endpoint slope becomes the next first slope, with the same rescaling as the state at a window boundary. After the initial slope each trial costs four generator applications plus the energy norms of the endpoint and defect. Phase tracking evaluates the initial potential once per window and reuses the potential from the endpoint norm on each accepted step. Rejected trials leave the stored midpoint profile unchanged.
+
+For a single eigenmode with eigenvalue $\lambda$ and nonzero potential, each overlap contributes $\arg R(\lambda\Delta t)$. Acceptance implies $|\lambda\Delta t|\le(120\,\mathrm{rtol})^{1/5}$, below $0.165$ at the default tolerance. This resolves the phase within a step even when the window spans several turns. The stability ceiling alone gives no such guarantee. During a transient the accumulated phase depends on the sequence of profiles, so convergence also requires the independent generator residuals.
+
+Assume $\|x\|_W=\sqrt{2W(x)}$ is a norm on the active space. Define $q=\|d\|_W/(\mathrm{rtol}\,\|x\|_W)$, floored at FP64 machine epsilon. Accept a trial with $q\le1$, positive finite endpoint norm and finite advancing time. The proportional-integral controller multiplies the accepted step by $0.9q^{-0.7/5}q_{\rm prev}^{0.4/5}$, clipped to $[0.2,2]$ and subject to the ceiling. The previous accepted ratio starts at one. A rejected trial leaves this history unchanged and reduces the step by the factor $\max(0.1,0.9q^{-1/5})$. Invalid trials halve the step. The controller stops after eight consecutive rejections. Reduce the tolerance to check temporal convergence independently of the mode convergence criterion.

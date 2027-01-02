@@ -4,11 +4,9 @@ from dataclasses import replace
 
 import jax.numpy as jnp
 
-from gyaradax.core.constants import EPS
 from gyaradax.core.state import FieldCoefficients
 from gyaradax.operators.ampere import apar_response, precompute_bpar
 from gyaradax.operators.poisson import (
-    ADIABATIC_VP_FLOOR,
     geom_tensors,
     precompute_phi_adiabatic,
     precompute_phi_kinetic,
@@ -20,8 +18,7 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
     """Prepare Poisson or the coupled magnetic solve, and optional Ampere response."""
     # mu weights after the shared integral over v_parallel
     vp = jnp.asarray(geometry["intvp"]).reshape(-1, 1, 1, 1, 1)
-    floor = ADIABATIC_VP_FLOOR if params.physics.adiabatic_electrons else EPS
-    out = {"field_vp": vp if params.physics.nlbpar else jnp.where(abs(vp) < floor, 0, vp)}
+    out = {"field_vp": vp}
     unit_vp = jnp.ones(1, dtype=vp.dtype)
 
     match layout:
@@ -34,19 +31,9 @@ def field_coefficients(geometry, params, layout: SpeciesLayout, sp):
                 out["phi_weight"], out["phi_diag"] = precompute_phi_kinetic(geom_sp)
         case SpeciesLayout.ADIABATIC:
             tensors = geom_tensors(geometry, params=params)
-            (
-                out["phi_weight"],
-                out["phi_corr_weight"],
-                out["phi_tmp"],
-                out["phi_de"],
-                out["phi_tmp_e"],
-                out["phi_de_e"],
-                out["phi_signz"],
-                out["phi_gamma"],
-                out["phi_has_zonal"],
-                out["phi_ixzero"],
-                out["phi_iyzero"],
-            ) = precompute_phi_adiabatic(replace(tensors, intvp=unit_vp.reshape((1,) * 6)))
+            out["phi_weight"], out["phi_diag"], out["phi_corr_weight"] = precompute_phi_adiabatic(
+                replace(tensors, intvp=unit_vp.reshape((1,) * 6))
+            )
 
     out["phi_mu_weight"] = out.pop("phi_weight")
     if params.physics.nlbpar:

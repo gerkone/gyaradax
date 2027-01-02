@@ -118,13 +118,14 @@ class Nodal(Mesh):
             return e * self.active, o * self.active
         return self.origin.apply((e, o), project=True)
 
-    def dual(self, state):
+    def dual(self, state, *, with_phi=False):
         """Pair the energy variables with velocity masses and the spatial quadrature."""
-        h, _ = self.lift(state)
-        return tuple(
+        h, _, phi = self.lift(state)
+        weighted = tuple(
             x * grid.mass * w * self.ds * self.mult
             for x, grid, w in zip(h, self.grids, self.weights, strict=True)
         )
+        return (weighted, phi) if with_phi else weighted
 
     def fields(self, state):
         phi, apar, bpar = response(self, *state)[0]
@@ -133,9 +134,9 @@ class Nodal(Mesh):
         return phi, apar, bpar
 
     def lift(self, state):
-        """Return h and the gyroaveraged potentials, which may have one parallel velocity."""
+        """Return h, the gyroaveraged potentials and phi on active modes."""
         e, o = (x * self.active for x in state)
-        (_, apar, _), chi, flutter = response(self, e, o)
+        (phi, apar, _), chi, flutter = response(self, e, o)
         he, ho = e + self.c.fz * chi, o + self.f.fz * flutter
         if self.p.nlapar:
             f = self.f.pre.fields
@@ -152,7 +153,7 @@ class Nodal(Mesh):
             he = he.at[self.ix].set(state[0][self.ix])
             ho = ho.at[self.ix].set(state[1][self.ix])
             he, ho = self.origin.apply((he, ho), project=False)
-        return (he, ho), (chi, flutter)
+        return (he, ho), (chi, flutter), phi
 
     def mode_estimate(self, state, iy):
         """Fit one nonzonal linear mode using the actual centre and face quadratures."""
@@ -160,7 +161,7 @@ class Nodal(Mesh):
             raise ValueError("Expected a linear calculation and a nonzero binormal mode")
 
         def observe(pair):
-            h, _ = self.lift(pair)
+            h, _, _ = self.lift(pair)
             fields = self.fields(pair)
             mixed = tuple(x[..., iy] for x in pair)
             lifted = tuple(x[..., iy] for x in h)
@@ -201,7 +202,7 @@ class Nodal(Mesh):
 
     def stage(self, state):
         """Evaluate the terms of one stage before the constraint projection."""
-        h, field = self.lift(state)
+        h, field, _ = self.lift(state)
         z = tuple(v / t.fm for v, t in zip(h, self.grids, strict=True))
         weak, outward = self.stream(z)
         powers = {
@@ -256,29 +257,34 @@ class Nodal(Mesh):
     def _combine(self, parts):
         return self.project(tuple(sum(x) for x in zip(*parts.values(), strict=True)))
 
+    def rk4_stages(self, state, dt, first=None):
+        """Return the RK4 update and final two slopes, optionally reusing the first slope."""
+
+        def add(u, k, t):
+            return tuple(x + t * y for x, y in zip(u, k, strict=True))
+
+        def stage(carry, weights):
+            slope, _, last = carry
+            ahead, share = weights
+            rate = self.rhs(add(state, last, ahead * dt))
+            return (add(slope, rate, share), last, rate), None
+
+        weights = jnp.array([0.0, 0.5, 0.5, 1.0]), jnp.array([1.0, 2.0, 2.0, 1.0])
+        if first is None:
+            first = tuple(map(jnp.zeros_like, state))
+        else:
+            weights = tuple(w[1:] for w in weights)
+        (slope, third, fourth), _ = jax.lax.scan(stage, (first, first, first), weights)
+        return add(state, slope, dt / 6), third, fourth
+
     def step(self, state, dt, *, first=None):
         """Take one RK4 step from a projected state.
 
         If supplied, first must be stage(state) for this same projected state.
         """
 
-        def add(u, k, t):
-            return tuple(x + t * y for x, y in zip(u, k, strict=True))
-
-        def stage(carry, weights):
-            slope, last = carry
-            ahead, share = weights
-            rate = self.rhs(add(state, last, ahead * dt))
-            return (add(slope, rate, share), rate), None
-
-        weights = jnp.array([0.0, 0.5, 0.5, 1.0]), jnp.array([1.0, 2.0, 2.0, 1.0])
-        if first is None:
-            start = tuple(map(jnp.zeros_like, state))
-        else:
-            start = self._combine(first.rates)
-            weights = tuple(w[1:] for w in weights)
-        (slope, _), _ = jax.lax.scan(stage, (start, start), weights)
-        return add(state, slope, dt / 6)
+        slope = None if first is None else self._combine(first.rates)
+        return self.rk4_stages(state, dt, slope)[0]
 
     def advance(self, state, dt, count):
         """Advance the projected state by a fixed number of RK4 steps."""

@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gyaradax.operators.collisions import precompute_collisions
-from gyaradax.operators.poisson import precompute_phi_adiabatic
+from gyaradax.operators.poisson import adiabatic_surface
 from gyaradax.operators.precompute import _linear_coefficients
 from gyaradax.operators.sbp_parallel import _kinetic_metric
 
@@ -63,14 +63,15 @@ class Grid:
             )
             pre = replace(
                 pre,
-                fields=replace(pre.fields, phi_corr_weight=precompute_phi_adiabatic(tensors)[1]),
+                geom_tensors=tensors,
+                fields=replace(pre.fields, phi_corr_weight=adiabatic_surface(tensors)[1]),
             )
         self.pre = pre
         self.fm = pre.species.fmaxwl
         self.mass, self.fz = map(jnp.asarray, _kinetic_metric(half, p, self.fm))
         self.weight = self.mass * self.fm**2
         dv = np.diff(np.asarray(g["vpgr"]))
-        if len(dv) and (dv[0] <= 0 or not np.allclose(dv, dv[0], rtol=1e-12, atol=0)):
+        if len(dv) and (dv[0] <= 0 or not np.allclose(dv, g["dvp"], rtol=1e-12, atol=0)):
             raise ValueError("Expected increasing uniform parallel velocities")
         self.current = -self.weight * pre.species.upar
 

@@ -27,6 +27,29 @@ def transport_lines(g, c, f):
     return [Transport(lines, closed, c, f, g) for (_, closed, *_), lines in groups.items()]
 
 
+def mirror_map(g, pairs):
+    """Project the reflected derivative and express it in paired mass coordinates."""
+    w = np.asarray(g["intvp"])
+    nv = len(w)
+    dv = float(g["dvp"])
+    if not np.allclose(w[1:-1], dv, rtol=1e-12, atol=0):
+        raise ValueError("Mirror quadrature requires midpoint weights at interior velocities")
+    theta = np.fft.fftfreq(2 * nv) * 2 * np.pi
+    theta[nv] = 0
+    x = np.eye(nv)
+    d = np.fft.ifft(1j * theta[:, None] * np.fft.fft(np.vstack((x, x[::-1])), axis=0), axis=0).real[
+        :nv
+    ]
+    u = dv * (np.arange(nv) - (nv - 1) / 2)
+    j = np.exp(-0.5 * u * u)
+    d = d / dv + np.diag(u)
+    d -= np.outer(d @ j, j) / np.dot(j, j)
+    rows = d[nv // 2 :]
+    root = np.sqrt(pairs * w[nv // 2 :] / dv)
+    mirror = np.where(pairs == 2, rows[:, ::-1][:, nv // 2 :], 0)
+    return root[:, None] * (rows[:, nv // 2 :] + mirror) / root
+
+
 class Transport(Line):
     """Streaming and mirror terms for chains of equal length in the two parity spaces.
 
@@ -43,21 +66,7 @@ class Transport(Line):
             self.jc = self.local(np.sqrt(c.weight), 0)
             self.weighted_jf = self.norm[1] * self.local(np.sqrt(f.weight), 1)
             self.turn = self.local(c.pre.species.utrap, 0)
-            nv = c.nv
-            theta = np.fft.fftfreq(2 * nv) * 2 * np.pi
-            theta[nv] = 0
-            x = np.eye(nv)
-            d = np.fft.ifft(
-                1j * theta[:, None] * np.fft.fft(np.vstack((x, x[::-1])), axis=0), axis=0
-            ).real[:nv]
-            u = float(g["dvp"]) * (np.arange(nv) - (nv - 1) / 2)
-            j = np.exp(-0.5 * u * u)
-            d = d / float(g["dvp"]) + np.diag(u)
-            d -= np.outer(d @ j, j) / np.dot(j, j)
-            # the map from even to odd values, both scaled by the root of the paired weights
-            rows, root = d[nv // 2 :], np.sqrt(c.pairs)
-            mirror = np.where(c.pairs == 2, rows[:, ::-1][:, nv // 2 :], 0)
-            self.dv = root[:, None] * (rows[:, nv // 2 :] + mirror) / root
+            self.dv = mirror_map(g, c.pairs)
 
     def local(self, x, face):
         """Broadcast a velocity tensor to distinct chain nodes."""

@@ -260,7 +260,7 @@ def get_integrals(
         fluxes = calculate_fluxes_kinetic(geometry, df, phi, pre=pre)
     else:
         gt = pre.geom_tensors if pre is not None else geom_tensors(geometry, params=params)
-        if params is not None and params.constrained_origin:
+        if pre is not None or (params is not None and params.constrained_origin):
             phi = calculate_phi(geometry, df, params=params, pre=pre)
         else:
             phi = calculate_phi(gt, df, params=params)

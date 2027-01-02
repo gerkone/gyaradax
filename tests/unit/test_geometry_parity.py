@@ -115,6 +115,7 @@ def test_single_mode_uses_physical_ky_with_prebuilt_topology():
     def geometry(ky):
         return compute_continuous_geometry(**kw, krhomax=ky, topology=topo)
 
-    for ky in (0.3, 0.0):
-        _check_boundaries(compute_continuous_geometry(**kw, krhomax=ky), ky == 0)
-        _check_boundaries(geometry(ky), ky == 0)
+    for ky in (0.3, 1e-13, 0.0):
+        for g in (compute_continuous_geometry(**kw, krhomax=ky), geometry(ky)):
+            _check_boundaries(g, ky == 0)
+            assert g["parseval"][0] == (1 if ky == 0 else 2)

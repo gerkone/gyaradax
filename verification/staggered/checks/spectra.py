@@ -61,13 +61,13 @@ def diagnostics(op, state, order):
     }, fields
 
 
-def solve(op, order, args):
+def solve(op, order, args, dt):
     """Restart Arnoldi on the RK4 window and score Ritz vectors with the generator."""
     start = linear.noise(op, args.seed)
     vector, unpack = ravel_pytree(start)
 
     def advance(x):
-        return ravel_pytree(op.advance(unpack(x), args.dt, args.steps))[0]
+        return ravel_pytree(op.advance(unpack(x), dt, args.steps))[0]
 
     m, k = args.ncv, args.modes
     if m >= vector.size:
@@ -83,7 +83,7 @@ def solve(op, order, args):
         basis, h = (first if cycle == 1 else extend)(basis, h)
         matrix = np.asarray(h)
         if not np.isfinite(matrix).all():
-            raise FloatingPointError("Nonfinite RK4 window, check --dt and --steps")
+            raise FloatingPointError(f"Nonfinite RK4 window at ceiling {dt} with {args.steps} steps")
         theta, y = np.linalg.eig(matrix[:m])
         selected = np.argsort(-abs(theta))[:k]
         y = y[:, selected]
@@ -95,7 +95,7 @@ def solve(op, order, args):
                 state = op.project(unpack(vec))
                 row, fields = diagnostics(op, state, order)
                 rate = complex(row["gamma"], row["phase_rate"])
-                predicted = rk4_factor(args.dt * rate) ** args.steps
+                predicted = rk4_factor(dt * rate) ** args.steps
                 row["window_error"] = float(abs(predicted - mu) / max(1.0, abs(mu)))
                 errors = [*row["residuals"].values(), row["window_error"], row["balance_error"]]
                 if not np.isfinite(errors).all():
@@ -124,10 +124,10 @@ def execute(args, parser):
         parser.error("543 and 775 require --archive")
     if not (0 < args.modes < args.ncv and args.cycles > 0 and 0 < args.tol < 1):
         parser.error("invalid Krylov dimensions or tolerance")
-    op, order, report = linear.prepare(args, parser)
+    op, order, report = linear.prepare(args, parser, adaptive=False)
     if args.dry_run:
         return 0
-    modes, cycles = solve(op, order, args)
+    modes, cycles = solve(op, order, args, report["timestep"]["ceiling"])
     report.update(cycles=cycles, modes=[row for row, _ in modes])
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "report.json").write_text(

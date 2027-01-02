@@ -12,10 +12,12 @@ import pytest
 from jax.flatten_util import ravel_pytree
 from scipy.integrate import simpson
 from scipy.linalg import expm
+from scipy.special import i0e, j0
 
 from gyaradax.backends.jax import spectral
 from gyaradax.core.params import GKParams, gkparams_from_config
 from gyaradax.geometry import compute_geometry
+from gyaradax.solver.filtered_probe import ray_radius
 from verification import landau, landau_reference, orbit_run, report, theory, wave_run, wave_theory
 from verification import orbit_theory as ot
 from verification.__main__ import main
@@ -24,7 +26,16 @@ from verification.common import winding
 from verification.coupling import kinetic_params, kinetic_slab
 from verification.operators import Collocated
 from verification.sbp_slab import periodic_geometry
-from verification.staggered import GXHyperviscosity, Nodal, cli, initialize, linear, quadrature
+from verification.staggered import (
+    GXHyperviscosity,
+    Nodal,
+    cli,
+    initialize,
+    linear,
+    quadrature,
+    run,
+    timestep,
+)
 from verification.staggered.checks import identities as audit
 from verification.staggered.checks import linked, packets, spectra
 from verification.staggered.checks.adapter import Staggered, unpack
@@ -37,6 +48,7 @@ from verification.staggered.core.velocity import split
 from verification.staggered.initialization import Sampling
 from verification.staggered.operators import landau as staggered_landau
 from verification.staggered.operators.closure import factor
+from verification.staggered.operators.transport import mirror_map
 from verification.suite import IDENTITY
 
 pytestmark = pytest.mark.verification
@@ -94,6 +106,98 @@ def test_staggered_solver_contract():
         op.project(state[::-1])
 
 
+@pytest.mark.parametrize("model", ["adiabatic", "ES"])
+@pytest.mark.parametrize("ns,nv", [(8, 6), (11, 7)])
+def test_staggered_electrostatic_quadrature(model, ns, nv):
+    """Check Maxwellian equilibrium and electrostatic work with paired unequal weights."""
+    g = linked.geometry(ns, nv, 3, "circ", 0.4)
+    g["intvp"] = g["intvp"].at[jnp.array([0, -1])].multiply(0.75)
+    p = linked.parameters(model, 0.04, 0.0, collisions=False)
+    if p.adiabatic_electrons:
+        p = replace(p, de_e=0.8, tmp_e=1.5)
+    op = Nodal(g, replace(p, beta=0.0), closure=0, constrain_origin=True)
+    x = linked.sample(op, np.random.default_rng(42))
+    y = linked.sample(op, np.random.default_rng(43))
+    phi, apar, bpar = op.fields(x)
+    assert apar is None and bpar is None
+    assert np.linalg.norm(phi[op.cells, 0, 0]) > 0
+    if p.adiabatic_electrons:
+        bn = np.asarray(g["bn"])
+        w = 1 / (bn * abs(np.asarray(g["ffun"])))
+        w /= w.sum()
+        k = abs(g["kxrh"][0]) * np.sqrt(g["little_g"][:, 2])
+        polar = 1 - i0e(0.5 * (k / bn) ** 2)
+        ring = j0(k * np.sqrt(2 * g["mugr"][:, None] / bn))
+        e = np.asarray(x[0][..., op.cells, 0, 0])
+        signed = np.concatenate((e[::-1][: nv // 2], e))
+        q = bn * np.einsum("v,m,ms,vms->s", g["intvp"], g["intmu"], ring, signed)
+        potential = np.asarray(phi[op.cells, 0, 0])
+        response = polar * potential + p.de_e / p.tmp_e * (potential - w @ potential)
+        np.testing.assert_allclose(response, q, rtol=2e-12, atol=2e-14)
+    dual = op.dual(x)
+    np.testing.assert_allclose(linked.inner(dual, y), linked.inner(x, op.dual(y)), rtol=1e-12)
+
+    for line in op.chains:
+        if line.grid.closed:
+            assert line.mirror
+            e = jnp.ones_like(line.gather(x[0], 0))
+            o = line.gather(x[1], 1)
+            even, odd = line.interior(e, o)
+            assert np.max(abs(odd)) < 1e-12 * np.max(abs(line.current))
+            flux = line.grid.qt((line.current * o).sum(axis=0))
+            np.testing.assert_allclose(even.sum(axis=0), flux, atol=1e-12 * np.max(abs(even)))
+
+    rate = op.rhs(x)
+    loss = op.stage(x).powers["stream"]
+    np.testing.assert_allclose(linked.inner(dual, rate).real, -loss, rtol=1e-11)
+
+
+@pytest.mark.parametrize("endpoint", [1.0, 0.75])
+def test_mirror_return_refinement(endpoint):
+    """Compare the mass adjoint on an odd sine with its analytic return in velocity."""
+    errors = []
+    for nv in (32, 64, 128):
+        dv = 8 / nv
+        v = (np.arange(nv // 2) + 0.5) * dv
+        w = np.full(nv, dv)
+        w[[0, -1]] *= endpoint
+        root = np.sqrt(2 * w[nv // 2 :])
+        d = mirror_map({"dvp": dv, "intvp": w}, np.full(nv // 2, 2))
+        k = np.pi / 4
+        odd = np.sin(k * v)
+        expected = -k * np.cos(k * v) + v * odd
+        actual = (d.T @ (root * odd)) / root
+        errors.append(np.linalg.norm(root * (actual - expected)))
+    order = np.log2(np.asarray(errors[:-1]) / errors[1:])
+    if endpoint == 1:
+        assert np.all(order > 1.9) and errors[-1] < 1e-6
+    else:
+        assert np.all(order > 0.4) and errors[-1] < 0.1
+
+
+def test_mirror_oscillatory_weights():
+    g = linked.geometry(8, 12, 3, "circ", 0.4)
+    oscillation = np.cos((np.arange(12) + 0.5) * np.pi / 2)
+    g["intvp"] *= 1 + 0.5 * np.round(oscillation, 12)
+    p = linked.parameters("adiabatic", 0.04, 0.0, collisions=False)
+    with pytest.raises(ValueError, match="midpoint weights"):
+        Nodal(g, p, closure=0, constrain_origin=True)
+
+
+def test_staggered_small_adiabatic_weight():
+    g = linked.geometry(8, 6, 3, "circ", 0.4)
+    g["intvp"] = g["intvp"].at[jnp.array([0, -1])].set(1e-11)
+    p = linked.parameters("adiabatic", 0.04, 0.0, collisions=False)
+    op = Nodal(g, p, closure=0, constrain_origin=True)
+    x = linked.sample(op, np.random.default_rng(42))
+    e, o = x
+    a = e.at[:-1].set(0), jnp.zeros_like(o)
+    b = e.at[-1].set(0), jnp.zeros_like(o)
+    np.testing.assert_allclose(
+        linked.inner(op.dual(a), b), linked.inner(a, op.dual(b)), rtol=1e-11, atol=0
+    )
+
+
 @pytest.mark.parametrize("apar", [False, True])
 def test_staggered_pressure_metric(apar):
     """Reject an indefinite slab and recover the constrained pressure on a resolved grid."""
@@ -138,7 +242,7 @@ def test_staggered_shear_drive():
     p = linked.parameters("AB", 0.04, 0.0, collisions=False)
     op = Nodal(g, replace(p, non_linear=False, uprim=0.2), closure=0, constrain_origin=False)
     x = linked.sample(op, np.random.default_rng(42))
-    _, (chi, flutter) = op.lift(x)
+    _, (chi, flutter), _ = op.lift(x)
     rc, rf = (np.sqrt(t.mass) for t in op.grids)
     expected = (
         1j * op.c.shear * op.to_centres(rf * op.f.fz * flutter) / (rc * op.c.fz),
@@ -398,7 +502,7 @@ def test_staggered_packet_cut(case, ns, direction):
     for x, y in zip(final, plain, strict=True):
         np.testing.assert_allclose(x, y, atol=1e-13, rtol=1e-13)
 
-    h, _ = op.lift(state)
+    h, _, _ = op.lift(state)
     inward = upstream = 0.0
     for line in op.ends.lines:
         for i, nodes in enumerate((line.grid.x, line.grid.y)):
@@ -600,6 +704,7 @@ def test_staggered_gx_linked_rates():
         ("AB", 8, 10, 0.0),
         ("K7", 9, 10, 0.0),
         ("K1", 8, 9, 0.0),
+        ("K2", 8, 9, 0.0),
         ("AB", 8, 9, 0.2),
         ("K1", 9, 10, 0.2),
     ],
@@ -618,9 +723,38 @@ def test_parallel_blocks(name, n, nv, spatial):
         errors = harmonics.block_errors(ref, block, operator, j)
         assert all(errors[k] < report.ROUNDOFF for k in exact), errors
     assert errors["fastest_loss"] > 0
-    altered = replace(block, conservative=block.conservative + np.eye(len(ref.mass)), leakage=1.0)
+    altered = replace(block, conservative=2 * block.conservative, leakage=1.0)
     bad = harmonics.block_errors(ref, altered, operator, j)
     assert min(bad["generator"], bad["leakage"]) > 1e-3
+
+
+@pytest.mark.parametrize("name", ["K1", "K2"])
+def test_staggered_electrostatic_wave(name):
+    """Advance the fundamental and compare both parities with the exact slab evolution."""
+    slab = response.model(name)
+    grid = {"ns": 8, "nvpar": 9, "nmu": 2, "vpmax": 4.0}
+    op = probe.solver(Staggered(), slab, grid)
+    ref = response.Discrete(slab, grid["nvpar"], grid["nmu"], grid["vpmax"])
+    generator = ref.generator(1)
+    duration = 0.5 / max(abs(np.linalg.eigvals(generator)))
+    n = grid["ns"]
+
+    def harmonic(vector):
+        shape = (*op.shapes[0][:-5], op.nv, grid["nmu"], 1, 1, 1)
+        e, o = split((vector / ref.mass).reshape(shape))
+        centre = np.exp(2j * np.pi * np.arange(n) / n)
+        face = np.exp(2j * np.pi * (np.arange(n + 1) - 0.5) / n)
+        return e * centre[:, None, None], o * face[:, None, None]
+
+    initial = harmonic(ref.charge)
+    expected = harmonic(expm(duration * generator) @ ref.charge)
+    errors = []
+    for steps in (4, 8):
+        final = op.advance(initial, duration / steps, steps)
+        error = jax.tree.map(jnp.subtract, final, expected)
+        errors.append(float(timestep.norm(op, error)))
+    assert errors[1] < 1e-6 * timestep.norm(op, expected)
+    assert 14 < errors[0] / errors[1] < 18
 
 
 def test_cb7_staggered_residual():
@@ -859,8 +993,8 @@ def test_staggered_linear_dense():
 
     matrix = jax.jit(jax.vmap(column))(jnp.eye(x.size, dtype=x.dtype)).T
     exact = np.linalg.eigvals(matrix)
-    args = SimpleNamespace(dt=0.01, steps=200, modes=2, seed=3, cycles=2, ncv=54, tol=1e-6)
-    modes, _ = spectra.solve(op, order, args)
+    args = SimpleNamespace(steps=200, modes=2, seed=3, cycles=2, ncv=54, tol=1e-6)
+    modes, _ = spectra.solve(op, order, args, dt=0.01)
     for (row, fields), target in zip(modes, sorted(exact, key=lambda z: -z.real)[:2], strict=True):
         assert row["resolved"], row
         assert complex(row["gamma"], row["phase_rate"]) == pytest.approx(target, abs=1e-7)
@@ -868,6 +1002,57 @@ def test_staggered_linear_dense():
         assert fields["phi"].shape == (8,)
         assert sum(row["phi_spectrum"]) == pytest.approx(1.0)
         assert sum(row["velocity_spectrum"][0]) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("ns", [8, 12])
+def test_staggered_adaptive_rk4(ns):
+    """Check the cap, leading defect and temporal accuracy against the projected matrix."""
+    cfg, _ = linear.configuration("cbc_ad", (ns, 3, 4, 2), None)
+    op, _ = linear.build(cfg, 0.0, 0.0)
+    state = linear.noise(op, 17)
+    scale = timestep.norm(op, state)
+    state = tuple(x / scale for x in state)
+    vector, unpack = ravel_pytree(state)
+
+    def column(x):
+        return ravel_pytree(op.rhs(op.project(unpack(x))))[0]
+
+    matrix = np.asarray(jax.jit(jax.vmap(column))(jnp.eye(vector.size, dtype=vector.dtype))).T
+    values = np.linalg.eigvals(matrix)
+    modes = values[(values.real <= 0) & (abs(values) > 1e-10)]
+    crossing = min(ray_radius(modes / abs(modes)) / abs(modes))
+    limit = timestep.stability_limit(op)
+    assert 0.8 * crossing < limit <= crossing
+    ceiling = op.p.fac_dtim_est * limit
+    first = op.rhs(state)
+    _, _, estimate = timestep.trial(op, state, first, ceiling)
+    leading = np.linalg.matrix_power(ceiling * matrix, 5) @ vector / 120
+    assert float(estimate) == pytest.approx(float(timestep.norm(op, unpack(leading))), rel=1e-11)
+
+    @jax.jit
+    def advance(slope, rtol):
+        control = timestep.Control(ceiling, 1.0)
+        return timestep.advance(op, state, slope, control, 6, ceiling, rtol)
+
+    window = advance(first, 1e-6)
+    assert window.accepted == 6 and window.rejected > 0
+    assert 0 < window.min_dt < window.max_dt <= ceiling
+    assert window.max_error <= 1e-6
+    assert 6 * window.min_dt <= window.elapsed <= 6 * window.max_dt
+    exact = expm(float(window.elapsed) * matrix) @ vector
+
+    def error(pair):
+        return float(timestep.norm(op, unpack(ravel_pytree(pair)[0] - exact)))
+
+    assert error(window.state) < 6e-6
+    coarse, fine = [error(op.advance(state, window.elapsed / steps, steps)) for steps in (6, 12)]
+    assert 14 < coarse / fine < 18
+
+    invalid = advance(tuple(jnp.full_like(x, jnp.nan) for x in first), 1e-6)
+    assert invalid.rejected == timestep.MAX_RETRIES and invalid.accepted == 0
+    assert invalid.elapsed == 0
+    for actual, expected in zip(invalid.state, state, strict=True):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_staggered_linear_spectra():
@@ -889,11 +1074,71 @@ def test_staggered_linear_step(name):
     assert not any((p.sbp_disp, p.disp_x, p.disp_y, p.disp_vp))
 
 
-def test_staggered_step_windows(tmp_path):
-    out = tmp_path / "mtm"
+@pytest.mark.parametrize(("frequency", "bias"), [(-2.0, 0.0), (2.0, 0.0), (2.0, 0.5)])
+def test_staggered_step_phase(frequency, bias, tmp_path, monkeypatch, capsys):
+    """Track a rotating MTM profile through rejections and several turns per window."""
+    rate = 0.02 + 1j * frequency
+
+    class Mode:
+        p = SimpleNamespace(non_linear=False)
+        cells = slice(1, -1)
+        n = 2
+        rk4_stages = Nodal.rk4_stages
+
+        def rhs(self, state):
+            return tuple(rate * x for x in state)
+
+        def dual(self, state, *, with_phi=False):
+            return (state, self.fields(state)[0]) if with_phi else state
+
+        def fields(self, state):
+            # unrelated endpoint signals must stay out of the midpoint overlap
+            phi = state[0].at[0].set(10).at[-1].set(10)
+            return phi, state[1], None
+
+        def mode_estimate(self, state, iy):
+            return rate + 1j * bias, {"energy": 0.0}
+
+    def launch(op, seed):
+        return tuple(
+            jnp.asarray(x, dtype=jnp.complex128)[:, None, None] for x in ([0, 1, -1, 0], [1, 1, 1])
+        )
+
+    monkeypatch.setattr(linear, "noise", launch)
+    args = SimpleNamespace(
+        case="mtm",
+        seed=0,
+        out=tmp_path,
+        steps=256,
+        windows=2,
+        mode_windows=2,
+        rtol=1e-6,
+        tol=5e-4,
+        max_gain=10,
+        checkpoint_seconds=300,
+        max_seconds=None,
+    )
+    divisor = np.sqrt(2)
+    result = run.evolve(Mode(), [0], args, divisor, 0.5, lambda: False)
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert result["converged"] == (bias == 0)
+    assert result["streak"] == (2 if bias == 0 else 0)
+    assert rows[0]["window_rejected"] > 0
+    previous = 0.0
+    for row in rows:
+        interval = row["t"] - previous
+        assert abs(frequency / divisor) * interval > 4 * np.pi
+        assert row["observed_phase_rate"] == pytest.approx(frequency / divisor, rel=1e-5)
+        assert row["observed_gamma"] == pytest.approx(rate.real / divisor, abs=1e-5)
+        previous = row["t"]
+
+
+@pytest.mark.parametrize("case", ["mtm", "hybrid"])
+def test_staggered_step_windows(case, tmp_path, capsys):
+    out = tmp_path / case
     args = [
         "run",
-        "mtm",
+        case,
         "--out",
         str(out),
         "--grid",
@@ -901,8 +1146,6 @@ def test_staggered_step_windows(tmp_path):
         "3",
         "6",
         "3",
-        "--dt",
-        "5e-5",
         "--steps",
         "2",
         "--windows",
@@ -910,7 +1153,9 @@ def test_staggered_step_windows(tmp_path):
         "--workers",
         "2",
     ]
-    assert cli.main([*args, "--dry-run"]) == 0
+    assert cli.main([*args, "--dt", "5e-5", "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert dry["timestep"]["ceiling"] == 5e-5
     assert not out.exists()
     assert cli.main(args) == 1
     summary = json.loads((out / "report.json").read_text())
@@ -918,11 +1163,22 @@ def test_staggered_step_windows(tmp_path):
     assert summary["comparison"]["ky_rhos"] == pytest.approx(0.19)
     result = summary["result"]
     assert not result["converged"] and result["stop"] == "window limit"
-    assert result["step"] == 4 and result["t"] == pytest.approx(4 * 5e-5 * np.sqrt(2))
+    ceiling = summary["timestep"]["ceiling"]
+    assert ceiling == pytest.approx(dry["timestep"]["modal_limit"] * dry["timestep"]["safety"])
+    assert result["step"] == 4 and result["rejected"] > 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()[-2:]]
+    duration = sum(row["dt_min"] + row["dt_max"] for row in rows)
+    assert result["t"] == pytest.approx(duration * np.sqrt(2))
+    assert all(0 < row["dt_min"] <= row["dt_max"] <= ceiling for row in rows)
+    assert all(row["max_error"] <= summary["parameters"]["rtol"] for row in rows)
     assert 0 < result["edge_fraction"] < 1
     with np.load(out / "checkpoint.npz") as data:
-        assert data["step"] == result["step"]
+        for key in ("step", "t", "dt", "next_dt", "rejected"):
+            assert data[key] == result[key]
         assert data["phi"].shape == (24,) and data["apar"].shape == (25,)
+        assert ("bpar" in data) == (case == "hybrid")
+        if case == "hybrid":
+            assert data["bpar"].shape == (24,) and np.isfinite(data["bpar"]).all()
         assert np.isfinite(data["even"]).all() and np.isfinite(data["odd"]).all()
         np.testing.assert_array_equal(data["odd"][..., -1, :-1, 0], data["odd"][..., 0, 1:, 0])
     with pytest.raises(SystemExit, match="2"):

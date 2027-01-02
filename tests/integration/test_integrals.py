@@ -43,7 +43,10 @@ def test_kinetic_geom_tensors_per_species(kinetic_run):
         for i in range(n_species)
     ]
     assert not jnp.allclose(ion.bessel, electron.bessel, atol=1e-6)
-    assert jnp.max(jnp.abs(electron.gamma - 1.0)) < jnp.max(jnp.abs(ion.gamma - 1.0))
+    def max_polarization(gt):
+        return jnp.max(gt.polarization * gt.tmp / (gt.signz**2 * gt.de))
+
+    assert max_polarization(electron) < max_polarization(ion)
 
 
 def test_kinetic_k_dump_loading(kinetic_dir, kinetic_run):

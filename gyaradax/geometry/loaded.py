@@ -66,7 +66,7 @@ def geometry_from_gkw_files(directory, input_data):
 
     # parseval correction: 1 for ky=0, 2 for ky>0 (one-sided spectrum)
     krho_vals = jnp.asarray(geometry["krho"], dtype=jnp.float64)
-    geometry["parseval"] = jnp.where(jnp.abs(krho_vals) < 1e-10, 1.0, 2.0)
+    geometry["parseval"] = jnp.where(krho_vals == 0, 1.0, 2.0)
 
     intvp = grid_axis(os.path.join(directory, "intvp.dat"))
     geometry["intvp"] = jnp.array(intvp, dtype=jnp.float64)

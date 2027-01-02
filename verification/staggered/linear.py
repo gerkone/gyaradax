@@ -17,6 +17,7 @@ from verification.staggered import Nodal
 from workflows.comparisons import step
 
 from .core.velocity import quadrature
+from .timestep import stability_limit
 
 CASES = ("543", "775", "cbc_ad", "cbc_ke", "mtm", "hybrid")
 COMPARISONS = Path(step.__file__).parent
@@ -76,7 +77,6 @@ def configuration(name, grid, archive):
     cfg.solver.pop("disp_par", None)
     cfg.solver.update(
         non_linear=False,
-        adaptive_dt=False,
         backend="jax",
         mixed_precision=False,
         linear_arith="fp64",
@@ -163,7 +163,7 @@ def configure(parser, cases):
     parser.add_argument(
         "--grid", nargs=4, metavar=("NS", "TURNS", "NVPAR", "NMU"), type=int, required=True
     )
-    parser.add_argument("--dt", type=float, required=True)
+    parser.add_argument("--dt", type=float, help="optional upper bound on the automatic RK4 step")
     parser.add_argument("--steps", type=int, required=True, help="RK4 steps per window")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--workers", type=int, default=1, help="CPU workers for Landau tables")
@@ -172,23 +172,39 @@ def configure(parser, cases):
     )
 
 
-def prepare(args, parser):
+def prepare(args, parser, *, adaptive):
     """Build the operator and report its physical inputs and actual device."""
     ns, nx, nv, nm = args.grid
     if ns < 8 or nx < 1 or nx % 2 != 1 or nv < 4 or nm < 2:
         parser.error("need NS >= 8, positive odd TURNS, NVPAR >= 4 and NMU >= 2")
-    if not (0 < args.dt < np.inf and args.seed >= 0 and min(args.steps, args.workers) > 0):
+    if not (
+        (args.dt is None or 0 < args.dt < np.inf)
+        and args.seed >= 0
+        and min(args.steps, args.workers) > 0
+    ):
         parser.error("need a positive timestep, step and worker counts, and nonnegative seed")
     if not all(0 <= x < np.inf for x in (args.closure, args.spatial)):
         parser.error("damping strengths must be finite and nonnegative")
     with jax.default_device(jax.devices("cpu")[0]):
         cfg, comparison = configuration(args.case, args.grid, getattr(args, "archive", None))
-    cfg.solver.update(dt=args.dt, n_steps=args.steps)
+    cfg.solver.pop("dt", None)
+    cfg.solver.update(n_steps=args.steps, adaptive_dt=adaptive)
     op, order = build(cfg, args.closure, args.spatial, workers=args.workers)
+    limit = stability_limit(op)
+    safety = op.p.fac_dtim_est
+    if not 0 < safety <= 1:
+        parser.error("need 0 < fac_dtim_est <= 1")
+    ceiling = min(safety * limit, args.dt if args.dt is not None else np.inf)
     report = {
         **provenance(),
         "operator": "staggered",
         "parameters": vars(args).copy(),
+        "timestep": {
+            "method": "adaptive RK4" if adaptive else "fixed RK4",
+            "modal_limit": limit,
+            "safety": safety,
+            "ceiling": ceiling,
+        },
         "origin": "absent",
         "parallel": "open staggered",
         "shapes": op.shapes,
