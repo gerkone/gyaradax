@@ -94,6 +94,12 @@ q_val, dq_dp = jax.jvp(final_q, (jnp.asarray(51.0),), (jnp.asarray(1.0),))
 
 `dispatch="jax"` requires `backend="jax"`, fixed `ikxspace` (`ikxspace_choices=()`), no `diagnostics_path`, and either `linear_time` / `spinup_time` set or `early_stop=False` (`jax.jvp` cannot differentiate through `while_loop`).
 
+### Actuator optimisation showcase
+
+Combining both modes on the ITER hybrid restart (`t = 34.5` to `36.0 s`, 3 coupled steps of `0.5 s`, `rho_match = (0.20, 0.60, 0.88)`): forward rollouts run `dispatch="host"` CUDA (`nky = 32`, `linear_time = 15.0`), while end-to-end TORAX sensitivities come from `dispatch="jax"` (`jax.jvp`, `nky = 16`, `linear_time = 2.0`), matching central finite differences through the full 3-step rollout to `6.95e-8` max relative error. Starting from `(P_aux = 75.0 MW, f_e = 0.85)` (`Q = 8.86`, `T_e0 = 37.90 keV`), damped Levenberg-Marquardt with Broyden updates converges in 5 iterations (2 AD Jacobian evaluations) to `(44.88 MW, 0.367)`, cutting RMS target mismatch 102x (`29.5%` to `0.29%`). Cold-started `nky = 32` verification gives `Q = 15.04` (target `15.0`) and `T_e0 = 35.07 keV` (target `35.0 keV`, `0.23%` RMS).
+
+![End-to-end differentiable TORAX + ql-gyx actuator optimisation showcase](figures/torax_ad_showcase.png)
+
 ### Evolved profiles
 
 The figure shows iterhybrid with three transport models. The top row has the profiles, the bottom row the turbulent coefficients TORAX received.
