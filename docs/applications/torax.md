@@ -92,7 +92,7 @@ def final_q(p_total_mw):
 q_val, dq_dp = jax.jvp(final_q, (jnp.asarray(51.0),), (jnp.asarray(1.0),))
 ```
 
-`dispatch="jax"` requires `backend="jax"`, fixed `ikxspace` (`ikxspace_choices=()`), no `diagnostics_path`, and either `linear_time` / `spinup_time` set or `early_stop=False` (`jax.jvp` cannot differentiate through `while_loop`).
+`dispatch="jax"` requires `backend="jax"`, fixed `ikxspace` (`ikxspace_choices=()`), no `diagnostics_path`, and either `linear_time` / `spinup_time` set (fixed physical window, differentiable under `jax.jvp`) or `early_stop=False` (fixed step count, compatible with both `jax.jvp` and `jax.grad`).
 
 ### Actuator optimisation showcase
 

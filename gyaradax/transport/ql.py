@@ -44,7 +44,8 @@ class GyaradaxQLTransportModel(base.GyaradaxTransportModel):
         if cfg.dispatch == "jax" and cfg.linear_time is None and cfg.early_stop:
             raise ValueError(
                 "dispatch='jax' requires early_stop=False or linear_time set "
-                "(forward-mode AD cannot differentiate through while_loop)."
+                "(adaptive early stopping uses a data-dependent while_loop that breaks reverse-mode AD "
+                "and can jump step counts under perturbation)."
             )
         options = tuple(sorted((cfg.rule_options or {}).items()))
         electrons = "kinetic" if cfg.kinetic else "adiabatic"
